@@ -8,7 +8,7 @@ jest.mock('stripe', () => {
   const instance = {
     prices: { list: jest.fn(), create: jest.fn() },
     products: { retrieve: jest.fn(), create: jest.fn() },
-    customers: { retrieve: jest.fn(), create: jest.fn() },
+    customers: { retrieve: jest.fn(), create: jest.fn(), update: jest.fn() },
     checkout: { sessions: { create: jest.fn(), retrieve: jest.fn(), expire: jest.fn() } },
     subscriptions: { retrieve: jest.fn(), update: jest.fn(), cancel: jest.fn() },
     invoices: { createPreview: jest.fn() },
@@ -21,6 +21,7 @@ jest.mock('../../src/models/Organization.model', () => ({
   default: { findById: jest.fn(), findOne: jest.fn(), findOneAndUpdate: jest.fn(), updateOne: jest.fn() },
 }));
 jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default: { create: jest.fn(() => Promise.resolve()) } }));
+jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: jest.fn() } }));
 jest.mock('../../src/utils/safeNotification', () => ({ notifyOrgAdmins: jest.fn(() => Promise.resolve()), safeCreateNotification: jest.fn(() => Promise.resolve()) }));
 jest.mock('../../src/services/dealershipPayouts.service', () => ({ notifySuperAdmins: jest.fn(() => Promise.resolve()) }));
 
@@ -28,6 +29,7 @@ import fs from 'fs';
 import path from 'path';
 import Organization from '../../src/models/Organization.model';
 import AuditLog from '../../src/models/AuditLog.model';
+import User from '../../src/models/User.model';
 import { notifyOrgAdmins } from '../../src/utils/safeNotification';
 import { notifySuperAdmins } from '../../src/services/dealershipPayouts.service';
 import {
@@ -75,6 +77,7 @@ beforeEach(() => {
   (AuditLog.create as jest.Mock).mockResolvedValue({});
   (notifyOrgAdmins as jest.Mock).mockResolvedValue(undefined);
   (notifySuperAdmins as jest.Mock).mockResolvedValue(undefined);
+  (User.findById as jest.Mock).mockReturnValue(q({ email: 'Owner@Dealer.com' }));
   stripe.prices.list.mockImplementation(({ lookup_keys }: { lookup_keys: string[] }) => {
     const tier = Object.keys(PRICE).find((t) => lookup_keys[0].startsWith(`suprah_plan_${t}_usd_`));
     return Promise.resolve({ data: tier ? [{ id: PRICE[tier] }] : [] });
@@ -124,7 +127,7 @@ describe("buying a plan on Stripe's page", () => {
     stripe.customers.create.mockResolvedValueOnce({ id: 'cus_1' });
     stripe.checkout.sessions.create.mockResolvedValueOnce({ id: 'cs_test_1', url: 'https://checkout.stripe.test/cs_test_1' });
 
-    const { url } = await startPlanCheckout(ORG_ID, 'suprah_premium', { _id: USER_ID, email: 'Owner@Dealer.com' });
+    const { url } = await startPlanCheckout(ORG_ID, 'suprah_premium', { _id: 'admin-2', email: 'admin@dealer.com' });
     expect(url).toBe('https://checkout.stripe.test/cs_test_1');
     // The lock: only when nobody else has a page open and there's no card plan yet.
     expect(orgs.findOneAndUpdate.mock.calls[0][0]).toMatchObject({ _id: ORG_ID, 'planBilling.checkoutSessionId': null, 'planBilling.stripeSubscriptionId': { $in: [null] } });
@@ -132,12 +135,14 @@ describe("buying a plan on Stripe's page", () => {
     expect(params).toMatchObject({
       mode: 'subscription', customer: 'cus_1', line_items: [{ price: 'price_p', quantity: 1 }], payment_method_types: ['card'],
       wallet_options: { link: { display: 'never' } }, branding_settings: { display_name: 'Suprah AI' },
-      metadata: { kind: 'suprah_plan', organizationId: ORG_ID, tier: 'suprah_premium', userId: USER_ID },
+      metadata: { kind: 'suprah_plan', organizationId: ORG_ID, tier: 'suprah_premium', userId: 'admin-2' },
       subscription_data: { metadata: { kind: 'suprah_plan', organizationId: ORG_ID, tier: 'suprah_premium' } },
     });
     expect(params.success_url).toMatch(/\/subscription\?plan_checkout=\{CHECKOUT_SESSION_ID\}$/);
     expect(params.cancel_url).toMatch(/\/subscription\?plan_checkout=left$/);
     expect(params.custom_text.submit.message).toMatch(/Renews every month at \$30\.00 until you cancel/);
+    // Stripe's plan emails go to the dealership owner, whoever pays (2026-11-27).
+    expect(User.findById).toHaveBeenCalledWith(USER_ID);
     expect(stripe.customers.create.mock.calls[0][0]).toMatchObject({ email: 'owner@dealer.com', metadata: { organizationId: ORG_ID } });
     expect(orgs.updateOne).toHaveBeenCalledWith(
       expect.objectContaining({ 'planBilling.checkoutSessionId': 'opening' }),
@@ -145,15 +150,13 @@ describe("buying a plan on Stripe's page", () => {
     );
   });
 
-  it("refuses free plans, Suprah Origin, the current plan and a second card plan; another admin's page in progress is refused", async () => {
+  it("refuses free plans, Suprah Origin and a second card plan; another admin's page in progress is refused", async () => {
     await expect(startPlanCheckout(ORG_ID, 'suprah_go', {})).rejects.toMatchObject({ statusCode: 400 });
     await expect(startPlanCheckout(ORG_ID, { $ne: null }, {})).rejects.toMatchObject({ statusCode: 400 });
     orgs.findById.mockReturnValueOnce(q(org({ subscription: { tier: 'suprah_origin' } })));
     await expect(startPlanCheckout(ORG_ID, 'suprah_premium', {})).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/Suprah Origin/) });
     orgs.findById.mockReturnValueOnce(q(org({}, { stripeSubscriptionId: 'sub_1' })));
     await expect(startPlanCheckout(ORG_ID, 'suprah_premium', {})).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/already pays for a plan by card/) });
-    orgs.findById.mockReturnValueOnce(q(org({ subscription: { tier: 'suprah_premium' } })));
-    await expect(startPlanCheckout(ORG_ID, 'suprah_premium', {})).rejects.toMatchObject({ statusCode: 409 });
     orgs.findById.mockReturnValue(q(org()));
     orgs.findOneAndUpdate.mockResolvedValueOnce(null);
     await expect(startPlanCheckout(ORG_ID, 'suprah_premium', {})).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/started paying for a plan a moment ago/) });
@@ -388,5 +391,24 @@ describe('deep check fixes (2026-11-27)', () => {
     stripe.subscriptions.retrieve.mockResolvedValue(sub('suprah_premium'));
     stripe.subscriptions.update.mockRejectedValueOnce(Object.assign(new Error('Requires action'), { type: 'StripeCardError', code: 'subscription_payment_intent_requires_action' }));
     await expect(changePlan(ORG_ID, 'suprah_premium_pro', USER_ID)).rejects.toMatchObject({ statusCode: 402, message: expect.stringMatching(/bank asked to confirm/) });
+  });
+});
+
+describe('answers of 2026-11-27', () => {
+  it('a plan Suprah set by hand (for example a trial) can be paid for by card, same plan', async () => {
+    orgs.findById.mockReturnValue(q(org({ subscription: { tier: 'suprah_premium', status: 'active' } })));
+    orgs.findOneAndUpdate.mockResolvedValueOnce({ _id: ORG_ID });
+    stripe.customers.create.mockResolvedValueOnce({ id: 'cus_1' });
+    stripe.checkout.sessions.create.mockResolvedValueOnce({ id: 'cs_test_2', url: 'https://checkout.stripe.test/cs_test_2' });
+    await expect(startPlanCheckout(ORG_ID, 'suprah_premium', { _id: USER_ID })).resolves.toEqual({ url: 'https://checkout.stripe.test/cs_test_2' });
+  });
+
+  it("a new owner gets Stripe's plan emails from the next payment or card update", async () => {
+    orgs.findById.mockReturnValue(q(org({}, { stripeCustomerId: 'cus_1', stripeSubscriptionId: 'sub_1' })));
+    stripe.billingPortal.sessions.create.mockResolvedValueOnce({ url: 'https://billing.stripe.test/p/1' });
+    stripe.customers.update.mockResolvedValueOnce({});
+    const { cardUpdateLink } = await import('../../src/services/planBilling.service');
+    expect(await cardUpdateLink(ORG_ID)).toBe('https://billing.stripe.test/p/1');
+    expect(stripe.customers.update).toHaveBeenCalledWith('cus_1', { email: 'owner@dealer.com' });
   });
 });

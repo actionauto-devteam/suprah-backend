@@ -20,6 +20,7 @@ import mongoose from 'mongoose';
 import config from '../config';
 import Organization, { SubscriptionTier } from '../models/Organization.model';
 import AuditLog from '../models/AuditLog.model';
+import User from '../models/User.model';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { notifyOrgAdmins } from '../utils/safeNotification';
@@ -278,7 +279,7 @@ export async function getPlanView(orgId: unknown, canManage: (org: PlanOrg) => b
  */
 function recordPlanChange(orgId: unknown, performedBy: string | null, reason: string, changes: Record<string, unknown>) {
   const byPerson = !!performedBy && mongoose.isValidObjectId(performedBy);
-  AuditLog.create({
+  Promise.resolve(AuditLog.create({
     entityType: 'Organization',
     entityId: String(orgId),
     organizationId: String(orgId),
@@ -286,7 +287,7 @@ function recordPlanChange(orgId: unknown, performedBy: string | null, reason: st
     reason,
     ...(byPerson ? { performedBy } : {}),
     changes: { ...changes, by: byPerson ? 'user' : 'Stripe' },
-  }).catch(() => undefined);
+  })).catch(() => undefined);
 }
 
 /** The plan's fields as one set of database changes (never replacing the whole plan record). */
@@ -303,12 +304,32 @@ function planTierSet(tier: SubscriptionTier, now: Date, updatedBy?: string) {
 
 // ─── Buying a plan: Stripe's payment page ─────────────────────────────────────
 
-async function planCustomerFor(org: PlanOrg, email: string): Promise<string> {
+/** The dealership owner's email: Stripe's plan receipts and failed-payment emails go there (2026-11-27). */
+async function ownerEmailOf(org: PlanOrg): Promise<string> {
+  if (!mongoose.isValidObjectId(org.ownerId)) return '';
+  const owner = await User.findById(org.ownerId).select('email').lean<{ email?: string }>();
+  return String(owner?.email || '').trim().toLowerCase();
+}
+
+/**
+ * The dealership's Stripe customer for plans, with the owner's email (or,
+ * when there's no owner account, the email of the person paying).
+ */
+async function planCustomerFor(org: PlanOrg, payerEmail: string): Promise<string> {
   const known = org.planBilling?.stripeCustomerId;
+  const email = (await ownerEmailOf(org)) || payerEmail;
   if (known) {
     try {
       const customer = await stripe.customers.retrieve(known);
-      if (!(customer as Stripe.DeletedCustomer).deleted) return known;
+      if (!(customer as Stripe.DeletedCustomer).deleted) {
+        // A new owner gets the emails from now on.
+        if (email && (customer as Stripe.Customer).email !== email) {
+          try {
+            await stripe.customers.update(known, { email });
+          } catch { /* the emails go to the earlier address until the next try */ }
+        }
+        return known;
+      }
     } catch (error: any) {
       // Made under another Stripe account: a new one is made below.
       if (error?.code !== 'resource_missing') throw error;
@@ -384,7 +405,8 @@ export async function startPlanCheckout(orgId: unknown, tierInput: unknown, user
   if (org.planBilling?.stripeSubscriptionId) {
     throw new ApiError(409, 'Your dealership already pays for a plan by card. Choose the plan you want and confirm the change instead.');
   }
-  if (current === tier) throw new ApiError(409, `Your dealership is already on ${TIER_LABELS[tier]}.`);
+  // The same plan is allowed: one Suprah set by hand (for example a trial) is
+  // then paid for by card from now on (2026-11-27).
 
   // An earlier payment page: if it was paid the plan is already applied; an open one is closed.
   if ((await settleEarlierPlanCheckout(org)) === 'paid') {
@@ -731,9 +753,11 @@ export async function changePlan(orgId: unknown, tierInput: unknown, actorId: st
     } catch (error: any) {
       if (restoreFirst) {
         // Put the waiting downgrade back as it was.
-        await stripe.subscriptions
-          .update(sub.id, { items: [{ id: item.id, price: item.price.id }], proration_behavior: 'none' })
-          .catch(() => undefined);
+        try {
+          await stripe.subscriptions.update(sub.id, { items: [{ id: item.id, price: item.price.id }], proration_behavior: 'none' });
+        } catch {
+          logger.warn({ organizationId: String(org._id) }, 'Waiting plan downgrade could not be put back after a refused upgrade');
+        }
       }
       if (stripeError(error)) {
         logger.warn({ organizationId: String(org._id), code: error?.code }, 'Plan upgrade payment refused');
@@ -797,6 +821,12 @@ export async function cardUpdateLink(orgId: unknown): Promise<string> {
   const customer = org.planBilling?.stripeCustomerId;
   if (!customer || !org.planBilling?.stripeSubscriptionId) {
     throw new ApiError(409, "Your dealership doesn't pay for a plan by card yet.");
+  }
+  const ownerEmail = await ownerEmailOf(org);
+  if (ownerEmail) {
+    try {
+      await stripe.customers.update(customer, { email: ownerEmail });
+    } catch { /* the emails go to the earlier address until the next try */ }
   }
   try {
     const session = await stripe.billingPortal.sessions.create({
