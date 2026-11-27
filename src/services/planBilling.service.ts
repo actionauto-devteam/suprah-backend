@@ -739,7 +739,7 @@ export async function changePlan(orgId: unknown, tierInput: unknown, actorId: st
         logger.warn({ organizationId: String(org._id), code: error?.code }, 'Plan upgrade payment refused');
         throw new ApiError(
           402,
-          "Your card was declined, so your plan didn't change and nothing was charged. Update your card on this page, then try again.",
+          "Your card was declined or your bank asked to confirm the payment, so your plan didn't change and nothing was charged. Update your card on this page (or check with your bank), then try again.",
         );
       }
       throw error;
@@ -940,7 +940,9 @@ export async function syncPlan(orgId: unknown, options: { sub?: Stripe.Subscript
     ...cardOf(sub),
   };
   const unset: Record<string, ''> = {};
-  if (failing && !failedAt) set['planBilling.failedAt'] = now;
+  // A newly failed payment is recorded (and the owner, admins and super admins
+  // told) by markPaymentFailed below, the same way as Stripe's message, so
+  // they're told exactly once whichever comes first.
   if (!failing && failedAt) unset['planBilling.failedAt'] = '';
   if (clearSchedule) {
     unset['planBilling.scheduledTier'] = '';
@@ -953,6 +955,7 @@ export async function syncPlan(orgId: unknown, options: { sub?: Stripe.Subscript
     { _id: org._id, 'planBilling.stripeSubscriptionId': subId },
     { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) },
   );
+  if (changed && failing && !failedAt) await markPaymentFailed(org);
   if (changed && tierChanged) {
     recordPlanChange(org._id, null, clearSchedule ? 'Scheduled plan change started' : 'Plan changed in Stripe', { from: current, to: tier });
     await notifyOrgAdmins(

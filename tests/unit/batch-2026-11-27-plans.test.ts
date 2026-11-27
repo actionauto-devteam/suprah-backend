@@ -369,3 +369,24 @@ describe("super admins' plans by hand, and the routes", () => {
     expect(plain._fields['planBilling.stripeSubscriptionId']).toBe(0);
   });
 });
+
+describe('deep check fixes (2026-11-27)', () => {
+  it('a failed payment Suprah notices first (someone opened the page) still tells everyone, once', async () => {
+    orgs.findById.mockReturnValue(q(org({ subscription: { tier: 'suprah_premium' } }, { stripeSubscriptionId: 'sub_1' })));
+    orgs.findOneAndUpdate.mockResolvedValueOnce({ _id: ORG_ID }).mockResolvedValueOnce({ _id: ORG_ID });
+    await syncPlan(ORG_ID, { sub: sub('suprah_premium', { status: 'past_due' }) as any });
+    const first = orgs.findOneAndUpdate.mock.calls[0][1];
+    expect(first.$set['subscription.status']).toBe('past_due');
+    expect(first.$set).not.toHaveProperty(['planBilling.failedAt']);
+    expect(orgs.findOneAndUpdate.mock.calls[1][1]).toEqual({ $set: { 'planBilling.failedAt': expect.any(Date), 'subscription.status': 'past_due' } });
+    expect(notifyOrgAdmins).toHaveBeenCalledWith(ORG_ID, 'payment_failed', 'Plan payment failed', expect.any(String), expect.anything());
+    expect(notifySuperAdmins).toHaveBeenCalledTimes(1);
+  });
+
+  it("an upgrade the bank wants to confirm doesn't claim the card was simply declined", async () => {
+    orgs.findById.mockReturnValue(q(org({ subscription: { tier: 'suprah_premium', status: 'active' } }, { stripeSubscriptionId: 'sub_1' })));
+    stripe.subscriptions.retrieve.mockResolvedValue(sub('suprah_premium'));
+    stripe.subscriptions.update.mockRejectedValueOnce(Object.assign(new Error('Requires action'), { type: 'StripeCardError', code: 'subscription_payment_intent_requires_action' }));
+    await expect(changePlan(ORG_ID, 'suprah_premium_pro', USER_ID)).rejects.toMatchObject({ statusCode: 402, message: expect.stringMatching(/bank asked to confirm/) });
+  });
+});
