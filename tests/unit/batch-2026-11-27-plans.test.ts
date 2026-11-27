@@ -24,6 +24,8 @@ jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default:
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: jest.fn() } }));
 jest.mock('../../src/utils/safeNotification', () => ({ notifyOrgAdmins: jest.fn(() => Promise.resolve()), safeCreateNotification: jest.fn(() => Promise.resolve()) }));
 jest.mock('../../src/services/dealershipPayouts.service', () => ({ notifySuperAdmins: jest.fn(() => Promise.resolve()) }));
+// Plan limits (Phase 2a) are tested in batch-2026-11-27-plan-limits: here they're off.
+jest.mock('../../src/services/planLimits.service', () => ({ downgradeProblem: jest.fn(), forgetOrgTier: jest.fn(), planLimitsView: jest.fn() }));
 
 import fs from 'fs';
 import path from 'path';

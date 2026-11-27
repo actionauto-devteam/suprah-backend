@@ -38,6 +38,7 @@ import {
   isValidTier,
 } from '../config/subscriptionTiers';
 import { notifySuperAdmins } from './dealershipPayouts.service';
+import { downgradeProblem, forgetOrgTier, planLimitsView } from './planLimits.service';
 
 const stripe = new Stripe(config.stripe.secretKey, { apiVersion: '2026-02-25.clover' });
 
@@ -256,8 +257,11 @@ export function planViewOf(org: PlanOrg, canManage: boolean): PlanView {
   };
 }
 
+/** Seats and locations in use, and what the plan locks (2026-11-27, Phase 2a). */
+export type PlanViewWithLimits = PlanView & { limits: Awaited<ReturnType<typeof planLimitsView>> | null };
+
 /** The plan as the Subscription page shows it, checked with Stripe first when it's due. */
-export async function getPlanView(orgId: unknown, canManage: (org: PlanOrg) => boolean): Promise<PlanView> {
+export async function getPlanView(orgId: unknown, canManage: (org: PlanOrg) => boolean): Promise<PlanViewWithLimits> {
   let org = await planOrg(orgId);
   if (org.planBilling?.stripeSubscriptionId) {
     try {
@@ -267,7 +271,15 @@ export async function getPlanView(orgId: unknown, canManage: (org: PlanOrg) => b
       logger.warn({ organizationId: String(org._id), err: (error as Error)?.message }, 'Plan check with Stripe failed');
     }
   }
-  return planViewOf(org, canManage(org));
+  const view = planViewOf(org, canManage(org));
+  let limits: PlanViewWithLimits['limits'] = null;
+  try {
+    limits = await planLimitsView(String(org._id), view.tier);
+  } catch (error) {
+    // The plan still shows; the counts come back on the next visit.
+    logger.warn({ organizationId: String(org._id), err: (error as Error)?.message }, 'Plan limits could not be counted');
+  }
+  return { ...view, limits };
 }
 
 // ─── Records ──────────────────────────────────────────────────────────────────
@@ -407,6 +419,10 @@ export async function startPlanCheckout(orgId: unknown, tierInput: unknown, user
   }
   // The same plan is allowed: one Suprah set by hand (for example a trial) is
   // then paid for by card from now on (2026-11-27).
+  if (TIER_RANK[tier] < TIER_RANK[current]) {
+    const tooMany = await downgradeProblem(String(org._id), tier);
+    if (tooMany) throw new ApiError(409, tooMany);
+  }
 
   // An earlier payment page: if it was paid the plan is already applied; an open one is closed.
   if ((await settleEarlierPlanCheckout(org)) === 'paid') {
@@ -559,6 +575,7 @@ export async function applyPaidCheckout(session: Stripe.Checkout.Session): Promi
     return 'ignored';
   }
 
+  forgetOrgTier(org._id);
   recordPlanChange(org._id, updatedBy ?? null, 'Plan bought by card', {
     from: currentTierOf(org),
     to: tier,
@@ -705,6 +722,13 @@ export async function changePlan(orgId: unknown, tierInput: unknown, actorId: st
     return 'kept';
   }
 
+  // A smaller plan or Suprah Go: refused while the dealership has more staff or
+  // locations than it allows (2026-11-27); everyone already there keeps working.
+  if (TIER_RANK[tier] < TIER_RANK[current]) {
+    const tooMany = await downgradeProblem(String(org._id), tier);
+    if (tooMany) throw new ApiError(409, tooMany);
+  }
+
   // Suprah Go: the card plan is cancelled and ends with the paid month.
   if (tier === 'suprah_go') {
     await stripe.subscriptions.update(sub.id, { cancel_at_period_end: true });
@@ -782,6 +806,7 @@ export async function changePlan(orgId: unknown, tierInput: unknown, actorId: st
         $unset: { 'planBilling.scheduledTier': '', 'planBilling.scheduledAt': '', 'planBilling.failedAt': '' },
       },
     );
+    forgetOrgTier(org._id);
     recordPlanChange(org._id, actorId, 'Plan upgraded by card', { from: current, to: tier, monthly: TIER_PRICES[tier] });
     await notifyOrgAdmins(
       String(org._id),
@@ -867,6 +892,7 @@ async function endCardPlan(org: PlanOrg, subId: string, reason: 'cancelled' | 'p
   );
   // Already ended by an earlier message: nobody is told twice.
   if (!ended) return;
+  forgetOrgTier(org._id);
   const was = currentTierOf(org);
   recordPlanChange(org._id, null, reason === 'payment_failed' ? 'Plan ended: monthly payment kept failing' : 'Plan ended after cancelling', {
     from: was,
@@ -987,6 +1013,7 @@ export async function syncPlan(orgId: unknown, options: { sub?: Stripe.Subscript
   );
   if (changed && failing && !failedAt) await markPaymentFailed(org);
   if (changed && tierChanged) {
+    forgetOrgTier(org._id);
     recordPlanChange(org._id, null, clearSchedule ? 'Scheduled plan change started' : 'Plan changed in Stripe', { from: current, to: tier });
     await notifyOrgAdmins(
       String(org._id),

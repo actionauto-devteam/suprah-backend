@@ -21,6 +21,7 @@ import { googleGeocodingHealthSnapshot } from "../services/googleGeocoding.servi
 import DriverTrackingDevice from "../models/DriverTrackingDevice.model";
 import { isValidTier, TIER_SEAT_LIMITS, TIER_PRICES, TIER_LABELS } from '../config/subscriptionTiers';
 import { refuseManualPlanOverCard } from '../services/planBilling.service';
+import { forgetOrgTier } from '../services/planLimits.service';
 import { invalidateActiveOrganizations } from '../services/activeOrganizations.service';
 import { disconnectUserSockets } from '../utils/socketEmitter';
 import { invalidateUserCache } from '../utils/cache.util';
@@ -562,6 +563,7 @@ export const updateOrganizationSubscription = asyncHandler(
     };
 
     await org.save();
+    forgetOrgTier(org._id);
 
     // Log activity
     await activityService.logAdminAction(

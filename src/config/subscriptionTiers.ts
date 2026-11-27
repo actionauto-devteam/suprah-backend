@@ -16,6 +16,15 @@ export const TIER_SEAT_LIMITS: Record<SubscriptionTier, number | null> = {
     suprah_origin: null,
 };
 
+/** Active CRM locations each plan allows (null = unlimited), from the Plans page (2026-11-27). */
+export const TIER_LOCATION_LIMITS: Record<SubscriptionTier, number | null> = {
+    suprah_go: 1,
+    suprah_premium: 1,
+    suprah_premium_pro: 3,
+    suprah_premium_ultra: null,
+    suprah_origin: null,
+};
+
 export const TIER_PRICES: Record<SubscriptionTier, number> = {
     suprah_go: 0,
     suprah_premium: 30,

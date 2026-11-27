@@ -1,0 +1,466 @@
+/**
+ * Plan limits (Phase 2a, decisions of 2026-11-27): the features a plan
+ * includes, and its seats and locations. Nothing is locked until a super
+ * admin sets the date the limits start (plan_limits in the system settings);
+ * dealerships are told when it's set.
+ *
+ * One shared helper per module in the shared route list (planGatesFor) does
+ * the checks, so no module's own code changes. It runs the module's own
+ * sign-in check again (unchanged; it only reads) to know the dealership,
+ * then the plan. Whatever goes wrong inside the helper lets the request
+ * through to the module as before: a plan check never breaks a module.
+ *
+ * - Super admins, drivers and customers are never stopped (drivers keep the
+ *   loads already assigned to them; customer features are open on every plan).
+ * - Seats: one per person. A website staff account and the CRM account with
+ *   the same email count once; the owner counts; staff invites still waiting
+ *   count; drivers and customers never do. Everyone already there keeps
+ *   working; only adding someone new is refused when the seats are used.
+ * - Locations: active CRM locations.
+ */
+import { NextFunction, Request, RequestHandler, Response } from 'express';
+import mongoose from 'mongoose';
+import Organization, { SubscriptionTier } from '../models/Organization.model';
+import User from '../models/User.model';
+import CrmUser from '../models/CrmUser.model';
+import CrmLocation from '../models/CrmLocation.model';
+import Invitation from '../models/Invitation.model';
+import SystemConfig from '../models/SystemConfig.model';
+import AuditLog from '../models/AuditLog.model';
+import auth from '../middleware/auth.middleware';
+import crmAuth from '../middleware/crmAuth.middleware';
+import { ApiError } from '../utils/ApiError';
+import logger from '../utils/logger';
+import { notifyOrgAdmins } from '../utils/safeNotification';
+import { TIER_LABELS, TIER_LOCATION_LIMITS, TIER_SEAT_LIMITS, isValidTier } from '../config/subscriptionTiers';
+import {
+  PLAN_FEATURE_LABELS,
+  PLAN_FEATURE_MIN_TIER,
+  PLAN_GATED_ROUTES,
+  PlanFeature,
+  SignInKind,
+  lockedFeaturesFor,
+  routeMatches,
+  tierIncludes,
+} from '../utils/planFeatures';
+
+export const PLAN_LIMITS_CONFIG_KEY = 'plan_limits';
+/** The code the website reads to show "Your plan doesn't include this". */
+export const PLAN_LOCKED_CODE = 'PLAN_LOCKED';
+export const PLAN_LIMIT_CODE = 'PLAN_LIMIT';
+
+const SETTING_CACHE_MS = 30_000;
+const TIER_CACHE_MS = 60_000;
+const LOCK_MS = 15_000;
+
+// ─── When the limits start ────────────────────────────────────────────────────
+
+let startCache: { at: number; value: Date | null } | null = null;
+
+export function clearPlanLimitsCache() {
+  startCache = null;
+  tierCache.clear();
+}
+
+/** The moment plan limits start, or null when a super admin hasn't set it (limits off). */
+export async function planLimitsStart(): Promise<Date | null> {
+  if (startCache && Date.now() - startCache.at < SETTING_CACHE_MS) return startCache.value;
+  const doc = await SystemConfig.findOne({ key: PLAN_LIMITS_CONFIG_KEY }).select('value').lean();
+  const raw = (doc as { value?: { startsAt?: unknown } } | null)?.value?.startsAt;
+  const date = raw ? new Date(raw as string) : null;
+  const value = date && !Number.isNaN(date.getTime()) ? date : null;
+  startCache = { at: Date.now(), value };
+  return value;
+}
+
+export async function limitsActive(now = new Date()): Promise<boolean> {
+  const start = await planLimitsStart();
+  return !!start && start.getTime() <= now.getTime();
+}
+
+/** Midnight Utah time on a YYYY-MM-DD day. */
+export function utahMidnight(day: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!match) return null;
+  const [, y, m, d] = match.map(Number) as unknown as [number, number, number, number];
+  const utcGuess = new Date(Date.UTC(y, m - 1, d, 7, 0, 0));
+  if (Number.isNaN(utcGuess.getTime()) || utcGuess.getUTCDate() !== d) return null;
+  // Utah is 7 hours behind UTC in winter and 6 in summer: take the real offset that day.
+  const offsetText = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Denver', timeZoneName: 'longOffset' })
+    .formatToParts(utcGuess)
+    .find((part) => part.type === 'timeZoneName')?.value;
+  const offset = /GMT([+-])(\d{2}):(\d{2})/.exec(offsetText ?? '');
+  const hours = offset ? (offset[1] === '-' ? 1 : -1) * Number(offset[2]) : 7;
+  return new Date(Date.UTC(y, m - 1, d, hours, 0, 0));
+}
+
+/**
+ * A super admin sets (or clears) the day plan limits start. Dealerships'
+ * owners and admins are told, so nobody is surprised.
+ */
+export async function savePlanLimitsStart(rawDay: unknown, actorId: string): Promise<Date | null> {
+  let startsAt: Date | null = null;
+  if (rawDay !== null && rawDay !== undefined && rawDay !== '') {
+    startsAt = typeof rawDay === 'string' ? utahMidnight(rawDay.trim()) : null;
+    if (!startsAt) throw new ApiError(400, 'Choose the day plan limits start, for example 2027-01-15.');
+    const twoYears = Date.now() + 2 * 365 * 24 * 60 * 60 * 1000;
+    if (startsAt.getTime() > twoYears) throw new ApiError(400, 'Choose a day within the next two years.');
+  }
+  const before = await planLimitsStart();
+  await SystemConfig.findOneAndUpdate(
+    { key: PLAN_LIMITS_CONFIG_KEY },
+    {
+      $set: {
+        value: { startsAt: startsAt ? startsAt.toISOString() : null, setAt: new Date().toISOString() },
+        description: 'Plan limits: the day seat, location and feature limits start (super admins)',
+      },
+    },
+    { upsert: true, new: true },
+  );
+  clearPlanLimitsCache();
+  Promise.resolve(
+    AuditLog.create({
+      entityType: 'System',
+      entityId: PLAN_LIMITS_CONFIG_KEY,
+      action: 'UPDATE',
+      reason: startsAt ? 'Plan limits start date set' : 'Plan limits switched off',
+      ...(mongoose.isValidObjectId(actorId) ? { performedBy: actorId } : {}),
+      changes: { before: before?.toISOString() ?? null, after: startsAt?.toISOString() ?? null },
+    }),
+  ).catch(() => undefined);
+  // Told in the background: the super admin isn't kept waiting.
+  void tellDealerships(startsAt);
+  return startsAt;
+}
+
+async function tellDealerships(startsAt: Date | null) {
+  try {
+    const orgs = await Organization.find({ status: 'active', 'subscription.tier': { $ne: 'suprah_origin' } }).select('_id').lean();
+    const day = startsAt?.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Denver' });
+    for (const org of orgs) {
+      await notifyOrgAdmins(
+        String(org._id),
+        'general',
+        startsAt ? 'Plan limits start soon' : 'Plan limits are off',
+        startsAt
+          ? `From ${day}, your plan's limits apply: features your plan doesn't include are locked, and staff or locations beyond your plan's seats and locations can't be added. Everyone already on your team keeps working. See your plan on the Subscription page.`
+          : "Plan limits won't start for now. Nothing is locked; Suprah will tell you before that changes.",
+        { route: '/subscription' },
+      );
+    }
+  } catch (error) {
+    logger.warn({ err: (error as Error)?.message }, 'Dealerships were not all told about the plan limits date');
+  }
+}
+
+// ─── The dealership's plan, kept briefly ──────────────────────────────────────
+
+const tierCache = new Map<string, { at: number; tier: SubscriptionTier }>();
+
+export function forgetOrgTier(orgId: unknown) {
+  tierCache.delete(String(orgId));
+}
+
+export async function orgTier(orgId: string): Promise<SubscriptionTier> {
+  const hit = tierCache.get(orgId);
+  if (hit && Date.now() - hit.at < TIER_CACHE_MS) return hit.tier;
+  const org = await Organization.findById(orgId).select('subscription.tier').lean<{ subscription?: { tier?: string } }>();
+  const tier = isValidTier(org?.subscription?.tier) ? (org!.subscription!.tier as SubscriptionTier) : 'suprah_go';
+  tierCache.set(orgId, { at: Date.now(), tier });
+  return tier;
+}
+
+// ─── Seats and locations in use ───────────────────────────────────────────────
+
+const emailKey = (value: unknown) => (typeof value === 'string' ? value.trim().toLowerCase() : '');
+
+/** The people using a seat (by email): staff, CRM accounts, the owner, and staff invites still waiting. */
+export async function seatHolders(orgId: string): Promise<Set<string>> {
+  const now = new Date();
+  const [users, crmUsers, invites, org] = await Promise.all([
+    User.find({ organizationId: orgId, role: { $in: ['admin', 'employee'] }, isActive: { $ne: false } }).select('email').lean(),
+    CrmUser.find({ organizationId: orgId, isActive: true }).select('email').lean(),
+    Invitation.find({ organizationId: orgId, status: 'pending', expiresAt: { $gt: now }, role: { $in: ['admin', 'member'] } })
+      .select('email')
+      .lean(),
+    Organization.findById(orgId).select('ownerId').lean<{ ownerId?: unknown }>(),
+  ]);
+  const holders = new Set<string>();
+  for (const row of [...users, ...crmUsers, ...invites] as Array<{ email?: string }>) {
+    const key = emailKey(row.email);
+    if (key) holders.add(key);
+  }
+  if (org?.ownerId && mongoose.isValidObjectId(org.ownerId)) {
+    const owner = await User.findById(org.ownerId).select('email role').lean<{ email?: string; role?: string }>();
+    if (owner && !['driver', 'customer'].includes(String(owner.role))) {
+      const key = emailKey(owner.email);
+      if (key) holders.add(key);
+    }
+  }
+  return holders;
+}
+
+export async function locationsInUse(orgId: string): Promise<number> {
+  return CrmLocation.countDocuments({ organizationId: String(orgId), status: 'active' });
+}
+
+export const seatLimitOf = (tier: SubscriptionTier): number | null => TIER_SEAT_LIMITS[tier] ?? null;
+export const locationLimitOf = (tier: SubscriptionTier): number | null => TIER_LOCATION_LIMITS[tier] ?? null;
+
+/** What the Subscription page and the staff menu show about limits. */
+export async function planLimitsView(orgId: string, tier: SubscriptionTier) {
+  const [start, holders, locations] = await Promise.all([planLimitsStart(), seatHolders(orgId), locationsInUse(orgId)]);
+  const active = !!start && start.getTime() <= Date.now();
+  return {
+    active,
+    startsAt: start ? start.toISOString() : null,
+    seats: { used: holders.size, limit: seatLimitOf(tier) },
+    locations: { used: locations, limit: locationLimitOf(tier) },
+    lockedFeatures: lockedFeaturesFor(tier).map((feature) => ({ feature, label: PLAN_FEATURE_LABELS[feature] })),
+  };
+}
+
+/** What the website needs on every page: whether limits apply, and the features this plan doesn't include. */
+export async function planAccess(orgId: string) {
+  const [start, tier] = await Promise.all([planLimitsStart(), orgTier(orgId)]);
+  const active = !!start && start.getTime() <= Date.now();
+  return {
+    active,
+    startsAt: start ? start.toISOString() : null,
+    tier,
+    locked: active ? lockedFeaturesFor(tier) : [],
+  };
+}
+
+/**
+ * Why a dealership can't move to a smaller plan yet (more staff or locations
+ * than it allows, 2026-11-27), or null. Only once limits are on.
+ */
+export async function downgradeProblem(orgId: string, target: SubscriptionTier): Promise<string | null> {
+  if (!(await limitsActive())) return null;
+  const seats = seatLimitOf(target);
+  if (seats !== null) {
+    const used = (await seatHolders(orgId)).size;
+    if (used > seats) {
+      return `${TIER_LABELS[target]} has ${seats} seats, and your dealership uses ${used} (staff, the owner and waiting invites). Remove ${used - seats} first, then switch.`;
+    }
+  }
+  const places = locationLimitOf(target);
+  if (places !== null) {
+    const used = await locationsInUse(orgId);
+    if (used > places) {
+      return `${TIER_LABELS[target]} allows ${places} location${places === 1 ? '' : 's'}, and your dealership has ${used}. Archive ${used - places} first, then switch.`;
+    }
+  }
+  return null;
+}
+
+// ─── The shared helper ────────────────────────────────────────────────────────
+
+/** Runs a module's own sign-in check (unchanged) and says whether it passed. */
+function signedIn(kind: SignInKind, req: Request, res: Response): Promise<boolean> {
+  const check = kind === 'crm' ? crmAuth() : auth();
+  return new Promise((resolve) => {
+    try {
+      Promise.resolve(check(req, res, (error?: unknown) => resolve(!error))).catch(() => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/** Staff of a dealership (not super admins, drivers or customers). */
+function staffOrgOf(kind: SignInKind, req: Request): string | null {
+  const user = req.user as { role?: string } | undefined;
+  if (user?.role === 'super_admin') return null;
+  if (kind === 'site' && !['admin', 'employee'].includes(String(user?.role))) return null;
+  const orgId = req.orgId;
+  return orgId && mongoose.isValidObjectId(orgId) ? String(orgId) : null;
+}
+
+function lockedError(feature: PlanFeature): ApiError {
+  const starts = TIER_LABELS[PLAN_FEATURE_MIN_TIER[feature]];
+  const label = PLAN_FEATURE_LABELS[feature];
+  return new ApiError(
+    403,
+    `Your dealership's plan doesn't include ${label}. It starts with ${starts}; your owner or an admin can upgrade on the Subscription page.`,
+    [{ code: PLAN_LOCKED_CODE, feature }],
+  );
+}
+
+type CountKind = 'seats' | 'locations';
+
+interface CountCheck {
+  prefix: string;
+  signIn: SignInKind;
+  kind: CountKind;
+  method: string;
+  path: string | RegExp;
+  /** The emails being added (seats); a person already holding a seat doesn't need another. */
+  emails?: (req: Request, match: RegExpExecArray | null) => Promise<string[]> | string[];
+  /** Not a seat (a driver or customer invite). */
+  skip?: (req: Request) => boolean;
+}
+
+const notStaffInvite = (req: Request) => {
+  const role = String(req.body?.role ?? '').toLowerCase();
+  return role === 'driver' || role === 'customer';
+};
+
+/** The requests that add a person or a location. */
+export const COUNT_CHECKS: CountCheck[] = [
+  { prefix: '/invitations', signIn: 'site', kind: 'seats', method: 'POST', path: '/', emails: (req) => [emailKey(req.body?.email)], skip: notStaffInvite },
+  {
+    prefix: '/invitations',
+    signIn: 'site',
+    kind: 'seats',
+    method: 'POST',
+    path: '/bulk',
+    emails: (req) => (Array.isArray(req.body?.emails) ? req.body.emails.slice(0, 500).map(emailKey) : []),
+    skip: notStaffInvite,
+  },
+  { prefix: '/crm', signIn: 'crm', kind: 'seats', method: 'POST', path: '/users', emails: (req) => [emailKey(req.body?.email)] },
+  {
+    prefix: '/crm',
+    signIn: 'crm',
+    kind: 'seats',
+    method: 'POST',
+    path: /^\/users\/([^/]+)\/undo-offboard\/?$/,
+    emails: async (_req, match) => {
+      const id = match?.[1];
+      if (!id || !mongoose.isValidObjectId(id)) return [];
+      const person = await CrmUser.findById(id).select('email').lean<{ email?: string }>();
+      return [emailKey(person?.email)];
+    },
+  },
+  { prefix: '/crm/locations', signIn: 'crm', kind: 'locations', method: 'POST', path: '/' },
+  { prefix: '/crm/locations', signIn: 'crm', kind: 'locations', method: 'POST', path: /^\/[^/]+\/restore\/?$/ },
+];
+
+function countMatch(check: CountCheck, req: Request): { hit: boolean; match: RegExpExecArray | null } {
+  if (req.method.toUpperCase() !== check.method) return { hit: false, match: null };
+  const path = (req.path || '/').replace(/\/+$/, '') || '/';
+  if (typeof check.path === 'string') return { hit: path === check.path, match: null };
+  const match = check.path.exec(req.path || '/');
+  return { hit: !!match, match };
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One add at a time per dealership while the count is checked and the person
+ * or location is saved, so two admins at the same moment can't pass the limit.
+ * Released when the module answers (or after 15 seconds at most).
+ */
+async function holdAddLock(orgId: string, res: Response): Promise<boolean> {
+  for (let attempt = 0; attempt < 12; attempt += 1) {
+    const now = new Date();
+    const until = new Date(now.getTime() + LOCK_MS);
+    const held = await Organization.findOneAndUpdate(
+      {
+        _id: orgId,
+        $or: [{ 'planBilling.limitLockUntil': { $exists: false } }, { 'planBilling.limitLockUntil': null }, { 'planBilling.limitLockUntil': { $lt: now } }],
+      },
+      { $set: { 'planBilling.limitLockUntil': until } },
+    );
+    if (held) {
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        void Organization.updateOne(
+          { _id: orgId, 'planBilling.limitLockUntil': until },
+          { $unset: { 'planBilling.limitLockUntil': '' } },
+        ).catch(() => undefined);
+      };
+      res.once('finish', release);
+      res.once('close', release);
+      return true;
+    }
+    await sleep(250);
+  }
+  return false;
+}
+
+async function countProblem(check: CountCheck, orgId: string, req: Request, match: RegExpExecArray | null): Promise<ApiError | null> {
+  const tier = await orgTier(orgId);
+  if (check.kind === 'seats') {
+    const limit = seatLimitOf(tier);
+    if (limit === null) return null;
+    const adding = new Set((await check.emails?.(req, match)) ?? []);
+    adding.delete('');
+    const holders = await seatHolders(orgId);
+    const newPeople = [...adding].filter((email) => !holders.has(email)).length;
+    if (newPeople === 0 || holders.size + newPeople <= limit) return null;
+    const left = Math.max(0, limit - holders.size);
+    return new ApiError(
+      403,
+      left > 0
+        ? `Your plan has ${limit} seats and ${holders.size} are used (staff, the owner and waiting invites), so only ${left} more ${left === 1 ? 'person' : 'people'} can be added. Remove someone or upgrade on the Subscription page.`
+        : `All ${limit} seats on your plan are used (staff, the owner and waiting invites). Remove someone or upgrade on the Subscription page to add more.`,
+      [{ code: PLAN_LIMIT_CODE, limit: 'seats' }],
+    );
+  }
+  const limit = locationLimitOf(tier);
+  if (limit === null) return null;
+  const used = await locationsInUse(orgId);
+  if (used < limit) return null;
+  return new ApiError(
+    403,
+    `Your plan allows ${limit} location${limit === 1 ? '' : 's'} and your dealership has ${used}. Archive one or upgrade on the Subscription page to add more.`,
+    [{ code: PLAN_LIMIT_CODE, limit: 'locations' }],
+  );
+}
+
+/**
+ * The plan checks for one module in the shared route list (none for most
+ * modules). Wired as: router.use(route.path, ...planGatesFor(route.path), route.route).
+ */
+export function planGatesFor(prefix: string): RequestHandler[] {
+  const features = PLAN_GATED_ROUTES.filter((entry) => entry.prefix === prefix);
+  const counts = COUNT_CHECKS.filter((entry) => entry.prefix === prefix);
+  if (!features.length && !counts.length) return [];
+
+  const gate: RequestHandler = (req: Request, res: Response, nextStep: NextFunction) => {
+    const lockedBy = features.filter((entry) => routeMatches(entry, req.method, req.path || '/'));
+    const counted = counts.map((check) => ({ check, ...countMatch(check, req) })).find((c) => c.hit);
+    // Most requests aren't locked or counted: straight through, nothing read.
+    if (!lockedBy.length && !counted) return nextStep();
+    // The request moves on exactly once, whatever happens below.
+    let moved = false;
+    const next = (error?: unknown) => {
+      if (moved) return;
+      moved = true;
+      nextStep(error as Error | undefined);
+    };
+
+    void (async () => {
+      try {
+        if (!(await limitsActive())) return next();
+        const kind = (lockedBy[0] ?? counted!.check).signIn;
+        if (!(await signedIn(kind, req, res))) return next(); // the module's own sign-in check answers
+        const orgId = staffOrgOf(kind, req);
+        if (!orgId) return next();
+
+        if (lockedBy.length) {
+          const tier = await orgTier(orgId);
+          const blocked = lockedBy.find((entry) => !tierIncludes(tier, entry.feature));
+          if (blocked) return next(lockedError(blocked.feature));
+        }
+        if (counted && !counted.check.skip?.(req)) {
+          if (!(await holdAddLock(orgId, res))) {
+            return next(new ApiError(409, 'Someone at your dealership is adding a person or location right now. Please try again in a moment.'));
+          }
+          const problem = await countProblem(counted.check, orgId, req, counted.match);
+          if (problem) return next(problem);
+        }
+        return next();
+      } catch (error) {
+        // Never break a module because of the plan check itself.
+        logger.warn({ prefix, err: (error as Error)?.message }, 'Plan check skipped');
+        return next();
+      }
+    })();
+  };
+  return [gate];
+}

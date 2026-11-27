@@ -42,6 +42,8 @@ export interface IOrganizationPlanBilling {
     checkoutStartedAt?: Date;
     /** Last time the plan was checked with Stripe. */
     syncedAt?: Date;
+    /** While a person or location is being added: one add at a time, so the plan's limit holds (2026-11-27). */
+    limitLockUntil?: Date;
 }
 
 export interface IOrganization extends Document {
@@ -171,6 +173,7 @@ const OrganizationSchema = new Schema<IOrganization>(
             },
             checkoutStartedAt: { type: Date, select: false },
             syncedAt: { type: Date, select: false },
+            limitLockUntil: { type: Date, select: false },
         },
         // The payout account, the payout lock and who last changed the settings
         // stay on the server (2026-11-23): left out unless a query names them

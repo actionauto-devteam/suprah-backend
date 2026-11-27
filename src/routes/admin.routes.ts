@@ -26,6 +26,7 @@ import {
 } from "../controllers/dealershipPayouts.controller";
 import auth from "../middleware/auth.middleware";
 import { requireSuperAdmin } from "../middleware/rbac.middleware";
+import { getPlanLimitsForAdmin, updatePlanLimitsForAdmin } from "../controllers/planBilling.controller";
 
 const router = express.Router();
 
@@ -36,6 +37,9 @@ router.get("/organizations", adminController.getAllOrganizations);
 
 // SuprahPay (2026-11-21): Suprah's fee, the largest payment, and the switch per dealership.
 router.get("/suprahpay/settings", getPlatformSettingsForAdmin);
+// The day plan limits start (2026-11-27, Phase 2a); unset = limits off.
+router.get("/plan-limits", getPlanLimitsForAdmin);
+router.put("/plan-limits", updatePlanLimitsForAdmin);
 router.put("/suprahpay/settings", updatePlatformSettingsForAdmin);
 router.get("/suprahpay/dealerships", listDealershipsForAdmin);
 router.put("/suprahpay/dealerships/:id", setDealershipSuprahPayForAdmin);

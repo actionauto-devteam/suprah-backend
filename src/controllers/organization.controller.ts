@@ -18,6 +18,7 @@ import { isValidTier, TIER_SEAT_LIMITS, TIER_LABELS } from '../config/subscripti
 import AuditLog from '../models/AuditLog.model';
 import { owedByDealership } from '../services/dealershipPayouts.service';
 import { refuseManualPlanOverCard } from '../services/planBilling.service';
+import { forgetOrgTier } from '../services/planLimits.service';
 
 export const listPublicOrganizations = asyncHandler(async (_req: Request, res: Response) => {
     const organizations = await Organization.find({ status: { $ne: 'suspended' } })
@@ -184,6 +185,7 @@ export const updateOwnOrganizationSubscription = asyncHandler(async (req: Reques
     };
 
     await org.save();
+    forgetOrgTier(org._id);
 
     await activityService.createActivity({
         userId: (req.user?._id as any).toString(),
