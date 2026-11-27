@@ -16,6 +16,34 @@ export interface IOrganizationSubscription {
     updatedBy?: mongoose.Types.ObjectId;
 }
 
+/**
+ * A plan paid by card through Stripe (2026-11-27). Kept apart from
+ * `subscription` (which super admins replace whole when they set a plan) and
+ * left out of every read unless a query names a field: members and customers
+ * never get the Stripe ids or the card.
+ */
+export interface IOrganizationPlanBilling {
+    stripeCustomerId?: string;
+    stripeSubscriptionId?: string;
+    /** When the paid month ends (the next renewal). */
+    currentPeriodEnd?: Date;
+    /** The plan was cancelled: it ends at currentPeriodEnd, then Suprah Go. */
+    cancelAtPeriodEnd?: boolean;
+    /** A downgrade (or Suprah Go after a cancel) that starts at scheduledAt. */
+    scheduledTier?: SubscriptionTier;
+    scheduledAt?: Date;
+    /** The first failed monthly payment in a row; cleared when one is paid. */
+    failedAt?: Date;
+    cardBrand?: string;
+    cardLast4?: string;
+    /** The dealership's open Stripe payment page for a new plan (one at a time). */
+    checkoutSessionId?: string;
+    checkoutTier?: SubscriptionTier;
+    checkoutStartedAt?: Date;
+    /** Last time the plan was checked with Stripe. */
+    syncedAt?: Date;
+}
+
 export interface IOrganization extends Document {
     name: string;
     slug: string;
@@ -25,6 +53,7 @@ export interface IOrganization extends Document {
     metadata?: any;
     status: 'active' | 'suspended' | 'archived';
     subscription: IOrganizationSubscription;
+    planBilling?: IOrganizationPlanBilling;
     /** SuprahPay for this dealership (2026-11-21); see services/suprahPaySettings. */
     suprahPay?: {
         /** Set by a super admin. Unset means on only for Suprah Origin dealerships (the pilot). */
@@ -118,6 +147,30 @@ const OrganizationSchema = new Schema<IOrganization>(
                 type: Schema.Types.ObjectId,
                 ref: 'User',
             },
+        },
+        // A plan paid by card (2026-11-27): left out of every read unless named.
+        planBilling: {
+            stripeCustomerId: { type: String, select: false },
+            stripeSubscriptionId: { type: String, select: false },
+            currentPeriodEnd: { type: Date, select: false },
+            cancelAtPeriodEnd: { type: Boolean, select: false },
+            scheduledTier: {
+                type: String,
+                enum: ['suprah_go', 'suprah_premium', 'suprah_premium_pro', 'suprah_premium_ultra'],
+                select: false,
+            },
+            scheduledAt: { type: Date, select: false },
+            failedAt: { type: Date, select: false },
+            cardBrand: { type: String, maxlength: 40, select: false },
+            cardLast4: { type: String, maxlength: 4, select: false },
+            checkoutSessionId: { type: String, select: false },
+            checkoutTier: {
+                type: String,
+                enum: ['suprah_premium', 'suprah_premium_pro', 'suprah_premium_ultra'],
+                select: false,
+            },
+            checkoutStartedAt: { type: Date, select: false },
+            syncedAt: { type: Date, select: false },
         },
         // The payout account, the payout lock and who last changed the settings
         // stay on the server (2026-11-23): left out unless a query names them

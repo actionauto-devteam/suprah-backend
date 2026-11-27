@@ -1,5 +1,8 @@
 import express from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import paymentController from '../controllers/payment.controller';
+import * as planBilling from '../controllers/planBilling.controller';
+import { ApiError } from '../utils/ApiError';
 import auth from '../middleware/auth.middleware';
 import authorize from '../middleware/role.middleware';
 import { getDealershipSettings, updateDealershipSettings } from '../controllers/suprahPaySettings.controller';
@@ -11,6 +14,22 @@ import {
 } from '../controllers/dealershipPayouts.controller';
 
 const router = express.Router();
+
+/** How often one person can act on the dealership's plan (2026-11-27). */
+function planLimiter(max: number) {
+  return rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max,
+    skip: () => process.env.SKIP_RATE_LIMIT === 'true',
+    keyGenerator: (req: any) => (req.user?._id ? `plan:${String(req.user._id)}` : ipKeyGenerator(String(req.ip || ''))),
+    handler: (_req, _res, next) => next(new ApiError(429, 'Too many tries on the Subscription page. Please wait a few minutes and try again.')),
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { default: false },
+  });
+}
+const planActionLimit = planLimiter(20);
+const planCheckLimit = planLimiter(120);
 
 router.post('/webhook', paymentController.handleStripeWebhook);
 
@@ -65,6 +84,17 @@ router.post(
 router.get('/suprah-bills', paymentController.getSuprahBills);
 router.post('/suprah-bills/:id/pay', requireFinanceAccess, paymentController.paySuprahBill);
 router.post('/suprah-bills/:id/check', paymentController.checkSuprahBill);
+
+// The dealership's plan, paid by card (2026-11-27): any staff can see it; the
+// owner and admins buy, change or cancel it (checked in the handlers).
+router.get('/plan', planCheckLimit, planBilling.getPlan);
+router.get('/plan/preview', planActionLimit, planBilling.previewPlan);
+router.post('/plan/checkout', planActionLimit, planBilling.startCheckout);
+router.get('/plan/checkout/:sessionId', planCheckLimit, planBilling.checkoutResult);
+router.post('/plan/checkout-leave', planCheckLimit, planBilling.leaveCheckout);
+router.post('/plan/change', planActionLimit, planBilling.change);
+router.post('/plan/cancel', planActionLimit, planBilling.cancel);
+router.post('/plan/card', planActionLimit, planBilling.cardLink);
 router.get('/', paymentController.getPayments);
 // Sending, editing, cancelling and refunding need Finance access (2026-11-21);
 // every staff member can still view payments.

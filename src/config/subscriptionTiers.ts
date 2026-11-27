@@ -39,3 +39,19 @@ export function isValidTier(tier: unknown): tier is SubscriptionTier {
 export function isPurchasableTier(tier: SubscriptionTier): boolean {
     return tier !== 'suprah_origin';
 }
+
+/** The plans a dealership pays for by card, monthly (2026-11-27). Suprah Go is free. */
+export const PAID_TIERS: SubscriptionTier[] = ['suprah_premium', 'suprah_premium_pro', 'suprah_premium_ultra'];
+
+export function isPaidTier(tier: unknown): tier is SubscriptionTier {
+    return typeof tier === 'string' && (PAID_TIERS as string[]).includes(tier);
+}
+
+/** Higher is more: a move up is an upgrade, a move down a downgrade. */
+export const TIER_RANK: Record<SubscriptionTier, number> = {
+    suprah_go: 0,
+    suprah_premium: 1,
+    suprah_premium_pro: 2,
+    suprah_premium_ultra: 3,
+    suprah_origin: 4,
+};

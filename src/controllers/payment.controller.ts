@@ -38,7 +38,8 @@ import { invoiceLinesFrom, taxRateFrom } from '../utils/invoiceLines';
 import { paymentPurposeFrom } from '../utils/paymentPurpose';
 import { dealershipForPayments, getPlatformSettings, paymentLimitProblem } from '../services/suprahPaySettings.service';
 import Organization from '../models/Organization.model';
-import { statementSuffixFor } from '../utils/paymentBranding';
+import { SUPRAHPAY_PAGE_NOTE, statementSuffixFor, suprahPayPageBranding } from '../utils/paymentBranding';
+import { handlePlanEvent } from '../services/planBilling.service';
 import { cardFailureReason, refundProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 import { notifySuperAdmins } from '../services/dealershipPayouts.service';
 import { SUPPORT_EMAIL } from '../utils/userMessages';
@@ -1296,6 +1297,12 @@ const handleStripeWebhook = asyncHandler(async (req: Request, res: Response) => 
     throw new ApiError(400, `Webhook signature verification failed: ${err.message}`);
   }
 
+  // Dealership plans (2026-11-27): Stripe's messages about plans are handled
+  // there; everything else is about invoices.
+  if (await handlePlanEvent(event)) {
+    return res.json({ received: true });
+  }
+
   switch (event.type) {
     // Hosted Checkout completion — primary path for aftermarket invoices & Buy Now.
     case 'checkout.session.completed': {
@@ -1732,18 +1739,6 @@ const cancelMyPayment = asyncHandler(async (req: Request, res: Response) => {
 });
 
 // ─── Shipping Suprah bills for loads (2026-11-25) ─────────────────────────────
-
-/** SuprahPay's look on Stripe's payment page: the dealership's name (B8), green button, rounded corners. */
-function suprahPayPageBranding(dealershipName: string): Stripe.Checkout.SessionCreateParams.BrandingSettings {
-  return {
-    display_name: dealershipName.slice(0, 100),
-    button_color: '#16A34A',
-    border_style: 'rounded',
-    font_family: 'be_vietnam_pro',
-  };
-}
-const SUPRAHPAY_PAGE_NOTE =
-  "Secured by SuprahPay, Suprah AI's payment service. Your card details go straight to Stripe; Suprah never stores them.";
 
 /** A dealership's bill from Suprah is paid on the dealership's SuprahPay page, not from a personal account. */
 function refuseDealershipBill(payment: { billedTo?: string }) {
