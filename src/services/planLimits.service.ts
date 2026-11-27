@@ -297,7 +297,7 @@ function lockedError(feature: PlanFeature): ApiError {
   const label = PLAN_FEATURE_LABELS[feature];
   return new ApiError(
     403,
-    `Your dealership's plan doesn't include ${label}. It starts with ${starts}; your owner or an admin can upgrade on the Subscription page.`,
+    `Your dealership's plan doesn't include ${label}. It starts with ${starts}; your dealership owner or an admin can upgrade on the Subscription page.`,
     [{ code: PLAN_LOCKED_CODE, feature }],
   );
 }

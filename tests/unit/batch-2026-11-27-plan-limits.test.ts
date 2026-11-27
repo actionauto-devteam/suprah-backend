@@ -147,7 +147,7 @@ describe('the shared helper', () => {
     signedInAs({ role: 'employee' });
     const { error } = await run('/loads', 'POST', '/');
     expect(error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LOCKED_CODE, feature: 'transportation' }] });
-    expect(error.message).toMatch(/doesn't include creating new loads\. It starts with Suprah Premium Pro; your owner or an admin can upgrade/);
+    expect(error.message).toMatch(/doesn't include creating new loads\. It starts with Suprah Premium Pro; your dealership owner or an admin can upgrade/);
     expect((await run('/quotes', 'POST', '/q1/convert-to-load')).error).toMatchObject({ statusCode: 403 });
     // Viewing, editing, delivering and paying the driver for existing loads aren't locked at all.
     for (const [method, p] of [['GET', '/'], ['GET', '/l1'], ['PUT', '/l1'], ['POST', '/l1/confirm-delivery']]) {
