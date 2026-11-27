@@ -351,7 +351,7 @@ describe("super admins' plans by hand, and the routes", () => {
     expect(routes).toMatch(/router\.post\('\/plan\/checkout', planActionLimit, planBilling\.startCheckout\);/);
     const controller = fs.readFileSync(path.join(__dirname, '../../src/controllers/planBilling.controller.ts'), 'utf8');
     for (const handler of ['previewPlan', 'startCheckout', 'checkoutResult', 'leaveCheckout', 'change', 'cancel', 'cardLink']) {
-      expect(controller).toMatch(new RegExp(`export const ${handler} = asyncHandler\\(async \\(req: Request, res: Response\\) => \\{\\n\\s+(const user = )?await requirePlanManager\\(req\\);`));
+      expect(controller).toMatch(new RegExp(`export const ${handler} = asyncHandler\\(async \\(req: Request, res: Response\\) => \\{\\s+(const user = )?await requirePlanManager\\(req\\);`));
     }
     // Stripe's plan messages are handled before the invoice ones.
     expect(fs.readFileSync(path.join(__dirname, '../../src/controllers/payment.controller.ts'), 'utf8')).toMatch(/if \(await handlePlanEvent\(event\)\) \{\s+return res\.json\(\{ received: true \}\);/);
