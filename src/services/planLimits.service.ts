@@ -142,8 +142,9 @@ export async function savePlanLimitsStart(rawDay: unknown, actorId: string): Pro
       changes: { before: before?.toISOString() ?? null, after: startsAt?.toISOString() ?? null },
     }),
   ).catch(() => undefined);
-  // Told in the background: the super admin isn't kept waiting.
-  void tellDealerships(startsAt);
+  // Told in the background (the super admin isn't kept waiting), and only
+  // when the day really changed, so saving the same day again sends nothing.
+  if ((before?.getTime() ?? null) !== (startsAt?.getTime() ?? null)) void tellDealerships(startsAt);
   return startsAt;
 }
 
@@ -151,13 +152,14 @@ async function tellDealerships(startsAt: Date | null) {
   try {
     const orgs = await Organization.find({ status: 'active', 'subscription.tier': { $ne: 'suprah_origin' } }).select('_id').lean();
     const day = startsAt?.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'America/Denver' });
+    const alreadyOn = !!startsAt && startsAt.getTime() <= Date.now();
     for (const org of orgs) {
       await notifyOrgAdmins(
         String(org._id),
         'general',
-        startsAt ? 'Plan limits start soon' : 'Plan limits are off',
+        !startsAt ? 'Plan limits are off' : alreadyOn ? 'Plan limits are on' : 'Plan limits start soon',
         startsAt
-          ? `From ${day}, your plan's limits apply: features your plan doesn't include are locked, and staff or locations beyond your plan's seats and locations can't be added. Everyone already on your team keeps working. See your plan on the Subscription page.`
+          ? `${alreadyOn ? 'From today' : `From ${day}`}, your plan's limits apply: features your plan doesn't include are locked, and staff or locations beyond your plan's seats and locations can't be added. Everyone already on your team keeps working. See your plan on the Subscription page.`
           : "Plan limits won't start for now. Nothing is locked; Suprah will tell you before that changes.",
         { route: '/subscription' },
       );
@@ -290,6 +292,18 @@ function staffOrgOf(kind: SignInKind, req: Request): string | null {
   if (kind === 'site' && !['admin', 'employee'].includes(String(user?.role))) return null;
   const orgId = req.orgId;
   return orgId && mongoose.isValidObjectId(orgId) ? String(orgId) : null;
+}
+
+/**
+ * A Suprah super admin working through the CRM (2026-11-28): the CRM's own
+ * sign-in shows them as a dealership admin, so their website account decides.
+ * Asked only when something would be refused.
+ */
+async function isSuperAdminInCrm(kind: SignInKind, req: Request): Promise<boolean> {
+  if (kind !== 'crm') return false;
+  const email = emailKey((req as Request & { crmUser?: { email?: unknown } }).crmUser?.email);
+  if (!email) return false;
+  return !!(await User.exists({ email, role: 'super_admin' }));
 }
 
 function lockedError(feature: PlanFeature): ApiError {
@@ -456,17 +470,21 @@ export function planGatesFor(prefix: string): RequestHandler[] {
         const orgId = staffOrgOf(kind, req);
         if (!orgId) return next();
 
+        const tier = await orgTier(orgId);
         if (lockedBy.length) {
-          const tier = await orgTier(orgId);
           const blocked = lockedBy.find((entry) => !tierIncludes(tier, entry.feature));
-          if (blocked) return next(lockedError(blocked.feature));
+          if (blocked && !(await isSuperAdminInCrm(kind, req))) return next(lockedError(blocked.feature));
         }
         if (counted && !counted.check.skip?.(req)) {
-          if (!(await holdAddLock(orgId, res))) {
-            return next(new ApiError(409, 'Someone at your dealership is adding a person or location right now. Please try again in a moment.'));
+          // Unlimited plans (Premium Ultra, Origin): nothing to count, nothing to hold.
+          const limit = counted.check.kind === 'seats' ? seatLimitOf(tier) : locationLimitOf(tier);
+          if (limit !== null && !(await isSuperAdminInCrm(kind, req))) {
+            if (!(await holdAddLock(orgId, res))) {
+              return next(new ApiError(409, 'Someone at your dealership is adding a person or location right now. Please try again in a moment.'));
+            }
+            const problem = await countProblem(counted.check, orgId, req, counted.match);
+            if (problem) return next(problem);
           }
-          const problem = await countProblem(counted.check, orgId, req, counted.match);
-          if (problem) return next(problem);
         }
         return next();
       } catch (error) {

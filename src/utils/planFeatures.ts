@@ -76,6 +76,8 @@ export interface GatedRoute {
   paths?: Array<string | RegExp>;
   /** Only these methods; all when left out. */
   methods?: string[];
+  /** Paths inside the module that are never locked, even when the rest is. */
+  except?: Array<string | RegExp>;
 }
 
 /**
@@ -93,13 +95,18 @@ export const PLAN_GATED_ROUTES: GatedRoute[] = [
     signIn: 'crm',
     feature: 'calling',
     paths: ['/calls', '/rtc', '/recordings', '/recording-', '/ivr-configs'],
+    // The lists of active and ringing calls only read (pages check them every
+    // few seconds); answering, claiming and dialing stay locked (2026-11-28).
+    except: ['/calls/active', '/calls/ringing'],
   },
   { prefix: '/crm/phone-numbers', signIn: 'crm', feature: 'calling' },
   { prefix: '/crm/my-call-phone', signIn: 'crm', feature: 'calling' },
-  { prefix: '/customer-call', signIn: 'crm', feature: 'calling' },
+  // Customers calling their dealership through the app is a customer feature,
+  // so it stays open on every plan, for both sides (2026-11-28).
   { prefix: '/crm/sms-campaigns', signIn: 'crm', feature: 'sms_campaigns' },
   // Every Autrix AI tool.
-  { prefix: '/supraleo', signIn: 'crm', feature: 'autrix_ai' },
+  // Its reminders feed the CRM dashboard on every plan (calendar, feeds, team chat), so they stay open.
+  { prefix: '/supraleo', signIn: 'crm', feature: 'autrix_ai', except: ['/reminders'] },
   { prefix: '/crm/ai-agent-tasks', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/ai-coaching', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/ai-modes', signIn: 'crm', feature: 'autrix_ai' },
@@ -113,17 +120,18 @@ export const PLAN_GATED_ROUTES: GatedRoute[] = [
   { prefix: '/deal-board', signIn: 'site', feature: 'team_pulse_pro' },
   { prefix: '/schedules', signIn: 'site', feature: 'team_pulse_pro' },
   // Passkeys and keys: setting them up is locked; signing in with them never is.
-  { prefix: '/crm/biometric', signIn: 'crm', feature: 'security_module' },
+  { prefix: '/crm/biometric', signIn: 'crm', feature: 'security_module', except: ['/auth', '/ssh/challenge', '/ssh/verify'] },
 ];
 
 /** Whether a request inside a module (path after the module's prefix) is one this entry locks. */
 export function routeMatches(entry: GatedRoute, method: string, path: string): boolean {
   if (entry.methods && !entry.methods.includes(method.toUpperCase())) return false;
-  if (!entry.paths) return true;
   const clean = path.split('?')[0] || '/';
-  return entry.paths.some((p) =>
-    typeof p === 'string' ? clean === p || clean.startsWith(p.endsWith('-') ? p : `${p}/`) || clean.startsWith(`${p}?`) : p.test(clean),
-  );
+  const hit = (p: string | RegExp) =>
+    typeof p === 'string' ? clean === p || clean.startsWith(p.endsWith('-') ? p : `${p}/`) : p.test(clean);
+  if (entry.except?.some(hit)) return false;
+  if (!entry.paths) return true;
+  return entry.paths.some(hit);
 }
 
 /** The plan's seats and locations (null = unlimited). */

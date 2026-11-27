@@ -7,7 +7,7 @@ jest.mock('../../src/models/Organization.model', () => ({
   __esModule: true,
   default: { findById: jest.fn(), find: jest.fn(), findOneAndUpdate: jest.fn(), updateOne: jest.fn() },
 }));
-jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { find: jest.fn(), findById: jest.fn() } }));
+jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { find: jest.fn(), findById: jest.fn(), exists: jest.fn() } }));
 jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { find: jest.fn(), findById: jest.fn() } }));
 jest.mock('../../src/models/CrmLocation.model', () => ({ __esModule: true, default: { countDocuments: jest.fn() } }));
 jest.mock('../../src/models/Invitation.model', () => ({ __esModule: true, default: { find: jest.fn() } }));
@@ -97,8 +97,9 @@ describe('what each plan includes', () => {
 
   it('locks calls but never customer conversations or texts; only turning a quote into a load; only the Team Pulse parts the plan lacks', () => {
     const comm = PLAN_GATED_ROUTES.find((r) => r.prefix === '/crm/communications' && r.feature === 'calling')!;
-    for (const p of ['/calls', '/calls/ringing', '/calls/abc/claim', '/rtc/token', '/recordings/1', '/recording-settings', '/ivr-configs']) expect(routeMatches(comm, 'GET', p)).toBe(true);
-    for (const p of ['/conversations', '/conversations/1/reply', '/messages', '/threads/by-phone', '/leads/1/timeline', '/callsign']) expect(routeMatches(comm, 'POST', p)).toBe(false);
+    for (const p of ['/calls', '/calls/abc/claim', '/calls/log', '/rtc/token', '/recordings/1', '/recording-settings', '/ivr-configs']) expect(routeMatches(comm, 'GET', p)).toBe(true);
+    // Reading the lists of active and ringing calls stays open (pages check them every few seconds).
+    for (const p of ['/conversations', '/conversations/1/reply', '/messages', '/threads/by-phone', '/leads/1/timeline', '/callsign', '/calls/active', '/calls/ringing']) expect(routeMatches(comm, 'POST', p)).toBe(false);
     const quote = PLAN_GATED_ROUTES.find((r) => r.prefix === '/quotes')!;
     expect(routeMatches(quote, 'POST', '/q1/convert-to-load')).toBe(true);
     expect(routeMatches(quote, 'GET', '/q1')).toBe(false);
@@ -304,5 +305,64 @@ describe('testing on a computer that uses the live database', () => {
     clearPlanLimitsCache();
     expect(await limitsActive()).toBe(false);
     expect(SystemConfig.findOne).toHaveBeenCalled();
+  });
+});
+
+describe('deep check fixes (2026-11-28)', () => {
+  it("SupraLeo's reminders (the CRM dashboard's calendar, feeds and team chat alerts) stay open on Go; its AI doesn't", async () => {
+    setUp({ tier: 'suprah_go' });
+    signedInAs({}, 'crm');
+    expect((await run('/supraleo', 'GET', '/reminders/appointments')).error).toBeUndefined();
+    expect((await run('/supraleo', 'POST', '/chat')).error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LOCKED_CODE, feature: 'autrix_ai' }] });
+  });
+
+  it('signing in with a passkey or key is never locked, even with a session still open; setting one up is', async () => {
+    setUp({ tier: 'suprah_go' });
+    signedInAs({}, 'crm');
+    for (const p of ['/auth/options', '/auth/verify', '/ssh/challenge', '/ssh/verify']) {
+      expect((await run('/crm/biometric', 'POST', p)).error).toBeUndefined();
+    }
+    expect((await run('/crm/biometric', 'POST', '/register/options')).error).toMatchObject({ statusCode: 403 });
+  });
+
+  it("customers calling their dealership through the app stay open on every plan, for both sides", () => {
+    expect(planGatesFor('/customer-call')).toEqual([]);
+  });
+
+  it('a Suprah super admin working through the CRM is never stopped', async () => {
+    setUp({ tier: 'suprah_go' });
+    signIn.crm.mockImplementation((req: any, _res: any, next: any) => {
+      req.crmUser = { email: 'Boss@Suprah.ai', role: 'admin' };
+      req.orgId = ORG_ID;
+      next();
+    });
+    (User.exists as jest.Mock).mockResolvedValue({ _id: 'sa' });
+    expect((await run('/mail', 'GET', '/inbox')).error).toBeUndefined();
+    expect((User.exists as jest.Mock).mock.calls[0][0]).toEqual({ email: 'boss@suprah.ai', role: 'super_admin' });
+    (User.exists as jest.Mock).mockResolvedValue(null);
+    expect((await run('/mail', 'GET', '/inbox')).error).toMatchObject({ statusCode: 403 });
+  });
+
+  it('unlimited plans add people and locations without holding or counting', async () => {
+    setUp({ tier: 'suprah_premium_ultra' });
+    signedInAs({ role: 'admin' });
+    expect((await run('/invitations', 'POST', '/', { email: 'new@d.com', role: 'member' })).error).toBeUndefined();
+    expect(orgs.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(users.find).not.toHaveBeenCalled();
+  });
+
+  it("dealerships are told only when the day really changes, and 'are on' when it's today or earlier", async () => {
+    (SystemConfig.findOneAndUpdate as jest.Mock).mockResolvedValue({});
+    orgs.find.mockReturnValue(q([{ _id: ORG_ID }]));
+    (SystemConfig.findOne as jest.Mock).mockReturnValue(q({ value: { startsAt: '2027-01-15T07:00:00.000Z' } }));
+    await savePlanLimitsStart('2027-01-15', OWNER_ID);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(notifyOrgAdmins).not.toHaveBeenCalled();
+
+    clearPlanLimitsCache();
+    (SystemConfig.findOne as jest.Mock).mockReturnValue(q(null));
+    await savePlanLimitsStart('2020-01-01', OWNER_ID);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(notifyOrgAdmins).toHaveBeenCalledWith(ORG_ID, 'general', 'Plan limits are on', expect.stringMatching(/^From today, your plan's limits apply/), expect.anything());
   });
 });
