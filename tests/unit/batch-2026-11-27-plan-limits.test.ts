@@ -283,3 +283,26 @@ describe('wiring into the shared route list (needs sir RJ OK before release)', (
     for (const prefix of prefixes) expect(list).toContain(`path: "${prefix}",`);
   });
 });
+
+describe('testing on a computer that uses the live database', () => {
+  const saved = { env: process.env.NODE_ENV, start: process.env.PLAN_LIMITS_TEST_START };
+  afterEach(() => {
+    process.env.NODE_ENV = saved.env;
+    if (saved.start === undefined) delete process.env.PLAN_LIMITS_TEST_START;
+    else process.env.PLAN_LIMITS_TEST_START = saved.start;
+    clearPlanLimitsCache();
+  });
+
+  it('the local test switch turns limits on without reading or saving the live setting, and production ignores it', async () => {
+    const { limitsActive } = jest.requireActual('../../src/services/planLimits.service');
+    process.env.NODE_ENV = 'development';
+    process.env.PLAN_LIMITS_TEST_START = 'now';
+    (SystemConfig.findOne as jest.Mock).mockReturnValue(q(null));
+    expect(await limitsActive()).toBe(true);
+    expect(SystemConfig.findOne).not.toHaveBeenCalled();
+    process.env.NODE_ENV = 'production';
+    clearPlanLimitsCache();
+    expect(await limitsActive()).toBe(false);
+    expect(SystemConfig.findOne).toHaveBeenCalled();
+  });
+});

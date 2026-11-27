@@ -62,8 +62,22 @@ export function clearPlanLimitsCache() {
   tierCache.clear();
 }
 
+/**
+ * Testing on a developer's computer only (never in production): limits on
+ * without saving a date or telling any dealership, because local testing uses
+ * the live database. PLAN_LIMITS_TEST_START = "now" or a YYYY-MM-DD day.
+ */
+function testStart(): Date | null {
+  if (process.env.NODE_ENV === 'production') return null;
+  const raw = (process.env.PLAN_LIMITS_TEST_START ?? '').trim();
+  if (!raw) return null;
+  return raw.toLowerCase() === 'now' ? new Date(0) : utahMidnight(raw);
+}
+
 /** The moment plan limits start, or null when a super admin hasn't set it (limits off). */
 export async function planLimitsStart(): Promise<Date | null> {
+  const local = testStart();
+  if (local) return local;
   if (startCache && Date.now() - startCache.at < SETTING_CACHE_MS) return startCache.value;
   const doc = await SystemConfig.findOne({ key: PLAN_LIMITS_CONFIG_KEY }).select('value').lean();
   const raw = (doc as { value?: { startsAt?: unknown } } | null)?.value?.startsAt;
