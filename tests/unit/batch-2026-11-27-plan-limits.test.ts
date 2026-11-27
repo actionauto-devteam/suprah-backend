@@ -266,3 +266,13 @@ describe('downgrading with more staff or locations than the smaller plan allows'
     expect(plain._fields['planBilling.limitLockUntil']).toBe(0);
   });
 });
+
+describe('wiring into the shared route list (needs sir RJ OK before release)', () => {
+  it('every module the helper names is in the route list, and the list runs the helper first', () => {
+    const list = fs.readFileSync(path.join(__dirname, '../../src/routes/index.ts'), 'utf8');
+    expect(list).toMatch(/router\.use\(route\.path, \.\.\.planGatesFor\(route\.path\), route\.route\);/);
+    const { COUNT_CHECKS } = jest.requireActual('../../src/services/planLimits.service');
+    const prefixes = new Set([...PLAN_GATED_ROUTES.map((r) => r.prefix), ...COUNT_CHECKS.map((c: { prefix: string }) => c.prefix)]);
+    for (const prefix of prefixes) expect(list).toContain(`path: "${prefix}",`);
+  });
+});
