@@ -8,9 +8,11 @@
  * Drivers Club) are never locked (2026-11-27). Customer conversations,
  * including texts, stay open on every plan; calls, call recordings, phone
  * numbers, IVR and bulk SMS start at Premium. Every Autrix AI tool starts at
- * Premium. Transportation, Driver Tracker and SuprahPay driver payouts start
- * at Premium Pro; customers' shipping quote requests still reach the
- * dealership, but turning one into a load needs Transportation.
+ * Premium. Creating new loads starts at Premium Pro (2026-11-28): below it,
+ * staff can't create a load or turn a quote into one, but everything for loads
+ * already made keeps working (viewing, tracking, Driver Tracker, delivery,
+ * paying the driver), so nothing in progress gets stuck. Customers' shipping
+ * quote requests still reach the dealership and can be answered.
  */
 import type { SubscriptionTier } from '../models/Organization.model';
 import { TIER_RANK } from '../config/subscriptionTiers';
@@ -23,8 +25,6 @@ export type PlanFeature =
   | 'team_pulse_leaderboard'
   | 'team_pulse_pro'
   | 'transportation'
-  | 'driver_tracker'
-  | 'driver_payouts'
   | 'security_module';
 
 /** The smallest plan that includes each feature. */
@@ -36,8 +36,6 @@ export const PLAN_FEATURE_MIN_TIER: Record<PlanFeature, SubscriptionTier> = {
   team_pulse_leaderboard: 'suprah_premium',
   team_pulse_pro: 'suprah_premium_pro',
   transportation: 'suprah_premium_pro',
-  driver_tracker: 'suprah_premium_pro',
-  driver_payouts: 'suprah_premium_pro',
   security_module: 'suprah_premium_pro',
 };
 
@@ -49,9 +47,7 @@ export const PLAN_FEATURE_LABELS: Record<PlanFeature, string> = {
   suprah_mail: 'Suprah Mail',
   team_pulse_leaderboard: 'the Team Pulse leaderboard',
   team_pulse_pro: 'Team Pulse Performance, the Deals Board and the Shift Scheduler',
-  transportation: 'Transportation',
-  driver_tracker: 'Driver Tracker',
-  driver_payouts: 'SuprahPay driver payouts',
+  transportation: 'creating new loads',
   security_module: 'the Security module',
 };
 
@@ -88,14 +84,9 @@ export interface GatedRoute {
  * the passkey and key sign-in steps) pass through to the module's own checks.
  */
 export const PLAN_GATED_ROUTES: GatedRoute[] = [
-  // Transportation: loads, dispatch chat and driver requests. Customers'
-  // shipping quotes stay readable; only turning one into a load is locked.
-  { prefix: '/loads', signIn: 'site', feature: 'transportation' },
-  { prefix: '/dispatch-channels', signIn: 'site', feature: 'transportation' },
-  { prefix: '/driver-requests', signIn: 'site', feature: 'transportation' },
+  // New loads only: creating a load, and turning a customer's quote into one.
+  { prefix: '/loads', signIn: 'site', feature: 'transportation', methods: ['POST'], paths: [/^\/?$/] },
   { prefix: '/quotes', signIn: 'site', feature: 'transportation', methods: ['POST'], paths: [/^\/[^/]+\/convert-to-load(?:\/|$)/] },
-  { prefix: '/driver-tracking', signIn: 'site', feature: 'driver_tracker' },
-  { prefix: '/driver-payouts', signIn: 'site', feature: 'driver_payouts' },
   // Calls (not conversations or texts), call recordings, phone numbers, IVR.
   {
     prefix: '/crm/communications',

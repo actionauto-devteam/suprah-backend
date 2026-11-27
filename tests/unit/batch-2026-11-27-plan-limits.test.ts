@@ -86,9 +86,9 @@ beforeEach(() => {
 });
 
 describe('what each plan includes', () => {
-  it('follows the Plans page: calling, SMS campaigns, Autrix AI and Mail from Premium; Transportation, Driver Tracker, payouts and Security from Premium Pro', () => {
-    expect(lockedFeaturesFor('suprah_go')).toEqual(expect.arrayContaining(['calling', 'sms_campaigns', 'autrix_ai', 'suprah_mail', 'transportation', 'driver_tracker']));
-    expect(lockedFeaturesFor('suprah_premium')).toEqual(['team_pulse_pro', 'transportation', 'driver_tracker', 'driver_payouts', 'security_module']);
+  it('follows the Plans page: calling, SMS campaigns, Autrix AI and Mail from Premium; new loads and Security from Premium Pro', () => {
+    expect(lockedFeaturesFor('suprah_go')).toEqual(expect.arrayContaining(['calling', 'sms_campaigns', 'autrix_ai', 'suprah_mail', 'transportation']));
+    expect(lockedFeaturesFor('suprah_premium')).toEqual(['team_pulse_pro', 'transportation', 'security_module']);
     expect(lockedFeaturesFor('suprah_premium_pro')).toEqual([]);
     expect(lockedFeaturesFor('suprah_premium_ultra')).toEqual([]);
     expect(lockedFeaturesFor('suprah_origin')).toEqual([]);
@@ -138,26 +138,33 @@ describe('the shared helper', () => {
     expect(planGatesFor('/leads')).toEqual([]);
     setUp({ active: false });
     signedInAs({ role: 'employee' });
-    expect((await run('/loads', 'GET', '/')).error).toBeUndefined();
+    expect((await run('/loads', 'POST', '/')).error).toBeUndefined();
     expect(signIn.site).not.toHaveBeenCalled();
   });
 
-  it("a Suprah Go dealership's staff can't open Transportation, and are told plainly", async () => {
+  it("a Suprah Go dealership's staff can't create new loads (told plainly), but loads already made keep working", async () => {
     setUp({ tier: 'suprah_go' });
     signedInAs({ role: 'employee' });
-    const { error } = await run('/loads', 'GET', '/');
+    const { error } = await run('/loads', 'POST', '/');
     expect(error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LOCKED_CODE, feature: 'transportation' }] });
-    expect(error.message).toMatch(/doesn't include Transportation\. It starts with Suprah Premium Pro; your owner or an admin can upgrade/);
+    expect(error.message).toMatch(/doesn't include creating new loads\. It starts with Suprah Premium Pro; your owner or an admin can upgrade/);
+    expect((await run('/quotes', 'POST', '/q1/convert-to-load')).error).toMatchObject({ statusCode: 403 });
+    // Viewing, editing, delivering and paying the driver for existing loads aren't locked at all.
+    for (const [method, p] of [['GET', '/'], ['GET', '/l1'], ['PUT', '/l1'], ['POST', '/l1/confirm-delivery']]) {
+      expect((await run('/loads', method, p)).error).toBeUndefined();
+    }
+    expect(planGatesFor('/driver-tracking')).toEqual([]);
+    expect(planGatesFor('/driver-payouts')).toEqual([]);
   });
 
   it('Premium Pro and up pass; drivers, customers, super admins and requests without a staff sign-in are never stopped', async () => {
     setUp({ tier: 'suprah_premium_pro' });
     signedInAs({ role: 'employee' });
-    expect((await run('/loads', 'GET', '/')).error).toBeUndefined();
+    expect((await run('/loads', 'POST', '/')).error).toBeUndefined();
     setUp({ tier: 'suprah_go' });
     for (const who of [{ role: 'driver' }, { role: 'customer' }, { role: 'super_admin' }, null]) {
       signedInAs(who);
-      expect((await run('/driver-tracking', 'POST', '/location')).error).toBeUndefined();
+      expect((await run('/loads', 'POST', '/')).error).toBeUndefined();
     }
   });
 
@@ -176,7 +183,7 @@ describe('the shared helper', () => {
   it('never breaks a module when the plan check itself fails', async () => {
     (SystemConfig.findOne as jest.Mock).mockImplementation(() => { throw new Error('database down'); });
     signedInAs({ role: 'employee' });
-    expect((await run('/loads', 'GET', '/')).error).toBeUndefined();
+    expect((await run('/loads', 'POST', '/')).error).toBeUndefined();
   });
 });
 
