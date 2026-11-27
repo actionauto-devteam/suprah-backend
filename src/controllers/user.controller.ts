@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { IUser } from '../models/User.model';
@@ -211,6 +212,11 @@ const selectOrganization = asyncHandler(async (req: Request, res: Response) => {
  * Used DURING onboarding (step 2) when a customer picks the dealership they
  * purchased from. No prior membership required — this IS the join action.
  * Sets onboardingCompleted: true so the user won't be redirected back here.
+ *
+ * Only a NEW customer account still in onboarding (2026-11-28, the same rule
+ * as step 1): any other account (staff, an admin, a driver, a super admin, or
+ * a customer already set up) is refused and left unchanged, so nobody can
+ * move themselves into another dealership with the rights they have.
  */
 const joinOnboardingOrg = asyncHandler(async (req: Request, res: Response) => {
     const { organizationId } = req.body;
@@ -219,15 +225,32 @@ const joinOnboardingOrg = asyncHandler(async (req: Request, res: Response) => {
     if (!organizationId) {
         return res.status(400).json(new ApiResponse(400, null, 'Organization ID is required'));
     }
-
-    const organization = await Organization.findById(organizationId);
-
-    if (!organization) {
+    // A dealership id only, never anything else.
+    if (typeof organizationId !== 'string' || !mongoose.isValidObjectId(organizationId)) {
         return res.status(404).json(new ApiResponse(404, null, 'Organization not found'));
     }
 
-    const user = await User.findByIdAndUpdate(
-        userId,
+    const account = await User.findById(userId).select('role onboardingCompleted').lean<{ role?: string; onboardingCompleted?: boolean } | null>();
+    if (!account) {
+        throw new ApiError(404, "We couldn't find your account. Sign in again and try once more.");
+    }
+    if (account.role !== 'customer' || account.onboardingCompleted) {
+        throw new ApiError(
+            403,
+            "This step is only for new customer accounts, so your account wasn't changed. If you need to change your dealership, contact support@suprahai.com.",
+        );
+    }
+
+    const organization = await Organization.findById(organizationId);
+
+    // The same dealerships the onboarding list shows (suspended ones are left out).
+    if (!organization || organization.status === 'suspended') {
+        return res.status(404).json(new ApiResponse(404, null, 'Organization not found'));
+    }
+
+    // Conditional, so an account changed meanwhile (another role, or already set up) is never moved.
+    const user = await User.findOneAndUpdate(
+        { _id: userId, role: 'customer', onboardingCompleted: { $ne: true } },
         {
             organizationId: organization._id,
             organizationRole: 'member',
@@ -237,7 +260,7 @@ const joinOnboardingOrg = asyncHandler(async (req: Request, res: Response) => {
     ).select('-password');
 
     if (!user) {
-        return res.status(404).json(new ApiResponse(404, null, 'User not found'));
+        throw new ApiError(409, 'Your account changed while this was being saved. Refresh the page and try again.');
     }
 
     invalidateUserCache(userId.toString());
