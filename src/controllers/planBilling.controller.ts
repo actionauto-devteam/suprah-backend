@@ -26,12 +26,12 @@ const managerCheck = (req: Request) => (org: { ownerId?: unknown }) => canManage
 async function requirePlanManager(req: Request): Promise<IUser> {
   const user = req.user as IUser;
   if (user?.role === 'super_admin') {
-    throw new ApiError(403, "Suprah super admins set a dealership's plan in Admin, Organizations. Its owner or admins buy plans here.");
+    throw new ApiError(403, "Suprah super admins set a dealership's plan in Admin, Organizations. The dealership owner or its admins buy plans here.");
   }
   const org = await Organization.findById(req.orgId).select('ownerId').lean();
   if (!org) throw new ApiError(404, "Your dealership couldn't be found.");
   if (!canManagePlan(user, req.orgRole, org)) {
-    throw new ApiError(403, "Only your dealership's owner and admins can change its plan.");
+    throw new ApiError(403, "Only your dealership owner and admins can change its plan.");
   }
   return user;
 }

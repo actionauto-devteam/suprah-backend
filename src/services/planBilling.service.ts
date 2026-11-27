@@ -1089,7 +1089,7 @@ export async function refuseManualPlanOverCard(orgId: unknown) {
   if (org?.planBilling?.stripeSubscriptionId) {
     throw new ApiError(
       409,
-      "This dealership pays for its plan by card. Its owner or admins change or cancel it on their Subscription page, so what Stripe charges always matches the plan.",
+      "This dealership pays for its plan by card. The dealership owner or its admins change or cancel it on their Subscription page, so what Stripe charges always matches the plan.",
     );
   }
 }
