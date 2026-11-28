@@ -833,3 +833,39 @@ describe('plan gaps (2026-11-29): checks for code outside the shared route list'
     expect(second).not.toBe(first);
   });
 });
+
+describe("plan gaps: automatic AI on plans without Autrix AI (shared AI setting, for sir RJ's review)", () => {
+  const saved = process.env.AI_AGENT_ENABLED;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.AI_AGENT_ENABLED;
+    else process.env.AI_AGENT_ENABLED = saved;
+  });
+
+  it('every channel is off, as if the dealership turned the AI off, so nothing is written or sent; other plans keep their own settings', async () => {
+    const { resolveAiChannelModes, decideAiDelivery } = jest.requireActual('../../src/services/aiOperatingMode.service');
+    process.env.AI_AGENT_ENABLED = 'true';
+    const connected = jest.spyOn(planDatabase, 'connected').mockReturnValue(true);
+    try {
+      (SystemConfig.findOne as jest.Mock).mockReturnValue(q({ value: { startsAt: '2026-01-01T07:00:00.000Z' } }));
+      let tier = 'suprah_go';
+      orgs.findById.mockImplementation(() => q({ _id: ORG_ID, subscription: { tier }, metadata: { aiAgentModes: { sms: 'live', email: 'live', webchat: 'live' } } }));
+      // "configured" off is what makes the website chat send its usual "a member of our team will get back to you" note.
+      expect(await resolveAiChannelModes(ORG_ID)).toEqual({ sms: 'off', email: 'off', webchat: 'off', source: 'configured' });
+      const decision = await decideAiDelivery({ organizationId: ORG_ID, channel: 'sms', workflow: 'sms_followup' });
+      expect(decision).toMatchObject({ action: 'skip', mode: 'off' });
+
+      tier = 'suprah_premium';
+      clearPlanLimitsCache();
+      expect(await resolveAiChannelModes(ORG_ID)).toEqual({ sms: 'live', email: 'live', webchat: 'live', source: 'configured' });
+    } finally {
+      connected.mockRestore();
+    }
+  });
+
+  it('the website chat sends its usual note when the AI is configured off', () => {
+    const chat = fs.readFileSync(path.join(__dirname, '../../src/controllers/webchat.controller.ts'), 'utf8');
+    expect(chat).toContain("if (webchatSource === 'configured') await sendWebchatUnavailableAck(session);");
+    const ack = fs.readFileSync(path.join(__dirname, '../../src/utils/webchatAck.ts'), 'utf8');
+    expect(ack).toContain('a member of our team will get back to you as soon as possible.');
+  });
+});
