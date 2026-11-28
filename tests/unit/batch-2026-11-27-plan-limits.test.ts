@@ -869,3 +869,11 @@ describe("plan gaps: automatic AI on plans without Autrix AI (shared AI setting,
     expect(ack).toContain('a member of our team will get back to you as soon as possible.');
   });
 });
+
+describe("plan gaps: the Chrome extension's new lead (for sir RJ's review)", () => {
+  it('checks the active lead cap after looking for an existing lead and before adding one', () => {
+    const ext = fs.readFileSync(path.join(__dirname, '../../src/services/crmExtension.service.ts'), 'utf8');
+    expect(ext).toMatch(/if \(existing\) return \{ created: false[^\n]*\r?\n[^\n]*\r?\n\s+const overPlan = await leadByHandProblem\(orgId, crmUser\);\r?\n\s+if \(overPlan\) throw overPlan;/);
+    expect(ext.indexOf('await leadByHandProblem(orgId, crmUser)')).toBeLessThan(ext.indexOf('const lead: any = await new Lead({'));
+  });
+});
