@@ -53,6 +53,7 @@ import {
   previewPlanChange,
   refuseManualPlanOverCard,
   savePlanBuying,
+  savedPlanBuyingOpen,
   startPlanCheckout,
   syncPlan,
 } from '../../src/services/planBilling.service';
@@ -532,5 +533,30 @@ describe("online plan buying, the super admins' switch (2026-11-28)", () => {
     expect(guard).toBeGreaterThan(0);
     expect(routes.indexOf('router.get("/plan-buying", getPlanBuyingForAdmin);')).toBeGreaterThan(guard);
     expect(routes.indexOf('router.put("/plan-buying", updatePlanBuyingForAdmin);')).toBeGreaterThan(guard);
+  });
+
+  it("a developer's computer can open buying for testing without reading or saving the live switch; the live server ignores it", async () => {
+    const saved = { env: process.env.NODE_ENV, open: process.env.PLAN_BUYING_TEST_OPEN };
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.PLAN_BUYING_TEST_OPEN = 'true';
+      settings.findOne.mockReturnValue(q({ value: { open: false } }));
+      expect(await planBuyingOpen()).toBe(true);
+      expect(settings.findOne).not.toHaveBeenCalled();
+      // Admin shows the saved switch, not the computer's test switch.
+      expect(await savedPlanBuyingOpen()).toBe(false);
+      process.env.PLAN_BUYING_TEST_OPEN = 'yes';
+      clearPlanBuyingCache();
+      expect(await planBuyingOpen()).toBe(false);
+      process.env.NODE_ENV = 'production';
+      process.env.PLAN_BUYING_TEST_OPEN = 'true';
+      clearPlanBuyingCache();
+      expect(await planBuyingOpen()).toBe(false);
+    } finally {
+      process.env.NODE_ENV = saved.env;
+      if (saved.open === undefined) delete process.env.PLAN_BUYING_TEST_OPEN;
+      else process.env.PLAN_BUYING_TEST_OPEN = saved.open;
+      clearPlanBuyingCache();
+    }
   });
 });

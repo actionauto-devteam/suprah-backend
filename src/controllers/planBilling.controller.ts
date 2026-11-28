@@ -17,10 +17,10 @@ import {
   clearPlanBuyingCache,
   getPlanView,
   leavePlanCheckout,
-  planBuyingOpen,
   planCheckoutResult,
   previewPlanChange,
   savePlanBuying,
+  savedPlanBuyingOpen,
   startPlanCheckout,
 } from '../services/planBilling.service';
 import { planAccess, planLimitsStart, savePlanLimitsStart } from '../services/planLimits.service';
@@ -125,10 +125,10 @@ export const cardLink = asyncHandler(async (req: Request, res: Response) => {
   res.json(new ApiResponse(200, { url: await cardUpdateLink(req.orgId) }, 'Card page ready'));
 });
 
-/** GET /api/admin/plan-buying : whether online plan buying is on (super admins; read fresh). */
+/** GET /api/admin/plan-buying : the saved switch, read fresh (super admins). */
 export const getPlanBuyingForAdmin = asyncHandler(async (_req: Request, res: Response) => {
   clearPlanBuyingCache();
-  res.json(new ApiResponse(200, { open: await planBuyingOpen() }, 'Online plan buying'));
+  res.json(new ApiResponse(200, { open: await savedPlanBuyingOpen() }, 'Online plan buying'));
 });
 
 /** PUT /api/admin/plan-buying { open: true | false } : turn online plan buying on or off (super admins). */
