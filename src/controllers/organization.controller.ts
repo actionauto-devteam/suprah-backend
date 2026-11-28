@@ -17,6 +17,7 @@ import { removeMemberFromOrganization } from '../services/memberRemoval.service'
 import { isValidTier, TIER_SEAT_LIMITS, TIER_LABELS } from '../config/subscriptionTiers';
 import AuditLog from '../models/AuditLog.model';
 import { owedByDealership } from '../services/dealershipPayouts.service';
+import { refuseManualPlanOverCard } from '../services/planBilling.service';
 
 export const listPublicOrganizations = asyncHandler(async (_req: Request, res: Response) => {
     const organizations = await Organization.find({ status: { $ne: 'suspended' } })
@@ -163,6 +164,8 @@ export const updateOwnOrganizationSubscription = asyncHandler(async (req: Reques
     if (!isValidTier(tier)) {
         throw new ApiError(400, 'Invalid subscription tier');
     }
+    // Not over a plan the dealership pays for by card (2026-11-27).
+    await refuseManualPlanOverCard(id);
 
     const org = await Organization.findById(id);
     if (!org) {

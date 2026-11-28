@@ -20,6 +20,7 @@ import { traccarHealthSnapshot } from "../services/traccar.service";
 import { googleGeocodingHealthSnapshot } from "../services/googleGeocoding.service";
 import DriverTrackingDevice from "../models/DriverTrackingDevice.model";
 import { isValidTier, TIER_SEAT_LIMITS, TIER_PRICES, TIER_LABELS } from '../config/subscriptionTiers';
+import { refuseManualPlanOverCard } from '../services/planBilling.service';
 import { invalidateActiveOrganizations } from '../services/activeOrganizations.service';
 import { disconnectUserSockets } from '../utils/socketEmitter';
 import { invalidateUserCache } from '../utils/cache.util';
@@ -545,6 +546,8 @@ export const updateOrganizationSubscription = asyncHandler(
     if (tier && !isValidTier(tier)) {
       throw new ApiError(400, "Invalid subscription tier");
     }
+    // Not over a plan the dealership pays for by card (2026-11-27).
+    await refuseManualPlanOverCard(id);
 
     const previousTier = org.subscription?.tier;
     const adminUser = req.user as any;
