@@ -661,7 +661,7 @@ describe("Phase 2b: Shop's own searches (separate commit for sir RJ's review)", 
     expect(vehicles.match(/isArchived: \{ \$ne: true \},\r?\n\s+\.\.\.shownByPlan,/g)).toHaveLength(2);
     const assistant = read('controllers/shopAssistant.controller.ts');
     expect(assistant).toContain('Vehicle.find(await withPlanListings(filter))');
-    expect(assistant).toContain("const forSale = await withPlanListings({ status: 'Ready for Sale', isDeleted: false });");
+    expect(assistant).toContain('const forSale = await withPlanListings({ ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false });');
     const shopAi = read('controllers/customerShopAi.controller.ts');
     expect(shopAi.match(/Vehicle\.find\(await withPlanListings\(/g)).toHaveLength(3);
   });
@@ -883,5 +883,17 @@ describe("plan gaps: Shop's filter lists follow the plan (for sir RJ's review)",
     const vehicles = fs.readFileSync(path.join(__dirname, '../../src/controllers/vehicle.controller.ts'), 'utf8');
     expect(vehicles).toContain('const cacheKey = `veh:filters:marketplace:${await planListingVersion()}`;');
     expect(vehicles).toContain('await cacheService.invalidateByPrefix("veh:");');
+  });
+});
+
+describe("plan gaps: Shop AI and the shopping assistant skip archived cars (for sir RJ's review)", () => {
+  it("start from the same cars Shop lists (ready for sale and not archived)", () => {
+    const read = (p: string) => fs.readFileSync(path.join(__dirname, '../../src', p), 'utf8');
+    const assistant = read('controllers/shopAssistant.controller.ts');
+    const shopAi = read('controllers/customerShopAi.controller.ts');
+    expect(assistant).toContain('const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };');
+    expect(shopAi).toContain('const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };');
+    expect(shopAi).toMatch(/withPlanListings\(\{\r?\n\s+\.\.\.MARKETPLACE_VEHICLE_FILTER,\r?\n\s+isDeleted: false,/);
+    for (const text of [assistant, shopAi]) expect(text).not.toMatch(/status: ['"]Ready for Sale['"], isDeleted: false/);
   });
 });

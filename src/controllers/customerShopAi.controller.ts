@@ -5,6 +5,7 @@ import { ApiResponse } from "../utils/ApiResponse";
 import { ApiError } from "../utils/ApiError";
 import Vehicle from "../models/Vehicle.model";
 import { withPlanListings } from "../services/planListings.service";
+import { MARKETPLACE_VEHICLE_FILTER } from "../utils/marketplaceVehicle";
 import CustomerShopAiSession, {
   IShopPreferences,
   CUSTOMER_SHOP_AI_DEFAULT_PREFERENCES,
@@ -158,7 +159,8 @@ function hasAnyPreference(p: IShopPreferences): boolean {
 
 
 function buildCandidateFilter(p: IShopPreferences, relaxBudget = false): any {
-  const filter: any = { status: "Ready for Sale", isDeleted: false };
+  // The cars Shop lists: ready for sale, not archived (2026-11-29).
+  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };
 
   if (p.brands.length) {
     filter.make = { $in: p.brands.map((b) => new RegExp(`^${escapeRegex(b)}`, "i")) };
@@ -198,7 +200,7 @@ async function fetchCandidates(p: IShopPreferences): Promise<any[]> {
   }
   if (candidates.length === 0) {
     candidates = await Vehicle.find(await withPlanListings({
-      status: "Ready for Sale",
+      ...MARKETPLACE_VEHICLE_FILTER,
       isDeleted: false,
     }))
       .limit(CANDIDATE_LIMIT)

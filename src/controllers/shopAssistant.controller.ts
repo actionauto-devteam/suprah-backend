@@ -6,6 +6,7 @@ import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import Vehicle from '../models/Vehicle.model';
 import { withPlanListings } from '../services/planListings.service';
+import { MARKETPLACE_VEHICLE_FILTER } from '../utils/marketplaceVehicle';
 import ShopAssistantChat, { IShopPreferences } from '../models/ShopAssistantChat.model';
 import membershipService from '../services/membership.service';
 import logger from '../utils/logger';
@@ -43,7 +44,8 @@ function getSessionId(req: Request): string {
 
 
 async function fetchVehicleContext(prefs: IShopPreferences) {
-  const filter: any = { status: 'Ready for Sale', isDeleted: false };
+  // The cars Shop lists: ready for sale, not archived (2026-11-29).
+  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };
 
   if (prefs.brands.length) {
     filter.make = { $in: prefs.brands.map((b) => new RegExp(`^${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) };
@@ -69,7 +71,7 @@ async function fetchVehicleContext(prefs: IShopPreferences) {
     )
     .lean();
 
-  const forSale = await withPlanListings({ status: 'Ready for Sale', isDeleted: false });
+  const forSale = await withPlanListings({ ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false });
   const [total, makes] = await Promise.all([
     Vehicle.countDocuments(forSale),
     Vehicle.distinct('make', forSale),
