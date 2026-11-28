@@ -413,7 +413,7 @@ function lockedError(feature: PlanFeature): ApiError {
   const label = PLAN_FEATURE_LABELS[feature];
   return new ApiError(
     403,
-    `Your dealership's plan doesn't include ${label}. It starts with ${starts}; your dealership owner or an admin can upgrade on the Subscription page.`,
+    `Your dealership's plan doesn't include ${label}. It starts with ${starts}; your dealership owner or an admin can change the plan on the Subscription page.`,
     [{ code: PLAN_LOCKED_CODE, feature }],
   );
 }
@@ -488,15 +488,15 @@ function capMessage(kind: Exclude<CountKind, 'seats'>, limit: number, used: numb
   const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
   switch (kind) {
     case 'locations':
-      return `Your plan allows ${limit} ${plural(limit, 'location', 'locations')} and your dealership has ${used}. Archive one or upgrade on the Subscription page to add more.`;
+      return `Your plan allows ${limit} ${plural(limit, 'location', 'locations')} and your dealership has ${used}. Archive one or change the plan on the Subscription page to add more.`;
     case 'leads':
-      return `Your plan allows ${limit} active leads and your dealership has ${used}, so a lead can't be added by hand. Customers' inquiries still come in as new leads. Close leads you're done with (for example Sold or Bought Elsewhere) or upgrade on the Subscription page.`;
+      return `Your plan allows ${limit} active leads and your dealership has ${used}, so a lead can't be added by hand. Customers' inquiries still come in as new leads. Close leads you're done with (for example Sold or Bought Elsewhere) or change the plan on the Subscription page.`;
     case 'listings':
-      return `Your plan shows ${limit} ${plural(limit, 'car', 'cars')} in Shop and your dealership has ${used} ready for sale, so a car can't be added by hand. Cars from your inventory feed still come in and wait for a spot. Mark sold cars as Sold or upgrade on the Subscription page.`;
+      return `Your plan shows ${limit} ${plural(limit, 'car', 'cars')} in Shop and your dealership has ${used} ready for sale, so a car can't be added by hand. Cars from your inventory feed still come in and wait for a spot. Mark sold cars as Sold or change the plan on the Subscription page.`;
     case 'projects':
-      return `Your plan allows ${limit} active ${plural(limit, 'project', 'projects')} (project groups) and your dealership has ${used}. Delete one you no longer need or upgrade on the Subscription page to add more.`;
+      return `Your plan allows ${limit} active ${plural(limit, 'project', 'projects')} (project groups) and your dealership has ${used}. Delete one you no longer need or change the plan on the Subscription page to add more.`;
     case 'channels':
-      return `Your plan allows ${limit} Suprah Space ${plural(limit, 'channel', 'channels')} and your dealership has ${used}. Direct messages aren't limited. Delete a channel you no longer need or upgrade on the Subscription page to add more.`;
+      return `Your plan allows ${limit} Suprah Space ${plural(limit, 'channel', 'channels')} and your dealership has ${used}. Direct messages aren't limited. Delete a channel you no longer need or change the plan on the Subscription page to add more.`;
   }
 }
 
@@ -568,8 +568,8 @@ async function countProblem(check: CountCheck, orgId: string, req: Request, matc
     return new ApiError(
       403,
       left > 0
-        ? `Your plan has ${limit} seats and ${holders.size} are used (staff, the owner and waiting invites), so only ${left} more ${left === 1 ? 'person' : 'people'} can be added. Remove someone or upgrade on the Subscription page.`
-        : `All ${limit} seats on your plan are used (staff, the owner and waiting invites). Remove someone or upgrade on the Subscription page to add more.`,
+        ? `Your plan has ${limit} seats and ${holders.size} are used (staff, the owner and waiting invites), so only ${left} more ${left === 1 ? 'person' : 'people'} can be added. Remove someone or change the plan on the Subscription page.`
+        : `All ${limit} seats on your plan are used (staff, the owner and waiting invites). Remove someone or change the plan on the Subscription page to add more.`,
       [{ code: PLAN_LIMIT_CODE, limit: 'seats' }],
     );
   }

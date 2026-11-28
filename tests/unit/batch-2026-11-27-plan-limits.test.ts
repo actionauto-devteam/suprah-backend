@@ -178,7 +178,7 @@ describe('the shared helper', () => {
     signedInAs({ role: 'employee' });
     const { error } = await run('/loads', 'POST', '/');
     expect(error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LOCKED_CODE, feature: 'transportation' }] });
-    expect(error.message).toMatch(/doesn't include creating new loads\. It starts with Suprah Premium Pro; your dealership owner or an admin can upgrade/);
+    expect(error.message).toMatch(/doesn't include creating new loads\. It starts with Suprah Premium Pro; your dealership owner or an admin can change the plan on the Subscription page\./);
     expect((await run('/quotes', 'POST', '/q1/convert-to-load')).error).toMatchObject({ statusCode: 403 });
     // Viewing, editing, delivering and paying the driver for existing loads aren't locked at all.
     for (const [method, p] of [['GET', '/'], ['GET', '/l1'], ['PUT', '/l1'], ['POST', '/l1/confirm-delivery']]) {
@@ -895,5 +895,43 @@ describe("plan gaps: Shop AI and the shopping assistant skip archived cars (for 
     expect(shopAi).toContain('const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };');
     expect(shopAi).toMatch(/withPlanListings\(\{\r?\n\s+\.\.\.MARKETPLACE_VEHICLE_FILTER,\r?\n\s+isDeleted: false,/);
     for (const text of [assistant, shopAi]) expect(text).not.toMatch(/status: ['"]Ready for Sale['"], isDeleted: false/);
+  });
+});
+
+describe('plan messages never read as AI credit errors (2026-11-29)', () => {
+  // SupraLeo, its panel and Suprah Space show any error matching this as
+  // "Low Suprah Autrix credits", so no plan message may match it.
+  const AI_CREDIT_RULE = /credit balance|plans? & billing|billing|upgrade|purchase credits|anthropic api/i;
+
+  it('locked features, seats, locations, leads, cars, projects and channels all say "change the plan"', async () => {
+    const messages: string[] = [];
+    setUp({ tier: 'suprah_go' });
+    signedInAs({}, 'crm');
+    orgs.findOneAndUpdate.mockResolvedValue({ _id: ORG_ID });
+    for (const [prefix, method, p] of [['/supraleo', 'POST', '/chat'], ['/mail', 'GET', '/inbox'], ['/crm/communications', 'POST', '/rtc/token'], ['/crm/biometric', 'GET', '/credentials']] as const) {
+      messages.push((await run(prefix, method, p)).error.message);
+    }
+    (CrmLocation.countDocuments as jest.Mock).mockResolvedValue(1);
+    messages.push((await run('/crm/locations', 'POST', '/')).error.message);
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(250);
+    messages.push((await run('/leads', 'POST', '/')).error.message);
+    (ProjectGroup.countDocuments as jest.Mock).mockResolvedValue(2);
+    messages.push((await run('/crm/projects', 'POST', '/groups')).error.message);
+    crmUsers.find.mockReturnValue(q([{ _id: 'u1' }]));
+    (SupraSpaceConversation.countDocuments as jest.Mock).mockResolvedValue(1);
+    messages.push((await run('/supraspace', 'POST', '/conversations/group')).error.message);
+    signedInAs({ role: 'admin' });
+    (Vehicle.countDocuments as jest.Mock).mockResolvedValue(50);
+    messages.push((await run('/vehicles', 'POST', '/')).error.message);
+    people({ staff: ['a@d.com', 'b@d.com', 'c@d.com', 'd@d.com'] });
+    messages.push((await run('/invitations', 'POST', '/', { email: 'new@d.com', role: 'member' })).error.message);
+    people({ staff: ['a@d.com', 'b@d.com', 'c@d.com'] });
+    messages.push((await run('/invitations', 'POST', '/bulk', { emails: ['x@d.com', 'y@d.com'], role: 'member' })).error.message);
+
+    expect(messages).toHaveLength(11);
+    for (const message of messages) {
+      expect(message).toMatch(/change the plan on the Subscription page/);
+      expect(message).not.toMatch(AI_CREDIT_RULE);
+    }
   });
 });
