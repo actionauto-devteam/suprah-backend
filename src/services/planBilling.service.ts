@@ -233,7 +233,24 @@ export function clearPlanBuyingCache() {
   buyingCache = null;
 }
 
+/**
+ * Testing on a developer's computer only (never in production): buying on
+ * without saving the switch, because local testing uses the live database.
+ * PLAN_BUYING_TEST_OPEN = "true".
+ */
+function testBuyingOpen(): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  return (process.env.PLAN_BUYING_TEST_OPEN ?? '').trim().toLowerCase() === 'true';
+}
+
+/** Whether plans can be bought or changed online right now. */
 export async function planBuyingOpen(): Promise<boolean> {
+  if (testBuyingOpen()) return true;
+  return savedPlanBuyingOpen();
+}
+
+/** The super admins' saved switch (what Admin shows), without the computer-only test switch. */
+export async function savedPlanBuyingOpen(): Promise<boolean> {
   if (buyingCache && Date.now() - buyingCache.at < BUYING_CACHE_MS) return buyingCache.open;
   const doc = await SystemConfig.findOne({ key: PLAN_BUYING_CONFIG_KEY }).select('value').lean();
   const value = (doc as { value?: unknown } | null)?.value;
@@ -250,7 +267,7 @@ async function requirePlanBuyingOpen() {
 export async function savePlanBuying(rawOpen: unknown, actorId: string): Promise<boolean> {
   if (typeof rawOpen !== 'boolean') throw new ApiError(400, 'Choose whether online plan buying is on or off.');
   clearPlanBuyingCache();
-  const before = await planBuyingOpen();
+  const before = await savedPlanBuyingOpen();
   await SystemConfig.findOneAndUpdate(
     { key: PLAN_BUYING_CONFIG_KEY },
     {
