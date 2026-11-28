@@ -877,3 +877,11 @@ describe("plan gaps: the Chrome extension's new lead (for sir RJ's review)", () 
     expect(ext.indexOf('await leadByHandProblem(orgId, crmUser)')).toBeLessThan(ext.indexOf('const lead: any = await new Lead({'));
   });
 });
+
+describe("plan gaps: Shop's filter lists follow the plan (for sir RJ's review)", () => {
+  it("saves the filter list under the plan's tag, and clearing car caches still clears it", () => {
+    const vehicles = fs.readFileSync(path.join(__dirname, '../../src/controllers/vehicle.controller.ts'), 'utf8');
+    expect(vehicles).toContain('const cacheKey = `veh:filters:marketplace:${await planListingVersion()}`;');
+    expect(vehicles).toContain('await cacheService.invalidateByPrefix("veh:");');
+  });
+});

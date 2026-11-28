@@ -9,7 +9,7 @@ import { ApiError } from "../utils/ApiError";
 import { SIGN_IN_AGAIN, VEHICLE_NOT_FOUND } from "../utils/userMessages";
 import { MARKETPLACE_VEHICLE_FILTER } from "../utils/marketplaceVehicle";
 import { vehicleLookupScope } from "../utils/vehicleLookupScope";
-import { planListingCondition, planListingQuery } from "../services/planListings.service";
+import { planListingCondition, planListingQuery, planListingVersion } from "../services/planListings.service";
 import {
   VEHICLE_STATUS_CHANGED_TYPE,
   carOnTheWayMessage,
@@ -2048,7 +2048,8 @@ const getMarketplaceVehicles = asyncHandler(
 const getMarketplaceFilters = asyncHandler(
   async (req: Request, res: Response) => {
     const hasScopedParams = hasScopedFilterParams(req.query);
-    const cacheKey = `veh:filters:marketplace`;
+    // A new saved copy as soon as the plan changes which cars show (2026-11-29).
+    const cacheKey = `veh:filters:marketplace:${await planListingVersion()}`;
 
     if (!hasScopedParams) {
       const cached = await cacheService.get(cacheKey);
