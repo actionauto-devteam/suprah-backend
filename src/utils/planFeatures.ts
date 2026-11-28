@@ -114,6 +114,18 @@ export const PLAN_GATED_ROUTES: GatedRoute[] = [
   { prefix: '/crm/ai-training', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/knowledge-base', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/communications', signIn: 'crm', feature: 'autrix_ai', paths: [/^\/leads\/[^/]+\/ai-(?:pause|resume)(?:\/|$)/] },
+  // AI tools inside Leads, the website chat and Suprah Meet (2026-11-29): an AI
+  // reply draft, a new AI summary, pausing or resuming the AI on email and the
+  // website chat, and a meeting's AI summary. Reading a saved summary stays open.
+  {
+    prefix: '/leads',
+    signIn: 'crm',
+    feature: 'autrix_ai',
+    methods: ['POST'],
+    paths: [/^\/[^/]+\/ai-draft\/?$/, /^\/[^/]+\/ai-summary\/regenerate\/?$/, /^\/[^/]+\/ai-(?:pause|resume)\/?$/],
+  },
+  { prefix: '/crm/webchat', signIn: 'crm', feature: 'autrix_ai', methods: ['POST'], paths: [/^\/leads\/[^/]+\/ai-(?:pause|resume)\/?$/] },
+  { prefix: '/crm/meet', signIn: 'crm', feature: 'autrix_ai', methods: ['POST'], paths: [/^\/meetings\/[^/]+\/ai\/process\/?$/] },
   { prefix: '/mail', signIn: 'crm', feature: 'suprah_mail' },
   { prefix: '/team-pulse', signIn: 'site', feature: 'team_pulse_leaderboard', paths: ['/leaderboard'] },
   { prefix: '/team-pulse', signIn: 'site', feature: 'team_pulse_pro', paths: ['/performance'] },

@@ -39,6 +39,7 @@ import {
   listingDatabase,
   planListingCondition,
   planListingQuery,
+  planListingVersion,
   planListingsFor,
   planShowsCheck,
   withPlanListings,
@@ -58,6 +59,9 @@ import {
   capOf,
   clearPlanLimitsCache,
   downgradeProblem,
+  leadByHandProblem,
+  planBlocksAutrixAi,
+  planDatabase,
   planGatesFor,
   planLimitsView,
   savePlanLimitsStart,
@@ -725,5 +729,107 @@ describe('Phase 2b: adding a car by hand, and testing with lower caps', () => {
     } finally {
       connected.mockRestore();
     }
+  });
+});
+
+describe('plan gaps (2026-11-29): AI tools inside other modules', () => {
+  it('locks an AI reply draft, a new AI summary and pausing the AI in Leads, the website chat and Suprah Meet; reading stays open', () => {
+    const leads = PLAN_GATED_ROUTES.find((r) => r.prefix === '/leads' && r.feature === 'autrix_ai')!;
+    for (const p of ['/l1/ai-draft', '/l1/ai-summary/regenerate', '/l1/ai-pause', '/l1/ai-resume']) expect(routeMatches(leads, 'POST', p)).toBe(true);
+    expect(routeMatches(leads, 'GET', '/l1/ai-summary')).toBe(false);
+    for (const p of ['/', '/l1/notes', '/l1/appointment', '/adf', '/l1/ai-summaryx']) expect(routeMatches(leads, 'POST', p)).toBe(false);
+    const chat = PLAN_GATED_ROUTES.find((r) => r.prefix === '/crm/webchat')!;
+    expect(routeMatches(chat, 'POST', '/leads/l1/ai-pause')).toBe(true);
+    expect(routeMatches(chat, 'POST', '/leads/l1/ai-resume')).toBe(true);
+    expect(routeMatches(chat, 'POST', '/leads/l1/messages')).toBe(false);
+    const meet = PLAN_GATED_ROUTES.find((r) => r.prefix === '/crm/meet')!;
+    expect(routeMatches(meet, 'POST', '/meetings/abc-def/ai/process')).toBe(true);
+    expect(routeMatches(meet, 'GET', '/meetings/abc-def/ai')).toBe(false);
+    expect(routeMatches(meet, 'POST', '/meetings/abc-def/recording/stop')).toBe(false);
+  });
+
+  it('Go is refused with the plan message; Premium passes; adding a lead by hand is still counted on the same module', async () => {
+    setUp({ tier: 'suprah_go' });
+    signedInAs({}, 'crm');
+    expect((await run('/leads', 'POST', '/l1/ai-draft')).error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LOCKED_CODE, feature: 'autrix_ai' }] });
+    expect((await run('/crm/meet', 'POST', '/meetings/m1/ai/process')).error).toMatchObject({ statusCode: 403 });
+    orgs.findOneAndUpdate.mockResolvedValue({ _id: ORG_ID });
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(250);
+    expect((await run('/leads', 'POST', '/')).error).toMatchObject({ errors: [{ code: PLAN_LIMIT_CODE, limit: 'leads' }] });
+    setUp({ tier: 'suprah_premium' });
+    clearPlanLimitsCache();
+    expect((await run('/leads', 'POST', '/l1/ai-draft')).error).toBeUndefined();
+    expect((await run('/crm/webchat', 'POST', '/leads/l1/ai-pause')).error).toBeUndefined();
+  });
+});
+
+describe('plan gaps (2026-11-29): checks for code outside the shared route list', () => {
+  let connected: jest.SpyInstance;
+  beforeEach(() => {
+    connected = jest.spyOn(planDatabase, 'connected').mockReturnValue(true);
+  });
+  afterEach(() => connected.mockRestore());
+
+  it('Autrix AI is blocked only on plans without it, only once limits are on, and never on a failure', async () => {
+    setUp({ tier: 'suprah_go' });
+    expect(await planBlocksAutrixAi(ORG_ID)).toBe(true);
+    setUp({ tier: 'suprah_premium' });
+    clearPlanLimitsCache();
+    expect(await planBlocksAutrixAi(ORG_ID)).toBe(false);
+    setUp({ active: false, tier: 'suprah_go' });
+    clearPlanLimitsCache();
+    expect(await planBlocksAutrixAi(ORG_ID)).toBe(false);
+    // Not a dealership id, the database reconnecting, or the check failing: the AI works as before.
+    setUp({ tier: 'suprah_go' });
+    clearPlanLimitsCache();
+    expect(await planBlocksAutrixAi('global')).toBe(false);
+    expect(await planBlocksAutrixAi(undefined)).toBe(false);
+    connected.mockReturnValue(false);
+    expect(await planBlocksAutrixAi(ORG_ID)).toBe(false);
+    connected.mockReturnValue(true);
+    (SystemConfig.findOne as jest.Mock).mockImplementation(() => { throw new Error('database down'); });
+    expect(await planBlocksAutrixAi(ORG_ID)).toBe(false);
+  });
+
+  it('a lead from outside the CRM pages is refused at the active lead cap, except for super admins and unlimited plans', async () => {
+    setUp({ tier: 'suprah_go' });
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(250);
+    const refused = await leadByHandProblem(ORG_ID, { email: 'rep@dealer.com' });
+    expect(refused).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LIMIT_CODE, limit: 'leads' }] });
+    expect(refused?.message).toMatch(/allows 250 active leads and your dealership has 250, so a lead can't be added by hand/);
+    (User.exists as jest.Mock).mockResolvedValue({ _id: 'sa' });
+    expect(await leadByHandProblem(ORG_ID, { email: 'Boss@Suprah.ai' })).toBeNull();
+    expect(User.exists).toHaveBeenLastCalledWith({ email: 'boss@suprah.ai', role: 'super_admin' });
+    (User.exists as jest.Mock).mockResolvedValue(null);
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(249);
+    expect(await leadByHandProblem(ORG_ID, { email: 'rep@dealer.com' })).toBeNull();
+    setUp({ tier: 'suprah_premium' });
+    clearPlanLimitsCache();
+    (Lead.countDocuments as jest.Mock).mockClear();
+    expect(await leadByHandProblem(ORG_ID, null)).toBeNull();
+    expect(Lead.countDocuments).not.toHaveBeenCalled();
+    setUp({ active: false });
+    clearPlanLimitsCache();
+    expect(await leadByHandProblem(ORG_ID, null)).toBeNull();
+  });
+
+  it("Shop's saved copies get a new tag whenever the cars shown change", async () => {
+    expect(await planListingVersion()).toBe('all');
+    forgetPlanListings();
+    setUp({ tier: 'suprah_go' });
+    orgs.find.mockReturnValue(q([{ _id: ORG_ID, subscription: { tier: 'suprah_go' } }]));
+    const car = (n: number) => ({ _id: new mongoose.Types.ObjectId(n.toString(16).padStart(24, '0')) });
+    (Vehicle.aggregate as jest.Mock)
+      .mockResolvedValueOnce([{ _id: ORG_ID, ready: 62 }])
+      .mockResolvedValueOnce(Array.from({ length: 50 }, (_, i) => car(i + 1)));
+    const first = await planListingVersion();
+    expect(first).toMatch(/^[0-9a-f]{12}$/);
+    forgetPlanListings();
+    (Vehicle.aggregate as jest.Mock)
+      .mockResolvedValueOnce([{ _id: ORG_ID, ready: 62 }])
+      .mockResolvedValueOnce(Array.from({ length: 50 }, (_, i) => car(i + 2)));
+    const second = await planListingVersion();
+    expect(second).toMatch(/^[0-9a-f]{12}$/);
+    expect(second).not.toBe(first);
   });
 });

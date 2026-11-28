@@ -400,6 +400,55 @@ export async function downgradeProblem(orgId: string, target: SubscriptionTier):
   return null;
 }
 
+// ─── For code outside the shared route list ───────────────────────────────────
+
+/**
+ * Whether the database is connected (tests stand in for it). While it isn't,
+ * these checks answer as if no plan limits applied, so nothing waits on them.
+ */
+export const planDatabase = { connected: () => mongoose.connection.readyState === 1 };
+
+/**
+ * Whether the dealership's plan doesn't include Autrix AI, once plan limits are
+ * on (2026-11-29). The AI's own settings check asks this, so every automatic AI
+ * message stops too, as if the dealership had turned the AI off. Anything that
+ * goes wrong here answers no: a plan check never stops a module.
+ */
+export async function planBlocksAutrixAi(orgId: unknown): Promise<boolean> {
+  try {
+    const id = orgId == null ? '' : String(orgId);
+    if (!mongoose.isValidObjectId(id) || !planDatabase.connected()) return false;
+    if (!(await limitsActive())) return false;
+    return !tierIncludes(await orgTier(id), 'autrix_ai');
+  } catch (error) {
+    logger.warn({ err: (error as Error)?.message }, 'Plan check for Autrix AI skipped');
+    return false;
+  }
+}
+
+/**
+ * A lead added by hand from outside the CRM's own pages (the Chrome extension,
+ * 2026-11-29) is refused past the plan's active leads, like Add Lead. Suprah
+ * super admins are never stopped. Null when it can be added.
+ */
+export async function leadByHandProblem(orgId: unknown, person?: { email?: unknown } | null): Promise<ApiError | null> {
+  try {
+    const id = orgId == null ? '' : String(orgId);
+    if (!mongoose.isValidObjectId(id) || !planDatabase.connected()) return null;
+    if (!(await limitsActive())) return null;
+    const limit = capOf('leads', await orgTier(id));
+    if (limit === null) return null;
+    const used = await activeLeadsInUse(id);
+    if (used < limit) return null;
+    const email = emailKey(person?.email);
+    if (email && (await User.exists({ email, role: 'super_admin' }))) return null;
+    return new ApiError(403, capMessage('leads', limit, used), [{ code: PLAN_LIMIT_CODE, limit: 'leads' }]);
+  } catch (error) {
+    logger.warn({ err: (error as Error)?.message }, 'Plan check for a new lead skipped');
+    return null;
+  }
+}
+
 // ─── The shared helper ────────────────────────────────────────────────────────
 
 /** Runs a module's own sign-in check (unchanged) and says whether it passed. */

@@ -10,13 +10,14 @@
  * minute, and only once plan limits start. Anything that goes wrong here
  * shows every car, as before: a plan check never empties Shop.
  */
+import { createHash } from 'crypto';
 import mongoose from 'mongoose';
 import Organization from '../models/Organization.model';
 import Vehicle from '../models/Vehicle.model';
 import logger from '../utils/logger';
 import { TIER_IDS, isValidTier } from '../config/subscriptionTiers';
 import { MARKETPLACE_VEHICLE_FILTER } from '../utils/marketplaceVehicle';
-import { capOf, limitsActive } from './planLimits.service';
+import { capOf, limitsActive, planDatabase } from './planLimits.service';
 
 const RULE_CACHE_MS = 60_000;
 const RETRY_AFTER_ERROR_MS = 10_000;
@@ -35,8 +36,8 @@ interface ListingRule {
 
 let cache: { until: number; rule: ListingRule | null } | null = null;
 
-/** Whether the database is connected (tests stand in for it). */
-export const listingDatabase = { connected: () => mongoose.connection.readyState === 1 };
+/** Whether the database is connected: the same check as the other plan limits. */
+export const listingDatabase = planDatabase;
 let building: Promise<ListingRule | null> | null = null;
 
 export function forgetPlanListings() {
@@ -110,6 +111,18 @@ export async function planListingRule(): Promise<ListingRule | null> {
       });
   }
   return building;
+}
+
+/**
+ * A short tag that changes whenever the cars shown change ("all" when nothing
+ * is hidden), so a saved copy of what customers see (Shop's filter lists) is
+ * made again as soon as the plan's rule changes (2026-11-29).
+ */
+export async function planListingVersion(): Promise<string> {
+  const rule = await planListingRule();
+  if (!rule) return 'all';
+  const text = `${[...rule.capped.keys()].sort().join(',')}|${[...rule.shown].sort().join(',')}`;
+  return createHash('sha1').update(text).digest('hex').slice(0, 12);
 }
 
 /** The condition a customer car search adds (null: nothing to add). */
