@@ -161,7 +161,7 @@ describe('the day plan limits start', () => {
 
 describe('the shared helper', () => {
   it('does nothing for modules no plan locks, and nothing until limits start', async () => {
-    expect(planGatesFor('/vehicles')).toEqual([]);
+    expect(planGatesFor('/dashboard')).toEqual([]);
     expect(planGatesFor('/appointments')).toEqual([]);
     setUp({ active: false });
     signedInAs({ role: 'employee' });
@@ -660,5 +660,70 @@ describe("Phase 2b: Shop's own searches (separate commit for sir RJ's review)", 
     expect(assistant).toContain("const forSale = await withPlanListings({ status: 'Ready for Sale', isDeleted: false });");
     const shopAi = read('controllers/customerShopAi.controller.ts');
     expect(shopAi.match(/Vehicle\.find\(await withPlanListings\(/g)).toHaveLength(3);
+  });
+});
+
+describe('Phase 2b: adding a car by hand, and testing with lower caps', () => {
+  const saved = { env: process.env.NODE_ENV, caps: process.env.PLAN_TEST_CAPS };
+  afterEach(() => {
+    process.env.NODE_ENV = saved.env;
+    if (saved.caps === undefined) delete process.env.PLAN_TEST_CAPS;
+    else process.env.PLAN_TEST_CAPS = saved.caps;
+  });
+
+  it('on Suprah Go, adding a car by hand stops at 50 cars ready for sale; changing or reading cars never does', async () => {
+    setUp({ tier: 'suprah_go' });
+    signedInAs({ role: 'admin' });
+    orgs.findOneAndUpdate.mockResolvedValue({ _id: ORG_ID });
+    (Vehicle.countDocuments as jest.Mock).mockResolvedValue(50);
+    const added = await run('/vehicles', 'POST', '/');
+    expect(added.error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LIMIT_CODE, limit: 'listings' }] });
+    expect(added.error.message).toMatch(/Your plan shows 50 cars in Shop and your dealership has 50 ready for sale, so a car can't be added by hand\. Cars from your inventory feed still come in and wait for a spot\./);
+    expect((Vehicle.countDocuments as jest.Mock).mock.calls[0][0]).toEqual({ organizationId: ORG_ID, isDeleted: false, status: 'Ready for Sale', isArchived: { $ne: true } });
+    for (const [method, p] of [['GET', '/'], ['PUT', '/v1'], ['PATCH', '/v1/status'], ['POST', '/v1/notes'], ['POST', '/v1/reserve']] as const) {
+      expect((await run('/vehicles', method, p)).error).toBeUndefined();
+    }
+    (Vehicle.countDocuments as jest.Mock).mockResolvedValue(49);
+    expect((await run('/vehicles', 'POST', '/')).error).toBeUndefined();
+    setUp({ tier: 'suprah_premium' });
+    clearPlanLimitsCache();
+    (Vehicle.countDocuments as jest.Mock).mockClear().mockResolvedValue(900);
+    expect((await run('/vehicles', 'POST', '/')).error).toBeUndefined();
+    expect(Vehicle.countDocuments).not.toHaveBeenCalled();
+  });
+
+  it('the computer-only test switch lowers the counted caps; seats, unlimited plans and production stay as they are', () => {
+    process.env.NODE_ENV = 'development';
+    process.env.PLAN_TEST_CAPS = 'leads=3, listings=0,projects=1,channels=1,seats=1,locations=0,junk,leads2=9';
+    expect(capOf('leads', 'suprah_go')).toBe(3);
+    expect(capOf('listings', 'suprah_go')).toBe(0);
+    expect(capOf('projects', 'suprah_premium')).toBe(1);
+    expect(capOf('channels', 'suprah_go')).toBe(1);
+    expect(capOf('seats', 'suprah_go')).toBe(5);
+    expect(capOf('locations', 'suprah_go')).toBe(1);
+    expect(capOf('leads', 'suprah_premium')).toBeNull();
+    expect(capOf('projects', 'suprah_premium_pro')).toBeNull();
+    // Never raises a cap.
+    process.env.PLAN_TEST_CAPS = 'leads=999';
+    expect(capOf('leads', 'suprah_go')).toBe(250);
+    process.env.PLAN_TEST_CAPS = 'leads=3';
+    process.env.NODE_ENV = 'production';
+    expect(capOf('leads', 'suprah_go')).toBe(250);
+  });
+
+  it('with the test switch at 0 cars, a Go dealership shows none (no car is picked)', async () => {
+    process.env.NODE_ENV = 'development';
+    process.env.PLAN_TEST_CAPS = 'listings=0';
+    const connected = jest.spyOn(listingDatabase, 'connected').mockReturnValue(true);
+    try {
+      setUp({ tier: 'suprah_go' });
+      orgs.find.mockReturnValue(q([{ _id: ORG_ID, subscription: { tier: 'suprah_go' } }]));
+      (Vehicle.aggregate as jest.Mock).mockResolvedValueOnce([{ _id: ORG_ID, ready: 2 }]);
+      expect(await planListingCondition()).toEqual({ $or: [{ organizationId: { $nin: [ORG_ID] } }, { _id: { $in: [] } }] });
+      expect(Vehicle.aggregate).toHaveBeenCalledTimes(1);
+      expect(await planListingsFor(ORG_ID)).toEqual({ limit: 0, ready: 2, shownIds: [] });
+    } finally {
+      connected.mockRestore();
+    }
   });
 });

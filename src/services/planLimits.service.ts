@@ -21,7 +21,8 @@
  *   is refused; customers' inquiries always come in), projects (project
  *   groups) and Suprah Space channels (staff group chats). Existing ones all
  *   keep working; only adding a new one past the plan is refused. Car
- *   listings are in planListings.service (extra cars wait hidden from Shop).
+ *   listings: adding a car by hand stops at the cap, and cars from the feed
+ *   still come in but only the plan's number show in Shop (planListings.service).
  */
 import { NextFunction, Request, RequestHandler, Response } from 'express';
 import mongoose from 'mongoose';
@@ -292,18 +293,46 @@ export async function carsReadyForSale(orgId: string): Promise<number> {
 export const seatLimitOf = (tier: SubscriptionTier): number | null => TIER_SEAT_LIMITS[tier] ?? null;
 export const locationLimitOf = (tier: SubscriptionTier): number | null => TIER_LOCATION_LIMITS[tier] ?? null;
 
-type CountKind = 'seats' | 'locations' | 'leads' | 'projects' | 'channels';
+type CountKind = 'seats' | 'locations' | 'leads' | 'listings' | 'projects' | 'channels';
 
 const CAPS: Record<CountKind, Record<SubscriptionTier, number | null>> = {
   seats: TIER_SEAT_LIMITS,
   locations: TIER_LOCATION_LIMITS,
   leads: TIER_LEAD_LIMITS,
+  listings: TIER_LISTING_LIMITS,
   projects: TIER_PROJECT_LIMITS,
   channels: TIER_CHANNEL_LIMITS,
 };
 
+const TEST_CAP_KINDS: CountKind[] = ['leads', 'listings', 'projects', 'channels'];
+
+/**
+ * Testing on a developer's computer only (never in production): lower the
+ * counted caps so a test dealership reaches them without filling the live
+ * database, for example PLAN_TEST_CAPS = "leads=3,listings=1,projects=1,channels=1".
+ * Only a cap a plan already has is lowered (unlimited stays unlimited); seats
+ * and locations can't be changed; nothing is saved.
+ */
+function testCaps(): Partial<Record<CountKind, number>> {
+  if (process.env.NODE_ENV === 'production') return {};
+  const caps: Partial<Record<CountKind, number>> = {};
+  for (const part of (process.env.PLAN_TEST_CAPS ?? '').split(',')) {
+    const [key, value] = part.split('=').map((text) => text.trim().toLowerCase());
+    const number = Number(value);
+    if (TEST_CAP_KINDS.includes(key as CountKind) && value !== '' && Number.isInteger(number) && number >= 0) {
+      caps[key as CountKind] = number;
+    }
+  }
+  return caps;
+}
+
 /** The plan's limit for something it counts (null = unlimited). */
-export const capOf = (kind: CountKind, tier: SubscriptionTier): number | null => CAPS[kind][tier] ?? null;
+export function capOf(kind: CountKind, tier: SubscriptionTier): number | null {
+  const cap = CAPS[kind][tier] ?? null;
+  if (cap === null) return null;
+  const test = testCaps()[kind];
+  return test === undefined ? cap : Math.min(cap, test);
+}
 
 /** What the Subscription page and the staff menu show about limits. */
 export async function planLimitsView(orgId: string, tier: SubscriptionTier) {
@@ -317,7 +346,7 @@ export async function planLimitsView(orgId: string, tier: SubscriptionTier) {
     carsReadyForSale(orgId),
   ]);
   const active = !!start && start.getTime() <= Date.now();
-  const listingLimit = TIER_LISTING_LIMITS[tier] ?? null;
+  const listingLimit = capOf('listings', tier);
   return {
     active,
     startsAt: start ? start.toISOString() : null,
@@ -468,12 +497,15 @@ export const COUNT_CHECKS: CountCheck[] = [
   { prefix: '/crm/lead-intake', signIn: 'crm', kind: 'leads', method: 'POST', path: /^\/leads\/[^/]+\/fresh-lead\/?$/ },
   { prefix: '/crm/projects', signIn: 'crm', kind: 'projects', method: 'POST', path: '/groups' },
   { prefix: '/supraspace', signIn: 'crm', kind: 'channels', method: 'POST', path: '/conversations/group' },
+  // Adding a car by hand stops at the listing cap; cars from the feed never go through this.
+  { prefix: '/vehicles', signIn: 'site', kind: 'listings', method: 'POST', path: '/' },
 ];
 
 /** In use now, for the counted caps other than seats. */
 const IN_USE: Record<Exclude<CountKind, 'seats'>, (orgId: string) => Promise<number>> = {
   locations: locationsInUse,
   leads: activeLeadsInUse,
+  listings: carsReadyForSale,
   projects: projectsInUse,
   channels: channelsInUse,
 };
@@ -486,6 +518,8 @@ function capMessage(kind: Exclude<CountKind, 'seats'>, limit: number, used: numb
       return `Your plan allows ${limit} ${plural(limit, 'location', 'locations')} and your dealership has ${used}. Archive one or upgrade on the Subscription page to add more.`;
     case 'leads':
       return `Your plan allows ${limit} active leads and your dealership has ${used}, so a lead can't be added by hand. Customers' inquiries still come in as new leads. Close leads you're done with (for example Sold or Bought Elsewhere) or upgrade on the Subscription page.`;
+    case 'listings':
+      return `Your plan shows ${limit} ${plural(limit, 'car', 'cars')} in Shop and your dealership has ${used} ready for sale, so a car can't be added by hand. Cars from your inventory feed still come in and wait for a spot. Mark sold cars as Sold or upgrade on the Subscription page.`;
     case 'projects':
       return `Your plan allows ${limit} active ${plural(limit, 'project', 'projects')} (project groups) and your dealership has ${used}. Delete one you no longer need or upgrade on the Subscription page to add more.`;
     case 'channels':
@@ -497,6 +531,7 @@ const ADDING: Record<CountKind, string> = {
   seats: 'a person',
   locations: 'a location',
   leads: 'a lead',
+  listings: 'a car',
   projects: 'a project',
   channels: 'a channel',
 };

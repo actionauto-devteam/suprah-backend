@@ -14,9 +14,9 @@ import mongoose from 'mongoose';
 import Organization from '../models/Organization.model';
 import Vehicle from '../models/Vehicle.model';
 import logger from '../utils/logger';
-import { TIER_IDS, TIER_LISTING_LIMITS, isValidTier } from '../config/subscriptionTiers';
+import { TIER_IDS, isValidTier } from '../config/subscriptionTiers';
 import { MARKETPLACE_VEHICLE_FILTER } from '../utils/marketplaceVehicle';
-import { limitsActive } from './planLimits.service';
+import { capOf, limitsActive } from './planLimits.service';
 
 const RULE_CACHE_MS = 60_000;
 const RETRY_AFTER_ERROR_MS = 10_000;
@@ -48,7 +48,7 @@ const FOR_SALE = { isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER };
 
 async function buildRule(): Promise<ListingRule | null> {
   if (!(await limitsActive())) return null;
-  const unlimited = TIER_IDS.filter((tier) => TIER_LISTING_LIMITS[tier] === null);
+  const unlimited = TIER_IDS.filter((tier) => capOf('listings', tier) === null);
   // A dealership without a valid plan counts as Suprah Go, as everywhere else.
   const orgs = await Organization.find({ 'subscription.tier': { $nin: unlimited } })
     .select('_id subscription.tier')
@@ -56,7 +56,7 @@ async function buildRule(): Promise<ListingRule | null> {
   const limits = new Map<string, number>();
   for (const org of orgs) {
     const tier = isValidTier(org.subscription?.tier) ? org.subscription!.tier! : 'suprah_go';
-    const limit = TIER_LISTING_LIMITS[tier as keyof typeof TIER_LISTING_LIMITS];
+    const limit = capOf('listings', tier as (typeof TIER_IDS)[number]);
     if (typeof limit === 'number') limits.set(String(org._id), limit);
   }
   if (!limits.size) return null;
@@ -71,13 +71,17 @@ async function buildRule(): Promise<ListingRule | null> {
     const orgId = String(row._id);
     const limit = limits.get(orgId);
     if (limit === undefined || row.ready <= limit) continue;
-    const first = await Vehicle.aggregate<{ _id: unknown }>([
-      { $match: { ...FOR_SALE, organizationId: orgId } },
-      { $addFields: { listedSince: { $ifNull: ['$dateAdded', '$createdAt'] } } },
-      { $sort: { listedSince: 1, _id: 1 } },
-      { $limit: limit },
-      { $project: { _id: 1 } },
-    ]);
+    // A limit of 0 (only the computer-only test switch sets one) shows none.
+    const first =
+      limit > 0
+        ? await Vehicle.aggregate<{ _id: unknown }>([
+            { $match: { ...FOR_SALE, organizationId: orgId } },
+            { $addFields: { listedSince: { $ifNull: ['$dateAdded', '$createdAt'] } } },
+            { $sort: { listedSince: 1, _id: 1 } },
+            { $limit: limit },
+            { $project: { _id: 1 } },
+          ])
+        : [];
     const ids = first.map((car) => String(car._id));
     ids.forEach((id) => shown.add(id));
     capped.set(orgId, { limit, ready: row.ready, shown: ids });
