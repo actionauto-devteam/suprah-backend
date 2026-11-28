@@ -87,7 +87,7 @@ export function anyChannelLive(modes: Pick<AiChannelModes, AiChannel>): boolean 
  */
 async function planTurnsAiOff(organizationId: unknown): Promise<boolean> {
   try {
-    const { planBlocksAutrixAi } = await import('./planLimits.service');
+    const { planBlocksAutrixAi } = await import('./planLimitsCore.service');
     return await planBlocksAutrixAi(organizationId);
   } catch {
     return false;
