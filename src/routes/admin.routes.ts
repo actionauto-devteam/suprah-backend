@@ -24,6 +24,7 @@ import {
   listPayoutsForAdmin,
   sendPayoutForAdmin,
 } from "../controllers/dealershipPayouts.controller";
+import { getPlanBuyingForAdmin, updatePlanBuyingForAdmin } from "../controllers/planBilling.controller";
 import auth from "../middleware/auth.middleware";
 import { requireSuperAdmin } from "../middleware/rbac.middleware";
 
@@ -46,6 +47,9 @@ router.post("/suprahpay/payouts/:orgId/send", sendPayoutForAdmin);
 router.get("/suprahpay/payouts/:orgId/payout-account", getPayoutAccountForAdmin);
 router.post("/suprahpay/payouts/:orgId/confirm-account", confirmPayoutAccountForAdmin);
 router.post("/suprahpay/payouts/record/:payoutId/check", checkPayoutForAdmin);
+// Online plan buying (2026-11-28): off until a super admin turns it on.
+router.get("/plan-buying", getPlanBuyingForAdmin);
+router.put("/plan-buying", updatePlanBuyingForAdmin);
 router.get("/users", adminController.getAllUsers);
 router.get("/stats", adminController.getSystemStats);
 router.get("/financials", adminController.getFinancialStats);

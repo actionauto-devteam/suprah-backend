@@ -14,10 +14,13 @@ import {
   canManagePlan,
   cardUpdateLink,
   changePlan,
+  clearPlanBuyingCache,
   getPlanView,
   leavePlanCheckout,
+  planBuyingOpen,
   planCheckoutResult,
   previewPlanChange,
+  savePlanBuying,
   startPlanCheckout,
 } from '../services/planBilling.service';
 
@@ -88,4 +91,17 @@ export const cancel = asyncHandler(async (req: Request, res: Response) => {
 export const cardLink = asyncHandler(async (req: Request, res: Response) => {
   await requirePlanManager(req);
   res.json(new ApiResponse(200, { url: await cardUpdateLink(req.orgId) }, 'Card page ready'));
+});
+
+/** GET /api/admin/plan-buying : whether online plan buying is on (super admins; read fresh). */
+export const getPlanBuyingForAdmin = asyncHandler(async (_req: Request, res: Response) => {
+  clearPlanBuyingCache();
+  res.json(new ApiResponse(200, { open: await planBuyingOpen() }, 'Online plan buying'));
+});
+
+/** PUT /api/admin/plan-buying { open: true | false } : turn online plan buying on or off (super admins). */
+export const updatePlanBuyingForAdmin = asyncHandler(async (req: Request, res: Response) => {
+  const user = req.user as IUser;
+  const open = await savePlanBuying(req.body?.open, String(user?._id ?? ''));
+  res.json(new ApiResponse(200, { open }, open ? 'Online plan buying is on' : 'Online plan buying is off'));
 });

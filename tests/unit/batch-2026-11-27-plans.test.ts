@@ -2,7 +2,8 @@
  * Phase 1 (2026-11-27): dealership plans paid by card through Stripe. Who can
  * buy, the payment page, the plan changing only on what Stripe reports,
  * upgrades, smaller plans, cancelling, failed payments, and super admins'
- * manual plans. Stripe, the database and notifications are stand-ins.
+ * manual plans, and the super admins' switch for buying plans online
+ * (2026-11-28). Stripe, the database and notifications are stand-ins.
  */
 jest.mock('stripe', () => {
   const instance = {
@@ -20,6 +21,7 @@ jest.mock('../../src/models/Organization.model', () => ({
   __esModule: true,
   default: { findById: jest.fn(), findOne: jest.fn(), findOneAndUpdate: jest.fn(), updateOne: jest.fn() },
 }));
+jest.mock('../../src/models/SystemConfig.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findOneAndUpdate: jest.fn() } }));
 jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default: { create: jest.fn(() => Promise.resolve()) } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: jest.fn() } }));
 jest.mock('../../src/utils/safeNotification', () => ({ notifyOrgAdmins: jest.fn(() => Promise.resolve()), safeCreateNotification: jest.fn(() => Promise.resolve()) }));
@@ -29,25 +31,33 @@ import fs from 'fs';
 import path from 'path';
 import Organization from '../../src/models/Organization.model';
 import AuditLog from '../../src/models/AuditLog.model';
+import SystemConfig from '../../src/models/SystemConfig.model';
 import User from '../../src/models/User.model';
 import { notifyOrgAdmins } from '../../src/utils/safeNotification';
 import { notifySuperAdmins } from '../../src/services/dealershipPayouts.service';
 import {
   FAILED_PAYMENT_GRACE_MS,
+  PLAN_BUYING_CLOSED_MESSAGE,
   applyPaidCheckout,
   canManagePlan,
+  cardUpdateLink,
   changePlan,
+  clearPlanBuyingCache,
   handlePlanEvent,
   planCheckoutResult,
+  planBuyingOpen,
   planPriceId,
   planViewOf,
+  previewPlanChange,
   refuseManualPlanOverCard,
+  savePlanBuying,
   startPlanCheckout,
   syncPlan,
 } from '../../src/services/planBilling.service';
 
 const stripe = (jest.requireMock('stripe') as { instance: any }).instance;
 const orgs = Organization as unknown as Record<string, jest.Mock>;
+const settings = SystemConfig as unknown as Record<string, jest.Mock>;
 
 const ORG_ID = '64b7f0c2a1b2c3d4e5f60718';
 const USER_ID = '64b7f0c2a1b2c3d4e5f60801';
@@ -83,6 +93,10 @@ beforeEach(() => {
     return Promise.resolve({ data: tier ? [{ id: PRICE[tier] }] : [] });
   });
   orgs.updateOne.mockResolvedValue({});
+  // Online plan buying is on in these tests unless one says otherwise.
+  clearPlanBuyingCache();
+  settings.findOne.mockReturnValue(q({ value: { open: true } }));
+  settings.findOneAndUpdate.mockResolvedValue({});
 });
 
 describe('who can buy and what the page shows', () => {
@@ -410,5 +424,111 @@ describe('answers of 2026-11-27', () => {
     const { cardUpdateLink } = await import('../../src/services/planBilling.service');
     expect(await cardUpdateLink(ORG_ID)).toBe('https://billing.stripe.test/p/1');
     expect(stripe.customers.update).toHaveBeenCalledWith('cus_1', { email: 'owner@dealer.com' });
+  });
+});
+
+describe("online plan buying, the super admins' switch (2026-11-28)", () => {
+  const closed = () => {
+    clearPlanBuyingCache();
+    settings.findOne.mockReturnValue(q({ value: { open: false } }));
+  };
+  const cardPlan = (tier: string, billing: Record<string, unknown> = {}) =>
+    q(org({ subscription: { tier, status: 'active' } }, { stripeSubscriptionId: 'sub_1', stripeCustomerId: 'cus_1', cardLast4: '4242', ...billing }));
+
+  it('is off until a super admin turns it on: nothing saved, or anything but on, counts as off', async () => {
+    for (const saved of [null, { value: null }, { value: {} }, { value: { open: 'true' } }, { value: { open: 1 } }, { value: 'open' }, { value: { open: false } }]) {
+      clearPlanBuyingCache();
+      settings.findOne.mockReturnValueOnce(q(saved));
+      expect(await planBuyingOpen()).toBe(false);
+    }
+    clearPlanBuyingCache();
+    settings.findOne.mockReturnValueOnce(q({ value: { open: true } }));
+    expect(await planBuyingOpen()).toBe(true);
+    expect(settings.findOne).toHaveBeenCalledWith({ key: 'plan_buying' });
+    // The Subscription page is told; off unless said otherwise.
+    expect(planViewOf(org() as any, true).buyingOpen).toBe(false);
+    expect(planViewOf(org() as any, true, true).buyingOpen).toBe(true);
+  });
+
+  it('while off: no new plan, upgrade or smaller plan, and nothing reaches Stripe (a plan Suprah set by hand stays as it is)', async () => {
+    closed();
+    orgs.findById.mockReturnValue(q(org({ subscription: { tier: 'suprah_premium_ultra', status: 'active' } })));
+    for (const tier of ['suprah_premium_ultra', 'suprah_premium']) {
+      await expect(startPlanCheckout(ORG_ID, tier, { _id: USER_ID })).rejects.toMatchObject({ statusCode: 403, message: PLAN_BUYING_CLOSED_MESSAGE });
+    }
+    expect(PLAN_BUYING_CLOSED_MESSAGE).toMatch(/isn't open yet.*support@suprahai\.com/);
+    expect(orgs.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+
+    orgs.findById.mockReturnValue(cardPlan('suprah_premium'));
+    await expect(previewPlanChange(ORG_ID, 'suprah_premium_pro')).rejects.toMatchObject({ statusCode: 403 });
+    for (const tier of ['suprah_premium_pro', 'suprah_premium_ultra']) {
+      await expect(changePlan(ORG_ID, tier, USER_ID)).rejects.toMatchObject({ statusCode: 403, message: PLAN_BUYING_CLOSED_MESSAGE });
+    }
+    orgs.findById.mockReturnValue(cardPlan('suprah_premium_ultra'));
+    await expect(changePlan(ORG_ID, 'suprah_premium', USER_ID)).rejects.toMatchObject({ statusCode: 403 });
+    expect(stripe.invoices.createPreview).not.toHaveBeenCalled();
+    expect(stripe.subscriptions.retrieve).not.toHaveBeenCalled();
+    expect(stripe.subscriptions.update).not.toHaveBeenCalled();
+    expect(orgs.updateOne).not.toHaveBeenCalled();
+  });
+
+  it('while off, a plan already paid by card can still be cancelled, kept, have its card updated, and a page already paid still gives the plan', async () => {
+    closed();
+    orgs.findById.mockReturnValue(cardPlan('suprah_premium_ultra'));
+    stripe.subscriptions.retrieve.mockResolvedValue(sub('suprah_premium_ultra'));
+    stripe.subscriptions.update.mockResolvedValue({});
+    expect(await changePlan(ORG_ID, 'suprah_go', USER_ID)).toBe('cancel_scheduled');
+    orgs.findById.mockReturnValue(cardPlan('suprah_premium_ultra', { cancelAtPeriodEnd: true, scheduledTier: 'suprah_go' }));
+    expect(await changePlan(ORG_ID, 'suprah_premium_ultra', USER_ID)).toBe('kept');
+
+    stripe.billingPortal.sessions.create.mockResolvedValueOnce({ url: 'https://billing.stripe.test/p/2' });
+    stripe.customers.update.mockResolvedValueOnce({});
+    expect(await cardUpdateLink(ORG_ID)).toBe('https://billing.stripe.test/p/2');
+
+    // Paid just before it was turned off: Stripe's message still gives the plan.
+    stripe.subscriptions.retrieve.mockResolvedValue(sub('suprah_premium'));
+    orgs.findById.mockReturnValue(q(org({}, { checkoutSessionId: 'cs_test_9' })));
+    orgs.findOneAndUpdate.mockResolvedValueOnce({ _id: ORG_ID });
+    const paid = {
+      id: 'cs_test_9', mode: 'subscription', status: 'complete', payment_status: 'paid', subscription: 'sub_1',
+      metadata: { kind: 'suprah_plan', organizationId: ORG_ID, tier: 'suprah_premium', userId: USER_ID },
+    };
+    expect(await applyPaidCheckout(paid as any)).toBe('applied');
+  });
+
+  it('super admins turn it on or off: only on or off is accepted, this server sees it at once, and the change is in the audit history', async () => {
+    for (const bad of ['true', 1, null, undefined, { $ne: null }]) {
+      await expect(savePlanBuying(bad, USER_ID)).rejects.toMatchObject({ statusCode: 400 });
+    }
+    expect(settings.findOneAndUpdate).not.toHaveBeenCalled();
+
+    settings.findOne.mockReturnValue(q(null));
+    expect(await savePlanBuying(true, USER_ID)).toBe(true);
+    expect(settings.findOneAndUpdate).toHaveBeenCalledWith(
+      { key: 'plan_buying' },
+      { $set: expect.objectContaining({ value: expect.objectContaining({ open: true }) }) },
+      { upsert: true, new: true },
+    );
+    expect(await planBuyingOpen()).toBe(true);
+    expect(AuditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      entityType: 'System', entityId: 'plan_buying', reason: 'Online plan buying turned on', performedBy: USER_ID, changes: { before: false, after: true },
+    }));
+
+    // Saving the same again isn't recorded twice; turning it off is.
+    (AuditLog.create as jest.Mock).mockClear();
+    settings.findOne.mockReturnValue(q({ value: { open: true } }));
+    await savePlanBuying(true, USER_ID);
+    expect(AuditLog.create).not.toHaveBeenCalled();
+    expect(await savePlanBuying(false, USER_ID)).toBe(false);
+    expect(await planBuyingOpen()).toBe(false);
+    expect(AuditLog.create).toHaveBeenCalledWith(expect.objectContaining({ reason: 'Online plan buying turned off', changes: { before: true, after: false } }));
+
+    // Super admins only: the routes sit behind the super admin check.
+    const routes = fs.readFileSync(path.join(__dirname, '../../src/routes/admin.routes.ts'), 'utf8');
+    const guard = routes.indexOf('router.use(requireSuperAdmin);');
+    expect(guard).toBeGreaterThan(0);
+    expect(routes.indexOf('router.get("/plan-buying", getPlanBuyingForAdmin);')).toBeGreaterThan(guard);
+    expect(routes.indexOf('router.put("/plan-buying", updatePlanBuyingForAdmin);')).toBeGreaterThan(guard);
   });
 });

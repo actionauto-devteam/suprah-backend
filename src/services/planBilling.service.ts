@@ -14,12 +14,15 @@
  * - The plan only changes on what Stripe itself reports (its signed messages,
  *   or Suprah's server asking Stripe), never on what a browser sends back.
  * - Plan money is Suprah's: it never goes through dealership payouts.
+ * - Buying and changing plans online stays off until a super admin turns it
+ *   on in Admin, SuprahPay (2026-11-28); plans already paid by card keep working.
  */
 import Stripe from 'stripe';
 import mongoose from 'mongoose';
 import config from '../config';
 import Organization, { SubscriptionTier } from '../models/Organization.model';
 import AuditLog from '../models/AuditLog.model';
+import SystemConfig from '../models/SystemConfig.model';
 import User from '../models/User.model';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
@@ -207,6 +210,73 @@ function stripeError(error: any): boolean {
   return !!error && typeof error === 'object' && typeof error.type === 'string' && error.type.startsWith('Stripe');
 }
 
+// ─── Online plan buying (2026-11-28) ──────────────────────────────────────────
+
+/**
+ * Whether dealership owners and admins can buy, upgrade or downgrade a plan by
+ * card. A super admin turns it on in Admin, SuprahPay once Stripe payments
+ * have been tested; until then (nothing saved, or anything but "on") it is
+ * off. Off never touches a plan already paid by card: Stripe's messages are
+ * still handled, a payment page already paid still gives the plan, and the
+ * owner or an admin can still cancel it, undo a cancel or update the card.
+ */
+export const PLAN_BUYING_CONFIG_KEY = 'plan_buying';
+export const PLAN_BUYING_CLOSED_MESSAGE =
+  "Buying or changing plans online isn't open yet. To change your dealership's plan, contact Suprah AI support at support@suprahai.com.";
+
+// Read once and kept briefly, so each page visit doesn't look it up. A change
+// made on another server shows here within this time.
+const BUYING_CACHE_MS = 30_000;
+let buyingCache: { open: boolean; at: number } | null = null;
+
+export function clearPlanBuyingCache() {
+  buyingCache = null;
+}
+
+export async function planBuyingOpen(): Promise<boolean> {
+  if (buyingCache && Date.now() - buyingCache.at < BUYING_CACHE_MS) return buyingCache.open;
+  const doc = await SystemConfig.findOne({ key: PLAN_BUYING_CONFIG_KEY }).select('value').lean();
+  const value = (doc as { value?: unknown } | null)?.value;
+  const open = !!value && typeof value === 'object' && (value as { open?: unknown }).open === true;
+  buyingCache = { open, at: Date.now() };
+  return open;
+}
+
+async function requirePlanBuyingOpen() {
+  if (!(await planBuyingOpen())) throw new ApiError(403, PLAN_BUYING_CLOSED_MESSAGE);
+}
+
+/** A super admin turns online plan buying on or off (kept in the audit history). */
+export async function savePlanBuying(rawOpen: unknown, actorId: string): Promise<boolean> {
+  if (typeof rawOpen !== 'boolean') throw new ApiError(400, 'Choose whether online plan buying is on or off.');
+  clearPlanBuyingCache();
+  const before = await planBuyingOpen();
+  await SystemConfig.findOneAndUpdate(
+    { key: PLAN_BUYING_CONFIG_KEY },
+    {
+      $set: {
+        value: { open: rawOpen, setAt: new Date().toISOString() },
+        description: 'Plans: whether dealership owners and admins can buy or change plans by card (super admins)',
+      },
+    },
+    { upsert: true, new: true },
+  );
+  buyingCache = { open: rawOpen, at: Date.now() };
+  if (before !== rawOpen) {
+    Promise.resolve(
+      AuditLog.create({
+        entityType: 'System',
+        entityId: PLAN_BUYING_CONFIG_KEY,
+        action: 'UPDATE',
+        reason: rawOpen ? 'Online plan buying turned on' : 'Online plan buying turned off',
+        ...(mongoose.isValidObjectId(actorId) ? { performedBy: actorId } : {}),
+        changes: { before, after: rawOpen },
+      }),
+    ).catch(() => undefined);
+  }
+  return rawOpen;
+}
+
 // ─── What the Subscription page shows ─────────────────────────────────────────
 
 export interface PlanView {
@@ -225,10 +295,12 @@ export interface PlanView {
   /** The card's brand and last 4 digits, for the owner and admins only. */
   card: { brand: string; last4: string } | null;
   canManage: boolean;
+  /** Online plan buying is on (a super admin's switch, 2026-11-28). */
+  buyingOpen: boolean;
   plans: Array<{ id: SubscriptionTier; name: string; price: number; seatLimit: number | null; purchasable: boolean }>;
 }
 
-export function planViewOf(org: PlanOrg, canManage: boolean): PlanView {
+export function planViewOf(org: PlanOrg, canManage: boolean, buyingOpen = false): PlanView {
   const tier = currentTierOf(org);
   const billing = org.planBilling ?? {};
   const billedByCard = !!billing.stripeSubscriptionId;
@@ -246,6 +318,7 @@ export function planViewOf(org: PlanOrg, canManage: boolean): PlanView {
     paymentFailedAt: billedByCard && billing.failedAt ? new Date(billing.failedAt).toISOString() : null,
     card: canManage && billing.cardLast4 ? { brand: billing.cardBrand || 'card', last4: billing.cardLast4 } : null,
     canManage,
+    buyingOpen,
     plans: TIER_IDS.filter((id) => isPurchasableTier(id)).map((id) => ({
       id,
       name: TIER_LABELS[id],
@@ -267,7 +340,13 @@ export async function getPlanView(orgId: unknown, canManage: (org: PlanOrg) => b
       logger.warn({ organizationId: String(org._id), err: (error as Error)?.message }, 'Plan check with Stripe failed');
     }
   }
-  return planViewOf(org, canManage(org));
+  let buyingOpen = false;
+  try {
+    buyingOpen = await planBuyingOpen();
+  } catch {
+    // Shown as off; the server checks again before any purchase.
+  }
+  return planViewOf(org, canManage(org), buyingOpen);
 }
 
 // ─── Records ──────────────────────────────────────────────────────────────────
@@ -395,6 +474,7 @@ async function clearCheckout(orgId: unknown, sessionId: string) {
  * Suprah sells the plan.
  */
 export async function startPlanCheckout(orgId: unknown, tierInput: unknown, user: { _id?: unknown; email?: string }) {
+  await requirePlanBuyingOpen();
   if (!isPaidTier(tierInput)) throw new ApiError(400, 'Choose one of the paid plans: Suprah Premium, Premium Pro or Premium Ultra.');
   const tier = tierInput;
   let org = await planOrg(orgId);
@@ -629,6 +709,7 @@ async function activeSubscriptionOf(org: PlanOrg): Promise<Stripe.Subscription> 
 
 /** The upgrade's charge today (the difference for the rest of the month), from Stripe. */
 export async function previewPlanChange(orgId: unknown, tierInput: unknown) {
+  await requirePlanBuyingOpen();
   if (!isPaidTier(tierInput)) throw new ApiError(400, 'Choose one of the paid plans.');
   const org = await planOrg(orgId);
   const current = currentTierOf(org);
@@ -682,6 +763,8 @@ export async function changePlan(orgId: unknown, tierInput: unknown, actorId: st
   const tier = tierInput;
   const org = await planOrg(orgId);
   const current = currentTierOf(org);
+  // Online buying off: a card plan already paid for can still be cancelled or kept, not changed (2026-11-28).
+  if (tier !== current && tier !== 'suprah_go') await requirePlanBuyingOpen();
   const billing = org.planBilling ?? {};
   const sub = await activeSubscriptionOf(org);
   const item = sub.items.data[0];
