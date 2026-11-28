@@ -9,7 +9,7 @@ import { ApiError } from "../utils/ApiError";
 import { SIGN_IN_AGAIN, VEHICLE_NOT_FOUND } from "../utils/userMessages";
 import { MARKETPLACE_VEHICLE_FILTER } from "../utils/marketplaceVehicle";
 import { vehicleLookupScope } from "../utils/vehicleLookupScope";
-import { planListingQuery } from "../services/planListings.service";
+import { planListingCondition, planListingQuery } from "../services/planListings.service";
 import {
   VEHICLE_STATUS_CHANGED_TYPE,
   carOnTheWayMessage,
@@ -1965,6 +1965,9 @@ const getMarketplaceVehicles = asyncHandler(
 
     const searchClause = marketplaceSearchClause(searchParam || q);
     if (searchClause) and.push(searchClause);
+    // Cars waiting for a spot on their dealership's plan (2026-11-28) don't show yet.
+    const shownByPlan = await planListingCondition();
+    if (shownByPlan) and.push(shownByPlan);
     if (and.length) filter.$and = and;
 
     const { key: sortKey, sort: sortObj } = marketplaceSort(sortBy, sortOrder);
@@ -2060,11 +2063,14 @@ const getMarketplaceFilters = asyncHandler(
       }
     }
 
-    // Customers only see filters for Ready for Sale vehicles
+    // Customers only see filters for Ready for Sale vehicles (and only cars
+    // their dealership's plan shows, 2026-11-28)
+    const shownByPlan = await planListingQuery();
     const scopedQuery = buildScopedFilterQuery(req.query, {
       status: "Ready for Sale",
       isDeleted: false,
       isArchived: { $ne: true },
+      ...shownByPlan,
     });
 
     // Make is always unscoped — show all available makes regardless of other filter selections
@@ -2072,6 +2078,7 @@ const getMarketplaceFilters = asyncHandler(
       status: "Ready for Sale",
       isDeleted: false,
       isArchived: { $ne: true },
+      ...shownByPlan,
     };
 
     const [makes, models, statuses, years, locations, bodyStyles, driveTrains] =

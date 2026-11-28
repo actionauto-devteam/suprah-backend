@@ -4,6 +4,7 @@ import { asyncHandler } from "../utils/asyncHandler";
 import { ApiResponse } from "../utils/ApiResponse";
 import { ApiError } from "../utils/ApiError";
 import Vehicle from "../models/Vehicle.model";
+import { withPlanListings } from "../services/planListings.service";
 import CustomerShopAiSession, {
   IShopPreferences,
   CUSTOMER_SHOP_AI_DEFAULT_PREFERENCES,
@@ -185,20 +186,21 @@ function escapeRegex(s: string): string {
 }
 
 async function fetchCandidates(p: IShopPreferences): Promise<any[]> {
-  let candidates = await Vehicle.find(buildCandidateFilter(p))
+  // Only cars their dealership's plan shows in Shop (2026-11-28).
+  let candidates = await Vehicle.find(await withPlanListings(buildCandidateFilter(p)))
     .limit(CANDIDATE_LIMIT)
     .lean();
 
   if (candidates.length < 3) {
-    candidates = await Vehicle.find(buildCandidateFilter(p, true))
+    candidates = await Vehicle.find(await withPlanListings(buildCandidateFilter(p, true)))
       .limit(CANDIDATE_LIMIT)
       .lean();
   }
   if (candidates.length === 0) {
-    candidates = await Vehicle.find({
+    candidates = await Vehicle.find(await withPlanListings({
       status: "Ready for Sale",
       isDeleted: false,
-    })
+    }))
       .limit(CANDIDATE_LIMIT)
       .lean();
   }

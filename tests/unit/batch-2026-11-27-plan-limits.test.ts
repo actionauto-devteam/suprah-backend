@@ -648,3 +648,17 @@ describe('Phase 2b: car listings in Shop (2026-11-28)', () => {
     expect(routes.indexOf("router.get('/plan/listings'")).toBeGreaterThan(routes.indexOf("\"Only your dealership's staff can view or manage payments.\""));
   });
 });
+
+describe("Phase 2b: Shop's own searches (separate commit for sir RJ's review)", () => {
+  it('the Shop list and its filters, the shopping assistant and Shop AI only offer cars the plan shows', () => {
+    const read = (p: string) => fs.readFileSync(path.join(__dirname, '../../src', p), 'utf8');
+    const vehicles = read('controllers/vehicle.controller.ts');
+    expect(vehicles).toMatch(/const shownByPlan = await planListingCondition\(\);\r?\n\s+if \(shownByPlan\) and\.push\(shownByPlan\);\r?\n\s+if \(and\.length\) filter\.\$and = and;/);
+    expect(vehicles.match(/isArchived: \{ \$ne: true \},\r?\n\s+\.\.\.shownByPlan,/g)).toHaveLength(2);
+    const assistant = read('controllers/shopAssistant.controller.ts');
+    expect(assistant).toContain('Vehicle.find(await withPlanListings(filter))');
+    expect(assistant).toContain("const forSale = await withPlanListings({ status: 'Ready for Sale', isDeleted: false });");
+    const shopAi = read('controllers/customerShopAi.controller.ts');
+    expect(shopAi.match(/Vehicle\.find\(await withPlanListings\(/g)).toHaveLength(3);
+  });
+});

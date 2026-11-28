@@ -5,6 +5,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import Vehicle from '../models/Vehicle.model';
+import { withPlanListings } from '../services/planListings.service';
 import ShopAssistantChat, { IShopPreferences } from '../models/ShopAssistantChat.model';
 import membershipService from '../services/membership.service';
 import logger from '../utils/logger';
@@ -59,7 +60,8 @@ async function fetchVehicleContext(prefs: IShopPreferences) {
     if (prefs.budgetMin != null) filter.price.$gte = Math.round(prefs.budgetMin * 0.85);
   }
 
-  const pool = await Vehicle.find(filter)
+  // Only cars their dealership's plan shows in Shop (2026-11-28).
+  const pool = await Vehicle.find(await withPlanListings(filter))
     .sort({ dateAdded: -1 })
     .limit(30)
     .select(
@@ -67,9 +69,10 @@ async function fetchVehicleContext(prefs: IShopPreferences) {
     )
     .lean();
 
+  const forSale = await withPlanListings({ status: 'Ready for Sale', isDeleted: false });
   const [total, makes] = await Promise.all([
-    Vehicle.countDocuments({ status: 'Ready for Sale', isDeleted: false }),
-    Vehicle.distinct('make', { status: 'Ready for Sale', isDeleted: false }),
+    Vehicle.countDocuments(forSale),
+    Vehicle.distinct('make', forSale),
   ]);
 
   return {
