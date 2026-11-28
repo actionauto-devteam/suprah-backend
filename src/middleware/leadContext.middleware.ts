@@ -3,6 +3,7 @@ import { ApiError } from '../utils/ApiError';
 import { asyncHandler } from '../utils/asyncHandler';
 import Vehicle from '../models/Vehicle.model';
 import { isOnMarketplace, VEHICLE_NOT_FOR_SALE } from '../utils/marketplaceVehicle';
+import { planShows } from '../services/planListings.service';
 
 export const resolveLeadContext = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   const { vehicleId } = req.body;
@@ -34,8 +35,9 @@ export const resolveLeadContext = asyncHandler(async (req: Request, res: Respons
     if (user.role !== 'super_admin' && userOrgId !== targetOrgId) {
       throw new ApiError(403, 'Unauthorized: You do not have permission to create leads for this organization');
     }
-  } else if (user.role !== 'super_admin' && !isOnMarketplace(vehicle)) {
-    // Customers can only ask about or apply for cars that are for sale.
+  } else if (user.role !== 'super_admin' && (!isOnMarketplace(vehicle) || !(await planShows(vehicle)))) {
+    // Customers can only ask about or apply for cars that are for sale (and
+    // shown on the dealership's plan, 2026-11-28).
     throw new ApiError(404, VEHICLE_NOT_FOR_SALE);
   }
 

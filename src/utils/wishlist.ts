@@ -5,6 +5,7 @@ export type WishlistEntry = Record<string, unknown> & { id: string; available: b
 
 type StoredVehicle = {
   _id: { toString(): string };
+  organizationId?: unknown;
   status?: unknown;
   isArchived?: unknown;
   isDeleted?: unknown;
@@ -21,12 +22,14 @@ type StoredVehicle = {
  * the dealer's cost or how many leads it has) with available: true. A car
  * that's been sold, archived or removed comes with just enough to recognise
  * and remove it, and available: false, instead of failing when it's opened.
- * A saved car whose record no longer exists is left out.
+ * A saved car whose record no longer exists is left out. A car waiting for a
+ * spot on its dealership's plan (2026-11-28) is listed as not available.
  */
 export function wishlistEntries<V extends StoredVehicle>(
   savedVehicleIds: string[],
   vehicles: V[],
   toCustomerVehicle: (vehicle: V) => Record<string, unknown>,
+  shownByPlan: (vehicle: V) => boolean = () => true,
 ): WishlistEntry[] {
   const byId = new Map(vehicles.map((vehicle) => [vehicle._id.toString(), vehicle]));
   const entries: WishlistEntry[] = [];
@@ -34,7 +37,7 @@ export function wishlistEntries<V extends StoredVehicle>(
     const vehicle = byId.get(id);
     if (!vehicle) continue;
     entries.push(
-      isOnMarketplace(vehicle)
+      isOnMarketplace(vehicle) && shownByPlan(vehicle)
         ? { ...toCustomerVehicle(vehicle), id, available: true }
         : unavailableEntry(id, vehicle),
     );

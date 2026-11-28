@@ -25,6 +25,44 @@ export const TIER_LOCATION_LIMITS: Record<SubscriptionTier, number | null> = {
     suprah_origin: null,
 };
 
+/**
+ * Counted caps from the Plans page (Phase 2b, 2026-11-28; null = unlimited).
+ * Leads: active leads, and only adding one by hand is refused (customers'
+ * inquiries always come in). Listings: cars customers see in Shop; the rest
+ * wait hidden. Projects: project groups. Channels: Suprah Space group chats.
+ */
+export const TIER_LEAD_LIMITS: Record<SubscriptionTier, number | null> = {
+    suprah_go: 250,
+    suprah_premium: null,
+    suprah_premium_pro: null,
+    suprah_premium_ultra: null,
+    suprah_origin: null,
+};
+
+export const TIER_LISTING_LIMITS: Record<SubscriptionTier, number | null> = {
+    suprah_go: 50,
+    suprah_premium: null,
+    suprah_premium_pro: null,
+    suprah_premium_ultra: null,
+    suprah_origin: null,
+};
+
+export const TIER_PROJECT_LIMITS: Record<SubscriptionTier, number | null> = {
+    suprah_go: 2,
+    suprah_premium: 2,
+    suprah_premium_pro: null,
+    suprah_premium_ultra: null,
+    suprah_origin: null,
+};
+
+export const TIER_CHANNEL_LIMITS: Record<SubscriptionTier, number | null> = {
+    suprah_go: 1,
+    suprah_premium: null,
+    suprah_premium_pro: null,
+    suprah_premium_ultra: null,
+    suprah_origin: null,
+};
+
 export const TIER_PRICES: Record<SubscriptionTier, number> = {
     suprah_go: 0,
     suprah_premium: 30,

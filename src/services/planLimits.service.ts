@@ -17,6 +17,11 @@
  *   count; drivers and customers never do. Everyone already there keeps
  *   working; only adding someone new is refused when the seats are used.
  * - Locations: active CRM locations.
+ * - Counted caps (Phase 2b, 2026-11-28): active leads (only adding one by hand
+ *   is refused; customers' inquiries always come in), projects (project
+ *   groups) and Suprah Space channels (staff group chats). Existing ones all
+ *   keep working; only adding a new one past the plan is refused. Car
+ *   listings are in planListings.service (extra cars wait hidden from Shop).
  */
 import { NextFunction, Request, RequestHandler, Response } from 'express';
 import mongoose from 'mongoose';
@@ -25,6 +30,13 @@ import User from '../models/User.model';
 import CrmUser from '../models/CrmUser.model';
 import CrmLocation from '../models/CrmLocation.model';
 import Invitation from '../models/Invitation.model';
+import Lead from '../models/lead.model';
+import ProjectGroup from '../models/ProjectGroup.model';
+import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
+import Vehicle from '../models/Vehicle.model';
+import { LIFECYCLE_ACTIVE_STATUSES } from '../constants/leadStatus';
+import { LEAD_SOURCE } from '../constants/leadSource';
+import { MARKETPLACE_VEHICLE_FILTER } from '../utils/marketplaceVehicle';
 import SystemConfig from '../models/SystemConfig.model';
 import AuditLog from '../models/AuditLog.model';
 import auth from '../middleware/auth.middleware';
@@ -32,7 +44,16 @@ import crmAuth from '../middleware/crmAuth.middleware';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { notifyOrgAdmins } from '../utils/safeNotification';
-import { TIER_LABELS, TIER_LOCATION_LIMITS, TIER_SEAT_LIMITS, isValidTier } from '../config/subscriptionTiers';
+import {
+  TIER_CHANNEL_LIMITS,
+  TIER_LABELS,
+  TIER_LEAD_LIMITS,
+  TIER_LISTING_LIMITS,
+  TIER_LOCATION_LIMITS,
+  TIER_PROJECT_LIMITS,
+  TIER_SEAT_LIMITS,
+  isValidTier,
+} from '../config/subscriptionTiers';
 import {
   PLAN_FEATURE_LABELS,
   PLAN_FEATURE_MIN_TIER,
@@ -159,7 +180,7 @@ async function tellDealerships(startsAt: Date | null) {
         'general',
         !startsAt ? 'Plan limits are off' : alreadyOn ? 'Plan limits are on' : 'Plan limits start soon',
         startsAt
-          ? `${alreadyOn ? 'From today' : `From ${day}`}, your plan's limits apply: features your plan doesn't include are locked, and staff or locations beyond your plan's seats and locations can't be added. Everyone already on your team keeps working. See your plan on the Subscription page.`
+          ? `${alreadyOn ? 'From today' : `From ${day}`}, your plan's limits apply: features your plan doesn't include are locked; staff, locations, leads added by hand, projects and Suprah Space channels can't be added beyond what your plan allows; and cars ready for sale beyond your plan's listings wait before customers see them in Shop. Everyone already on your team keeps working. See your plan on the Subscription page.`
           : "Plan limits won't start for now. Nothing is locked; Suprah will tell you before that changes.",
         { route: '/subscription' },
       );
@@ -220,18 +241,97 @@ export async function locationsInUse(orgId: string): Promise<number> {
   return CrmLocation.countDocuments({ organizationId: String(orgId), status: 'active' });
 }
 
+/**
+ * Active leads (the CRM's own meaning: not closed, sold, lost or Not a Lead,
+ * and not combined into another lead). Demo Lab customers don't count.
+ */
+export async function activeLeadsInUse(orgId: string): Promise<number> {
+  return Lead.countDocuments({
+    organizationId: orgId,
+    status: { $in: LIFECYCLE_ACTIVE_STATUSES },
+    'combinedInto.leadId': { $exists: false },
+    source: { $ne: LEAD_SOURCE.DEMO },
+  });
+}
+
+/** Project groups not deleted. */
+export async function projectsInUse(orgId: string): Promise<number> {
+  return ProjectGroup.countDocuments({ organizationId: orgId, deletedAt: null });
+}
+
+/**
+ * The channels Suprah Space makes by itself (kept in step with shiftAlerts.service
+ * and supraspace.controller); they never count.
+ */
+export const AUTOMATIC_CHANNEL_NAMES = ['Shift Alerts', 'DayPulse Reports'];
+
+/**
+ * Suprah Space channels staff made (group chats). Direct messages, Spaces,
+ * customer support and call chats, and the automatic channels don't count.
+ */
+export async function channelsInUse(orgId: string): Promise<number> {
+  const staff = await CrmUser.find({ organizationId: orgId }).select('_id').lean<Array<{ _id: unknown }>>();
+  const ids = staff.map((person) => person._id);
+  if (!ids.length) return 0;
+  return SupraSpaceConversation.countDocuments({
+    type: 'group',
+    members: { $in: ids },
+    createdBy: { $in: ids },
+    isActive: { $ne: false },
+    deletedAt: null,
+    'metadata.type': null,
+    name: { $nin: AUTOMATIC_CHANNEL_NAMES },
+  });
+}
+
+/** Cars ready for sale that customers could see (before the plan's listing cap). */
+export async function carsReadyForSale(orgId: string): Promise<number> {
+  return Vehicle.countDocuments({ organizationId: String(orgId), isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER });
+}
+
 export const seatLimitOf = (tier: SubscriptionTier): number | null => TIER_SEAT_LIMITS[tier] ?? null;
 export const locationLimitOf = (tier: SubscriptionTier): number | null => TIER_LOCATION_LIMITS[tier] ?? null;
 
+type CountKind = 'seats' | 'locations' | 'leads' | 'projects' | 'channels';
+
+const CAPS: Record<CountKind, Record<SubscriptionTier, number | null>> = {
+  seats: TIER_SEAT_LIMITS,
+  locations: TIER_LOCATION_LIMITS,
+  leads: TIER_LEAD_LIMITS,
+  projects: TIER_PROJECT_LIMITS,
+  channels: TIER_CHANNEL_LIMITS,
+};
+
+/** The plan's limit for something it counts (null = unlimited). */
+export const capOf = (kind: CountKind, tier: SubscriptionTier): number | null => CAPS[kind][tier] ?? null;
+
 /** What the Subscription page and the staff menu show about limits. */
 export async function planLimitsView(orgId: string, tier: SubscriptionTier) {
-  const [start, holders, locations] = await Promise.all([planLimitsStart(), seatHolders(orgId), locationsInUse(orgId)]);
+  const [start, holders, locations, leads, projects, channels, ready] = await Promise.all([
+    planLimitsStart(),
+    seatHolders(orgId),
+    locationsInUse(orgId),
+    activeLeadsInUse(orgId),
+    projectsInUse(orgId),
+    channelsInUse(orgId),
+    carsReadyForSale(orgId),
+  ]);
   const active = !!start && start.getTime() <= Date.now();
+  const listingLimit = TIER_LISTING_LIMITS[tier] ?? null;
   return {
     active,
     startsAt: start ? start.toISOString() : null,
     seats: { used: holders.size, limit: seatLimitOf(tier) },
     locations: { used: locations, limit: locationLimitOf(tier) },
+    leads: { used: leads, limit: capOf('leads', tier) },
+    projects: { used: projects, limit: capOf('projects', tier) },
+    channels: { used: channels, limit: capOf('channels', tier) },
+    // Cars ready for sale, and how many customers see in Shop (the rest wait once limits are on).
+    listings: {
+      ready,
+      limit: listingLimit,
+      shown: active && listingLimit !== null ? Math.min(ready, listingLimit) : ready,
+    },
     lockedFeatures: lockedFeaturesFor(tier).map((feature) => ({ feature, label: PLAN_FEATURE_LABELS[feature] })),
   };
 }
@@ -316,8 +416,6 @@ function lockedError(feature: PlanFeature): ApiError {
   );
 }
 
-type CountKind = 'seats' | 'locations';
-
 interface CountCheck {
   prefix: string;
   signIn: SignInKind;
@@ -363,7 +461,45 @@ export const COUNT_CHECKS: CountCheck[] = [
   },
   { prefix: '/crm/locations', signIn: 'crm', kind: 'locations', method: 'POST', path: '/' },
   { prefix: '/crm/locations', signIn: 'crm', kind: 'locations', method: 'POST', path: /^\/[^/]+\/restore\/?$/ },
+  // Phase 2b (2026-11-28). Leads added by hand: Add Lead, and Start a new lead
+  // for a customer whose lead was closed. Customers' inquiries (email, texts,
+  // calls, the website, Shop) never go through these and always come in.
+  { prefix: '/leads', signIn: 'crm', kind: 'leads', method: 'POST', path: '/' },
+  { prefix: '/crm/lead-intake', signIn: 'crm', kind: 'leads', method: 'POST', path: /^\/leads\/[^/]+\/fresh-lead\/?$/ },
+  { prefix: '/crm/projects', signIn: 'crm', kind: 'projects', method: 'POST', path: '/groups' },
+  { prefix: '/supraspace', signIn: 'crm', kind: 'channels', method: 'POST', path: '/conversations/group' },
 ];
+
+/** In use now, for the counted caps other than seats. */
+const IN_USE: Record<Exclude<CountKind, 'seats'>, (orgId: string) => Promise<number>> = {
+  locations: locationsInUse,
+  leads: activeLeadsInUse,
+  projects: projectsInUse,
+  channels: channelsInUse,
+};
+
+/** What the person is told when a counted cap is reached (not seats). */
+function capMessage(kind: Exclude<CountKind, 'seats'>, limit: number, used: number): string {
+  const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
+  switch (kind) {
+    case 'locations':
+      return `Your plan allows ${limit} ${plural(limit, 'location', 'locations')} and your dealership has ${used}. Archive one or upgrade on the Subscription page to add more.`;
+    case 'leads':
+      return `Your plan allows ${limit} active leads and your dealership has ${used}, so a lead can't be added by hand. Customers' inquiries still come in as new leads. Close leads you're done with (for example Sold or Bought Elsewhere) or upgrade on the Subscription page.`;
+    case 'projects':
+      return `Your plan allows ${limit} active ${plural(limit, 'project', 'projects')} (project groups) and your dealership has ${used}. Delete one you no longer need or upgrade on the Subscription page to add more.`;
+    case 'channels':
+      return `Your plan allows ${limit} Suprah Space ${plural(limit, 'channel', 'channels')} and your dealership has ${used}. Direct messages aren't limited. Delete a channel you no longer need or upgrade on the Subscription page to add more.`;
+  }
+}
+
+const ADDING: Record<CountKind, string> = {
+  seats: 'a person',
+  locations: 'a location',
+  leads: 'a lead',
+  projects: 'a project',
+  channels: 'a channel',
+};
 
 function countMatch(check: CountCheck, req: Request): { hit: boolean; match: RegExpExecArray | null } {
   if (req.method.toUpperCase() !== check.method) return { hit: false, match: null };
@@ -429,15 +565,12 @@ async function countProblem(check: CountCheck, orgId: string, req: Request, matc
       [{ code: PLAN_LIMIT_CODE, limit: 'seats' }],
     );
   }
-  const limit = locationLimitOf(tier);
+  const kind = check.kind;
+  const limit = capOf(kind, tier);
   if (limit === null) return null;
-  const used = await locationsInUse(orgId);
+  const used = await IN_USE[kind](orgId);
   if (used < limit) return null;
-  return new ApiError(
-    403,
-    `Your plan allows ${limit} location${limit === 1 ? '' : 's'} and your dealership has ${used}. Archive one or upgrade on the Subscription page to add more.`,
-    [{ code: PLAN_LIMIT_CODE, limit: 'locations' }],
-  );
+  return new ApiError(403, capMessage(kind, limit, used), [{ code: PLAN_LIMIT_CODE, limit: kind }]);
 }
 
 /**
@@ -476,11 +609,13 @@ export function planGatesFor(prefix: string): RequestHandler[] {
           if (blocked && !(await isSuperAdminInCrm(kind, req))) return next(lockedError(blocked.feature));
         }
         if (counted && !counted.check.skip?.(req)) {
-          // Unlimited plans (Premium Ultra, Origin): nothing to count, nothing to hold.
-          const limit = counted.check.kind === 'seats' ? seatLimitOf(tier) : locationLimitOf(tier);
+          // Unlimited (Premium Ultra and Origin, or this count on this plan): nothing to count, nothing to hold.
+          const limit = capOf(counted.check.kind, tier);
           if (limit !== null && !(await isSuperAdminInCrm(kind, req))) {
             if (!(await holdAddLock(orgId, res))) {
-              return next(new ApiError(409, 'Someone at your dealership is adding a person or location right now. Please try again in a moment.'));
+              return next(
+                new ApiError(409, `Someone at your dealership is adding ${ADDING[counted.check.kind]} right now. Please try again in a moment.`),
+              );
             }
             const problem = await countProblem(counted.check, orgId, req, counted.match);
             if (problem) return next(problem);

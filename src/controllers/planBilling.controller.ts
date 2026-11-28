@@ -24,6 +24,7 @@ import {
   startPlanCheckout,
 } from '../services/planBilling.service';
 import { planAccess, planLimitsStart, savePlanLimitsStart } from '../services/planLimits.service';
+import { planListingsFor } from '../services/planListings.service';
 
 const managerCheck = (req: Request) => (org: { ownerId?: unknown }) => canManagePlan(req.user as IUser, req.orgRole, org);
 
@@ -57,6 +58,15 @@ export const getPlanAccess = asyncHandler(async (req: Request, res: Response) =>
     return res.json(new ApiResponse(200, { active: false, startsAt: null, tier: null, locked: [] }, 'Plan access'));
   }
   res.json(new ApiResponse(200, await planAccess(String(req.orgId)), 'Plan access'));
+});
+
+/**
+ * GET /api/payments/plan/listings : when the plan's listing cap hides some of
+ * the dealership's cars from Shop, how many show and which (Inventory, staff).
+ */
+export const getPlanListings = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.orgId || req.orgId === 'global') return res.json(new ApiResponse(200, { capped: null }, 'Plan listings'));
+  res.json(new ApiResponse(200, { capped: await planListingsFor(String(req.orgId)) }, 'Plan listings'));
 });
 
 /** GET /api/admin/plan-limits : the day plan limits start (super admins). */

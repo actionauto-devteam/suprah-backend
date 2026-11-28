@@ -9,6 +9,7 @@ import { ApiError } from "../utils/ApiError";
 import { SIGN_IN_AGAIN, VEHICLE_NOT_FOUND } from "../utils/userMessages";
 import { MARKETPLACE_VEHICLE_FILTER } from "../utils/marketplaceVehicle";
 import { vehicleLookupScope } from "../utils/vehicleLookupScope";
+import { planListingQuery } from "../services/planListings.service";
 import {
   VEHICLE_STATUS_CHANGED_TYPE,
   carOnTheWayMessage,
@@ -739,7 +740,8 @@ const getVehicleById = asyncHandler(async (req: Request, res: Response) => {
   const scope = vehicleLookupScope(user, req.orgRole, req.orgId);
   let isStaff = scope.staff;
 
-  const query: any = { _id: req.params.id, isDeleted: false, ...scope.filter };
+  // Customers don't see a car waiting for a spot on its dealership's plan (2026-11-28).
+  const query: any = { _id: req.params.id, isDeleted: false, ...scope.filter, ...(scope.staff ? {} : await planListingQuery()) };
 
   let vehicle = await Vehicle.findOne(query)
     .select("-priceHistory")
@@ -748,7 +750,7 @@ const getVehicleById = asyncHandler(async (req: Request, res: Response) => {
   // Another dealership's car that's for sale opens for staff the way it does
   // for a customer (a shared car link), without its cost or notes.
   if (!vehicle && isStaff && scope.filter.organizationId) {
-    vehicle = await Vehicle.findOne({ _id: req.params.id, isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER })
+    vehicle = await Vehicle.findOne({ _id: req.params.id, isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER, ...(await planListingQuery()) })
       .select("-priceHistory")
       .populate("assignedTo", "email name");
     isStaff = false;
@@ -790,6 +792,8 @@ const getPublicVehicleById = asyncHandler(
       _id: req.params.id,
       isDeleted: false,
       ...MARKETPLACE_VEHICLE_FILTER,
+      // A car waiting for a spot on its dealership's plan (2026-11-28) isn't shown yet.
+      ...(await planListingQuery()),
     }).select(
       "-cost -notes -assignedTo -organizationId -dealerEmail -isDeleted -manualStatusLock -priceHistory",
     );

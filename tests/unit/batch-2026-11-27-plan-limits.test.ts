@@ -1,7 +1,9 @@
 /**
  * Phase 2a (2026-11-27): plan limits. What each plan includes, the day limits
  * start, the shared helper (locks, seats one per person, locations), and the
- * downgrade check. The database, sign-in checks and notices are stand-ins.
+ * downgrade check. Phase 2b (2026-11-28): the counted caps (active leads added
+ * by hand, projects, Suprah Space channels) and car listings in Shop. The
+ * database, sign-in checks and notices are stand-ins.
  */
 jest.mock('../../src/models/Organization.model', () => ({
   __esModule: true,
@@ -12,6 +14,10 @@ jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: 
 jest.mock('../../src/models/CrmLocation.model', () => ({ __esModule: true, default: { countDocuments: jest.fn() } }));
 jest.mock('../../src/models/Invitation.model', () => ({ __esModule: true, default: { find: jest.fn() } }));
 jest.mock('../../src/models/SystemConfig.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findOneAndUpdate: jest.fn() } }));
+jest.mock('../../src/models/lead.model', () => ({ __esModule: true, default: { countDocuments: jest.fn() } }));
+jest.mock('../../src/models/ProjectGroup.model', () => ({ __esModule: true, default: { countDocuments: jest.fn() } }));
+jest.mock('../../src/models/SupraSpaceConversation.model', () => ({ __esModule: true, default: { countDocuments: jest.fn() } }));
+jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { aggregate: jest.fn(), countDocuments: jest.fn() } }));
 jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default: { create: jest.fn(() => Promise.resolve()) } }));
 jest.mock('../../src/utils/safeNotification', () => ({ notifyOrgAdmins: jest.fn(() => Promise.resolve()) }));
 const signIn = { site: jest.fn(), crm: jest.fn() };
@@ -20,7 +26,23 @@ jest.mock('../../src/middleware/crmAuth.middleware', () => ({ __esModule: true, 
 
 import fs from 'fs';
 import path from 'path';
+import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
+import Lead from '../../src/models/lead.model';
+import ProjectGroup from '../../src/models/ProjectGroup.model';
+import SupraSpaceConversation from '../../src/models/SupraSpaceConversation.model';
+import Vehicle from '../../src/models/Vehicle.model';
+import { LIFECYCLE_ACTIVE_STATUSES } from '../../src/constants/leadStatus';
+import { wishlistEntries } from '../../src/utils/wishlist';
+import {
+  forgetPlanListings,
+  listingDatabase,
+  planListingCondition,
+  planListingQuery,
+  planListingsFor,
+  planShowsCheck,
+  withPlanListings,
+} from '../../src/services/planListings.service';
 import Organization from '../../src/models/Organization.model';
 import User from '../../src/models/User.model';
 import CrmUser from '../../src/models/CrmUser.model';
@@ -30,11 +52,14 @@ import SystemConfig from '../../src/models/SystemConfig.model';
 import { notifyOrgAdmins } from '../../src/utils/safeNotification';
 import { lockedFeaturesFor, routeMatches, tierIncludes, PLAN_GATED_ROUTES } from '../../src/utils/planFeatures';
 import {
+  AUTOMATIC_CHANNEL_NAMES,
   PLAN_LIMIT_CODE,
   PLAN_LOCKED_CODE,
+  capOf,
   clearPlanLimitsCache,
   downgradeProblem,
   planGatesFor,
+  planLimitsView,
   savePlanLimitsStart,
   seatHolders,
   utahMidnight,
@@ -81,6 +106,7 @@ function people({ staff = [] as string[], crm = [] as string[], invites = [] as 
 beforeEach(() => {
   jest.resetAllMocks();
   clearPlanLimitsCache();
+  forgetPlanListings();
   (notifyOrgAdmins as jest.Mock).mockResolvedValue(undefined);
   orgs.updateOne.mockReturnValue({ catch: () => undefined });
 });
@@ -136,7 +162,7 @@ describe('the day plan limits start', () => {
 describe('the shared helper', () => {
   it('does nothing for modules no plan locks, and nothing until limits start', async () => {
     expect(planGatesFor('/vehicles')).toEqual([]);
-    expect(planGatesFor('/leads')).toEqual([]);
+    expect(planGatesFor('/appointments')).toEqual([]);
     setUp({ active: false });
     signedInAs({ role: 'employee' });
     expect((await run('/loads', 'POST', '/')).error).toBeUndefined();
@@ -364,5 +390,261 @@ describe('deep check fixes (2026-11-28)', () => {
     await savePlanLimitsStart('2020-01-01', OWNER_ID);
     await new Promise((resolve) => setImmediate(resolve));
     expect(notifyOrgAdmins).toHaveBeenCalledWith(ORG_ID, 'general', 'Plan limits are on', expect.stringMatching(/^From today, your plan's limits apply/), expect.anything());
+  });
+});
+
+describe('Phase 2b: counted caps (2026-11-28)', () => {
+  const ROOM = '64b7f0c2a1b2c3d4e5f60999';
+  function crmStaff() {
+    signedInAs({}, 'crm');
+    orgs.findOneAndUpdate.mockResolvedValue({ _id: ORG_ID });
+  }
+
+  it('follow the Plans page: 250 active leads, 50 listings and 1 channel on Go; 2 projects on Go and Premium', () => {
+    expect(capOf('leads', 'suprah_go')).toBe(250);
+    expect(capOf('leads', 'suprah_premium')).toBeNull();
+    expect(capOf('projects', 'suprah_go')).toBe(2);
+    expect(capOf('projects', 'suprah_premium')).toBe(2);
+    expect(capOf('projects', 'suprah_premium_pro')).toBeNull();
+    expect(capOf('channels', 'suprah_go')).toBe(1);
+    expect(capOf('channels', 'suprah_premium')).toBeNull();
+    for (const kind of ['leads', 'projects', 'channels'] as const) {
+      expect(capOf(kind, 'suprah_premium_ultra')).toBeNull();
+      expect(capOf(kind, 'suprah_origin')).toBeNull();
+    }
+  });
+
+  it("Go's 250 active leads: Add Lead and Start a new lead are refused at 250; customers' inquiries and other lead work never are", async () => {
+    setUp({ tier: 'suprah_go' });
+    crmStaff();
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(250);
+    const added = await run('/leads', 'POST', '/');
+    expect(added.error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LIMIT_CODE, limit: 'leads' }] });
+    expect(added.error.message).toMatch(/allows 250 active leads and your dealership has 250, so a lead can't be added by hand\. Customers' inquiries still come in/);
+    expect((await run('/crm/lead-intake', 'POST', '/leads/l1/fresh-lead')).error).toMatchObject({ statusCode: 403 });
+    // Only active leads count: not closed, sold or lost ones, Not a Lead, combined ones, or Demo Lab customers.
+    const counted = (Lead.countDocuments as jest.Mock).mock.calls[0][0];
+    expect(counted).toEqual({
+      organizationId: ORG_ID,
+      status: { $in: LIFECYCLE_ACTIVE_STATUSES },
+      'combinedInto.leadId': { $exists: false },
+      source: { $ne: 'Demo' },
+    });
+    for (const closed of ['Sold', 'Bought Elsewhere', 'Closed', 'Not a Lead', 'Do Not Contact']) expect(LIFECYCLE_ACTIVE_STATUSES).not.toContain(closed);
+    expect(LIFECYCLE_ACTIVE_STATUSES).toEqual(expect.arrayContaining(['New', 'Contacted', 'Appointment Set']));
+
+    // Leads from email, texts and the website never pass through these, and other lead work isn't counted.
+    signIn.crm.mockClear();
+    for (const [prefix, method, p] of [
+      ['/leads', 'POST', '/adf'],
+      ['/leads', 'PUT', '/l1'],
+      ['/leads', 'POST', '/l1/notes'],
+      ['/crm/lead-intake', 'POST', '/reviews/i1/resolve'],
+      ['/crm/lead-intake', 'POST', '/leads/l1/merge'],
+    ] as const) {
+      expect((await run(prefix, method, p)).error).toBeUndefined();
+    }
+    expect(signIn.crm).not.toHaveBeenCalled();
+
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(249);
+    expect((await run('/leads', 'POST', '/')).error).toBeUndefined();
+  });
+
+  it('Premium and up add leads without counting or holding', async () => {
+    setUp({ tier: 'suprah_premium' });
+    crmStaff();
+    expect((await run('/leads', 'POST', '/')).error).toBeUndefined();
+    expect(Lead.countDocuments).not.toHaveBeenCalled();
+    expect(orgs.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('projects: a third project group is refused on Go and Premium; editing one is not; Premium Pro is unlimited', async () => {
+    setUp({ tier: 'suprah_premium' });
+    crmStaff();
+    (ProjectGroup.countDocuments as jest.Mock).mockResolvedValue(2);
+    const third = await run('/crm/projects', 'POST', '/groups');
+    expect(third.error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LIMIT_CODE, limit: 'projects' }] });
+    expect(third.error.message).toMatch(/allows 2 active projects \(project groups\) and your dealership has 2/);
+    expect((ProjectGroup.countDocuments as jest.Mock).mock.calls[0][0]).toEqual({ organizationId: ORG_ID, deletedAt: null });
+    for (const [method, p] of [['PATCH', '/groups/g1'], ['POST', '/groups/g1/sections'], ['POST', '/folders/f1/tasks']] as const) {
+      expect((await run('/crm/projects', method, p)).error).toBeUndefined();
+    }
+    (ProjectGroup.countDocuments as jest.Mock).mockResolvedValue(1);
+    expect((await run('/crm/projects', 'POST', '/groups')).error).toBeUndefined();
+    setUp({ tier: 'suprah_premium_pro' });
+    clearPlanLimitsCache();
+    (ProjectGroup.countDocuments as jest.Mock).mockResolvedValue(40);
+    expect((await run('/crm/projects', 'POST', '/groups')).error).toBeUndefined();
+  });
+
+  it("channels: Go's one Suprah Space channel; direct messages, support chats and the automatic channels never count", async () => {
+    setUp({ tier: 'suprah_go' });
+    crmStaff();
+    crmUsers.find.mockReturnValue(q([{ _id: 'u1' }, { _id: 'u2' }]));
+    (SupraSpaceConversation.countDocuments as jest.Mock).mockResolvedValue(1);
+    const second = await run('/supraspace', 'POST', '/conversations/group');
+    expect(second.error).toMatchObject({ statusCode: 403, errors: [{ code: PLAN_LIMIT_CODE, limit: 'channels' }] });
+    expect(second.error.message).toMatch(/allows 1 Suprah Space channel and your dealership has 1\. Direct messages aren't limited/);
+    expect(crmUsers.find.mock.calls[0][0]).toEqual({ organizationId: ORG_ID });
+    expect((SupraSpaceConversation.countDocuments as jest.Mock).mock.calls[0][0]).toEqual({
+      type: 'group',
+      members: { $in: ['u1', 'u2'] },
+      createdBy: { $in: ['u1', 'u2'] },
+      isActive: { $ne: false },
+      deletedAt: null,
+      'metadata.type': null,
+      name: { $nin: AUTOMATIC_CHANNEL_NAMES },
+    });
+    for (const [method, p] of [['POST', '/conversations/direct'], ['POST', '/spaces'], ['POST', `/conversations/${ROOM}/messages`], ['PATCH', `/conversations/${ROOM}`]] as const) {
+      expect((await run('/supraspace', method, p)).error).toBeUndefined();
+    }
+    // The automatic channels' names match the ones Suprah Space makes.
+    const shift = fs.readFileSync(path.join(__dirname, '../../src/services/shiftAlerts.service.ts'), 'utf8');
+    const space = fs.readFileSync(path.join(__dirname, '../../src/controllers/supraspace.controller.ts'), 'utf8');
+    expect(shift).toContain("const SHIFT_ALERTS_CHANNEL_NAME = 'Shift Alerts';");
+    expect(space).toContain("const DAYPULSE_REPORT_CHANNEL_NAME = 'DayPulse Reports';");
+    expect(AUTOMATIC_CHANNEL_NAMES).toEqual(['Shift Alerts', 'DayPulse Reports']);
+  });
+
+  it("existing leads, projects and channels keep working, a downgrade isn't refused for them, and nothing counts until limits start", async () => {
+    setUp({ active: false, tier: 'suprah_go' });
+    crmStaff();
+    expect((await run('/leads', 'POST', '/')).error).toBeUndefined();
+    expect((await run('/supraspace', 'POST', '/conversations/group')).error).toBeUndefined();
+    expect(Lead.countDocuments).not.toHaveBeenCalled();
+    setUp({ tier: 'suprah_go' });
+    clearPlanLimitsCache();
+    people({ staff: ['a@d.com'] });
+    orgs.findById.mockReturnValue(q({ ownerId: OWNER_ID }));
+    (CrmLocation.countDocuments as jest.Mock).mockResolvedValue(1);
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(900);
+    expect(await downgradeProblem(ORG_ID, 'suprah_go')).toBeNull();
+    expect(Lead.countDocuments).not.toHaveBeenCalled();
+  });
+
+  it('the Subscription page shows each count with its limit, and how many cars customers see', async () => {
+    setUp({ tier: 'suprah_go' });
+    people({ staff: ['a@d.com'] });
+    orgs.findById.mockReturnValue(q({ ownerId: OWNER_ID }));
+    (CrmLocation.countDocuments as jest.Mock).mockResolvedValue(1);
+    (Lead.countDocuments as jest.Mock).mockResolvedValue(120);
+    (ProjectGroup.countDocuments as jest.Mock).mockResolvedValue(1);
+    crmUsers.find.mockReturnValue(q([{ _id: 'u1', email: 'a@d.com' }]));
+    (SupraSpaceConversation.countDocuments as jest.Mock).mockResolvedValue(1);
+    (Vehicle.countDocuments as jest.Mock).mockResolvedValue(62);
+    const view = await planLimitsView(ORG_ID, 'suprah_go');
+    expect(view).toMatchObject({
+      leads: { used: 120, limit: 250 },
+      projects: { used: 1, limit: 2 },
+      channels: { used: 1, limit: 1 },
+      listings: { ready: 62, limit: 50, shown: 50 },
+    });
+    expect((Vehicle.countDocuments as jest.Mock).mock.calls[0][0]).toEqual({ organizationId: ORG_ID, isDeleted: false, status: 'Ready for Sale', isArchived: { $ne: true } });
+    const ultra = await planLimitsView(ORG_ID, 'suprah_premium_ultra');
+    expect(ultra.listings).toEqual({ ready: 62, limit: null, shown: 62 });
+  });
+});
+
+describe('Phase 2b: car listings in Shop (2026-11-28)', () => {
+  const OTHER = '64b7f0c2a1b2c3d4e5f60aaa';
+  const ids = (n: number, from = 1) => Array.from({ length: n }, (_, i) => new mongoose.Types.ObjectId((from + i).toString(16).padStart(24, '0')));
+  let connected: jest.SpyInstance;
+  beforeEach(() => {
+    connected = jest.spyOn(listingDatabase, 'connected').mockReturnValue(true);
+  });
+  afterEach(() => connected.mockRestore());
+
+  /** A Go dealership with 62 cars ready for sale (the 50 listed longest show) and one with 10. */
+  function twoGoDealerships() {
+    setUp({ tier: 'suprah_go' });
+    orgs.find.mockReturnValue(q([{ _id: ORG_ID, subscription: { tier: 'suprah_go' } }, { _id: OTHER }]));
+    const first50 = ids(50);
+    (Vehicle.aggregate as jest.Mock)
+      .mockResolvedValueOnce([{ _id: ORG_ID, ready: 62 }, { _id: OTHER, ready: 10 }])
+      .mockResolvedValueOnce(first50.map((_id) => ({ _id })));
+    return first50;
+  }
+
+  it('only Go dealerships with more than 50 cars ready for sale are limited, to the 50 listed longest', async () => {
+    const first50 = twoGoDealerships();
+    const condition = await planListingCondition();
+    expect(condition).toEqual({ $or: [{ organizationId: { $nin: [ORG_ID] } }, { _id: { $in: first50 } }] });
+    expect(orgs.find.mock.calls[0][0]).toEqual({ 'subscription.tier': { $nin: ['suprah_premium', 'suprah_premium_pro', 'suprah_premium_ultra', 'suprah_origin'] } });
+    const [countStep] = (Vehicle.aggregate as jest.Mock).mock.calls[0][0];
+    expect(countStep.$match).toEqual({ isDeleted: false, status: 'Ready for Sale', isArchived: { $ne: true }, organizationId: { $in: [ORG_ID, OTHER] } });
+    const pick = (Vehicle.aggregate as jest.Mock).mock.calls[1][0];
+    expect(pick).toEqual([
+      { $match: { isDeleted: false, status: 'Ready for Sale', isArchived: { $ne: true }, organizationId: ORG_ID } },
+      { $addFields: { listedSince: { $ifNull: ['$dateAdded', '$createdAt'] } } },
+      { $sort: { listedSince: 1, _id: 1 } },
+      { $limit: 50 },
+      { $project: { _id: 1 } },
+    ]);
+    // Worked out once a minute, not on every search.
+    await planListingCondition();
+    expect(Vehicle.aggregate).toHaveBeenCalledTimes(2);
+
+    const shows = await planShowsCheck();
+    expect(shows({ _id: first50[0], organizationId: ORG_ID })).toBe(true);
+    expect(shows({ _id: ids(1, 900)[0], organizationId: ORG_ID })).toBe(false);
+    expect(shows({ _id: ids(1, 901)[0], organizationId: OTHER })).toBe(true);
+    expect(await planListingsFor(ORG_ID)).toEqual({ limit: 50, ready: 62, shownIds: first50.map(String) });
+    expect(await planListingsFor(OTHER)).toBeNull();
+  });
+
+  it("is added next to a search's own conditions, and adds nothing when nothing waits", async () => {
+    twoGoDealerships();
+    const search = await withPlanListings({ status: 'Ready for Sale', $and: [{ make: 'Ford' }] });
+    expect(search.$and).toHaveLength(2);
+    expect(search.$and[0]).toEqual({ make: 'Ford' });
+    expect(await planListingQuery()).toEqual({ $and: [expect.objectContaining({ $or: expect.any(Array) })] });
+
+    forgetPlanListings();
+    orgs.find.mockReturnValue(q([{ _id: OTHER }]));
+    (Vehicle.aggregate as jest.Mock).mockReset().mockResolvedValueOnce([{ _id: OTHER, ready: 10 }]);
+    expect(await planListingQuery()).toEqual({});
+    expect(await withPlanListings({ status: 'Ready for Sale' })).toEqual({ status: 'Ready for Sale' });
+  });
+
+  it('every car shows until limits start, while the database reconnects, or if the check fails', async () => {
+    setUp({ active: false });
+    expect(await planListingCondition()).toBeNull();
+    expect(orgs.find).not.toHaveBeenCalled();
+
+    forgetPlanListings();
+    clearPlanLimitsCache();
+    setUp({ tier: 'suprah_go' });
+    connected.mockReturnValue(false);
+    expect(await planListingCondition()).toBeNull();
+    expect(orgs.find).not.toHaveBeenCalled();
+
+    connected.mockReturnValue(true);
+    orgs.find.mockImplementation(() => { throw new Error('database down'); });
+    expect(await planListingCondition()).toBeNull();
+    expect((await planShowsCheck())({ _id: 'x', organizationId: ORG_ID })).toBe(true);
+  });
+
+  it("a waiting car is listed as not available in the customer's Wishlist", () => {
+    const car = { _id: 'c1', organizationId: ORG_ID, status: 'Ready for Sale', year: 2020, make: 'Ford', modelName: 'F-150' };
+    const shown = wishlistEntries(['c1'], [car], () => ({ make: 'Ford' }));
+    expect(shown[0]).toMatchObject({ id: 'c1', available: true });
+    const waiting = wishlistEntries(['c1'], [car], () => ({ make: 'Ford' }), () => false);
+    expect(waiting[0]).toMatchObject({ id: 'c1', available: false, make: 'Ford' });
+  });
+
+  it("customers' car page, shared links, saving, asking and shipping quotes use it; staff lookups don't", () => {
+    const read = (p: string) => fs.readFileSync(path.join(__dirname, '../../src', p), 'utf8');
+    const vehicles = read('controllers/vehicle.controller.ts');
+    expect(vehicles).toContain('...scope.filter, ...(scope.staff ? {} : await planListingQuery()) };');
+    expect(vehicles).toContain('isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER, ...(await planListingQuery()) })');
+    expect(vehicles.match(/\.\.\.\(await planListingQuery\(\)\),/g)).toHaveLength(1);
+    const saved = read('controllers/savedVehicle.controller.ts');
+    expect(saved).toContain("select('status isArchived isDeleted organizationId')");
+    expect(saved).toContain('!(await planShows(vehicle as any))');
+    expect(saved).toContain('await planShowsCheck());');
+    expect(read('middleware/leadContext.middleware.ts')).toContain("user.role !== 'super_admin' && (!isOnMarketplace(vehicle) || !(await planShows(vehicle)))");
+    expect(read('controllers/quote.controller.ts')).toMatch(/status: 'Ready for Sale',\r?\n\s+\.\.\.\(await planListingQuery\(\)\),/);
+    const routes = read('routes/payment.routes.ts');
+    expect(routes.indexOf("router.get('/plan/listings'")).toBeGreaterThan(routes.indexOf("\"Only your dealership's staff can view or manage payments.\""));
   });
 });
