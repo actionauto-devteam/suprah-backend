@@ -37,7 +37,8 @@ export class ReferralService {
         // 2. Identify the customer
         const customer = await User.findOne({ email: payment.customerEmail });
         if (!customer) {
-            console.log(`[ReferralService] No user found with email ${payment.customerEmail}. Skipping.`);
+            // The customer's email stays out of the server log (2026-11-30).
+            console.log(`[ReferralService] Payment ${payment._id}: no account for the customer's email. Skipping.`);
             return;
         }
 
@@ -70,19 +71,39 @@ export class ReferralService {
 
         const rewardAmount = 100;
 
+        // Only one payment can claim the reward, even when two are confirmed at
+        // the same moment (2026-11-30): the claim is a single conditional update.
+        const claimedAt = new Date();
+        const claimed = await Referral.findOneAndUpdate(
+            { _id: referral._id, rewardClaimedAt: null },
+            { $set: { rewardClaimedAt: claimedAt } },
+            { new: true }
+        );
+        if (!claimed) {
+            console.log(`[ReferralService] Reward already claimed for referral ${referral._id}. Skipping.`);
+            return;
+        }
+
         // 6. Execute Reward
         // A. Create Transaction
-        const transaction = await Transaction.create({
-            organizationId: referrer.organizationId,
-            userId: referrer._id,
-            type: 'deposit',
-            status: 'completed',
-            amount: rewardAmount,
-            note: `Referral Reward: ${customer.name || customer.email} purchased a vehicle.`,
-            referralId: referral._id,
-            paymentId: payment._id,
-            loadId: payment.loadId
-        });
+        let transaction;
+        try {
+            transaction = await Transaction.create({
+                organizationId: referrer.organizationId,
+                userId: referrer._id,
+                type: 'deposit',
+                status: 'completed',
+                amount: rewardAmount,
+                note: `Referral Reward: ${customer.name || customer.email} purchased a vehicle.`,
+                referralId: referral._id,
+                paymentId: payment._id,
+                loadId: payment.loadId
+            });
+        } catch (error) {
+            // Nothing was paid: free the claim so the next confirmed payment can try again.
+            await Referral.updateOne({ _id: referral._id, rewardClaimedAt: claimedAt }, { $set: { rewardClaimedAt: null } }).catch(() => undefined);
+            throw error;
+        }
 
         // B. Update Referrer Wallet
         await User.findByIdAndUpdate(
