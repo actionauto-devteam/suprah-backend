@@ -5,6 +5,7 @@ import {
   getLeadStatusCounts,
   getLeadLocationCounts,
   getLeadTypeCounts,
+  getLeadStockCounts,
   getAssignedNewCount,
   getNeedsReplyCount,
   getLeadById,
@@ -74,6 +75,7 @@ router.post("/", syncLimiter, createInquiry);
 router.get("/status-counts", getLeadStatusCounts);
 router.get("/location-counts", getLeadLocationCounts);
 router.get("/lead-type-counts", getLeadTypeCounts);
+router.get("/stock-counts", getLeadStockCounts);
 router.get("/assigned-new-count", getAssignedNewCount);
 router.get("/vehicle-search", searchLeadVehiclesHandler);
 router.get("/needs-reply-count", getNeedsReplyCount);

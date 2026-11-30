@@ -61,7 +61,9 @@ import {
   isGenuineDemoLead,
 } from '../constants/leadSource';
 import { UNMAPPED_LEAD_LOCATION_LABEL } from '../services/leadLocation.service';
-import { activeLeadStores, labelsForStore, resolveLeadStore, storeForLabel } from '../utils/leadStore';
+import { activeLeadStores, labelsForStore, resolveLeadStore, storeForLabel, storeForStock } from '../utils/leadStore';
+import { stockLetterCountsFrom, stockLetterCountsStages, stockLetterFilterCondition } from '../utils/leadStockLetter';
+import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
 import { getCompanyDayRange } from '../utils/companyTimezone';
 import {
   campaignDateCondition,
@@ -868,7 +870,12 @@ export const getAllLeads = async (req: Request, res: Response) => {
     }
     if (!query.status) query.status = { $ne: NOT_A_LEAD_STATUS };
 
-    if (assignedTo) {
+    if (assignedTo === 'unassigned') {
+      query.assignedTo = null;
+    } else if (assignedTo) {
+      if (!mongoose.isValidObjectId(assignedTo)) {
+        return res.status(400).json({ message: 'Pick a team member from the list' });
+      }
       query.assignedTo = assignedTo;
     }
 
@@ -879,6 +886,9 @@ export const getAllLeads = async (req: Request, res: Response) => {
 
     const customerAreaCondition = typeof req.query.customerArea === 'string' ? customerAreaFilterCondition(req.query.customerArea) : null;
     if (customerAreaCondition) appendLeadCondition(query, customerAreaCondition);
+
+    const stockLetterCondition = stockLetterFilterCondition(req.query.stockLetter);
+    if (stockLetterCondition) appendLeadCondition(query, stockLetterCondition);
 
     if (req.query.needsReply === 'true') {
       appendLeadCondition(query, {
@@ -955,10 +965,9 @@ export const getAllLeads = async (req: Request, res: Response) => {
     }
 
     const totalLeads = await Lead.countDocuments(query);
-// a
     const listFields =
       'firstName lastName email phone senderEmail senderName subject ' +
-      'customerId customerLink normalizedEmail normalizedPhone ' +
+      'customerId customerLink normalizedEmail normalizedPhone identityEmailExcluded ' +
       'parsedContent threadId messageId isRead isPending channel ' +
       'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
       'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
@@ -1144,6 +1153,23 @@ export const getLeadTypeCounts = async (req: Request, res: Response) => {
   }
 };
 
+export const getLeadStockCounts = async (req: Request, res: Response) => {
+  try {
+    const orgId = req.orgId;
+    if (!orgId || !mongoose.isValidObjectId(orgId)) {
+      return res.status(400).json({ message: 'Organization context missing' });
+    }
+    const rows = await Lead.aggregate([
+      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter() } },
+      ...stockLetterCountsStages,
+    ]);
+    res.json(new ApiResponse(200, { counts: stockLetterCountsFrom(rows) }));
+  } catch (error) {
+    console.error('[ERROR] Error fetching lead stock counts:', error);
+    res.status(500).json({ message: 'Error fetching lead stock counts' });
+  }
+};
+
 export const getAssignedNewCount = async (req: Request, res: Response) => {
   try {
     const orgId = req.orgId;
@@ -1212,7 +1238,7 @@ export const getLeadById = async (req: Request, res: Response) => {
     const lead: any = await Lead.findOne({ _id: id, organizationId: orgId })
       .select(
         'firstName lastName email phone senderEmail senderName subject ' +
-        'customerId customerLink normalizedEmail normalizedPhone ' +
+        'customerId customerLink normalizedEmail normalizedPhone identityEmailExcluded ' +
         'parsedContent threadId messageId isRead isPending channel ' +
         'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
         'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
@@ -1583,6 +1609,11 @@ export const updateLeadDetails = async (req: Request, res: Response) => {
         return res.status(400).json({ message: 'That vehicle is not in your inventory. Search again and pick it from the list.' });
       }
       Object.assign(setValues, leadVehicleFieldsFrom(pickedVehicle));
+      if (!Object.prototype.hasOwnProperty.call(body, 'location')) {
+        const stores = await activeLeadStores(orgId);
+        const stockStore = storeForStock(stores, pickedVehicle.stockNumber);
+        if (stockStore && storeForLabel(stores, currentLead.location) !== stockStore) setValues.location = stockStore;
+      }
     }
 
     if (Object.keys(setValues).length === 0) {
@@ -1648,6 +1679,9 @@ export const updateLeadDetails = async (req: Request, res: Response) => {
         updatedFields: Object.keys(setValues),
         ...(pickedVehicle
           ? { vehicleChange: { from: leadVehicleLabel(currentLead.vehicle), to: leadVehicleLabel(lead.vehicle), vehicleId: String(pickedVehicle._id) } }
+          : {}),
+        ...(pickedVehicle && setValues.location !== undefined && !Object.prototype.hasOwnProperty.call(body, 'location')
+          ? { locationChange: { from: currentLead.location || '', to: lead.location || '', reason: 'stock_number' } }
           : {}),
         ...(restrictedContactChanged
           ? { doNotContactContactChange: { previousEmail: currentLead.email || '', previousPhone: currentLead.phone || '' } }
@@ -2510,7 +2544,7 @@ export async function sendLeadEmailReply(input: {
   const repliedAt = new Date();
   const historyEntry = statusHistoryEntry(previousStatus, 'Contacted', userId);
 
-  const repliedLead =
+  const updatedLead =
     (await Lead.findOneAndUpdate(
       { _id: lead._id, organizationId: orgId, status: previousStatus },
       {
@@ -2525,6 +2559,12 @@ export async function sendLeadEmailReply(input: {
       { new: true },
     ))
     || lead;
+  const claimable = !LIFECYCLE_TERMINAL_STATUSES.includes(previousStatus) && !(lead as any).combinedInto?.leadId;
+  const repliedLead =
+    (claimable
+      ? await claimUnassignedLeadSafely({ orgId, leadId: lead._id, sender: { userId }, channel: 'email', ipAddress: input.ipAddress, emit: false })
+      : null)
+    || updatedLead;
 
   await activityService.createActivity({
     userId: userId.toString(),
