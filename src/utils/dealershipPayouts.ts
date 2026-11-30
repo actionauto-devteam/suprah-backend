@@ -52,6 +52,158 @@ export function weekStartUtah(now: Date): Date {
   return new Date(instant);
 }
 
+/* ─────────────────────── Payout schedules (Phase 3, 2026-12-01) ───────────────────────
+ * A super admin sets each dealership's payout schedule: weekly or every two
+ * weeks on a weekday, or monthly on a date from the 1st to the 28th. A payout
+ * covers card payments paid before the start of its payout day (Utah time).
+ * Send appears from the payout day and stays until the payout is sent, so an
+ * overdue payout can still be sent. No schedule saved means weekly on Mondays,
+ * which is how payouts worked before.
+ */
+
+export type PayoutFrequency = 'weekly' | 'biweekly' | 'monthly';
+
+export interface PayoutSchedule {
+  frequency: PayoutFrequency;
+  /** 1 Monday … 7 Sunday (weekly and every two weeks). */
+  weekday: number;
+  /** 1–28 (monthly). */
+  monthDay: number;
+  /** The first payout day of an every-two-weeks schedule (YYYY-MM-DD, Utah). */
+  anchor: string | null;
+}
+
+export const DEFAULT_PAYOUT_SCHEDULE: PayoutSchedule = { frequency: 'weekly', weekday: 1, monthDay: 1, anchor: null };
+
+const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DAY_MS = 86_400_000;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** A Utah calendar date, counted in days since 1970-01-01. */
+function utahDayNumber(now: Date): number {
+  const p = zonedParts(now);
+  return Math.floor(Date.UTC(p.year, p.month - 1, p.day) / DAY_MS);
+}
+const isoOfDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
+const dayOfIso = (iso: string) => Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY_MS);
+/** 1 Monday … 7 Sunday. */
+const weekdayOfDay = (day: number) => ((new Date(day * DAY_MS).getUTCDay() + 6) % 7) + 1;
+
+/** 00:00 Utah time on that Utah calendar day. */
+function utahMidnightOfDay(day: number): Date {
+  const localMidnightAsUtc = day * DAY_MS;
+  let instant = localMidnightAsUtc - utahOffsetMinutes(new Date(localMidnightAsUtc)) * 60000;
+  instant = localMidnightAsUtc - utahOffsetMinutes(new Date(instant)) * 60000;
+  return new Date(instant);
+}
+
+/** Today's date in Utah (YYYY-MM-DD). */
+export function utahToday(now: Date): string {
+  return isoOfDay(utahDayNumber(now));
+}
+
+const isWhole = (n: unknown, min: number, max: number): n is number =>
+  typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max;
+
+/** A saved schedule, or weekly on Mondays when none is saved (or it is unreadable). */
+export function normalizePayoutSchedule(raw: unknown): PayoutSchedule {
+  const s = (raw ?? {}) as Partial<PayoutSchedule>;
+  const frequency = s.frequency;
+  if (frequency === 'monthly' && isWhole(s.monthDay, 1, 28)) {
+    return { frequency, weekday: 1, monthDay: s.monthDay, anchor: null };
+  }
+  if ((frequency === 'weekly' || frequency === 'biweekly') && isWhole(s.weekday, 1, 7)) {
+    const anchor = frequency === 'biweekly' && typeof s.anchor === 'string' && ISO_DATE.test(s.anchor) && weekdayOfDay(dayOfIso(s.anchor)) === s.weekday
+      ? s.anchor
+      : null;
+    if (frequency === 'biweekly' && !anchor) return { ...DEFAULT_PAYOUT_SCHEDULE, weekday: s.weekday };
+    return { frequency, weekday: s.weekday, monthDay: 1, anchor };
+  }
+  return { ...DEFAULT_PAYOUT_SCHEDULE };
+}
+
+/**
+ * A schedule a super admin sent, checked. Every two weeks starts on the next
+ * chosen weekday (today, if today is that weekday). Returns the reason when the
+ * input can't be used.
+ */
+export function parsePayoutScheduleInput(body: unknown, now: Date): PayoutSchedule | string {
+  const input = (body ?? {}) as Record<string, unknown>;
+  const frequency = input.frequency;
+  if (frequency !== 'weekly' && frequency !== 'biweekly' && frequency !== 'monthly') {
+    return 'Choose weekly, every two weeks or monthly.';
+  }
+  if (frequency === 'monthly') {
+    const monthDay = Number(input.monthDay);
+    if (!isWhole(monthDay, 1, 28)) return 'Choose a date from the 1st to the 28th.';
+    return { frequency, weekday: 1, monthDay, anchor: null };
+  }
+  const weekday = Number(input.weekday);
+  if (!isWhole(weekday, 1, 7)) return 'Choose a day of the week.';
+  if (frequency === 'weekly') return { frequency, weekday, monthDay: 1, anchor: null };
+  const today = utahDayNumber(now);
+  const first = today + ((weekday - weekdayOfDay(today) + 7) % 7);
+  return { frequency, weekday, monthDay: 1, anchor: isoOfDay(first) };
+}
+
+/** The latest payout day on or before today, and the next one after today (YYYY-MM-DD, Utah). */
+export function payoutDays(schedule: PayoutSchedule, now: Date): { last: string; next: string } {
+  const today = utahDayNumber(now);
+  if (schedule.frequency === 'monthly') {
+    const p = zonedParts(now);
+    const d = schedule.monthDay;
+    const lastMonthIndex = p.day >= d ? p.month - 1 : p.month - 2;
+    const last = Math.floor(Date.UTC(p.year, lastMonthIndex, d) / DAY_MS);
+    const next = Math.floor(Date.UTC(p.year, lastMonthIndex + 1, d) / DAY_MS);
+    return { last: isoOfDay(last), next: isoOfDay(next) };
+  }
+  if (schedule.frequency === 'biweekly' && schedule.anchor) {
+    const anchor = dayOfIso(schedule.anchor);
+    const last = anchor + 14 * Math.floor((today - anchor) / 14);
+    return { last: isoOfDay(last), next: isoOfDay(last + 14) };
+  }
+  const last = today - ((weekdayOfDay(today) - schedule.weekday + 7) % 7);
+  return { last: isoOfDay(last), next: isoOfDay(last + 7) };
+}
+
+/** A payout covers payments paid before 00:00 Utah time on its latest payout day. */
+export function payoutCutoff(schedule: PayoutSchedule, now: Date): Date {
+  return utahMidnightOfDay(dayOfIso(payoutDays(schedule, now).last));
+}
+
+const ordinal = (n: number) => {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) return `${n}th`;
+  return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' } as Record<number, string>)[n % 10] ?? 'th'}`;
+};
+
+/** "Weekly on Mondays", "Every two weeks on Fridays", "Monthly on the 15th". */
+export function describePayoutSchedule(schedule: PayoutSchedule): string {
+  if (schedule.frequency === 'monthly') return `Monthly on the ${ordinal(schedule.monthDay)}`;
+  const day = `${WEEKDAY_NAMES[schedule.weekday - 1]}s`;
+  return schedule.frequency === 'biweekly' ? `Every two weeks on ${day}` : `Weekly on ${day}`;
+}
+
+/** "Mon, Dec 8" for a Utah date (YYYY-MM-DD). */
+export function payoutDayLabel(iso: string): string {
+  return new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+/** Everything the screens need about a dealership's schedule today. */
+export function payoutScheduleView(raw: unknown, now: Date) {
+  const schedule = normalizePayoutSchedule(raw);
+  const { last, next } = payoutDays(schedule, now);
+  return {
+    frequency: schedule.frequency,
+    weekday: schedule.weekday,
+    monthDay: schedule.monthDay,
+    label: describePayoutSchedule(schedule),
+    lastPayoutDay: last,
+    nextPayoutDay: next,
+    payoutDayToday: last === utahToday(now),
+  };
+}
+
 export interface PayoutPayment {
   _id: unknown;
   organizationId?: unknown;

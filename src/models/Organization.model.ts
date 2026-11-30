@@ -79,6 +79,18 @@ export interface IOrganization extends Document {
         payoutConfirmedBy?: mongoose.Types.ObjectId;
         /** Set when the bank details changed in Stripe after they were confirmed. */
         payoutBankChangedAt?: Date | null;
+        /**
+         * When Suprah pays this dealership (2026-12-01), set by a super admin.
+         * Unset means weekly on Mondays. See utils/dealershipPayouts.
+         */
+        payoutSchedule?: {
+            frequency?: 'weekly' | 'biweekly' | 'monthly';
+            weekday?: number;
+            monthDay?: number;
+            anchor?: string | null;
+            updatedAt?: Date;
+            updatedBy?: mongoose.Types.ObjectId;
+        };
         updatedAt?: Date;
         updatedBy?: mongoose.Types.ObjectId;
     };
@@ -189,6 +201,16 @@ const OrganizationSchema = new Schema<IOrganization>(
             payoutConfirmedAt: { type: Date, select: false },
             payoutConfirmedBy: { type: Schema.Types.ObjectId, ref: 'User', select: false },
             payoutBankChangedAt: { type: Date, select: false },
+            // The payout schedule (2026-12-01): server only like the rest of the
+            // payout details; the payouts endpoints name it when they need it.
+            payoutSchedule: {
+                frequency: { type: String, enum: ['weekly', 'biweekly', 'monthly'], select: false },
+                weekday: { type: Number, min: 1, max: 7, select: false },
+                monthDay: { type: Number, min: 1, max: 28, select: false },
+                anchor: { type: String, trim: true, select: false },
+                updatedAt: { type: Date, select: false },
+                updatedBy: { type: Schema.Types.ObjectId, ref: 'User', select: false },
+            },
             updatedAt: { type: Date },
             updatedBy: { type: Schema.Types.ObjectId, ref: 'User', select: false },
         },
