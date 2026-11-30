@@ -25,6 +25,15 @@ const AUTO_REPLY_SUBJECTS = [
   /\b(delivery status notification|undeliver(able|ed)|mail delivery (failed|subsystem)|returned mail|failure notice|address not found)\b/i,
 ];
 const NO_REPLY_SENDER = /^(no[-_.]?reply|do[-_.]?not[-_.]?reply)/i;
+const MARKETPLACE_DOMAINS = ['cars.com', 'cargurus.com', 'autotrader.com', 'truecar.com', 'carfax.com', 'edmunds.com', 'kbb.com', 'carmax.com', 'carvana.com'];
+const MARKETING_SUBDOMAIN = /^(?:em|emalert|email|emails|alert|alerts|news|newsletter|marketing|promo|promos|offers|deals)\./i;
+
+export function isMarketplaceMarketingSender(fromEmail: string): boolean {
+  const domain = String(fromEmail || '').trim().toLowerCase().split('@')[1] || '';
+  if (!MARKETING_SUBDOMAIN.test(domain)) return false;
+  const base = domain.replace(MARKETING_SUBDOMAIN, '');
+  return MARKETPLACE_DOMAINS.some((marketplace) => base === marketplace || base.endsWith(`.${marketplace}`));
+}
 
 export type PlainEmailRoute =
   | { route: 'dismiss'; reason: string }
@@ -44,6 +53,7 @@ export function isBulkOrSystemEmail(message: GmailLike, fromEmail: string): bool
   if (autoSubmitted && autoSubmitted !== 'no') return true;
   if (['bulk', 'junk', 'list'].includes(gmailHeader(message, 'precedence').trim().toLowerCase())) return true;
   if (gmailHeader(message, 'list-unsubscribe') || gmailHeader(message, 'list-id')) return true;
+  if (isMarketplaceMarketingSender(fromEmail)) return true;
   return NO_REPLY_SENDER.test(String(fromEmail || '').split('@')[0] || '');
 }
 

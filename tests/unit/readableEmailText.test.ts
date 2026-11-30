@@ -53,4 +53,20 @@ describe('readableEmailText (what the email bubble shows)', () => {
   it('keeps empty text empty', async () => {
     await expect(readableEmailText('')).resolves.toBe('');
   });
+
+  it('drops the invisible filler characters that marketing emails pad their preview with', async () => {
+    const filler = Array.from({ length: 40 }, () => '\u200c').join(' ');
+    const text = `Cars.com Hi, we found new listings near you! ${filler}\n\nSee the cars &zwnj;&#8204; now\u200b`;
+    await expect(readableEmailText(text)).resolves.toBe('Cars.com Hi, we found new listings near you!\n\nSee the cars now');
+  });
+
+  it('keeps the joiners that emoji and some languages need', async () => {
+    const text = 'Thanks! \uD83D\uDC68\u200d\uD83D\uDC69\u200d\uD83D\uDC67 see you, \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645';
+    await expect(readableEmailText(text)).resolves.toBe(text);
+  });
+
+  it('leaves spacing alone when there is no filler', async () => {
+    const text = 'Name:  Pat\n\n\nPrice:   $400';
+    await expect(readableEmailText(text)).resolves.toBe(text);
+  });
 });

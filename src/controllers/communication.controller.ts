@@ -41,6 +41,13 @@ import { attentionOrgIds } from '../services/aiHumanAttention.service';
 import { loadPhoneLeads, classifyInquiryScope } from '../services/vehicleInquiryContext.service';
 import { leadHandlingTimeline, recordLeadHandling } from '../services/leadHandling.service';
 import { openMessageMedia, type OutgoingTextFile } from '../services/textMedia.service';
+import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
+
+function assignmentOf(lead: any) {
+  return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null } : null;
+}
+
+const isBulkSend = (value: unknown) => value === true || value === "true";
 
 /** crmAuth() attaches req.user or req.crmUser plus req.orgId (same pattern
  *  as lead.controller). */
@@ -149,7 +156,11 @@ export const replyToConversation = asyncHandler(async (req: Request, res: Respon
     leadId: (conversation as any).leadId,
   });
 
-  res.status(201).json(new ApiResponse(201, { message: result.message }, "Message sent"));
+  const assignedLead = (conversation as any).leadId
+    ? await claimUnassignedLeadSafely({ orgId, leadId: (conversation as any).leadId, sender: actor(req), channel: "sms", ipAddress: req.ip })
+    : null;
+
+  res.status(201).json(new ApiResponse(201, { message: result.message, assignment: assignmentOf(assignedLead) }, "Message sent"));
 });
 
 export const pauseSmsAi = asyncHandler(async (req: Request, res: Response) => {
@@ -201,6 +212,18 @@ export const resumeSmsAi = asyncHandler(async (req: Request, res: Response) => {
   });
   res.json(new ApiResponse(200, { paused: false }, "AI agent resumed for this conversation"));
 });
+
+async function leadUsesPhone(orgId: any, leadId: unknown, toPhone: unknown): Promise<boolean> {
+  if (!leadId || !isValidObjectId(leadId)) return false;
+  try {
+    const lead: any = await Lead.findOne({ _id: leadId, organizationId: orgId }).select("phone").lean();
+    const leadPhone = resolveSmsDestination(lead?.phone, "manual");
+    const target = resolveSmsDestination(toPhone, "manual");
+    return leadPhone.ok && target.ok && leadPhone.e164 === target.e164;
+  } catch {
+    return false;
+  }
+}
 
 /** Start (or continue) a thread by phone/customer/lead — used by the leads
  *  page SMS Reply and the customer profile. */
@@ -264,7 +287,7 @@ async function duplicateComposerSms(orgId: any, result: Record<string, unknown>)
 
 export type ManualLeadSmsOutcome =
   | { duplicate: true; response: Awaited<ReturnType<typeof duplicateComposerSms>> }
-  | { duplicate: false; message: any; conversation: any };
+  | { duplicate: false; message: any; conversation: any; assignedLead: any | null };
 
 export async function sendManualLeadSms(input: {
   orgId: any;
@@ -277,6 +300,8 @@ export async function sendManualLeadSms(input: {
   clientRequestId?: unknown;
   origin?: "chrome_extension";
   files?: OutgoingTextFile[];
+  autoAssign?: boolean;
+  ipAddress?: string;
 }): Promise<ManualLeadSmsOutcome> {
   const { orgId, user, toPhone, body, customerId, customerName, leadId } = input;
   if (!toPhone) throw new ApiError(400, "toPhone is required");
@@ -303,7 +328,12 @@ export async function sendManualLeadSms(input: {
     ...(input.files?.length ? { files: input.files } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
   }));
-  return { duplicate: false, message: result.message, conversation: result.conversation };
+  const textedThatLead = Boolean(leadId) && input.autoAssign !== false
+    && (claim?.kind === "proceed" || await leadUsesPhone(orgId, leadId, toPhone));
+  const assignedLead = textedThatLead
+    ? await claimUnassignedLeadSafely({ orgId, leadId, sender: user, channel: "sms", ipAddress: input.ipAddress })
+    : null;
+  return { duplicate: false, message: result.message, conversation: result.conversation, assignedLead };
 }
 
 export const sendMessage = asyncHandler(async (req: Request, res: Response) => {
@@ -319,6 +349,8 @@ export const sendMessage = asyncHandler(async (req: Request, res: Response) => {
     leadId,
     clientRequestId: req.body?.clientRequestId,
     files: ((req as any).files || []) as OutgoingTextFile[],
+    autoAssign: !isBulkSend(req.body?.bulk),
+    ipAddress: req.ip,
   });
   if (outcome.duplicate) {
     res.status(200).json(outcome.response);
@@ -337,7 +369,7 @@ export const sendMessage = asyncHandler(async (req: Request, res: Response) => {
     .json(
       new ApiResponse(
         201,
-        { message: outcome.message, conversationId: outcome.conversation._id },
+        { message: outcome.message, conversationId: outcome.conversation._id, assignment: assignmentOf(outcome.assignedLead) },
         "Message sent"
       )
     );

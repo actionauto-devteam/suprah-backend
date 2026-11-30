@@ -10,20 +10,36 @@ const NAMED_ENTITIES: Record<string, string> = {
   gt: '>',
   quot: '"',
   apos: "'",
-  rsquo: '’',
-  lsquo: '‘',
-  rdquo: '”',
-  ldquo: '“',
-  ndash: '–',
-  mdash: '—',
-  hellip: '…',
-  bull: '•',
-  middot: '·',
-  copy: '©',
-  reg: '®',
-  trade: '™',
-  deg: '°',
+  rsquo: '\u2019',
+  lsquo: '\u2018',
+  rdquo: '\u201d',
+  ldquo: '\u201c',
+  ndash: '\u2013',
+  mdash: '\u2014',
+  hellip: '\u2026',
+  bull: '\u2022',
+  middot: '\u00b7',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  deg: '\u00b0',
+  zwnj: '\u200c',
+  zwj: '\u200d',
+  shy: '\u00ad',
 };
+
+const ALWAYS_FILLER = /[\u00ad\u034f\u200b\u2060\ufeff]/g;
+const JOINER_NEAR_SPACE = /[\u200c\u200d]+(?=\s|$)|(?<=^|\s)[\u200c\u200d]+/g;
+
+function withoutFiller(text: string): string {
+  const cleaned = text.replace(ALWAYS_FILLER, '').replace(JOINER_NEAR_SPACE, '');
+  if (cleaned === text) return text;
+  return cleaned
+    .replace(/[ \t\u00a0]{2,}/g, ' ')
+    .replace(/[ \t\u00a0]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 const ENTITY = /&(#\d{1,7}|#[xX][0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});/g;
 
@@ -71,7 +87,7 @@ export async function readableEmailText(text: string): Promise<string> {
   if (!value.trim()) return value;
   if (isADFContent(value)) {
     const summary = await adfSummary(value);
-    if (summary) return decodeEntities(summary);
+    if (summary) return withoutFiller(decodeEntities(summary));
   }
-  return decodeEntities(looksLikeHtml(value) ? htmlToText(value) : value);
+  return withoutFiller(decodeEntities(looksLikeHtml(value) ? htmlToText(value) : value));
 }
