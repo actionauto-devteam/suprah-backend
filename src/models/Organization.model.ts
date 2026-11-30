@@ -60,7 +60,7 @@ export interface IOrganization extends Document {
         enabled?: boolean;
         /** Default sales tax rate in percent, set by the dealership's admins. */
         defaultTaxRate?: number;
-        /** The dealership's Stripe payout account (Stripe Connect), for Suprah's weekly payouts. */
+        /** The dealership's Stripe payout account (Stripe Connect), for Suprah's payouts. */
         stripeAccountId?: string;
         /** Payouts cover customer payments paid from this moment (when the payout account was connected). */
         payoutsStartAt?: Date;
