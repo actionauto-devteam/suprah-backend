@@ -50,6 +50,7 @@ export function toDealSummary(d: any) {
     readiness: d.analysis?.readiness,
     estPayment: d.analysis?.estPayment,
     bestLender: best ? { name: best.name, fit: best.fit, rate: best.rate } : null,
+    selectedLender: d.selectedLender ? { name: d.selectedLender.name, rate: d.selectedLender.rate, term: d.selectedLender.term, payment: d.selectedLender.payment } : null,
     blockingFlags: flags.filter((f: any) => f.level === 'block').length,
     warningFlags: flags.filter((f: any) => f.level === 'warn').length,
     docCount: (d.documents || []).length,
@@ -66,6 +67,7 @@ export function toDealDetail(d: any) {
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   return {
     ...toDealSummary(plain),
+    worksheet: plain.worksheet || {},
     customer: plain.customer || {},
     coBuyer: plain.coBuyer || {},
     vehicle: plain.vehicle || {},
@@ -86,6 +88,17 @@ export function toDealDetail(d: any) {
       ? { ...plain.analysis, extraction: undefined, hasExtraction: !!plain.analysis.extraction }
       : null,
     lenderMatches: (plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    selectedLender: plain.selectedLender
+      ? {
+          ...plain.selectedLender,
+          lenderId: idOf(plain.selectedLender.lenderId),
+          selectedBy: personDTO(plain.selectedLender.selectedBy),
+          // still on the current match list with the same rate?
+          current: (plain.lenderMatches || []).some(
+            (m: any) => (idOf(m.lenderId) === idOf(plain.selectedLender.lenderId) || m.name === plain.selectedLender.name) && m.fit !== 'fail' && m.rate === plain.selectedLender.rate,
+          ),
+        }
+      : null,
     stageHistory: (plain.stageHistory || []).map((h: any) => ({
       stage: h.stage,
       label: STAGE_LABELS[h.stage as keyof typeof STAGE_LABELS] || h.stage,

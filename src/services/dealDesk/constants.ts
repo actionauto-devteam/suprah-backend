@@ -48,13 +48,27 @@ export const STAGE_TRANSITIONS: Record<DealStage, DealStage[]> = {
   picked_up: ['processing', 'structured', 'needs_info', 'submitted', 'cancelled'],
   processing: ['structured', 'needs_info', 'picked_up'],
   needs_info: ['submitted', 'cancelled'],
-  structured: ['processing', 'ready_for_fi', 'needs_info', 'cancelled'],
-  ready_for_fi: ['offered', 'structured', 'cancelled'],
-  offered: ['in_fi', 'ready_for_fi', 'cancelled'],
-  in_fi: ['signed', 'ready_for_fi', 'cancelled'],
+  structured: ['processing', 'ready_for_fi', 'needs_info', 'picked_up', 'cancelled'],
+  // ready_for_fi → in_fi: a manager assigns an FM directly (skips the rotation)
+  ready_for_fi: ['offered', 'in_fi', 'structured', 'cancelled'],
+  offered: ['in_fi', 'ready_for_fi', 'structured', 'cancelled'],
+  in_fi: ['signed', 'ready_for_fi', 'structured', 'cancelled'],
   signed: ['funded', 'in_fi'],
   funded: [],
   cancelled: [],
+};
+
+/**
+ * "Back a step" — where a deal goes when someone fixes an earlier stage.
+ * Only these moves are offered; each is also in STAGE_TRANSITIONS.
+ */
+export const BACK_STEP: Partial<Record<DealStage, DealStage>> = {
+  picked_up: 'submitted',
+  structured: 'picked_up',
+  ready_for_fi: 'structured',
+  offered: 'structured',
+  in_fi: 'structured',
+  signed: 'in_fi',
 };
 
 /** Stages that count as "open" in the live queue. */

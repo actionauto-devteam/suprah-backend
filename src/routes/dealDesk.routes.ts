@@ -26,6 +26,8 @@ const router = express.Router();
 router.use(crmAuth());
 
 router.get('/me', c.getBootstrap);
+router.post('/quote', c.quoteHandler);
+router.get('/rate-guide', c.rateGuideHandler);
 router.get('/metrics', c.getMetrics);
 
 router.get('/deals', c.listDeals);
@@ -43,6 +45,10 @@ router.post('/deals/:id/offer/decline', c.declineOfferHandler);
 router.post('/deals/:id/release', c.releaseHandler);
 router.post('/deals/:id/stage', c.changeStage);
 router.post('/deals/:id/reveal-ssn', c.revealSsn);
+router.post('/deals/:id/assign', c.assignDealHandler);
+router.post('/deals/:id/select-lender', c.selectLenderHandler);
+router.post('/deals/:id/back', c.backStepHandler);
+router.get('/deals/:id/summary.pdf', c.summaryPdfHandler);
 
 router.post('/deals/:id/documents', upload.single('file'), c.uploadDocument);
 router.get('/deals/:id/documents/:docId', c.getDocument);
@@ -60,6 +66,7 @@ router.get('/people', c.listPeople);
 
 router.get('/lenders', c.listLenders);
 router.post('/lenders', c.createLender);
+router.post('/lenders/import-partners', c.importPartnerLenders);
 router.put('/lenders/:lenderId', c.updateLender);
 router.delete('/lenders/:lenderId', c.deleteLender);
 

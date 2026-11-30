@@ -84,7 +84,31 @@ export interface IDealDeskLender extends Document {
   maxMileage?: number;
   maxVehicleAge?: number;
   rateTiers: ILenderRateTier[];
-  notes?: string;
+  /** Notes: legacy single string, or one line per item for partner sheets. */
+  notes?: string | string[];
+  /* ── Rate-sheet program (see services/dealDesk/lenderTypes.ts) ── */
+  partnerKey?: string;
+  source?: string;
+  effectiveDate?: string;
+  scoreModel?: string;
+  estimateOnly?: boolean;
+  minYear?: number;
+  minTerm?: number;
+  minIncome?: number;
+  maxOtdLtv?: number;
+  maxRate?: number;
+  processingFee?: number;
+  flatMax?: number;
+  flatMinAmount?: number;
+  tiers?: any[];
+  rateAdds?: any[];
+  ltvOverageAdds?: any[];
+  termMileageCaps?: any[];
+  flats?: any[];
+  states?: string[];
+  valuation?: string;
+  contact?: { phone?: string; email?: string; rep?: string };
+  lienholder?: string;
 }
 
 const DealDeskLenderSchema = new Schema<IDealDeskLender>(
@@ -103,10 +127,34 @@ const DealDeskLenderSchema = new Schema<IDealDeskLender>(
     maxMileage: Number,
     maxVehicleAge: Number,
     rateTiers: [{ minScore: Number, rate: Number, _id: false }],
-    notes: String,
+    notes: Schema.Types.Mixed,
+    partnerKey: { type: String, index: true },
+    source: String,
+    effectiveDate: String,
+    scoreModel: String,
+    estimateOnly: Boolean,
+    minYear: Number,
+    minTerm: Number,
+    minIncome: Number,
+    maxOtdLtv: Number,
+    maxRate: Number,
+    processingFee: Number,
+    flatMax: Number,
+    flatMinAmount: Number,
+    // Rate grids are deeply nested and edited as a whole — stored as plain JSON.
+    tiers: { type: [Schema.Types.Mixed], default: undefined },
+    rateAdds: { type: [Schema.Types.Mixed], default: undefined },
+    ltvOverageAdds: { type: [Schema.Types.Mixed], default: undefined },
+    termMileageCaps: { type: [Schema.Types.Mixed], default: undefined },
+    flats: { type: [Schema.Types.Mixed], default: undefined },
+    states: { type: [String], default: undefined },
+    valuation: String,
+    contact: { phone: String, email: String, rep: String },
+    lienholder: String,
   },
   { timestamps: true, collection: 'dealdesk_lenders' },
 );
+DealDeskLenderSchema.index({ organizationId: 1, partnerKey: 1 }, { unique: true, partialFilterExpression: { partnerKey: { $type: 'string' } } });
 
 export const DealDeskLender =
   (mongoose.models.DealDeskLender as mongoose.Model<IDealDeskLender>) ||

@@ -25,6 +25,8 @@ import {
   DOCUMENT_KINDS,
   OPEN_STAGES,
   REQUIRED_DOCUMENTS,
+  BACK_STEP,
+  STAGE_LABELS,
   DealStage,
 } from '../services/dealDesk/constants';
 import {
@@ -46,7 +48,14 @@ import {
   onLeaveFi,
   releaseDeal,
   setAvailability,
+  assignDeal,
+  reattachFm,
+  decrementFm,
 } from '../services/dealDesk/assignment';
+import { rolesFor } from '../services/dealDesk/access';
+import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
+import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
+import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { startAnalysis, recomputeNumbers } from '../services/dealDesk/pipeline';
 import { getQueueMetrics, MetricsRange } from '../services/dealDesk/metrics';
 import { toDealDetail, toDealSummary, toMessageDTO } from '../services/dealDesk/serialize';
@@ -79,7 +88,22 @@ const dealInputSchema = z.object({
     })
     .partial()
     .optional(),
-  coBuyer: z.object({ present: bool, firstName: str(80), lastName: str(80), grossMonthlyIncome: num }).partial().optional(),
+  worksheet: z
+    .object({ dealDate: str(30), salesRepName: str(120), leadSource: str(80), appointmentSet: bool, walkaroundVideoSent: bool, deliveryToday: bool })
+    .partial()
+    .optional(),
+  coBuyer: z
+    .object({
+      present: bool,
+      firstName: str(80),
+      lastName: str(80),
+      phone: str(40),
+      email: str(160),
+      address: z.object({ street: str(160), city: str(80), state: str(40), zip: str(20) }).partial().optional(),
+      grossMonthlyIncome: num,
+    })
+    .partial()
+    .optional(),
   vehicle: z
     .object({
       vin: str(20),
@@ -88,6 +112,8 @@ const dealInputSchema = z.object({
       make: str(60),
       model: str(60),
       trim: str(80),
+      color: str(40),
+      vtrNumber: str(40),
       mileage: num,
       condition: z.enum(['new', 'used', 'cpo']).optional(),
       price: num,
@@ -97,11 +123,41 @@ const dealInputSchema = z.object({
     .partial()
     .optional(),
   tradeIn: z
-    .object({ present: bool, vin: str(20), year: num, make: str(60), model: str(60), mileage: num, allowance: num, payoff: num, lienholder: str(120) })
+    .object({
+      present: bool,
+      vin: str(20),
+      year: num,
+      make: str(60),
+      model: str(60),
+      trim: str(80),
+      color: str(40),
+      mileage: num,
+      allowance: num,
+      desiredValue: num,
+      payoff: num,
+      payoffPerDiem: num,
+      payoffGoodThrough: str(30),
+      lienholder: str(120),
+    })
     .partial()
     .optional(),
   fourSquare: z
-    .object({ salePrice: num, docFee: num, otherFees: num, taxRate: num, downPayment: num, backendProducts: num, desiredPayment: num, desiredTerm: num })
+    .object({
+      salePrice: num,
+      docFee: num,
+      otherFees: num,
+      taxRate: num,
+      downPayment: num,
+      backendProducts: num,
+      desiredPayment: num,
+      desiredTerm: num,
+      purchaseType: z.enum(['cash', 'finance']).optional(),
+      downPaymentWhen: str(80),
+      downPaymentMethod: z.enum(['cash', 'personal_check', 'cashiers_check', 'card']).optional(),
+      priceComments: str(500),
+      firstTimeBuyer: bool,
+      preApproval: z.object({ has: bool, where: str(120), amount: num, rate: num, term: num, ltv: num }).partial().optional(),
+    })
     .partial()
     .optional(),
   creditApp: z
@@ -132,15 +188,23 @@ type DealInput = z.infer<typeof dealInputSchema>;
 function buildDealSet(input: DealInput, req: Request): { set: Record<string, unknown>; unset: string[] } {
   const set: Record<string, unknown> = {};
   const unset: string[] = [];
-  const sections = ['customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'] as const;
+  const sections = ['worksheet', 'customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'] as const;
+  const DATE_FIELDS = new Set(['worksheet.dealDate', 'tradeIn.payoffGoodThrough']);
   for (const section of sections) {
     const obj: any = (input as any)[section];
     if (!obj) continue;
     for (const [k, v] of Object.entries(obj)) {
       if (v === undefined) continue;
       if (section === 'creditApp' && (k === 'ssn' || k === 'consentGranted')) continue;
-      if (section === 'customer' && k === 'address') {
-        for (const [ak, av] of Object.entries(v as object)) if (av !== undefined) set[`customer.address.${ak}`] = av;
+      // nested groups (addresses, pre-approval) are patched field by field
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        for (const [ak, av] of Object.entries(v as object)) if (av !== undefined) set[`${section}.${k}.${ak}`] = av === '' ? undefined : av;
+        continue;
+      }
+      if (DATE_FIELDS.has(`${section}.${k}`)) {
+        const d = v ? new Date(String(v)) : null;
+        if (d && !Number.isNaN(d.getTime())) set[`${section}.${k}`] = d;
+        else if (v === '') set[`${section}.${k}`] = undefined;
         continue;
       }
       if (section === 'customer' && k === 'dob') {
@@ -156,8 +220,8 @@ function buildDealSet(input: DealInput, req: Request): { set: Record<string, unk
         set[`${section}.vin`] = v.toUpperCase().replace(/[^A-HJ-NPR-Z0-9]/g, '');
         continue;
       }
-      if (section === 'customer' && k === 'email' && typeof v === 'string') {
-        set['customer.email'] = v.toLowerCase();
+      if ((section === 'customer' || section === 'coBuyer') && k === 'email' && typeof v === 'string') {
+        set[`${section}.email`] = v.toLowerCase();
         continue;
       }
       set[`${section}.${k}`] = v === '' ? undefined : v;
@@ -249,7 +313,7 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   const filter: Record<string, any> = { organizationId: new Types.ObjectId(actor.orgId) };
   const me = new Types.ObjectId(actor.id);
 
-  if (!roles.isStaff || scope === 'mine') filter.$or = [{ 'salesperson.id': me }, { 'createdBy.id': me }];
+  if (!roles.isStaff || scope === 'mine') filter.$or = [{ 'salesperson.id': me }, { 'createdBy.id': me }, { 'reviewer.id': me }, { 'financeManager.id': me }];
 
   if (scope === 'open') filter.stage = { $in: OPEN_STAGES };
   else if (scope === 'closed') filter.stage = { $in: CLOSED_STAGES };
@@ -257,12 +321,14 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   else if (scope === 'mine') filter.stage = { $ne: 'cancelled' };
   else if (scope === 'needs_me') {
     const ors: any[] = [{ stage: 'needs_info', 'salesperson.id': me }];
-    if (roles.isReviewer) ors.push({ stage: 'submitted' }, { stage: { $in: ['picked_up', 'structured'] }, 'reviewer.id': me });
-    if (roles.isFm) ors.push({ stage: 'offered', 'offer.fmId': me }, { stage: 'in_fi', 'financeManager.id': me });
+    if (roles.isReviewer) ors.push({ stage: 'submitted' });
+    // assigned work shows up for whoever it was assigned to, whatever their role
+    ors.push({ stage: { $in: ['picked_up', 'structured'] }, 'reviewer.id': me });
+    ors.push({ stage: 'offered', 'offer.fmId': me }, { stage: 'in_fi', 'financeManager.id': me });
     if (roles.isManager) ors.push({ escalatedAt: { $ne: null }, stage: { $in: ['ready_for_fi', 'offered'] } });
     filter.$and = [{ $or: ors }];
     delete filter.$or;
-    if (!roles.isStaff) filter.$and.push({ $or: [{ 'salesperson.id': me }, { 'createdBy.id': me }] });
+    if (!roles.isStaff) filter.$and.push({ $or: [{ 'salesperson.id': me }, { 'createdBy.id': me }, { 'reviewer.id': me }, { 'financeManager.id': me }] });
   }
 
   const stages = String(req.query.stage || '')
@@ -313,19 +379,34 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   });
 });
 
+/** Reviewer powers on this deal: the online sales team, or whoever the deal was assigned to. */
+function isDeskFor(deal: any, actor: any, roles: any) {
+  return roles.isReviewer || (!!deal.reviewer?.id && String(deal.reviewer.id) === actor.id);
+}
+
+function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
+  const to = BACK_STEP[deal.stage as DealStage];
+  if (!to) return null;
+  const isMyFi = String(deal.financeManager?.id) === actor.id;
+  if (deal.stage === 'in_fi' || deal.stage === 'signed') return isMyFi || roles.isManager ? to : null;
+  return isDeskFor(deal, actor, roles) ? to : null;
+}
+
 function permissionsFor(deal: any, actor: any, roles: any) {
   const isOwner = String(deal.salesperson?.id) === actor.id || String(deal.createdBy?.id) === actor.id;
   const isOfferedToMe = deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id;
   const isMyFi = String(deal.financeManager?.id) === actor.id;
+  const desk = isDeskFor(deal, actor, roles);
   const stage = deal.stage as DealStage;
+  const backTo = backAllowed(deal, actor, roles);
   return {
-    edit: (isOwner && EDITABLE_BY_SALES.includes(stage)) || (roles.isReviewer && EDITABLE_BY_REVIEWER.includes(stage)) || (isMyFi && stage === 'in_fi'),
-    submit: (isOwner || roles.isReviewer) && ['draft', 'needs_info'].includes(stage),
+    edit: (isOwner && EDITABLE_BY_SALES.includes(stage)) || (desk && EDITABLE_BY_REVIEWER.includes(stage)) || (isMyFi && stage === 'in_fi'),
+    submit: (isOwner || desk) && ['draft', 'needs_info'].includes(stage),
     pickup: roles.isReviewer && stage === 'submitted',
-    returnToQueue: roles.isReviewer && stage === 'picked_up',
-    analyze: roles.isReviewer && ['picked_up', 'structured'].includes(stage),
-    requestInfo: roles.isReviewer && ['submitted', 'picked_up', 'structured'].includes(stage),
-    approve: roles.isReviewer && stage === 'structured',
+    returnToQueue: desk && stage === 'picked_up',
+    analyze: desk && ['picked_up', 'structured'].includes(stage),
+    requestInfo: desk && ['submitted', 'picked_up', 'structured'].includes(stage),
+    approve: desk && stage === 'structured',
     approveOverride: roles.isManager,
     acceptOffer: isOfferedToMe,
     declineOffer: isOfferedToMe,
@@ -333,7 +414,15 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     markSigned: (isMyFi || roles.isManager) && stage === 'in_fi',
     markFunded: (isMyFi || roles.isManager) && stage === 'signed',
     cancel: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed'].includes(stage),
-    backToStructured: roles.isReviewer && stage === 'ready_for_fi',
+    backToStructured: desk && stage === 'ready_for_fi',
+    back: !!backTo,
+    backTo,
+    assignFm: (roles.isReviewer && ['ready_for_fi', 'offered', 'in_fi', 'signed', 'funded'].includes(stage)) || (roles.isManager && stage === 'structured') || (isMyFi && stage === 'in_fi'),
+    assignFmDirect: roles.isManager && stage === 'structured',
+    assignReviewer: roles.isReviewer && ['submitted', 'picked_up', 'processing', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'in_fi'].includes(stage),
+    assignSalesperson: roles.isReviewer && !['funded', 'cancelled'].includes(stage),
+    selectLender: (desk || isMyFi || roles.isManager) && ['structured', 'ready_for_fi', 'offered', 'in_fi', 'signed'].includes(stage) && (deal.lenderMatches || []).length > 0,
+    downloadSummary: roles.isStaff || isOwner || isMyFi || desk,
     revealSsn: (isMyFi || roles.isManager) && !!deal.creditApp?.ssnLast4,
     uploadDocs: (isOwner || roles.isStaff) && !['funded', 'cancelled'].includes(stage),
     message: true,
@@ -430,7 +519,7 @@ export const pickupDeal = asyncHandler(async (req: Request, res: Response) => {
 
 export const returnToQueue = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
-  assertReviewer(roles);
+  if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
   const updated = await transition(deal, 'submitted', actor, {
     unset: ['reviewer'],
     action: 'returned_to_queue',
@@ -441,14 +530,14 @@ export const returnToQueue = asyncHandler(async (req: Request, res: Response) =>
 
 export const analyzeDealHandler = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
-  assertReviewer(roles);
+  if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
   const updated = await startAnalysis(String(deal._id), actor);
   ok(res, { deal: toDealDetail(updated) }, 'Deal Builder started', 202);
 });
 
 export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
-  assertReviewer(roles);
+  if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
   const note = z.object({ note: z.string().trim().min(3).max(1000) }).parse(req.body || {}).note;
   const updated = await transition(deal, 'needs_info', actor, {
     set: { needsInfoNote: note },
@@ -462,7 +551,7 @@ export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
 
 export const approveDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
-  assertReviewer(roles);
+  if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
   const { override, note } = z.object({ override: z.boolean().optional(), note: z.string().max(500).optional() }).parse(req.body || {});
   if (hasBlockingFlags(deal.analysis?.flags as any)) {
     if (!override) throw new ApiError(400, 'This deal has blocking issues. Fix them, or a manager can approve with override.');
@@ -773,7 +862,28 @@ const lenderSchema = z.object({
   maxMileage: num,
   maxVehicleAge: num,
   rateTiers: z.array(z.object({ minScore: z.number().min(0).max(900), rate: z.number().min(0).max(40) })).max(15).default([]),
-  notes: z.string().max(1000).optional(),
+  notes: z.union([z.string().max(1000), z.array(z.string().max(400)).max(30)]).optional(),
+  /* rate-sheet program fields (see services/dealDesk/lenderTypes.ts) */
+  effectiveDate: str(30),
+  scoreModel: str(120),
+  estimateOnly: bool,
+  minYear: num,
+  minTerm: num,
+  minIncome: num,
+  maxOtdLtv: num,
+  maxRate: num,
+  processingFee: num,
+  flatMax: num,
+  flatMinAmount: num,
+  tiers: z.array(z.record(z.string(), z.any())).max(40).optional(),
+  rateAdds: z.array(z.record(z.string(), z.any())).max(40).optional(),
+  ltvOverageAdds: z.array(z.record(z.string(), z.any())).max(20).optional(),
+  termMileageCaps: z.array(z.record(z.string(), z.any())).max(20).optional(),
+  flats: z.array(z.record(z.string(), z.any())).max(20).optional(),
+  states: z.array(z.string().max(4)).max(60).optional(),
+  valuation: str(300),
+  contact: z.object({ phone: str(120), email: str(160), rep: str(160) }).partial().optional(),
+  lienholder: str(300),
 });
 
 export const listLenders = asyncHandler(async (req: Request, res: Response) => {
@@ -788,6 +898,7 @@ export const createLender = asyncHandler(async (req: Request, res: Response) => 
   assertAdmin(roles);
   const body = lenderSchema.parse(req.body || {});
   const lender = await DealDeskLender.create({ ...body, organizationId: new Types.ObjectId(actor.orgId) });
+  guideCache.delete(actor.orgId);
   ok(res, { lender: { ...lender.toObject(), id: String(lender._id) } }, 'Lender added', 201);
 });
 
@@ -798,6 +909,7 @@ export const updateLender = asyncHandler(async (req: Request, res: Response) => 
   const body = lenderSchema.partial().parse(req.body || {});
   const lender = await DealDeskLender.findOneAndUpdate({ _id: String(req.params.lenderId), organizationId: actor.orgId }, { $set: body }, { new: true });
   if (!lender) throw new ApiError(404, 'Lender not found');
+  guideCache.delete(actor.orgId);
   ok(res, { lender: { ...lender.toObject(), id: String(lender._id) } }, 'Lender updated');
 });
 
@@ -806,7 +918,244 @@ export const deleteLender = asyncHandler(async (req: Request, res: Response) => 
   assertAdmin(roles);
   const r = await DealDeskLender.deleteOne({ _id: String(req.params.lenderId), organizationId: actor.orgId });
   if (!r.deletedCount) throw new ApiError(404, 'Lender not found');
+  guideCache.delete(actor.orgId);
   ok(res, null, 'Lender removed');
+});
+
+/** Load (or refresh) the 19 Action Auto partner lenders from their rate sheets. */
+export const importPartnerLenders = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  assertAdmin(roles);
+  const orgId = new Types.ObjectId(actor.orgId);
+  const ops = PARTNER_LENDERS.map(({ active, ...program }) => ({
+    updateOne: {
+      filter: { organizationId: orgId, partnerKey: program.partnerKey },
+      update: {
+        $set: { ...program, organizationId: orgId },
+        // keep an admin's on/off choice when re-importing a newer sheet
+        $setOnInsert: { active: active !== false },
+      },
+      upsert: true,
+    },
+  }));
+  const r = await DealDeskLender.bulkWrite(ops as any, { ordered: false });
+  guideCache.delete(actor.orgId);
+  const lenders = await DealDeskLender.find({ organizationId: orgId }).sort({ active: -1, name: 1 }).lean();
+  ok(
+    res,
+    { added: r.upsertedCount, updated: r.modifiedCount, total: PARTNER_LENDERS.length, lenders: lenders.map((l: any) => ({ ...l, id: String(l._id) })) },
+    `Partner lenders loaded — ${r.upsertedCount} added, ${r.modifiedCount} updated`,
+  );
+});
+
+/* ───────────────────────── live lender quote & payment guide ───────────────────────── */
+
+const quoteSchema = z.object({
+  score: num,
+  vehicleYear: num,
+  mileage: num,
+  condition: z.enum(['new', 'used', 'cpo']).optional(),
+  amountFinanced: num,
+  bookValue: num,
+  term: num,
+  income: num,
+  monthlyDebt: num,
+  housingPayment: num,
+});
+
+async function activeLenders(orgId: string) {
+  return (await DealDeskLender.find({ organizationId: new Types.ObjectId(orgId), active: true }).lean()) as any[];
+}
+
+/** Which lenders would take this deal right now — shown live while the deal is being entered. */
+export const quoteHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, settings } = await contextFromRequest(req);
+  const q = quoteSchema.parse(req.body || {});
+  const amount = Math.max(0, q.amountFinanced || 0);
+  const lenders = (await activeLenders(actor.orgId)).filter((l) => Array.isArray(l.tiers) && l.tiers.length);
+  if (!amount || !lenders.length) return ok(res, { matches: [], fitCount: 0, total: lenders.length });
+  const ranked = rankLenders(
+    lenders,
+    {
+      score: q.score,
+      vehicleYear: q.vehicleYear,
+      mileage: q.mileage,
+      condition: q.condition,
+      amountFinanced: amount,
+      ltv: q.bookValue && q.bookValue > 0 ? Math.round((amount / q.bookValue) * 1000) / 10 : undefined,
+      term: q.term || 72,
+      income: q.income,
+      monthlyDebt: q.monthlyDebt,
+      housingPayment: q.housingPayment,
+    },
+    settings.maxRateMarkup ?? 2,
+  );
+  const fits = ranked.filter((m) => m.fit !== 'fail');
+  ok(res, {
+    matches: fits.slice(0, 6).map((m) => ({ ...m, lenderId: m.lenderId ? String(m.lenderId) : undefined, notes: undefined })),
+    fitCount: fits.length,
+    total: lenders.length,
+    topReasons: fits.length ? [] : [...new Set(ranked.flatMap((m) => m.reasons.slice(0, 1)))].slice(0, 4),
+  });
+});
+
+const guideCache = new Map<string, { at: number; value: unknown }>();
+
+/** Payment guide (Excellent / Fair / Poor × amount × term) from the dealership's own lender rates. */
+export const rateGuideHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor } = await contextFromRequest(req);
+  const hit = guideCache.get(actor.orgId);
+  if (hit && Date.now() - hit.at < 5 * 60_000) return ok(res, hit.value);
+  const lenders = (await activeLenders(actor.orgId)).filter((l) => Array.isArray(l.tiers) && l.tiers.length && !l.estimateOnly);
+  const year = new Date().getFullYear() - 2;
+  const bands = [
+    { key: 'excellent', label: 'Excellent', score: 760, range: '740+' },
+    { key: 'fair', label: 'Fair', score: 660, range: '640–699' },
+    { key: 'poor', label: 'Poor', score: 600, range: 'under 640' },
+  ];
+  const amounts = [15000, 20000, 25000, 30000];
+  const terms = [60, 72, 84];
+  const rows = bands.map((b) => ({
+    ...b,
+    cells: amounts.map((amount) =>
+      terms.map((term) => {
+        const best = rankLenders(lenders, { score: b.score, vehicleYear: year, mileage: 30000, condition: 'used', amountFinanced: amount, ltv: 100, term }).find(
+          (m) => m.fit !== 'fail' && m.term === term,
+        );
+        return best ? { rate: best.rate, payment: best.payment, lender: best.name } : null;
+      }),
+    ),
+  }));
+  const value = { amounts, terms, bands: rows, assumptions: `${year} used vehicle, ~30k miles, 100% LTV · lowest rate across ${lenders.length} active lenders` };
+  guideCache.set(actor.orgId, { at: Date.now(), value });
+  ok(res, value);
+});
+
+export function clearRateGuideCache(orgId: string) {
+  guideCache.delete(orgId);
+}
+
+/* ───────────────────────── assignment / lender choice / back a step ───────────────────────── */
+
+const assignSchema = z.object({
+  role: z.enum(['fm', 'reviewer', 'salesperson']),
+  userId: z.string().refine((v) => mongoose.isValidObjectId(v), 'Pick a person'),
+  note: z.string().trim().max(300).optional(),
+});
+
+export const assignDealHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles, settings } = await loadDeal(req);
+  const { role, userId, note } = assignSchema.parse(req.body || {});
+  const perms = permissionsFor(deal, actor, roles);
+  const allowed = role === 'fm' ? perms.assignFm : role === 'reviewer' ? perms.assignReviewer : perms.assignSalesperson;
+  if (!allowed) throw new ApiError(403, 'You can’t make that assignment at this stage.');
+
+  const user: any = await CrmUser.findOne({ _id: userId, organizationId: actor.orgId, isActive: { $ne: false } }).select('fullName email role').lean();
+  if (!user) throw new ApiError(400, 'That person isn’t an active CRM user in this dealership.');
+  const target = { id: String(user._id), name: user.fullName || user.email || 'User' };
+
+  // An FM moving their own in-F&I deal to a colleague is fine; anything else needs the desk.
+  if (role === 'fm' && deal.stage === 'in_fi' && !roles.isReviewer && String(deal.financeManager?.id) !== actor.id)
+    throw new ApiError(403, 'Only the deal’s Finance Manager or a manager can hand it to someone else.');
+  if (role === 'reviewer') {
+    const targetRoles = rolesFor({ id: target.id, name: target.name, role: user.role, orgId: actor.orgId }, settings);
+    if (!targetRoles.isStaff && !note) {
+      // Allowed (they'll get access to this deal only) — but make it deliberate.
+      throw new ApiError(400, `${target.name} isn’t on the Deal Desk team. Add a short note on why they’re working this deal, or add them in Settings.`);
+    }
+  }
+
+  const updated = await assignDeal(String(deal._id), role, target, actor, { note, force: role === 'fm' && deal.stage === 'structured' });
+  const fresh = (await DealDeskDeal.findById(deal._id)) || updated;
+  ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, `Assigned to ${target.name}`);
+});
+
+export const selectLenderHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).selectLender) throw new ApiError(403, 'You can’t choose the lender at this stage.');
+  const body = z
+    .object({ lenderId: z.string().max(40).optional(), name: z.string().max(160).optional(), note: z.string().trim().max(300).optional(), clear: z.boolean().optional() })
+    .parse(req.body || {});
+
+  if (body.clear) {
+    const updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $unset: { selectedLender: '' }, $set: { lastActivityAt: new Date() } }, { new: true });
+    await logEvent(deal, actor, 'lender_cleared');
+    emitDealChanged(updated, 'lender_selected');
+    return ok(res, { deal: toDealDetail(updated) }, 'Lender choice cleared');
+  }
+
+  const plain: any = deal.toObject();
+  const match = (plain.lenderMatches || []).find(
+    (m: any) => (body.lenderId && m.lenderId && String(m.lenderId) === body.lenderId) || (!body.lenderId && body.name && m.name === body.name),
+  );
+  if (!match) throw new ApiError(404, 'That lender isn’t in this deal’s matches. Re-run the numbers and try again.');
+  if (match.fit === 'fail' && !roles.isManager) throw new ApiError(400, `${match.name} doesn’t fit this deal as structured (${(match.reasons || [])[0] || 'see reasons'}). A manager can still choose it.`);
+
+  const selected = { ...match, selectedAt: new Date(), selectedBy: { id: new Types.ObjectId(actor.id), name: actor.name }, note: body.note };
+  const updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { selectedLender: selected, lastActivityAt: new Date() } }, { new: true });
+  await logEvent(deal, actor, 'lender_selected', { lender: match.name, rate: match.rate, term: match.term, payment: match.payment, fit: match.fit });
+  await postSystemMessage(
+    deal,
+    `🏦 ${actor.name} chose ${match.name}${match.tierLabel ? ` (${match.tierLabel})` : ''} — ${match.rate}% for ${match.term} mo, about $${Math.round(match.payment || 0).toLocaleString()}/mo${body.note ? ` — ${body.note}` : ''}.`,
+  );
+  emitDealChanged(updated, 'lender_selected');
+  ok(res, { deal: toDealDetail(updated) }, `${match.name} selected`);
+});
+
+/** Move a deal back one stage so an earlier step can be corrected. */
+export const backStepHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  const to = backAllowed(deal, actor, roles);
+  if (!to) throw new ApiError(403, 'This deal can’t go back a step from here.');
+  const { reason } = z.object({ reason: z.string().trim().min(3, 'Say what needs fixing').max(500) }).parse(req.body || {});
+  const from = deal.stage as DealStage;
+  const now = new Date();
+  const set: Record<string, unknown> = {};
+  const unset: string[] = [];
+  let push: Record<string, unknown> | undefined;
+  const offerHolder = from === 'offered' ? String(deal.offer?.fmId || '') : '';
+
+  if (from === 'picked_up') unset.push('reviewer');
+  if (from === 'ready_for_fi' || from === 'offered' || from === 'in_fi') Object.assign(set, { offer: { round: 1 }, escalatedAt: null });
+  if (from === 'offered' && offerHolder)
+    push = { offerAttempts: { fmId: new Types.ObjectId(offerHolder), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } };
+  if (from === 'in_fi') unset.push('financeManager');
+
+  const updated = await transition(deal, to, actor, {
+    set,
+    unset,
+    push,
+    action: 'stepped_back',
+    meta: { reason, from, to },
+    systemMessage: `⏪ ${actor.name} moved the deal back to “${STAGE_LABELS[to]}”: ${reason}`,
+  });
+  if (from === 'in_fi' && deal.financeManager?.id) {
+    await decrementFm(String(deal.organizationId), String(deal.financeManager.id));
+    if (String(deal.financeManager.id) !== actor.id) emitToUser(String(deal.financeManager.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'fm' });
+  }
+  if (from === 'signed') await reattachFm(deal);
+  if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
+  if (from === 'picked_up' && deal.reviewer?.id && String(deal.reviewer.id) !== actor.id) emitToUser(String(deal.reviewer.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'reviewer' });
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, `Moved back to ${STAGE_LABELS[to]}`);
+});
+
+/** Printable summary: four square, line-by-line computation, lender, ratios. */
+export const summaryPdfHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles, settings } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).downloadSummary) throw new ApiError(403, 'Not allowed');
+  const org: any = await Organization.findById(deal.organizationId).select('name').lean();
+  const pdf = await buildSummaryPdf({
+    deal: deal.toObject(),
+    dealerName: org?.name || 'Dealership',
+    generatedBy: actor.name,
+    defaults: { taxRate: settings.defaultTaxRate, docFee: settings.defaultDocFee },
+  });
+  await logEvent(deal, actor, 'summary_downloaded');
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Length', String(pdf.length));
+  res.setHeader('Content-Disposition', `${req.query.inline ? 'inline' : 'attachment'}; filename="deal-${deal.dealNumber}-summary.pdf"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(pdf);
 });
 
 export const _internal = { buildDealSet, submitProblems, permissionsFor, postSystemMessage };

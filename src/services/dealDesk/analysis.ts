@@ -15,6 +15,8 @@ import {
   totalMonthlyIncome,
 } from './calc';
 import { REQUIRED_DOCUMENTS, RULES_VERSION } from './constants';
+import { matchLender } from './lenderEngine';
+import type { LenderProgram } from './lenderTypes';
 
 export interface LenderInput {
   _id?: unknown;
@@ -31,6 +33,9 @@ export interface LenderInput {
   maxMileage?: number;
   maxVehicleAge?: number;
   rateTiers?: { minScore: number; rate: number }[];
+  /** Rate-sheet program fields — when `tiers` is set the sheet engine prices it. */
+  tiers?: LenderProgram['tiers'];
+  [k: string]: unknown;
 }
 
 export interface DealInput {
@@ -61,6 +66,16 @@ export interface LenderMatch {
   dti?: number;
   pti?: number;
   reasons: string[];
+  partnerKey?: string;
+  tierLabel?: string;
+  baseRate?: number;
+  rateSteps?: { label: string; value: number }[];
+  maxLtv?: number;
+  flat?: number;
+  flatPct?: number;
+  processingFee?: number;
+  estimateOnly?: boolean;
+  notes?: string[];
 }
 
 export interface AnalysisResult {
@@ -125,9 +140,26 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const vehicleAge = has(v.year) ? now.getFullYear() - Number(v.year) : undefined;
 
   /* ── lender matching ── */
+  const sheetInput = {
+    score,
+    vehicleYear: has(v.year) ? Number(v.year) : undefined,
+    mileage: has(v.mileage) ? Number(v.mileage) : undefined,
+    condition: v.condition,
+    amountFinanced: structure.amountFinanced,
+    ltv: ltvVal,
+    term: desiredTerm,
+    income: totalMonthlyIncome(income) || undefined,
+    monthlyDebt: has(ca.monthlyDebt) ? Number(ca.monthlyDebt) : 0,
+    housingPayment: has(ca.housingPayment) ? Number(ca.housingPayment) : 0,
+    now,
+  };
   const matches: LenderMatch[] = lenders
     .filter((l) => l.active !== false)
-    .map((l) => {
+    .map((l): LenderMatch => {
+      if (Array.isArray(l.tiers) && l.tiers.length) {
+        const m = matchLender(l as unknown as LenderProgram & { _id?: unknown }, sheetInput, markup);
+        return { ...m, lenderId: l._id };
+      }
       const reasons: string[] = [];
       const fails: string[] = [];
       const term = Math.min(desiredTerm, l.maxTerm || desiredTerm);
@@ -194,8 +226,12 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     })
     .sort((a, b) => {
       if ((a.fit === 'fail') !== (b.fit === 'fail')) return a.fit === 'fail' ? 1 : -1;
-      if (b.score !== a.score) return b.score - a.score;
-      return (a.rate ?? 99) - (b.rate ?? 99);
+      // "as low as" programs (CPS, GLS) after lenders with exact sheet pricing
+      if (!!a.estimateOnly !== !!b.estimateOnly) return a.estimateOnly ? 1 : -1;
+      const ra = a.rate ?? 99;
+      const rb = b.rate ?? 99;
+      if (ra !== rb) return ra - rb;
+      return b.score - a.score;
     });
 
   const best = matches.find((m) => m.fit !== 'fail');
@@ -226,6 +262,10 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     if (!docKinds.has(kind)) flags.push({ level: 'warn', code: `missing_${kind}`, message: `Missing document: ${kind.replace(/_/g, ' ')}` });
   }
   if (lenders.length && !best) flags.push({ level: 'warn', code: 'no_lender', message: 'No lender in the matrix fits this deal as structured' });
+  if (fs.firstTimeBuyer) flags.push({ level: 'info', code: 'first_time_buyer', message: 'First-time buyer — collect paystubs (some lenders pay no flat)' });
+  if (fs.downPaymentMethod === 'card' && has(fs.downPayment) && fs.downPayment > 0)
+    flags.push({ level: 'info', code: 'card_fee', message: `Card down payment — 4% fee ≈ $${Math.round(fs.downPayment * 0.04).toLocaleString()}` });
+  if (fs.purchaseType === 'cash') flags.push({ level: 'info', code: 'cash_deal', message: 'Marked as a cash deal — lender matches shown for reference' });
   if (has(fs.desiredPayment) && estPayment != null && estPayment > Number(fs.desiredPayment) * 1.1)
     flags.push({ level: 'info', code: 'over_target', message: `Estimated payment $${Math.round(estPayment)} is over the customer's $${fs.desiredPayment} target` });
 

@@ -1,0 +1,900 @@
+/**
+ * Action Auto partner lenders — transcribed from the dealer rate sheets
+ * (Nov 2026 set). Each grid below follows the sheet's own row/column order.
+ * Re-import from Settings → Lender matrix → "Load partner lenders"; lenders
+ * are matched by partnerKey and updated in place.
+ *
+ * ⚠ Rate sheets change monthly. Update the numbers here (or edit a lender
+ * in Settings) when a new sheet arrives — the effectiveDate shows which one
+ * each lender is on.
+ */
+import type { LenderProgram, LenderTier, RateRow } from './lenderTypes';
+
+type TermCol = { maxTerm: number; minTerm?: number; minAmount?: number; maxLtv?: number; maxMileage?: number };
+
+/** One rate row per term column. `null` = N/A on the sheet. */
+function rows(cols: TermCol[], rates: (number | null)[], extra: Partial<RateRow> = {}): RateRow[] {
+  return cols.map((c, i) => ({ ...extra, ...c, rate: rates[i] ?? null })).filter((r) => r.rate != null);
+}
+
+/** Build tiers from a classic grid: same term columns, one rate list per tier. */
+function grid(
+  cols: TermCol[],
+  defs: { label: string; minScore: number; maxScore?: number; maxLtv?: number; rates: (number | null)[]; extra?: Partial<RateRow>; tier?: Partial<LenderTier> }[],
+): LenderTier[] {
+  return defs.map((d) => ({ label: d.label, minScore: d.minScore, maxScore: d.maxScore, maxLtv: d.maxLtv, rates: rows(cols, d.rates, d.extra), ...(d.tier || {}) }));
+}
+
+/** Merge extra rate rows into tiers with the same label. */
+function mergeRows(tiers: LenderTier[], label: string, extra: RateRow[]) {
+  const t = tiers.find((x) => x.label === label);
+  if (t) t.rates.push(...extra);
+  return tiers;
+}
+
+const CY = 2026; // model-year reference for "under 10 years" style rules on these sheets
+
+/* ───────────────────────── 1. Alpine FCU ───────────────────────── */
+const alpine: LenderProgram = (() => {
+  const newer = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }];
+  const t = grid(newer, [
+    { label: 'FICO 720+', minScore: 720, maxLtv: 125, rates: [5.24, 5.49] },
+    { label: 'FICO 680–719', minScore: 680, maxScore: 719, maxLtv: 120, rates: [6.24, 6.49] },
+    { label: 'FICO 640–679', minScore: 640, maxScore: 679, maxLtv: 110, rates: [7.24, 7.49] },
+    { label: 'FICO 600–639', minScore: 600, maxScore: 639, maxLtv: 100, rates: [9.24, 9.49] },
+    { label: 'FICO 599 & below', minScore: 0, maxScore: 599, maxLtv: 100, rates: [12.24, 12.49] },
+  ]).map((tier): LenderTier => ({ ...tier, rates: tier.rates.map((r): RateRow => ({ ...r, minYear: 2017 })) }));
+  const r84: Record<string, number> = { 'FICO 720+': 6.24, 'FICO 680–719': 7.24, 'FICO 640–679': 8.24, 'FICO 600–639': 10.24, 'FICO 599 & below': 13.24 };
+  const old: Record<string, number> = { 'FICO 720+': 5.99, 'FICO 680–719': 6.99, 'FICO 640–679': 7.99, 'FICO 600–639': 9.99, 'FICO 599 & below': 12.99 };
+  for (const tier of t) {
+    tier.rates.push({ minYear: 2019, minTerm: 73, maxTerm: 84, rate: r84[tier.label] });
+    tier.rates.push({ maxYear: 2016, maxTerm: 60, rate: old[tier.label] });
+  }
+  return {
+    partnerKey: 'alpine-fcu',
+    name: 'Alpine Federal Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-11',
+    scoreModel: 'FICO (Alpine credit report)',
+    maxOtdLtv: 150,
+    processingFee: 0,
+    tiers: t,
+    rateAdds: [{ label: '2016 & older with 125k+ miles', add: 0.25, maxYear: 2016, minMileage: 125001 }],
+    flats: [
+      { label: '2017+, under 125k mi, 680+', minScore: 680, minYear: 2017, maxMileage: 125000, minAmount: 7500, pct: 2 },
+      { label: '640–679, or 2016 & older, or 125k+ mi', minScore: 640, minAmount: 7500, pct: 1 },
+    ],
+    flatMax: 1500,
+    flatMinAmount: 7500,
+    valuation: 'NADA clean retail; MSRP invoice on new. No CPO add.',
+    contact: { phone: '801-426-1508', email: 'indirect@alpinecu.com' },
+    lienholder: 'Alpine Federal Credit Union, PO Box 217, Orem, UT 84059',
+    notes: [
+      'Income verification required below 720',
+      '2 personal references in the funding packet',
+      '599 & below: LTV not printed on the sheet — 100% assumed, confirm',
+      'No rebuilt/restored/branded titles; 125k+ mi deal-by-deal',
+      '0.25% discount for education employees/students',
+      'Up to 6-month term extension on 60/72 mo with warranty/GAP (2017+)',
+    ],
+    source: 'Alpine_Federal_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 2. America First CU ───────────────────────── */
+const americaFirst: LenderProgram = (() => {
+  const cols = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }, { minTerm: 73, maxTerm: 84 }];
+  const c96 = { minTerm: 85, maxTerm: 96, minAmount: 30000, maxLtv: 120 };
+  const tier = (label: string, minScore: number, maxScore: number | undefined, a: [number, number[], number?], b: [number, number[]]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    rates: [
+      ...rows(cols, a[1], { maxLtv: a[0] }),
+      ...(a[2] != null ? [{ ...c96, rate: a[2] }] : []),
+      ...rows(cols, b[1], { maxLtv: b[0] }),
+    ],
+  });
+  return {
+    partnerKey: 'america-first-cu',
+    name: 'America First Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-10-20',
+    scoreModel: 'FICO',
+    minScore: 640,
+    maxRate: 18,
+    processingFee: 100,
+    tiers: [
+      tier('FICO 760+', 760, undefined, [120, [5.24, 5.49, 6.24], 7.99], [135, [5.99, 6.24, 6.99]]),
+      tier('FICO 720–759', 720, 759, [120, [5.49, 5.74, 6.49], 8.24], [125, [6.24, 6.49, 7.24]]),
+      tier('FICO 680–719', 680, 719, [110, [6.49, 6.74, 7.49], 9.24], [120, [6.99, 7.24, 7.99]]),
+      tier('FICO 660–679', 660, 679, [110, [8.24, 8.49, 9.24]], [120, [8.99, 9.24, 9.99]]),
+      tier('FICO 640–659', 640, 659, [110, [9.74, 9.99, 10.74]], [120, [10.99, 11.24, 11.99]]),
+    ],
+    rateAdds: [{ label: 'Model year 2018 & older', add: 2.5, maxYear: 2018 }],
+    flats: [
+      { label: '2022+, 720+, $20k+, 48–84 mo', minYear: 2022, minScore: 720, minAmount: 20000, minTerm: 48, maxMileage: 100000, pct: 2.25 },
+      { label: '2019+, 640+, $10k+, 48–84 mo', minYear: 2019, minScore: 640, minAmount: 10000, minTerm: 48, maxMileage: 100000, pct: 1.5 },
+      { label: '2019+, $10k+', minYear: 2019, minAmount: 10000, maxMileage: 100000, pct: 1.25 },
+    ],
+    flatMax: 2000,
+    valuation: 'New: invoice. Used: J.D. Power.',
+    contact: { phone: '801-827-8881' },
+    states: ['ID', 'MT', 'UT', 'WY'],
+    notes: [
+      '560–639 scores: America First Auto Connect program (submit for rate)',
+      'POI required for 680 & below',
+      'No fully electric vehicles; no branded titles',
+      '6-month term extension on 60/72 mo with $1,000+ products',
+      'No flats over 100,000 miles',
+    ],
+    source: 'American_First_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 3. Canyon View CU ───────────────────────── */
+const canyonView: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 66 }, { minTerm: 67, maxTerm: 75, minAmount: 15000 }, { minTerm: 76, maxTerm: 78, minAmount: 20000 }, { minTerm: 79, maxTerm: 84, minAmount: 20000 }];
+  const r = (ltv: number, minYear: number, maxYear: number, rates: (number | null)[]) => rows(cols, rates, { maxLtv: ltv, minYear, maxYear });
+  return {
+    partnerKey: 'canyon-view-cu',
+    name: 'Canyon View Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-01',
+    scoreModel: 'Experian FICO 8/9/10 or Vantage 3/4',
+    minScore: 640,
+    maxOtdLtv: 150,
+    processingFee: 75,
+    tiers: [
+      { label: 'Tier 1 (780+)', minScore: 780, rates: [...r(90, 2023, 2026, [4.99, 5.24, 5.74, 5.99]), ...r(100, 2023, 2026, [5.14, 5.39, 5.89, 6.14]), ...r(130, 2018, 2026, [5.24, 5.49, 5.99, 6.24])] },
+      { label: 'Tier 2 (740–779)', minScore: 740, maxScore: 779, rates: [...r(90, 2023, 2026, [5.24, 5.49, 5.99, 6.24]), ...r(100, 2023, 2026, [5.39, 5.64, 6.14, 6.39]), ...r(125, 2023, 2026, [5.49, 5.74, 6.24, 6.49]), ...r(125, 2020, 2022, [5.99, 6.24, 6.74, 6.99]), ...r(125, 2018, 2019, [6.49, 6.74, null, null])] },
+      { label: 'Tier 3 (700–739)', minScore: 700, maxScore: 739, rates: [...r(90, 2023, 2026, [5.74, 5.99, 6.49, 6.74]), ...r(110, 2023, 2026, [5.99, 6.24, 6.74, 6.99]), ...r(110, 2020, 2022, [6.49, 6.74, 7.24, null]), ...r(110, 2018, 2019, [6.99, 7.24, null, null])] },
+      { label: 'Tier 4 (670–699)', minScore: 670, maxScore: 699, rates: [...r(90, 2023, 2026, [6.24, 6.49, 6.99, 7.24]), ...r(105, 2023, 2026, [6.49, 6.74, 7.24, 7.49]), ...r(105, 2020, 2022, [6.99, 7.24, null, null])] },
+      { label: 'Tier 5 (640–669)', minScore: 640, maxScore: 669, rates: r(100, 2023, 2026, [8.99, 9.24, 9.74, 9.99]) },
+    ],
+    flats: [
+      { label: 'Tier 1–2', minScore: 740, minAmount: 10000, pct: 2.25 },
+      { label: 'Tier 3–5', minScore: 640, minAmount: 10000, pct: 1.5 },
+    ],
+    flatMax: 1600,
+    flatMinAmount: 10000,
+    valuation: 'New: invoice (≤15k mi). Used: NADA retail, no CPO add.',
+    contact: { phone: '801-463-3557', email: 'indirectlending@CanyonviewCU.com', rep: 'Justine Skinner (385) 509-2366' },
+    lienholder: 'PO Box 58025, SLC UT 84158',
+    states: ['UT'],
+    notes: [
+      'Utah only; Salt Lake, Utah, Davis, Tooele, Summit, Wasatch counties',
+      'No new members under 640; no POA, TPO or business on title',
+      'Backend: $4k–$6k total by loan amount; MAX OTD 150%',
+      'Minimum amounts per term read from the sheet header: 75 mo $15k, 78/84 mo $20k — confirm',
+    ],
+    source: 'Canion_View_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 4. CPS (Consumer Portfolio Services) ───────────────────────── */
+const cps: LenderProgram = {
+  partnerKey: 'cps',
+  name: 'CPS — Consumer Portfolio Services',
+  type: 'subprime',
+  effectiveDate: '2026-01-01',
+  scoreModel: 'Proprietary (no minimum score)',
+  estimateOnly: true,
+  minAmount: 5000,
+  maxAmount: 75000,
+  maxTerm: 78,
+  maxDti: 50,
+  maxPti: 20,
+  maxVehicleAge: 15,
+  minIncome: 1400,
+  tiers: [
+    { label: 'Upper tiers (ICON+/Meta/Pref/SUAL)', minScore: 660, maxLtv: 140, rates: [{ maxTerm: 84, rate: 6 }], note: 'Upper-tier pricing “as low as 6%”' },
+    { label: 'Lower tiers (STD/Delta/FTB)', minScore: 0, maxScore: 659, maxLtv: 130, maxAmount: 55000, rates: [{ maxTerm: 78, rate: 14.55 }], note: 'Lower-tier pricing “as low as 14.55%”' },
+  ],
+  termMileageCaps: [
+    { maxMileage: 60000, maxTerm: 78 },
+    { maxMileage: 65000, maxTerm: 75 },
+    { maxMileage: 100000, maxTerm: 72 },
+    { maxMileage: 110000, maxTerm: 66 },
+    { maxMileage: 120000, maxTerm: 60 },
+    { maxMileage: 130000, maxTerm: 48 },
+    { maxMileage: 150000, maxTerm: 36 },
+    { maxMileage: 200000, maxTerm: 24 },
+  ],
+  flats: [{ label: 'Participation up to 2% flat (ICON+)', pct: 2 }],
+  valuation: 'Used: KBB retail / triple play (JD Power, KBB lender, Black Book)',
+  contact: { phone: 'Originations (866) 874-6277' },
+  lienholder: 'Consumer Portfolio Services, Inc., P.O. Box 57071, Irvine, CA 92619',
+  notes: [
+    'Program fees: $100 program + $200 assignment fee',
+    'Finances open/discharged Ch 7 & 13 BK; no minimum score',
+    'Min 6 months on job; PTI 15–20%, DTI 45–80% by tier',
+    'Pricing, advance and max amount set at approval ($30k–$75k by tier)',
+  ],
+  source: 'CPS.pdf',
+};
+
+/* ───────────────────────── 5. Credit Union of Colorado ───────────────────────── */
+const cuColorado: LenderProgram = (() => {
+  const t = (label: string, minScore: number, maxScore: number | undefined, fe: number, otd: number, r: number[]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    maxLtv: fe,
+    maxOtdLtv: otd,
+    rates: [
+      { minYear: 2016, maxTerm: 66, rate: r[0] },
+      { minYear: 2016, minTerm: 67, maxTerm: 75, rate: r[1] },
+      { minYear: 2016, minTerm: 76, maxTerm: 84, minAmount: 18000, rate: r[2] },
+      { minYear: 2011, maxYear: 2015, maxTerm: 63, rate: r[3] },
+      { minYear: 2007, maxYear: 2010, maxTerm: 63, rate: r[4] },
+    ],
+  });
+  return {
+    partnerKey: 'cu-of-colorado',
+    name: 'Credit Union of Colorado',
+    type: 'credit_union',
+    effectiveDate: '2026-10-01',
+    scoreModel: 'FICO',
+    minScore: 640,
+    minYear: 2007,
+    maxRate: 18,
+    processingFee: 50,
+    tiers: [
+      t('Super Tier+ (780+)', 780, undefined, 125, 140, [6.74, 6.99, 7.49, 8.89, 9.89]),
+      t('Super Tier (760–779)', 760, 779, 125, 140, [6.74, 6.99, 7.49, 8.89, 9.89]),
+      t('A+ (740–759)', 740, 759, 125, 140, [6.99, 7.24, 7.74, 9.14, 10.14]),
+      t('A (720–739)', 720, 739, 125, 140, [7.09, 7.59, 8.24, 9.49, 10.49]),
+      t('B+ (700–719)', 700, 719, 105, 120, [7.75, 8.5, 9.75, 10.0, 11.0]),
+      t('B (680–699)', 680, 699, 105, 120, [8.5, 9.25, 10.5, 10.75, 11.75]),
+      t('C+ (660–679)', 660, 679, 100, 115, [10.5, 11.25, 12.5, 12.75, 13.75]),
+      t('C (640–659)', 640, 659, 100, 115, [12.0, 12.75, 14.25, 14.5, 15.5]),
+    ],
+    ltvOverageAdds: [
+      { upTo: 5, add: 0.5 },
+      { upTo: 10, add: 1 },
+      { upTo: 15, add: 2 },
+    ],
+    flats: [{ label: '1.65% of amount financed, no cap', minAmount: 7500, pct: 1.65 }],
+    flatMinAmount: 7500,
+    valuation: 'MSRP (new, <2,000 mi); JD Power adjusted retail (used)',
+    contact: { phone: 'Underwriting (303) 812-1894', email: 'ConsLendUnderwriters@cuofco.org' },
+    states: ['ID', 'KS', 'MT', 'ND', 'NM', 'UT'],
+    notes: [
+      'Under 640: Boost Auto Loan program (submit for rate)',
+      '45 days to first payment',
+      'FE LTV ≤80% discount −0.50% for 640+ (not applied here)',
+      'Rate adds for FE LTV overage up to 15 pts (max rate 18%)',
+    ],
+    source: 'Credit_Union_Colorado.pdf',
+  };
+})();
+
+/* ───────────────────────── 6. Cyprus CU ───────────────────────── */
+const cyprus: LenderProgram = (() => {
+  const cols = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }, { minTerm: 73, maxTerm: 84 }];
+  const tiers = grid(cols, [
+    { label: 'A+ (750+)', minScore: 750, maxLtv: 125, rates: [5.24, 5.49, 6.24], extra: { minYear: 2017 } },
+    { label: 'A (690–749)', minScore: 690, maxScore: 749, maxLtv: 120, rates: [5.74, 5.99, 6.74], extra: { minYear: 2017 } },
+    { label: 'B (660–689)', minScore: 660, maxScore: 689, maxLtv: 110, rates: [7.24, 7.49, 8.24], extra: { minYear: 2017 } },
+    { label: 'C (620–659)', minScore: 620, maxScore: 659, maxLtv: 100, rates: [10.24, 10.49, 11.24], extra: { minYear: 2017 } },
+    { label: 'D (619 or less)', minScore: 0, maxScore: 619, maxLtv: 90, rates: [15.24, 15.49, 16.24], extra: { minYear: 2017 } },
+  ]);
+  mergeRows(tiers, 'A+ (750+)', [
+    { minYear: 2007, maxYear: 2016, maxTerm: 60, rate: 6.49 },
+    { minYear: 2007, maxYear: 2016, minTerm: 61, maxTerm: 72, rate: 6.74 },
+  ]);
+  return {
+    partnerKey: 'cyprus-cu',
+    name: 'Cyprus Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-16',
+    scoreModel: 'Vantage 4.0',
+    maxMileage: 100000,
+    maxOtdLtv: 150,
+    processingFee: 75,
+    tiers,
+    flats: [
+      { label: '750+, 2017+', minScore: 750, minYear: 2017, pct: 2.25 },
+      { label: '720–749, 2017+', minScore: 720, minYear: 2017, pct: 2 },
+      { label: '690–719, 2017+', minScore: 690, minYear: 2017, pct: 1.75 },
+      { label: '620–689, 2017+', minScore: 620, minYear: 2017, pct: 1.25 },
+      { label: '620+, 2016 & older', minScore: 620, maxYear: 2016, pct: 1 },
+    ],
+    flatMax: 1600,
+    flatMinAmount: 7500,
+    valuation: 'NADA retail (Pacific NW), month of contract; no CPO',
+    contact: { phone: '(801) 260-7600 x5230', email: 'Indirect@cypruscu.com', rep: 'Mike Hanson (801) 834-5388' },
+    lienholder: 'Cyprus Federal Credit Union, P.O. Box 9002, West Jordan UT 84084',
+    notes: [
+      'Membership: Salt Lake County (or Utah + $5 CRA)',
+      '2007–2016 vehicles: 750+ only on this sheet (lower tiers risk-priced)',
+      'Income verification waived on most 720+ deals under $75k',
+      'No EIN/ITIN, refinances, cash out, POA, commercial',
+    ],
+    source: 'Cyprus_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 7. Deseret First CU ───────────────────────── */
+const deseret: LenderProgram = (() => {
+  const cols = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }, { minTerm: 73, maxTerm: 84 }];
+  return {
+    partnerKey: 'deseret-first-cu',
+    name: 'Deseret First Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-02',
+    scoreModel: 'Vantage 4.0',
+    minScore: 630,
+    processingFee: 100,
+    tiers: grid(cols, [
+      { label: 'A+ (750+)', minScore: 750, maxLtv: 125, rates: [5.49, 5.74, 6.49] },
+      { label: 'A (720–749)', minScore: 720, maxScore: 749, maxLtv: 115, rates: [5.89, 6.14, 6.89] },
+      { label: 'B+ (690–719)', minScore: 690, maxScore: 719, maxLtv: 110, rates: [7.29, 7.54, 8.29] },
+      { label: 'B (660–689)', minScore: 660, maxScore: 689, maxLtv: 105, rates: [9.29, 9.54, 10.29] },
+      { label: 'C (630–659)', minScore: 630, maxScore: 659, maxLtv: 95, rates: [12.29, 12.54, null] },
+    ]),
+    ltvOverageAdds: [
+      { upTo: 5, add: 1 },
+      { upTo: 10, add: 2 },
+      { upTo: 15, add: 3 },
+      { upTo: 20, add: 4 },
+      { upTo: 25, add: 5 },
+    ],
+    rateAdds: [
+      { label: 'Vehicle 2+ yrs & 35k+ mi', add: 0.25, minAge: 2, minMileage: 35000 },
+      { label: 'Vehicle 3+ yrs & 50k+ mi', add: 0.5, minAge: 3, minMileage: 50000 },
+      { label: 'Vehicle 4+ yrs & 65k+ mi', add: 0.75, minAge: 4, minMileage: 65000 },
+      { label: 'Vehicle 5+ yrs & 80k+ mi', add: 1.0, minAge: 5, minMileage: 80000 },
+      { label: 'Vehicle 6+ yrs (any miles)', add: 1.25, minAge: 6 },
+      { label: '100k+ miles', add: 2.0, minMileage: 100000 },
+    ],
+    flats: [{ label: '$10,000+', minAmount: 10000, pct: 2.25 }],
+    flatMinAmount: 10000,
+    contact: { phone: 'Buyers/Funders 801-456-7180', email: 'Indirect.funding@dfcu.com' },
+    lienholder: 'Deseret First Credit Union, 3999 W Parkway Blvd, West Valley City, UT 84120',
+    notes: [
+      'Membership: LDS Church members/employees and family',
+      '600–629 and ≤599: submit for rate and LTV',
+      'Current members −0.25%; new members +0.25% (630+ only)',
+      'Each 5% over LTV adds 1% (max +5%); +2% fragile credit',
+      '10% cash down/trade waives vehicle rate adds (not applied here)',
+    ],
+    source: 'Deseret_First_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 8. Eastern Utah Community CU ───────────────────────── */
+const easternUtah: LenderProgram = (() => {
+  const cols = [{ maxTerm: 48 }, { minTerm: 49, maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }, { minTerm: 73, maxTerm: 84 }];
+  const col = (i: number) => [
+    [4.99, 5.49, 5.99, 6.24, 7.74, 11.24, 14.24, 16.75, 18.0],
+    [5.49, 5.74, 5.99, 6.24, 7.74, 11.24, 14.24, 16.75, 18.0],
+    [5.74, 5.99, 6.24, 6.49, 7.99, 11.49, 14.49, 16.75, 18.0],
+    [6.49, 6.74, 6.99, 7.24, 8.74, 12.24, 15.24, 16.75, 18.0],
+  ].map((termRates) => termRates[i]);
+  const bands: [string, number, number | undefined][] = [
+    ['Tier 1 (770+)', 770, undefined],
+    ['Tier 2 (740–769)', 740, 769],
+    ['Tier 3 (710–739)', 710, 739],
+    ['Tier 4 (680–709)', 680, 709],
+    ['Tier 5 (640–679)', 640, 679],
+    ['Tier 6 (610–639)', 610, 639],
+    ['Tier 7 (590–609)', 590, 609],
+    ['Tier 8 (550–589)', 550, 589],
+    ['Tier 9 (549 & below)', 0, 549],
+  ];
+  return {
+    partnerKey: 'eastern-utah-ccu',
+    name: 'Eastern Utah Community Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-10-02',
+    scoreModel: 'FICO',
+    maxRate: 18,
+    processingFee: 75,
+    tiers: bands.map(([label, minScore, maxScore], i) => ({ label, minScore, maxScore, rates: rows(cols, col(i)) })),
+    rateAdds: [
+      { label: 'Vehicle 2019 or older', add: 1, maxYear: 2019, group: 'year' },
+      { label: 'Over 100,000 miles', add: 1, minMileage: 100001, group: 'miles' },
+    ],
+    flats: [
+      { label: 'FICO 710+, 2019+', minScore: 710, minYear: 2019, maxMileage: 100000, pct: 2 },
+      { label: 'FICO 640–709, 2019+', minScore: 640, minYear: 2019, maxMileage: 100000, pct: 1.5 },
+      { label: 'FICO 600+, 2018 & older', minScore: 600, maxMileage: 100000, pct: 1 },
+    ],
+    flatMax: 1500,
+    notes: [
+      'Membership: Carbon, Emery, Grand, Duchesne, San Juan counties',
+      'No LTV limit printed on the sheet — confirm with the CU',
+      'Income verification waived 680+',
+      '$25 membership fee; no branded or rebuilt vehicles',
+    ],
+    source: 'Eastern_Utah_Community_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 9. Elevate CU ───────────────────────── */
+const elevate: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 66 }, { minTerm: 67, maxTerm: 72, minAmount: 12000 }, { minTerm: 73, maxTerm: 84, minAmount: 25000 }];
+  const defs: { label: string; minScore: number; maxScore?: number; maxLtv?: number; r: (number | null)[] }[] = [
+    { label: 'A+ (720+)', minScore: 720, maxLtv: 125, r: [5.24, 5.49, 6.24] },
+    { label: 'A (680–719)', minScore: 680, maxScore: 719, maxLtv: 125, r: [5.99, 6.24, 6.99] },
+    { label: 'B (660–679)', minScore: 660, maxScore: 679, maxLtv: 115, r: [7.49, 7.74, 8.49] },
+    { label: 'C (620–659)', minScore: 620, maxScore: 659, maxLtv: 110, r: [10.74, 10.99, 11.74] },
+    { label: 'D (580–619)', minScore: 580, maxScore: 619, maxLtv: 100, r: [13.49, 13.74, 14.49] },
+    { label: 'E (0–579)', minScore: 0, maxScore: 579, r: [16.24, 16.49, null] },
+  ];
+  return {
+    partnerKey: 'elevate-cu',
+    name: 'Elevate Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-10-26',
+    scoreModel: 'FICO',
+    minYear: 2011,
+    maxMileage: 150000,
+    maxDti: 40,
+    tiers: defs.map((d) => ({
+      label: d.label,
+      minScore: d.minScore,
+      maxScore: d.maxScore,
+      maxLtv: d.maxLtv,
+      rates: [...rows(cols, d.r, { minYear: 2016 }), { minYear: 2011, maxYear: 2015, maxTerm: 60, rate: Math.round((d.r[0]! + 1.5) * 100) / 100 }],
+    })),
+    flats: [
+      { label: 'A+ & A, over $7,500', minScore: 680, minAmount: 7501, pct: 1.5 },
+      { label: 'B–E or under $7,500', pct: 1 },
+    ],
+    flatMax: 1500,
+    contact: { phone: '(435) 538-5126', email: 'cindyb@elevatecu.com', rep: 'Cindy Badillo' },
+    lienholder: 'Elevate Credit Union, 1023 Medical Dr, Brigham City, UT 84302',
+    notes: [
+      'Membership: Box Elder, Cache & Rich counties',
+      'DTI cannot exceed 40%; POI required',
+      'Flat reduced 0.50% on loans under 60 months; 180-day chargeback',
+      '2011–2015: +1.50% and max 60 months',
+    ],
+    source: 'Elevate_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 10. Elko FCU ───────────────────────── */
+const elko: LenderProgram = (() => {
+  const colsNew: TermCol[] = [{ maxTerm: 24 }, { minTerm: 25, maxTerm: 36 }, { minTerm: 37, maxTerm: 48 }, { minTerm: 49, maxTerm: 60, minAmount: 20000 }, { minTerm: 61, maxTerm: 72, minAmount: 25000 }, { minTerm: 73, maxTerm: 84, minAmount: 30000 }];
+  const colsOld = colsNew.slice(0, 5);
+  const t = (label: string, minScore: number, maxScore: number | undefined, newer: (number | null)[], older: (number | null)[]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    rates: [...rows(colsNew, newer, { minYear: 2023 }), ...rows(colsOld, older, { minYear: 2016, maxYear: 2022, maxMileage: 100000 })],
+  });
+  return {
+    partnerKey: 'elko-fcu',
+    name: 'Elko Federal Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-04-09',
+    scoreModel: 'FICO',
+    minScore: 600,
+    minYear: 2016,
+    processingFee: 50,
+    tiers: [
+      t('A+ (720+)', 720, undefined, [5.2, 5.49, 5.49, 5.49, 5.65, 6.49], [5.7, 5.99, 5.99, 5.99, 6.15]),
+      // Sheet prints "690.00%" for 2016–2022 / 72 mo / A — read as 6.90%
+      t('A (680–719)', 680, 719, [5.45, 5.74, 5.99, 6.24, 6.4, 7.49], [5.95, 6.24, 6.49, 6.74, 6.9]),
+      t('B (640–679)', 640, 679, [6.9, 7.25, 7.5, 7.75, 8.44, null], [7.6, 7.85, 8.1, 8.35, 8.84]),
+      t('C (600–639)', 600, 639, [11.25, 11.4, 11.75, 12.0, 12.25, null], [11.85, 12.1, 12.35, 12.6, null]),
+    ],
+    rateAdds: [{ label: 'LTV over 120%', add: 0.5, minLtv: 120 }],
+    flats: [{ label: '2% flat ($100 min)', minAmount: 5000, pct: 2 }],
+    flatMax: 2000,
+    flatMinAmount: 5000,
+    contact: { phone: 'Office 775-738-4083', rep: 'Daniela Galaviz 775-934-4853' },
+    lienholder: 'EFCU, 2397 Mountain City Hwy, Elko NV 89801',
+    states: ['NV'],
+    notes: [
+      'Rate sheet dated April 9, 2026 — older than the others',
+      'Sheet typo: 2016–2022 / 72 mo / A tier printed as 690.00% — entered as 6.90%, confirm',
+      'Minimum amounts read from sheet: 60 mo $20k, 72 mo $25k, 84 mo $30k',
+      'Under 600 or thin files apply in branch; no EIN/ITIN',
+    ],
+    source: 'ELKO_Federal.pdf',
+  };
+})();
+
+/* ───────────────────────── 11. Global Lending Services ───────────────────────── */
+const gls: LenderProgram = {
+  partnerKey: 'global-lending-services',
+  name: 'Global Lending Services',
+  type: 'subprime',
+  effectiveDate: '2026',
+  scoreModel: 'FICO 400–700 (zero FICO considered)',
+  estimateOnly: true,
+  minAmount: 7000,
+  maxAmount: 55000,
+  maxTerm: 84,
+  maxPti: 24,
+  minIncome: 1800,
+  tiers: [{ label: 'Program (Select–Tier 4)', minScore: 0, maxLtv: 140, rates: [{ maxTerm: 84, rate: 9.95 }], note: 'Rates “as low as 9.95%”; front-end up to 130%' }],
+  termMileageCaps: [
+    { maxMileage: 80000, maxTerm: 78 },
+    { maxMileage: 120000, maxTerm: 75 },
+    { maxMileage: 140000, maxTerm: 72 },
+    { maxMileage: 160000, maxTerm: 66 },
+    { maxMileage: 180000, maxTerm: 60 },
+  ],
+  flats: [{ label: 'Tier 1 up to 3% of front-end', pct: 3 }],
+  valuation: 'Used: KBB (UT and western states) or JD Power clean trade',
+  contact: { phone: 'Buying 877-524-9380 · Funding 877-538-2071' },
+  lienholder: 'Global Lending Services, P.O. Box 970, Wilmington, OH 45177',
+  notes: [
+    'Flats up to 4% (Select) / 3% (T1–T2) / 2% (T3–T4), no chargebacks',
+    '$199 contract fee; no self-employed / 1099 income',
+    'Mileage-to-term caps shown for Select/T1 column',
+  ],
+  source: 'Global_Lending_Services.pdf',
+};
+
+/* ───────────────────────── 12. Goldenwest / USU / Health Care CU ───────────────────────── */
+const goldenwest: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 36 }, { minTerm: 37, maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }, { minTerm: 73, maxTerm: 84, minAmount: 20000 }];
+  const t = (label: string, minScore: number, maxScore: number | undefined, a: [number, number[]], b?: [number, number[]]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    rates: [...rows(cols, a[1], { maxLtv: a[0] }), ...(b ? rows(cols, b[1], { maxLtv: b[0] }) : [])],
+  });
+  return {
+    partnerKey: 'goldenwest-cu',
+    name: 'Goldenwest / USU / Health Care Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-09-28',
+    scoreModel: 'Experian Vantage 4.0',
+    minAmount: 5000,
+    processingFee: 75,
+    tiers: [
+      t('Tier 1 (740+)', 740, undefined, [125, [5.24, 5.49, 5.74, 6.49]], [140, [5.49, 5.74, 5.99, 6.74]]),
+      t('Tier 2 (720–739, new members)', 720, 739, [125, [5.49, 5.74, 5.99, 6.74]], [140, [5.74, 5.99, 6.24, 6.99]]),
+      t('Tier 3 (680–719)', 680, 719, [110, [5.99, 6.49, 6.74, 7.24]], [125, [6.24, 6.74, 6.99, 7.49]]),
+      t('Tier 4 (660–679)', 660, 679, [110, [6.99, 7.49, 7.74, 8.24]], [125, [7.24, 7.74, 7.99, 8.49]]),
+      t('Tier 5 (640–659)', 640, 659, [110, [9.74, 10.24, 10.49, 10.99]], [125, [9.99, 10.49, 10.74, 11.24]]),
+      t('Tier 6 (600–639)', 600, 639, [100, [12.74, 13.24, 13.49, 13.99]]),
+      t('Tier 7 (599 & below)', 0, 599, [100, [17.74, 18.0, 18.0, 18.0]]),
+    ],
+    flats: [
+      { label: 'Over 750', minScore: 751, maxMileage: 100000, pct: 1.5, cap: 1500 },
+      { label: '680–749', minScore: 680, maxMileage: 100000, pct: 1.25, cap: 500 },
+      { label: '640–679', minScore: 640, maxMileage: 100000, pct: 1, cap: 500 },
+      { label: 'Under 640', maxMileage: 100000, fixed: 100 },
+    ],
+    valuation: 'New: invoice / 110% MSRP OTD. Used: JD Power retail OTD.',
+    contact: { phone: '801-337-8303', email: 'Indirect@gwcu.org' },
+    lienholder: 'Goldenwest Credit Union, PO Box 1111, Ogden, UT 84402',
+    notes: [
+      'Current Goldenwest members in tier 2 get tier 1 rates',
+      '140%/125% front-end rows are at underwriter discretion',
+      'No flat/reserve on vehicles over 100k miles or 10+ years old',
+      'No-FICO applicants: 9.74–10.49% at 100% (submit)',
+      'No rate matching; 90-day chargeback',
+    ],
+    source: 'Goldenwest_USU_and_Health_Care_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 13. Granite CU ───────────────────────── */
+const granite: LenderProgram = (() => {
+  const cols = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }];
+  return {
+    partnerKey: 'granite-cu',
+    name: 'Granite Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-01',
+    scoreModel: 'Credit score',
+    maxTerm: 72,
+    processingFee: 100,
+    tiers: [
+      { label: 'A (720+)', minScore: 720, rates: [...rows(cols, [6.99, 7.74], { maxLtv: 100 }), ...rows(cols, [7.24, 7.99], { maxLtv: 110 }), ...rows(cols, [7.74, 8.49], { maxLtv: 125 })] },
+      { label: 'B (680–719)', minScore: 680, maxScore: 719, rates: [...rows(cols, [8.99, 9.74], { maxLtv: 100 }), ...rows(cols, [9.49, 10.24], { maxLtv: 115 })] },
+      { label: 'C (650–679)', minScore: 650, maxScore: 679, maxLtv: 95, rates: rows(cols, [12.74, 13.49]) },
+      { label: 'D (620–649)', minScore: 620, maxScore: 649, maxLtv: 80, rates: rows(cols, [15.74, 16.49]) },
+      { label: 'E (619 & below)', minScore: 0, maxScore: 619, maxLtv: 70, rates: rows(cols, [17.74, 17.99]), note: 'E tier is an exception loan (lending manager discretion)' },
+    ],
+    valuation: 'New: invoice. Used: JD Power retail (no CPO add).',
+    contact: { phone: '(801) 288-3190', email: 'autoloans@granite.org' },
+    lienholder: 'Granite Credit Union, 3675 S 900 E, Millcreek, UT 84106',
+    notes: [
+      'Membership: Juab or Utah County residents',
+      'Flats for A, B, C grades — % not printed on the sheet; 1% first-time borrowers',
+      'Back-end products max $4,000',
+      '+0.50% for part-time business use (rideshare, delivery)',
+    ],
+    source: 'Granite_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 14. Haven CU (American United FCU) ───────────────────────── */
+const haven: LenderProgram = (() => {
+  const minYear = CY - 9; // "under 10 years"
+  const t = (label: string, minScore: number, maxScore: number | undefined, adj: number, ltv: number, maxDti: number, maxAmount: number, maxTerm: number): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    maxLtv: ltv,
+    maxDti,
+    maxAmount,
+    maxTerm,
+    rates: [
+      { minYear, maxTerm: 60, rate: Math.round((5.99 + adj) * 100) / 100 },
+      { minYear, minTerm: 61, maxTerm: 72, minAmount: 15000, rate: Math.round((6.24 + adj) * 100) / 100 },
+      { minYear, minTerm: 73, maxTerm: 84, minAmount: 20000, rate: Math.round((7.49 + adj) * 100) / 100 },
+      { maxYear: minYear - 1, maxTerm: 48, rate: Math.round((6.99 + adj) * 100) / 100 },
+    ],
+  });
+  return {
+    partnerKey: 'haven-cu',
+    name: 'Haven Credit Union (American United FCU)',
+    type: 'credit_union',
+    effectiveDate: '2026-11-16',
+    scoreModel: 'Classic FICO',
+    minScore: 650,
+    maxMileage: 100000,
+    tiers: [
+      t('A+ (740+)', 740, undefined, 0, 115, 45, 65000, 84),
+      t('A1 (700–739)', 700, 739, 0, 115, 45, 50000, 84),
+      t('A2 (690–699)', 690, 699, 0, 115, 45, 50000, 84),
+      t('B1 (680–689)', 680, 689, 1.5, 110, 45, 50000, 84),
+      t('B2 (670–679)', 670, 679, 3.0, 110, 40, 35000, 78),
+      t('B3 (660–669)', 660, 669, 3.5, 110, 40, 35000, 78),
+      t('B4 (650–659)', 650, 659, 4.5, 105, 40, 35000, 66),
+    ],
+    flats: [{ label: '1% of amount financed', minAmount: 7500, pct: 1, cap: 500 }],
+    flatMinAmount: 7500,
+    valuation: 'MSRP (current model year); clean retail (used)',
+    notes: [
+      'Base rates + tier adjustment (A+ to B4)',
+      'NALN loans allow higher LTV and 2.5% flat',
+      'Up to $795 dealer GAP advance; add-on caps $2,000–$5,000 by tier',
+      'Utah driver license only; 2 references; NADA value ≥ $3,000',
+    ],
+    source: 'Haven_Credit_Union_American_United_FCU.pdf',
+  };
+})();
+
+/* ───────────────────────── 15. Jordan CU ───────────────────────── */
+const jordan: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 66 }, { minTerm: 67, maxTerm: 72 }, { minTerm: 73, maxTerm: 84, minAmount: 20000 }, { minTerm: 85, maxTerm: 96, minAmount: 50000 }];
+  const old = (rate: number): RateRow => ({ minYear: 2007, maxYear: 2017, maxTerm: 60, maxLtv: 105, rate });
+  return {
+    partnerKey: 'jordan-cu',
+    name: 'Jordan Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-04',
+    scoreModel: 'Credit score',
+    minScore: 600,
+    minYear: 2007,
+    maxOtdLtv: 140,
+    tiers: [
+      { label: '751+', minScore: 751, rates: [...rows(cols, [4.99, 5.24, 5.24, 5.99, 7.99], { minYear: 2018, maxLtv: 125 }), old(6.19)] },
+      { label: '721–750', minScore: 721, maxScore: 750, rates: [...rows(cols, [5.44, 5.49, 5.74, 6.24], { minYear: 2018, maxLtv: 125 }), old(6.44)] },
+      { label: '690–720', minScore: 690, maxScore: 720, rates: [...rows(cols, [5.64, 6.19, 6.49, 6.99], { minYear: 2018, maxLtv: 120 }), old(6.64)] },
+      { label: '660–689', minScore: 660, maxScore: 689, rates: [...rows(cols, [6.24, 6.79, 7.09, 7.79], { minYear: 2018, maxLtv: 115 }), old(7.24)] },
+      { label: '630–659', minScore: 630, maxScore: 659, rates: [...rows(cols, [9.24, 9.79, 10.09, 10.79], { minYear: 2024, maxLtv: 115 }), ...rows(cols, [10.49, 11.04, 11.34, 12.04], { minYear: 2018, maxYear: 2023, maxLtv: 105 }), old(11.49)] },
+      { label: '600–629', minScore: 600, maxScore: 629, rates: [...rows(cols, [14.34, 14.49, 14.74], { minYear: 2024, maxLtv: 115 }), ...rows(cols, [15.69, 15.74, 15.99], { minYear: 2018, maxYear: 2023, maxLtv: 105 }), old(16.69)] },
+    ],
+    contact: { phone: '(801) 567-3351', rep: 'Jim Colby (801) 567-3355' },
+    lienholder: 'Jordan Credit Union, 9260 S 300 E, Sandy, UT 84070',
+    notes: [
+      'Membership: Salt Lake, Utah, Tooele, Davis, Weber or Morgan County ($5)',
+      'Loans cannot exceed 140% LTV incl. backend; warranty up to $5,000 or 15% JDP',
+      '0.25% discount with active rewards checking',
+      'Over 10 years old: max 60 mo, 105% LTV + $1,000 GAP',
+      'Column minimums read as 84 mo $20k+, 96 mo $50k+ — confirm',
+    ],
+    source: 'Jordan_Federal_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 16. Members First CU ───────────────────────── */
+const membersFirst: LenderProgram = (() => {
+  const bands: [string, number, number | undefined, number][] = [
+    ['FICO 740+', 740, undefined, 125],
+    ['FICO 690–739', 690, 739, 125],
+    ['FICO 660–689', 660, 689, 115],
+    ['FICO 620–659', 620, 659, 100],
+    ['FICO 580–619', 580, 619, 80],
+    ['FICO under 580', 0, 579, 80],
+  ];
+  const r36 = [4.49, 4.74, 4.99, 7.24, 13.5, 17.5];
+  const r48 = [4.69, 4.94, 5.19, 7.44, 13.5, 17.5];
+  const r60 = [4.99, 5.24, 5.49, 7.74, 13.5, 17.5];
+  const r72 = [5.24, 5.49, 5.74, 7.99, null, null];
+  const r84 = [5.74, 5.99, 6.24, null, null, null];
+  const rOld = [6.99, 7.24, 7.49, 9.74, 14.5, 18.0];
+  return {
+    partnerKey: 'members-first-cu',
+    name: 'Members First Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-10-19',
+    scoreModel: 'Experian FICO (Ver 2), highest income holder',
+    minYear: 2007,
+    tiers: bands.map(([label, minScore, maxScore, ltv], i) => ({
+      label,
+      minScore,
+      maxScore,
+      maxLtv: ltv,
+      rates: [
+        { minYear: 2016, maxTerm: 36, maxMileage: 100000, rate: r36[i] },
+        { minYear: 2016, minTerm: 37, maxTerm: 48, maxMileage: 100000, rate: r48[i] },
+        { minYear: 2016, minTerm: 49, maxTerm: 60, minAmount: 10000, maxMileage: 100000, rate: r60[i] },
+        { minYear: 2016, minTerm: 61, maxTerm: 72, minAmount: 20000, maxMileage: 100000, rate: r72[i] },
+        { minYear: 2016, minTerm: 73, maxTerm: 84, minAmount: 25000, maxMileage: 60000, maxLtv: 110, rate: r84[i] },
+        { minYear: 2007, maxYear: 2015, maxTerm: 60, minAmount: 7500, maxMileage: 150000, rate: rOld[i] },
+      ].filter((r) => r.rate != null) as RateRow[],
+    })),
+    flats: [
+      { label: '740+', minScore: 740, pct: 1.5 },
+      { label: '690–739', minScore: 690, pct: 1.25 },
+      { label: '660–689', minScore: 660, pct: 1 },
+      { label: '620–659', minScore: 620, pct: 0.5 },
+    ],
+    flatMax: 400,
+    valuation: 'New: factory invoice OTD. Used: NADA retail OTD.',
+    contact: { phone: '435-723-5231', email: 'brianc@memfirstcu.com', rep: 'Brian Collom (435) 734-3781' },
+    lienholder: 'Members First Credit Union, 120 East 1000 South, Brigham City, UT 84302',
+    notes: [
+      'Membership: Box Elder or Cache County, listed employers, USU',
+      'Credit history: 5 years, 6 trade lines, comparable auto credit',
+      'Income verification required unless waived; 2 references',
+      '84 months: $25k+, under 60,000 miles, max 110% LTV',
+    ],
+    source: 'Members_First_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 17. Mountain America CU ───────────────────────── */
+const macu: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 60 }, { minTerm: 61, maxTerm: 72 }];
+  const t = (label: string, minScore: number, maxScore: number | undefined, ltv: number, r: number[], r84: number | null): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    maxLtv: ltv,
+    rates: [...rows(cols, r, { minYear: 2017 }), ...(r84 != null ? [{ minYear: 2023, minTerm: 73, maxTerm: 84, minAmount: 25000, rate: r84 }] : [])],
+  });
+  return {
+    partnerKey: 'mountain-america-cu',
+    name: 'Mountain America Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-11-01',
+    scoreModel: 'Experian V2 Risk Scoring',
+    minScore: 625,
+    minYear: 2017,
+    maxMileage: 149999,
+    processingFee: 75,
+    tiers: [
+      t('Tier 1 (730+)', 730, undefined, 110, [5.49, 5.74], 6.49),
+      t('Tier 2 (675–729)', 675, 729, 110, [5.74, 5.99], 6.74),
+      t('Tier 3 (645–674)', 645, 674, 100, [7.24, 7.49], 8.24),
+      t('Tier 4 (625–644)', 625, 644, 100, [10.74, 11.74], null),
+    ],
+    flats: [
+      { label: 'Tier 1 & 2', minScore: 675, minAmount: 10000, pct: 2 },
+      { label: 'Tier 3', minScore: 645, minAmount: 10000, pct: 1.75 },
+      { label: 'Tier 4', minScore: 625, minAmount: 10000, pct: 1.25 },
+    ],
+    flatMax: 2000,
+    flatMinAmount: 10000,
+    valuation: 'New: factory invoice (current MY). Used: JD Power clean retail or KBB retail.',
+    contact: { phone: '801-363-1949' },
+    lienholder: 'Mountain America Credit Union, PO Box 18489, SLC, UT 84118',
+    states: ['UT', 'AZ', 'CO', 'NM', 'NV', 'MT', 'WA', 'OR', 'WY', 'ID'],
+    notes: [
+      'No flat on first-time buyers; 1% flat for aged collateral',
+      '6-mo term extension with GAP or warranty; 12-mo with both (max 84)',
+      'Service contract up to $6,500 or 15% of value; GAP max $1,200',
+      'No EIN/ITIN, trusts, POA; no cash back on dealer purchases',
+    ],
+    source: 'Mountain_America_Credit_Union.pdf',
+  };
+})();
+
+/* ───────────────────────── 18. OE Federal CU (Operating Engineers No. 3) ───────────────────────── */
+const oe: LenderProgram = (() => {
+  const cols: TermCol[] = [{ minTerm: 36, maxTerm: 48, minAmount: 7500 }, { minTerm: 49, maxTerm: 60, minAmount: 15000 }, { minTerm: 61, maxTerm: 72, minAmount: 15000 }, { minTerm: 73, maxTerm: 84, minAmount: 25000 }];
+  const t = (label: string, minScore: number, maxScore: number | undefined, n: number[], u: number[]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    maxLtv: 125,
+    rates: [...rows(cols, n, { condition: 'new' }), ...rows(cols, u, { condition: 'used' })],
+  });
+  return {
+    partnerKey: 'oe-fcu',
+    name: 'OE Federal Credit Union (Operating Engineers No. 3)',
+    type: 'credit_union',
+    effectiveDate: '2026-07-01',
+    scoreModel: 'FICO',
+    minTerm: 36,
+    maxVehicleAge: 13,
+    termMileageCaps: [
+      { maxMileage: 199999, maxTerm: 84 },
+      { maxMileage: 9999999, maxTerm: 60 },
+    ],
+    tiers: [
+      t('Tier 1 (700+)', 700, undefined, [5.24, 5.49, 5.74, 5.99], [5.49, 5.74, 5.99, 6.24]),
+      t('Tier 2 (680–699)', 680, 699, [5.49, 5.74, 5.99, 6.24], [5.74, 5.99, 6.24, 6.74]),
+      t('Tier 3 (640–679)', 640, 679, [6.74, 7.49, 7.74, 7.84], [6.99, 7.74, 7.99, 8.34]),
+      t('Tier 4 (639 & below)', 0, 639, [10.24, 10.74, 11.24, 11.49], [10.49, 10.99, 11.49, 11.99]),
+    ],
+    valuation: 'New: MSRP. Used: KBB retail. LTV includes tax, license, service contract and GAP.',
+    contact: { phone: 'Gerardo 925-454-4175 · Jessica 925-454-4127' },
+    notes: [
+      'New = current or previous model year under 7,500 miles',
+      'Max negative trade-in $5,000; GAP max $995; service contract max $3,500',
+      '14 model years or older not financed; 200k+ miles max 60 months',
+      'Minimum term 36 months',
+    ],
+    source: 'Operating_Engineers_No._3_FCU_-_AKA_OE_FCU.pdf',
+  };
+})();
+
+/* ───────────────────────── 19. Ridgeline FCU ───────────────────────── */
+const ridgeline: LenderProgram = {
+  partnerKey: 'ridgeline-fcu',
+  name: 'Ridgeline Federal Credit Union',
+  type: 'credit_union',
+  effectiveDate: '2026-06-18',
+  scoreModel: 'Credit score',
+  maxVehicleAge: 10,
+  tiers: [
+    {
+      label: 'A (670 & up)',
+      minScore: 670,
+      maxLtv: 110,
+      rates: [
+        { maxTerm: 60, rate: 4.74 },
+        { minTerm: 61, maxTerm: 72, rate: 4.99 },
+        { minYear: 2024, minTerm: 73, maxTerm: 84, minAmount: 25000, rate: 5.24 },
+      ],
+    },
+    {
+      label: 'B (600–669)',
+      minScore: 600,
+      maxScore: 669,
+      maxLtv: 100,
+      rates: [
+        { maxTerm: 60, rate: 8.24 },
+        { minTerm: 61, maxTerm: 72, rate: 8.74 },
+      ],
+    },
+    { label: 'C (599 & below)', minScore: 0, maxScore: 599, maxLtv: 100, rates: [{ maxTerm: 60, rate: 16.99 }] },
+  ],
+  valuation: 'New: 110%/100% MSRP or cash price. Used: NADA clean retail.',
+  notes: [
+    'ACH payment, payroll deduction or auto transfer required',
+    '84 months only on current + 2 previous model years, $25,000 minimum',
+    'Used vehicles must be 10 years old or newer',
+    'Scanned sheet — no flat schedule or contact printed',
+  ],
+  source: 'Ridgeline_Federal_Credit_Union.pdf',
+};
+
+export const PARTNER_LENDERS: LenderProgram[] = [
+  alpine,
+  americaFirst,
+  canyonView,
+  cps,
+  cuColorado,
+  cyprus,
+  deseret,
+  easternUtah,
+  elevate,
+  elko,
+  gls,
+  goldenwest,
+  granite,
+  haven,
+  jordan,
+  membersFirst,
+  macu,
+  oe,
+  ridgeline,
+];

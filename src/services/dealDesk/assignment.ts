@@ -235,3 +235,128 @@ export async function onLeaveFi(deal: any) {
 }
 
 export { emitDealChanged };
+
+/* ───────────────────────── manual assignment ───────────────────────── */
+
+export type AssignRole = 'fm' | 'reviewer' | 'salesperson';
+export interface AssignTarget {
+  id: string;
+  name: string;
+}
+
+async function bumpFm(orgId: string, fm: AssignTarget, now = new Date()) {
+  await DealDeskFmPresence.updateOne(
+    { organizationId: oid(orgId), userId: oid(fm.id) },
+    { $inc: { activeDealCount: 1 }, $set: { lastAssignedAt: now, name: fm.name } },
+    { upsert: true },
+  );
+}
+
+/**
+ * Hand a deal to a specific person — used when someone is already working
+ * it (an FM who has the customer in their office, a desk manager who took
+ * the call). Skips the rotation; every change is audited and broadcast.
+ *
+ *  fm          structured* / ready_for_fi / offered → in_fi with that FM
+ *              in_fi → swap FMs (active-deal counts move with it)
+ *              signed / funded → corrects the FM on record
+ *              (*structured needs `force` — managers only, enforced by caller)
+ *  reviewer    submitted → picked_up; any other open stage just changes owner
+ *  salesperson changes the salesperson on record
+ */
+export async function assignDeal(
+  dealId: string,
+  role: AssignRole,
+  target: AssignTarget,
+  actor: Actor,
+  opts: { note?: string; force?: boolean } = {},
+) {
+  const deal = await DealDeskDeal.findById(dealId);
+  if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
+  const orgId = String(deal.organizationId);
+  const person = { id: oid(target.id), name: target.name };
+  const by = actor.id === target.id ? `${actor.name} took` : `${actor.name} assigned`;
+  const forWho = actor.id === target.id ? '' : ` to ${target.name}`;
+  const note = opts.note ? ` — ${opts.note}` : '';
+  const now = new Date();
+  const stage = deal.stage;
+  let updated: any = null;
+
+  if (role === 'fm') {
+    if (['structured', 'ready_for_fi', 'offered'].includes(stage)) {
+      if (stage === 'structured' && !opts.force) throw new ApiError(400, 'Approve the deal for F&I first, or have a manager assign it directly.');
+      const prevOffer = stage === 'offered' ? String(deal.offer?.fmId || '') : '';
+      updated = await transition(deal, 'in_fi', actor, {
+        set: { financeManager: person, offer: { round: deal.offer?.round || 1 }, escalatedAt: null },
+        push:
+          prevOffer && prevOffer !== target.id
+            ? { offerAttempts: { fmId: oid(prevOffer), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } }
+            : prevOffer === target.id
+              ? { offerAttempts: { fmId: oid(prevOffer), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'accepted', at: now, round: deal.offer?.round || 1 } }
+              : undefined,
+        action: 'assigned_fm',
+        meta: { fmId: target.id, fmName: target.name, from: stage, note: opts.note },
+        force: stage === 'structured',
+        systemMessage: `🤝 ${by} the deal${forWho} as Finance Manager${note}.`,
+      });
+      await bumpFm(orgId, target, now);
+      if (prevOffer) emitToUser(prevOffer, 'offer:cleared', { dealId, reason: prevOffer === target.id ? 'accepted' : 'withdrawn' });
+    } else if (stage === 'in_fi' || stage === 'signed' || stage === 'funded') {
+      const prev = String(deal.financeManager?.id || '');
+      if (prev === target.id) throw new ApiError(400, `${target.name} is already the Finance Manager on this deal.`);
+      updated = await DealDeskDeal.findOneAndUpdate(
+        { _id: deal._id, stage, ...(prev ? { 'financeManager.id': oid(prev) } : {}) },
+        { $set: { financeManager: person, lastActivityAt: now } },
+        { new: true },
+      );
+      if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+      if (stage === 'in_fi') {
+        if (prev) await decrementFm(orgId, prev);
+        await bumpFm(orgId, target, now);
+      }
+      await logEvent(updated, actor, 'reassigned_fm', { from: prev || undefined, fromName: deal.financeManager?.name, to: target.id, toName: target.name, note: opts.note });
+      await postSystemMessage(updated, `🔁 ${actor.name} moved the deal from ${deal.financeManager?.name || 'no one'} to ${target.name}${note}.`);
+      emitDealChanged(updated, 'reassigned');
+      if (prev && prev !== actor.id) emitToUser(prev, 'deal:unassigned', { deal: toDealSummary(updated), role });
+    } else {
+      throw new ApiError(400, 'A Finance Manager can be assigned once the deal is structured.');
+    }
+    emitPresence(orgId).catch(() => {});
+  } else if (role === 'reviewer') {
+    if (['signed', 'funded', 'cancelled', 'draft'].includes(stage)) throw new ApiError(400, 'This deal has no desk owner to change at this stage.');
+    if (stage === 'submitted') {
+      updated = await transition(deal, 'picked_up', actor, {
+        set: { reviewer: person },
+        action: 'assigned_reviewer',
+        meta: { reviewerId: target.id, reviewerName: target.name, note: opts.note },
+        systemMessage: `👋 ${by} the deal${forWho}${note}.`,
+      });
+    } else {
+      const prev = String(deal.reviewer?.id || '');
+      if (prev === target.id) throw new ApiError(400, `${target.name} is already working this deal.`);
+      updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id, stage }, { $set: { reviewer: person, lastActivityAt: now } }, { new: true });
+      if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+      await logEvent(updated, actor, 'reassigned_reviewer', { from: prev || undefined, fromName: deal.reviewer?.name, to: target.id, toName: target.name, note: opts.note });
+      await postSystemMessage(updated, `🔁 ${actor.name} handed the desk work to ${target.name}${note}.`);
+      emitDealChanged(updated, 'reassigned');
+      if (prev && prev !== actor.id) emitToUser(prev, 'deal:unassigned', { deal: toDealSummary(updated), role });
+    }
+  } else {
+    if (['funded', 'cancelled'].includes(stage)) throw new ApiError(400, 'This deal is closed.');
+    const prev = String(deal.salesperson?.id || '');
+    if (prev === target.id) throw new ApiError(400, `${target.name} is already the salesperson.`);
+    updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { salesperson: person, lastActivityAt: now } }, { new: true });
+    await logEvent(updated, actor, 'reassigned_salesperson', { from: prev || undefined, fromName: deal.salesperson?.name, to: target.id, toName: target.name, note: opts.note });
+    await postSystemMessage(updated, `🔁 ${actor.name} set the salesperson to ${target.name}${note}.`);
+    emitDealChanged(updated, 'reassigned');
+  }
+
+  if (updated && target.id !== actor.id) emitToUser(target.id, 'deal:assigned', { deal: toDealSummary(updated), role, by: actor.name });
+  return updated;
+}
+
+/** Undo the FM decrement made when a deal left in_fi (signed → back to in_fi). */
+export async function reattachFm(deal: any) {
+  if (deal.financeManager?.id) await bumpFm(String(deal.organizationId), { id: String(deal.financeManager.id), name: deal.financeManager.name || '' });
+  emitPresence(String(deal.organizationId)).catch(() => {});
+}

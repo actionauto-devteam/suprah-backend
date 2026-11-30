@@ -134,12 +134,26 @@ async function runPipeline(dealId: string, actor: Actor) {
       ...mergeSet,
       analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
       lenderMatches: lenderMatches.map((m) => ({ ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined })),
+      ...(fresh.selectedLender ? { selectedLender: refreshSelectedLender(fresh.selectedLender, lenderMatches) } : {}),
     },
     action: 'analysis_completed',
     meta: { readiness: result.readiness, ltv: result.ltv, dti: result.dti, pti: result.pti, provider: summary.provider },
     systemMessage: `✅ Deal structured — readiness ${result.readiness}/100${result.lenderMatches.find((m) => m.fit !== 'fail') ? `, best fit ${result.lenderMatches.find((m) => m.fit !== 'fail')!.name}` : ''}.`,
   });
   progress('done');
+}
+
+/**
+ * Keep the desk's chosen lender in step with new numbers: same lender, fresh
+ * rate/payment. If that lender no longer appears, the old snapshot stays and
+ * the desk sees it marked as not matching.
+ */
+export function refreshSelectedLender(selected: any, matches: any[]) {
+  if (!selected) return undefined;
+  const sel = typeof selected.toObject === 'function' ? selected.toObject() : selected;
+  const m = matches.find((x) => (sel.lenderId && x.lenderId && String(x.lenderId) === String(sel.lenderId)) || (sel.partnerKey && x.partnerKey === sel.partnerKey) || x.name === sel.name);
+  if (!m) return sel;
+  return { ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined, selectedAt: sel.selectedAt, selectedBy: sel.selectedBy, note: sel.note };
 }
 
 /** Recompute numbers only (no AI) — used after edits on a structured deal. */
@@ -156,6 +170,7 @@ export async function recomputeNumbers(dealId: string) {
   const { lenderMatches, ...analysis } = result;
   deal.set('analysis', { ...analysis, aiSummary: deal.analysis?.aiSummary, aiProvider: deal.analysis?.aiProvider, extraction: deal.analysis?.extraction });
   deal.set('lenderMatches', lenderMatches);
+  if (deal.selectedLender) deal.set('selectedLender', refreshSelectedLender(deal.selectedLender, lenderMatches));
   await deal.save();
   return deal;
 }

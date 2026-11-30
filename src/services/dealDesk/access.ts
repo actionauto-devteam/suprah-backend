@@ -80,9 +80,11 @@ export function rolesFor(actor: Actor, settings: IDealDeskSettings): Roles {
   return { isAdmin, isManager, isReviewer, isFm, isStaff: isReviewer || isFm || isManager };
 }
 
-export function canViewDeal(actor: Actor, roles: Roles, deal: { salesperson?: { id?: unknown }; createdBy?: { id?: unknown } }): boolean {
+type PersonLike = { id?: unknown } | undefined;
+export function canViewDeal(actor: Actor, roles: Roles, deal: { salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
   if (roles.isStaff) return true;
-  return String(deal.salesperson?.id || '') === actor.id || String(deal.createdBy?.id || '') === actor.id;
+  // Anyone the deal is assigned to can see it, even if they aren't in a Deal Desk role list.
+  return [deal.salesperson?.id, deal.createdBy?.id, deal.reviewer?.id, deal.financeManager?.id].some((id) => String(id || '') === actor.id);
 }
 
 export function assertCanView(actor: Actor, roles: Roles, deal: any) {

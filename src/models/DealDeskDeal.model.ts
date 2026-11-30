@@ -46,6 +46,23 @@ export interface IDealLenderMatch {
   dti?: number;
   pti?: number;
   reasons: string[];
+  partnerKey?: string;
+  tierLabel?: string;
+  baseRate?: number;
+  rateSteps?: { label: string; value: number }[];
+  maxLtv?: number;
+  flat?: number;
+  flatPct?: number;
+  processingFee?: number;
+  estimateOnly?: boolean;
+  notes?: string[];
+}
+
+/** The lender the desk chose — a frozen copy of the match at the time it was picked. */
+export interface IDealSelectedLender extends IDealLenderMatch {
+  selectedAt: Date;
+  selectedBy?: IDealPersonRef;
+  note?: string;
 }
 
 export interface IDealOfferAttempt {
@@ -71,6 +88,16 @@ export interface IDealDeskDeal extends Document {
   financeManager?: IDealPersonRef;
   createdBy?: IDealPersonRef;
 
+  /** Deal-sheet header (paper worksheet top block). */
+  worksheet?: {
+    dealDate?: Date;
+    salesRepName?: string;
+    leadSource?: string;
+    appointmentSet?: boolean;
+    walkaroundVideoSent?: boolean;
+    deliveryToday?: boolean;
+  };
+
   customer: {
     firstName?: string;
     lastName?: string;
@@ -84,6 +111,9 @@ export interface IDealDeskDeal extends Document {
     present?: boolean;
     firstName?: string;
     lastName?: string;
+    phone?: string;
+    email?: string;
+    address?: { street?: string; city?: string; state?: string; zip?: string };
     grossMonthlyIncome?: number;
   };
   vehicle: {
@@ -93,6 +123,8 @@ export interface IDealDeskDeal extends Document {
     make?: string;
     model?: string;
     trim?: string;
+    color?: string;
+    vtrNumber?: string;
     mileage?: number;
     condition?: 'new' | 'used' | 'cpo';
     price?: number;
@@ -105,9 +137,14 @@ export interface IDealDeskDeal extends Document {
     year?: number;
     make?: string;
     model?: string;
+    trim?: string;
+    color?: string;
     mileage?: number;
     allowance?: number;
+    desiredValue?: number;
     payoff?: number;
+    payoffPerDiem?: number;
+    payoffGoodThrough?: Date;
     lienholder?: string;
   };
   fourSquare: {
@@ -119,6 +156,12 @@ export interface IDealDeskDeal extends Document {
     backendProducts?: number;
     desiredPayment?: number;
     desiredTerm?: number;
+    purchaseType?: 'cash' | 'finance';
+    downPaymentWhen?: string;
+    downPaymentMethod?: 'cash' | 'personal_check' | 'cashiers_check' | 'card';
+    priceComments?: string;
+    firstTimeBuyer?: boolean;
+    preApproval?: { has?: boolean; where?: string; amount?: number; rate?: number; term?: number; ltv?: number };
   };
   creditApp: {
     employer?: string;
@@ -158,6 +201,7 @@ export interface IDealDeskDeal extends Document {
     extraction?: Record<string, unknown>;
   };
   lenderMatches: IDealLenderMatch[];
+  selectedLender?: IDealSelectedLender;
 
   offer?: {
     fmId?: Types.ObjectId;
@@ -235,6 +279,26 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
     dti: Number,
     pti: Number,
     reasons: [String],
+    partnerKey: String,
+    tierLabel: String,
+    baseRate: Number,
+    rateSteps: { type: [{ label: String, value: Number, _id: false }], default: undefined },
+    maxLtv: Number,
+    flat: Number,
+    flatPct: Number,
+    processingFee: Number,
+    estimateOnly: Boolean,
+    notes: { type: [String], default: undefined },
+  },
+  { _id: false },
+);
+
+const SelectedLenderSchema = new Schema<IDealSelectedLender>(
+  {
+    ...(LenderMatchSchema.obj as any),
+    selectedAt: Date,
+    selectedBy: PersonRef,
+    note: String,
   },
   { _id: false },
 );
@@ -266,6 +330,15 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     financeManager: PersonRef,
     createdBy: PersonRef,
 
+    worksheet: {
+      dealDate: Date,
+      salesRepName: String,
+      leadSource: String,
+      appointmentSet: Boolean,
+      walkaroundVideoSent: Boolean,
+      deliveryToday: Boolean,
+    },
+
     customer: {
       firstName: { type: String, trim: true },
       lastName: { type: String, trim: true },
@@ -279,6 +352,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       present: Boolean,
       firstName: String,
       lastName: String,
+      phone: String,
+      email: { type: String, trim: true, lowercase: true },
+      address: { street: String, city: String, state: String, zip: String },
       grossMonthlyIncome: Number,
     },
     vehicle: {
@@ -288,6 +364,8 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       make: String,
       model: String,
       trim: String,
+      color: String,
+      vtrNumber: String,
       mileage: Number,
       condition: { type: String, enum: ['new', 'used', 'cpo'] },
       price: Number,
@@ -300,9 +378,14 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       year: Number,
       make: String,
       model: String,
+      trim: String,
+      color: String,
       mileage: Number,
       allowance: Number,
+      desiredValue: Number,
       payoff: Number,
+      payoffPerDiem: Number,
+      payoffGoodThrough: Date,
       lienholder: String,
     },
     fourSquare: {
@@ -314,6 +397,12 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       backendProducts: Number,
       desiredPayment: Number,
       desiredTerm: Number,
+      purchaseType: { type: String, enum: ['cash', 'finance'] },
+      downPaymentWhen: String,
+      downPaymentMethod: { type: String, enum: ['cash', 'personal_check', 'cashiers_check', 'card'] },
+      priceComments: String,
+      firstTimeBuyer: Boolean,
+      preApproval: { has: Boolean, where: String, amount: Number, rate: Number, term: Number, ltv: Number },
     },
     creditApp: {
       employer: String,
@@ -354,6 +443,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       extraction: Schema.Types.Mixed,
     },
     lenderMatches: { type: [LenderMatchSchema], default: [] },
+    selectedLender: { type: SelectedLenderSchema, default: undefined },
 
     offer: {
       fmId: Schema.Types.ObjectId,
