@@ -85,6 +85,9 @@ const sub = (tier: string, fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 
+// Tests never take the computer-only testing switches from the terminal they run in (2026-11-30).
+for (const name of ['PLAN_BUYING_TEST_OPEN', 'PLAN_LIMITS_TEST_START', 'PLAN_TEST_CAPS']) delete process.env[name];
+
 beforeEach(() => {
   jest.resetAllMocks();
   (AuditLog.create as jest.Mock).mockResolvedValue({});
