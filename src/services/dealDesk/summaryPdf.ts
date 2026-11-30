@@ -7,7 +7,16 @@
  *
  * Requires: npm i pdfkit @types/pdfkit
  */
-import PDFDocument from 'pdfkit';
+// pdfkit is loaded only when a PDF is actually built (see loadPdfKit). Importing it
+// at the top would pull it (and its ESM-only fontkit dependency) into every
+// module that imports the server — which breaks Jest test suites.
+type PdfKitCtor = typeof import('pdfkit');
+let pdfKit: PdfKitCtor | null = null;
+function loadPdfKit(): PdfKitCtor {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  if (!pdfKit) pdfKit = require('pdfkit') as PdfKitCtor;
+  return pdfKit;
+}
 import { computeStructure, monthlyPayment, round1, round2, totalMonthlyIncome } from './calc';
 import { vehicleLabel, customerName } from './serialize';
 import { STAGE_LABELS } from './constants';
@@ -114,6 +123,7 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
   const ptiV = income > 0 && payment != null ? round1((payment / income) * 100) : undefined;
 
   return new Promise((resolve, reject) => {
+    const PDFDocument = loadPdfKit();
     const doc = new PDFDocument({ size: 'LETTER', margins: { top: 40, bottom: 48, left: 40, right: 40 }, bufferPages: true, info: { Title: `Deal ${d.dealNumber} summary`, Author: dealerName } });
     const chunks: Buffer[] = [];
     doc.on('data', (c: Buffer) => chunks.push(c));
