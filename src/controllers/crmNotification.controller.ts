@@ -63,13 +63,25 @@ const markAsRead = asyncHandler(async (req: Request, res: Response) => {
   res.json(new ApiResponse(200, notification, 'Notification marked as read'));
 });
 
+const typeList = (value: unknown) => (typeof value === 'string' && value.length
+  ? value.split(',').map((t) => t.trim()).filter(Boolean)
+  : undefined);
+
+const typeScopeOf = (req: Request) => {
+  const types = typeList(req.query.type);
+  if (types?.length) return { types };
+  const excludeTypes = typeList(req.query.excludeType);
+  return excludeTypes?.length ? { excludeTypes } : {};
+};
+
 const markAllAsRead = asyncHandler(async (req: Request, res: Response) => {
   const crmUser = req.crmUser!;
   const orgId = req.orgId as string;
 
   const crmUserId = crmUser._id.toString();
-  const result = await notificationService.markAllAsRead(crmUserId, orgId);
-  emitToCrmUser(crmUserId, 'crm:notification:readAll', {});
+  const scope = typeScopeOf(req);
+  const result = await notificationService.markAllAsRead(crmUserId, orgId, scope);
+  emitToCrmUser(crmUserId, 'crm:notification:readAll', scope);
 
   res.json(new ApiResponse(200, result, 'All notifications marked as read'));
 });
@@ -91,9 +103,11 @@ const deleteAllRead = asyncHandler(async (req: Request, res: Response) => {
   const orgId = req.orgId as string;
 
   const crmUserId = crmUser._id.toString();
-  const result = await notificationService.deleteAllRead(crmUserId, orgId);
+  const scope = typeScopeOf(req);
+  const result = await notificationService.deleteAllRead(crmUserId, orgId, scope);
   emitToCrmUser(crmUserId, 'crm:notification:deleteAllRead', {
     deletedCount: result.deletedCount,
+    ...scope,
   });
 
   res.json(new ApiResponse(200, result, 'All read notifications deleted'));

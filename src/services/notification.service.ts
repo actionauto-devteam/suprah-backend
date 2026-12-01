@@ -596,8 +596,16 @@ const markAsRead = async (notificationId: string, _orgId: string, userId: string
   return notification;
 };
 
-const markAllAsRead = async (userId: string, _orgId: string) => {
-  await Notification.updateMany({ userId, isRead: false }, { isRead: true });
+export type NotificationTypeScope = { types?: string[]; excludeTypes?: string[] };
+
+const typeScopeFilter = (scope: NotificationTypeScope = {}) => {
+  if (scope.types?.length) return { type: { $in: scope.types } };
+  if (scope.excludeTypes?.length) return { type: { $nin: scope.excludeTypes } };
+  return {};
+};
+
+const markAllAsRead = async (userId: string, _orgId: string, scope: NotificationTypeScope = {}) => {
+  await Notification.updateMany({ userId, isRead: false, ...typeScopeFilter(scope) }, { isRead: true });
   emitToUser(userId, 'notification:readAll', {});
   return { message: 'All notifications marked as read' };
 };
@@ -609,8 +617,8 @@ const deleteNotification = async (notificationId: string, _orgId: string, userId
   return notification;
 };
 
-const deleteAllRead = async (userId: string, _orgId: string) => {
-  const result = await Notification.deleteMany({ userId, isRead: true });
+const deleteAllRead = async (userId: string, _orgId: string, scope: NotificationTypeScope = {}) => {
+  const result = await Notification.deleteMany({ userId, isRead: true, ...typeScopeFilter(scope) });
   emitToUser(userId, 'notification:deleteAllRead', { deletedCount: result.deletedCount });
   return { message: 'All read notifications deleted', deletedCount: result.deletedCount };
 };
