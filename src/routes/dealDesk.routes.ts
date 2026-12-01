@@ -46,6 +46,7 @@ router.post('/deals/:id/release', c.releaseHandler);
 router.post('/deals/:id/stage', c.changeStage);
 router.post('/deals/:id/reveal-ssn', c.revealSsn);
 router.post('/deals/:id/assign', c.assignDealHandler);
+router.post('/deals/:id/claim', c.claimHandler);
 router.post('/deals/:id/select-lender', c.selectLenderHandler);
 router.post('/deals/:id/back', c.backStepHandler);
 router.get('/deals/:id/summary.pdf', c.summaryPdfHandler);

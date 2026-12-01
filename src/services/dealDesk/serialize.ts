@@ -35,7 +35,11 @@ export function toDealSummary(d: any) {
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
+    stockNumber: d.vehicle?.stockNumber || null,
+    purchaseType: d.fourSquare?.purchaseType || 'finance',
+    outOfState: !!d.worksheet?.outOfState,
     salesperson: personDTO(d.salesperson),
+    createdBy: personDTO(d.createdBy),
     reviewer: personDTO(d.reviewer),
     financeManager: personDTO(d.financeManager),
     offer: d.offer?.fmId

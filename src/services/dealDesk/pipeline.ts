@@ -123,6 +123,8 @@ async function runPipeline(dealId: string, actor: Actor) {
     tradeIn: !!working.tradeIn?.present,
     downPayment: working.fourSquare?.downPayment,
     desiredPayment: working.fourSquare?.desiredPayment,
+    cashDeal: working.fourSquare?.purchaseType === 'cash',
+    paymentMethod: working.fourSquare?.downPaymentMethod,
   });
 
   const fresh = await DealDeskDeal.findById(dealId);

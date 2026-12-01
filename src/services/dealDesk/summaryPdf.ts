@@ -110,7 +110,8 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
   const isSelected = !!d.selectedLender;
   const rate = chosen?.rate ?? a.estRate;
   const term = chosen?.term ?? a.estTerm ?? fs.desiredTerm ?? 72;
-  const payment = has(rate) ? monthlyPayment(amount, Number(rate), Number(term)) : undefined;
+  const cash = fs.purchaseType === 'cash';
+  const payment = !cash && has(rate) ? monthlyPayment(amount, Number(rate), Number(term)) : undefined;
 
   const income = totalMonthlyIncome({
     grossMonthlyIncome: ca.grossMonthlyIncome,
@@ -225,12 +226,13 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       box(L, y, 'PRICE', money(salePrice, false), [fs.firstTimeBuyer ? '1st-time buyer' : '', fs.preApproval?.has ? `Pre-approved: ${fs.preApproval.where || 'yes'}` : '', fs.priceComments || ''].filter(Boolean).join('\n') || ' ');
       box(L + bw + 10, y, 'TRADE-IN', t.present ? money(allowance, false) : 'No trade', t.present ? `Desired ${money(t.desiredValue, false)}\nPayoff ${money(payoff, false)}` : ' ');
       box(L, y + bh + 8, `DOWN PAYMENT${fs.purchaseType ? ` · ${String(fs.purchaseType).toUpperCase()}` : ''}`, money(down, false), [fs.downPaymentMethod ? method[fs.downPaymentMethod] : '', fs.downPaymentWhen ? `When: ${fs.downPaymentWhen}` : ''].filter(Boolean).join('\n') || ' ');
-      box(L + bw + 10, y + bh + 8, 'MONTHLY PAYMENT', payment != null ? `${money(payment)}/mo` : '—', `Customer wants ${has(fs.desiredPayment) ? money(fs.desiredPayment, false) : '—'}\n${term} months`);
+      if (cash) box(L + bw + 10, y + bh + 8, 'CASH DEAL · BALANCE DUE', money(amount), 'No financing');
+      else box(L + bw + 10, y + bh + 8, 'MONTHLY PAYMENT', payment != null ? `${money(payment)}/mo` : '—', `Customer wants ${has(fs.desiredPayment) ? money(fs.desiredPayment, false) : '—'}\n${term} months`);
       doc.y = y + bh * 2 + 16;
     }
 
     /* ── amount financed ── */
-    section('How the amount financed is calculated');
+    section(cash ? 'How the balance due is calculated' : 'How the amount financed is calculated');
     {
       const rows: [string, string, string, boolean?][] = [
         ['Sale price', '', money(salePrice)],
@@ -260,13 +262,14 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       ensure(26);
       const y = doc.y + 2;
       doc.rect(L, y, W, 22).fill('#EFF6FF');
-      text('= Amount financed', L + 8, y + 6.5, { size: 10.5, bold: true });
+      text(cash ? '= Balance due at signing' : '= Amount financed', L + 8, y + 6.5, { size: 10.5, bold: true });
       text('sale + doc + fees + tax + products − down − net trade', L + 210, y + 7.5, { size: 7.5, color: C.sub, width: 230 });
       text(money(amount), L, y + 6.5, { size: 10.5, bold: true, width: W - 8, align: 'right' });
       doc.y = y + 28;
       if (st.netTrade < 0) text(`Includes ${money(-st.netTrade)} negative equity from the trade-in.`, L, doc.y, { size: 8, color: C.warn });
     }
 
+    if (!cash) {
     /* ── lender & payment ── */
     section(isSelected ? 'Lender chosen by the desk' : 'Best matching lender', chosen?.tierLabel ? clean(`${chosen.tierLabel}${chosen.estimateOnly ? ' · "as low as" estimate' : ''}`) : undefined);
     if (!chosen || !has(rate)) {
@@ -380,6 +383,8 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       }
       if (fits.some((m) => m.estimateOnly)) text('* "As low as" program rate — the lender sets the final rate at approval.', L, doc.y + 2, { size: 7.5, color: C.mute });
       doc.moveDown(0.4);
+    }
+
     }
 
     /* ── flags ── */

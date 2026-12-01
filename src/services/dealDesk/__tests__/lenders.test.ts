@@ -150,3 +150,20 @@ test('analysis uses the sheet engine for partner lenders', () => {
   assert.ok(r.flags.some((f) => f.code === 'first_time_buyer'));
   assert.ok(r.flags.some((f) => f.code === 'card_fee'));
 });
+
+test('lenders limited to certain states drop out for buyers elsewhere', () => {
+  const deal: any = {
+    customer: { address: { state: 'NV' } },
+    worksheet: { outOfState: true },
+    vehicle: { year: 2022, mileage: 30000, condition: 'used', price: 25000, bookValue: 26000 },
+    tradeIn: { present: false },
+    fourSquare: { salePrice: 25000, docFee: 398, taxRate: 7.45, downPayment: 2000, desiredTerm: 72 },
+    creditApp: { creditScore: 740, grossMonthlyIncome: 6000, consent: { granted: true } },
+    documents: [],
+  };
+  const r = analyzeDeal(deal, PARTNER_LENDERS.map((l, i) => ({ ...l, _id: `l${i}` })) as any, { now });
+  const canyon = r.lenderMatches.find((m) => m.partnerKey === 'canyon-view-cu')!;
+  assert.equal(canyon.fit, 'fail');
+  assert.match(canyon.reasons[0], /UT only/);
+  assert.ok(r.flags.some((f) => f.code === 'out_of_state'));
+});

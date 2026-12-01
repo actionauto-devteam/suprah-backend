@@ -28,6 +28,8 @@ export async function offerNext(dealId: string | Types.ObjectId): Promise<'offer
 
   const orgId = String(deal.organizationId);
   const settings = await getSettings(orgId);
+  // Manual mode: no rotation — the deal waits in "Ready for F&I" for someone to claim it.
+  if ((settings.assignmentMode || 'manual') === 'manual') return 'skipped';
   const fmIds = (settings.financeManagerIds || []).map((x) => String(x));
   if (!fmIds.length) return 'waiting';
 
@@ -172,7 +174,10 @@ export async function releaseDeal(dealId: string, actor: Actor, reason?: string)
     systemMessage: `↩ ${actor.name} released the deal back to the F&I queue${reason ? `: ${reason}` : '.'}`,
   });
   if (fmId) await decrementFm(String(deal.organizationId), fmId);
-  if (updated) await offerNext(updated._id as Types.ObjectId);
+  if (updated) {
+    await offerNext(updated._id as Types.ObjectId);
+    await announceReadyForFi(updated);
+  }
   return updated;
 }
 
@@ -359,4 +364,33 @@ export async function assignDeal(
 export async function reattachFm(deal: any) {
   if (deal.financeManager?.id) await bumpFm(String(deal.organizationId), { id: String(deal.financeManager.id), name: deal.financeManager.name || '' });
   emitPresence(String(deal.organizationId)).catch(() => {});
+}
+
+/* ───────────────────────── claim ───────────────────────── */
+
+/**
+ * A Finance Manager takes a deal themselves ("Claim"). Works in both modes:
+ * from Ready for F&I, or from an offer that is still open. Respects the
+ * per-FM active-deal limit unless the person is a manager.
+ */
+export async function claimDeal(dealId: string, actor: Actor, opts: { isManager?: boolean } = {}) {
+  const deal = await DealDeskDeal.findById(dealId);
+  if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
+  if (!['ready_for_fi', 'offered'].includes(deal.stage)) throw new ApiError(409, 'This deal isn’t waiting for a Finance Manager any more.');
+  if (deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id) return acceptOffer(dealId, actor);
+  if (!opts.isManager) {
+    const settings = await getSettings(actor.orgId);
+    const me = await DealDeskFmPresence.findOne({ organizationId: deal.organizationId, userId: oid(actor.id) }).lean();
+    const limit = settings.maxActiveDealsPerFm || 3;
+    if (me && (me.activeDealCount || 0) >= limit)
+      throw new ApiError(400, `You already have ${me.activeDealCount} deals in F&I (limit ${limit}). Finish or release one first, or ask a manager to assign it.`);
+  }
+  return assignDeal(dealId, 'fm', { id: actor.id, name: actor.name }, actor, { note: 'claimed' });
+}
+
+/** In manual mode, let every Finance Manager know a deal is ready to claim. */
+export async function announceReadyForFi(deal: any) {
+  const settings = await getSettings(String(deal.organizationId));
+  if ((settings.assignmentMode || 'manual') !== 'manual') return;
+  for (const id of (settings.financeManagerIds || []).map(String)) emitToUser(id, 'deal:claimable', toDealSummary(deal));
 }

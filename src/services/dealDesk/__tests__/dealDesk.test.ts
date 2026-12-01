@@ -10,6 +10,7 @@ import { mergeExtraction, templateSummary } from '../ai';
 import { encryptPii, decryptPii, normalizeSsn, maskSsn } from '../pii';
 import { slaStatus } from '../queue';
 import { STAGE_TRANSITIONS, DEAL_STAGES } from '../constants';
+import { submitProblems } from '../submit';
 
 test('structure: tax after trade credit, negative equity rolls in', () => {
   const s = computeStructure({ salePrice: 30000, docFee: 400, taxRate: 7.25, downPayment: 2000, tradeAllowance: 8000, tradePayoff: 10000, backendProducts: 1500 });
@@ -95,7 +96,8 @@ test('analysis: high LTV and missing docs are flagged, no lender fits', () => {
   const a = analyzeDeal(d, lenders as any);
   const codes = a.flags.map((f) => f.code);
   assert.ok(codes.includes('ltv_high'));
-  assert.ok(codes.includes('missing_four_square'));
+  assert.ok(codes.includes('missing_credit_app'));
+  assert.ok(!codes.includes('missing_four_square'), 'the 4-Square is no longer a required upload');
   assert.ok(codes.includes('no_lender'));
   assert.ok(a.lenderMatches.every((m) => m.fit === 'fail'));
 });
@@ -161,4 +163,33 @@ test('stage machine: every stage has rules, terminal stages are final, F&I path 
   for (let i = 0; i < path.length - 1; i++) assert.ok(STAGE_TRANSITIONS[path[i]].includes(path[i + 1]), `${path[i]} → ${path[i + 1]}`);
   assert.ok(STAGE_TRANSITIONS.offered.includes('ready_for_fi'), 'rotation: offered → ready_for_fi');
   assert.ok(STAGE_TRANSITIONS.processing.includes('needs_info'));
+});
+
+test('cash deal: no lenders, no credit requirements, only the license is required', () => {
+  const d: any = baseDeal();
+  d.fourSquare = { ...d.fourSquare, purchaseType: 'cash', downPaymentMethod: 'cashiers_check' };
+  d.creditApp = {};
+  d.documents = [];
+  const a = analyzeDeal(d, lenders as any);
+  const codes = a.flags.map((f) => f.code);
+  assert.equal(a.lenderMatches.length, 0);
+  assert.equal(a.estPayment, undefined);
+  assert.ok(codes.includes('cash_deal'));
+  assert.ok(codes.includes('missing_drivers_license'));
+  for (const c of ['no_consent', 'no_income', 'no_score', 'missing_credit_app', 'no_lender', 'no_book'])
+    assert.ok(!codes.includes(c), `cash deal should not flag ${c}`);
+  assert.ok(!a.flags.some((f) => f.level === 'block'), 'nothing blocks approval');
+});
+
+test('cash deal: submit asks for the payment method, not the credit app', () => {
+  const d: any = baseDeal();
+  d.customer = { firstName: 'Ana', lastName: 'Reyes', phone: '8015550142' };
+  d.fourSquare = { ...d.fourSquare, purchaseType: 'cash' };
+  d.creditApp = {};
+  d.documents = [{ kind: 'drivers_license' }];
+  const p1: string[] = submitProblems(d, true);
+  assert.ok(p1.some((x) => /Payment method/.test(x)));
+  assert.ok(!p1.some((x) => /income|authorization|credit app/i.test(x)), p1.join(', '));
+  d.fourSquare.downPaymentMethod = 'cash';
+  assert.deepEqual(submitProblems(d, true), []);
 });

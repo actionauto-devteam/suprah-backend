@@ -21,6 +21,10 @@ export interface IDealDeskSettings extends Document {
   maxRateMarkup: number;
   aiEnabled: boolean;
   requireDocsToSubmit: boolean;
+  /** manual: deals wait in "Ready for F&I" until an FM claims them. auto: 5-minute rotation. */
+  assignmentMode: 'manual' | 'auto';
+  /** Show the live payment / likely-lenders panel while a deal is being entered. */
+  showLiveEstimate: boolean;
   widget: {
     enabled: boolean;
     allowedOrigins: string[];
@@ -46,6 +50,8 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     maxRateMarkup: { type: Number, default: 2 },
     aiEnabled: { type: Boolean, default: true },
     requireDocsToSubmit: { type: Boolean, default: true },
+    assignmentMode: { type: String, enum: ['manual', 'auto'], default: 'manual' },
+    showLiveEstimate: { type: Boolean, default: true },
     widget: {
       enabled: { type: Boolean, default: false },
       allowedOrigins: [{ type: String }],

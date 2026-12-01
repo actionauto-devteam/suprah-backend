@@ -186,7 +186,9 @@ export const submitWebDeal = asyncHandler(async (req: Request, res: Response) =>
       address: body.customer.address,
     },
     vehicle: { ...body.vehicle, vin: body.vehicle.vin?.toUpperCase() },
-    tradeIn: trade?.present ? { present: true, year: trade.year, make: trade.make, model: trade.model, mileage: trade.mileage, allowance: trade.value, payoff: trade.payoff } : { present: false },
+    // The website asks what the customer *thinks* the trade is worth — that is the
+    // desired value, not the dealer's allowance (the desk sets that after appraisal).
+    tradeIn: trade?.present ? { present: true, year: trade.year, make: trade.make, model: trade.model, mileage: trade.mileage, desiredValue: trade.value, payoff: trade.payoff } : { present: false },
     fourSquare: {
       salePrice: body.vehicle.price,
       downPayment: body.financing.downPayment,

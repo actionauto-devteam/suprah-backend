@@ -96,6 +96,8 @@ export interface IDealDeskDeal extends Document {
     appointmentSet?: boolean;
     walkaroundVideoSent?: boolean;
     deliveryToday?: boolean;
+    /** Buyer lives out of state — tax, registration and lender footprint differ. */
+    outOfState?: boolean;
   };
 
   customer: {
@@ -115,6 +117,11 @@ export interface IDealDeskDeal extends Document {
     email?: string;
     address?: { street?: string; city?: string; state?: string; zip?: string };
     grossMonthlyIncome?: number;
+    otherMonthlyIncome?: number;
+    employer?: string;
+    jobTitle?: string;
+    employmentMonths?: number;
+    relationship?: string;
   };
   vehicle: {
     vin?: string;
@@ -337,6 +344,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       appointmentSet: Boolean,
       walkaroundVideoSent: Boolean,
       deliveryToday: Boolean,
+      outOfState: Boolean,
     },
 
     customer: {
@@ -356,6 +364,11 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       email: { type: String, trim: true, lowercase: true },
       address: { street: String, city: String, state: String, zip: String },
       grossMonthlyIncome: Number,
+      otherMonthlyIncome: Number,
+      employer: String,
+      jobTitle: String,
+      employmentMonths: Number,
+      relationship: String,
     },
     vehicle: {
       vin: { type: String, trim: true, uppercase: true },

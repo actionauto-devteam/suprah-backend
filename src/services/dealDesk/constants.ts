@@ -110,7 +110,20 @@ export const DOCUMENT_KINDS = [
 export type DealDocumentKind = (typeof DOCUMENT_KINDS)[number];
 
 /** What the New Deal checklist requires before a salesperson can submit. */
-export const REQUIRED_DOCUMENTS: DealDocumentKind[] = ['four_square', 'credit_app', 'drivers_license'];
+/**
+ * Uploads needed to submit (when "Require documents" is on in Settings).
+ * The Four Square is filled in on screen and printed from the summary PDF,
+ * so it is not a required upload. Cash deals only need the license.
+ */
+export const REQUIRED_DOCUMENTS: DealDocumentKind[] = ['credit_app', 'drivers_license'];
+export const REQUIRED_DOCUMENTS_CASH: DealDocumentKind[] = ['drivers_license'];
+
+export function isCashDeal(d: { fourSquare?: { purchaseType?: string } | null } | null | undefined): boolean {
+  return d?.fourSquare?.purchaseType === 'cash';
+}
+export function requiredDocsFor(d: { fourSquare?: { purchaseType?: string } | null } | null | undefined): DealDocumentKind[] {
+  return isCashDeal(d) ? REQUIRED_DOCUMENTS_CASH : REQUIRED_DOCUMENTS;
+}
 
 export const DEFAULT_ACCEPT_WINDOW_SECONDS = 300;
 

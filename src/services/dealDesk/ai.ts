@@ -209,6 +209,7 @@ function labelFor(path: string) {
 const SUMMARY_SYSTEM = `You are the Deal Builder assistant for a car dealership's Finance Managers.
 Write a short deal summary (3–5 sentences, plain English, no markdown headings) that a Finance Manager can read in 15 seconds.
 Cover: the customer's situation, the structure (amount financed, LTV, DTI, PTI), the best lender options and why, and anything that needs attention.
+If cashDeal is true there is no loan or lender: amountFinanced is the balance due at signing; talk about that and the payment method instead of ratios and lenders.
 Use only the facts given. Do not invent numbers. Refer to the customer by first name only. Never mention SSN.`;
 
 export function templateSummary(input: SummaryInput): string {
@@ -216,6 +217,16 @@ export function templateSummary(input: SummaryInput): string {
   const best = input.lenders.filter((l) => l.fit !== 'fail').slice(0, 2);
   const money = (v?: number) => (v != null ? `$${Math.round(v).toLocaleString()}` : '—');
   const pct = (v?: number) => (v != null ? `${v}%` : 'unknown');
+  if (input.cashDeal) {
+    const attention = a.flags.filter((f) => f.level !== 'info').map((f) => f.message);
+    return [
+      `${input.firstName || 'The customer'} is buying the ${input.vehicle || 'vehicle'} for cash — ${money(a.amountFinanced)} due after down payment and trade.`,
+      input.paymentMethod ? `Paying by ${input.paymentMethod.replace(/_/g, ' ')}.` : 'Payment method not set yet.',
+      attention.length ? `Needs attention: ${attention.slice(0, 3).join('; ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
   const parts = [
     `${input.firstName || 'The customer'} is buying the ${input.vehicle || 'vehicle'} with ${money(a.amountFinanced)} financed (LTV ${pct(a.ltv)}, DTI ${pct(a.dti)}, PTI ${pct(a.pti)}).`,
     best.length
@@ -238,6 +249,9 @@ export interface SummaryInput {
   tradeIn?: boolean;
   downPayment?: number;
   desiredPayment?: number;
+  /** Cash deal: no lender — the summary talks about the balance due instead. */
+  cashDeal?: boolean;
+  paymentMethod?: string;
 }
 
 export async function summarizeDeal(input: SummaryInput): Promise<{ text: string; provider: Provider }> {

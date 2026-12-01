@@ -25,6 +25,7 @@ import {
   DOCUMENT_KINDS,
   OPEN_STAGES,
   REQUIRED_DOCUMENTS,
+  REQUIRED_DOCUMENTS_CASH,
   BACK_STEP,
   STAGE_LABELS,
   DealStage,
@@ -49,12 +50,15 @@ import {
   releaseDeal,
   setAvailability,
   assignDeal,
+  claimDeal,
+  announceReadyForFi,
   reattachFm,
   decrementFm,
 } from '../services/dealDesk/assignment';
 import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
+import { submitProblems } from '../services/dealDesk/submit';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { startAnalysis, recomputeNumbers } from '../services/dealDesk/pipeline';
 import { getQueueMetrics, MetricsRange } from '../services/dealDesk/metrics';
@@ -89,7 +93,7 @@ const dealInputSchema = z.object({
     .partial()
     .optional(),
   worksheet: z
-    .object({ dealDate: str(30), salesRepName: str(120), leadSource: str(80), appointmentSet: bool, walkaroundVideoSent: bool, deliveryToday: bool })
+    .object({ dealDate: str(30), salesRepName: str(120), leadSource: str(80), appointmentSet: bool, walkaroundVideoSent: bool, deliveryToday: bool, outOfState: bool })
     .partial()
     .optional(),
   coBuyer: z
@@ -101,6 +105,11 @@ const dealInputSchema = z.object({
       email: str(160),
       address: z.object({ street: str(160), city: str(80), state: str(40), zip: str(20) }).partial().optional(),
       grossMonthlyIncome: num,
+      otherMonthlyIncome: num,
+      employer: str(120),
+      jobTitle: str(120),
+      employmentMonths: num,
+      relationship: str(60),
     })
     .partial()
     .optional(),
@@ -262,20 +271,6 @@ async function loadDeal(req: Request, id: string = String(req.params.id)) {
   return { ...ctx, deal };
 }
 
-function submitProblems(d: any, requireDocs: boolean): string[] {
-  const missing: string[] = [];
-  if (!d.customer?.firstName || !d.customer?.lastName) missing.push('Customer name');
-  if (!d.customer?.phone && !d.customer?.email) missing.push('Customer phone or email');
-  if (!d.vehicle?.vin && !(d.vehicle?.year && d.vehicle?.make && d.vehicle?.model)) missing.push('Vehicle (VIN or year/make/model)');
-  if (!(d.fourSquare?.salePrice > 0) && !(d.vehicle?.price > 0)) missing.push('Sale price');
-  if (!(d.creditApp?.grossMonthlyIncome > 0)) missing.push('Gross monthly income');
-  if (!d.creditApp?.consent?.granted) missing.push('Credit authorization');
-  if (requireDocs) {
-    const kinds = new Set((d.documents || []).map((x: any) => x.kind));
-    for (const k of REQUIRED_DOCUMENTS) if (!kinds.has(k)) missing.push(`Document: ${k.replace(/_/g, ' ')}`);
-  }
-  return missing;
-}
 
 const ok = (res: Response, data: unknown, message = 'OK', status = 200) => res.status(status).json(new ApiResponse(status, data, message));
 
@@ -293,6 +288,8 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
       sla: slaFor(settings),
       acceptWindowSeconds: settings.acceptWindowSeconds,
       requireDocsToSubmit: settings.requireDocsToSubmit,
+      assignmentMode: settings.assignmentMode || 'manual',
+      showLiveEstimate: settings.showLiveEstimate !== false,
       defaultTaxRate: settings.defaultTaxRate,
       defaultDocFee: settings.defaultDocFee,
       aiEnabled: settings.aiEnabled,
@@ -301,6 +298,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
     myPresence: presence ? { available: !!(presence as any).available, activeDealCount: (presence as any).activeDealCount || 0 } : null,
     consentText: CONSENT_TEXT,
     requiredDocuments: REQUIRED_DOCUMENTS,
+    requiredDocumentsCash: REQUIRED_DOCUMENTS_CASH,
     documentKinds: DOCUMENT_KINDS,
   });
 });
@@ -308,7 +306,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
 /* ───────────────────────── deals: list / read ───────────────────────── */
 
 export const listDeals = asyncHandler(async (req: Request, res: Response) => {
-  const { actor, roles } = await contextFromRequest(req);
+  const { actor, roles, settings } = await contextFromRequest(req);
   const scope = String(req.query.scope || 'open');
   const filter: Record<string, any> = { organizationId: new Types.ObjectId(actor.orgId) };
   const me = new Types.ObjectId(actor.id);
@@ -323,8 +321,11 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     const ors: any[] = [{ stage: 'needs_info', 'salesperson.id': me }];
     if (roles.isReviewer) ors.push({ stage: 'submitted' });
     // assigned work shows up for whoever it was assigned to, whatever their role
-    ors.push({ stage: { $in: ['picked_up', 'structured'] }, 'reviewer.id': me });
+    // the desk owner keeps seeing the deal until a Finance Manager has it
+    ors.push({ stage: { $in: ['picked_up', 'structured', 'ready_for_fi', 'offered'] }, 'reviewer.id': me });
     ors.push({ stage: 'offered', 'offer.fmId': me }, { stage: 'in_fi', 'financeManager.id': me });
+    // manual mode: everything waiting to be claimed needs every FM
+    if (roles.isFm && (settings.assignmentMode || 'manual') === 'manual') ors.push({ stage: 'ready_for_fi' });
     if (roles.isManager) ors.push({ escalatedAt: { $ne: null }, stage: { $in: ['ready_for_fi', 'offered'] } });
     filter.$and = [{ $or: ors }];
     delete filter.$or;
@@ -336,6 +337,9 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     .filter((s) => (DEAL_STAGES as readonly string[]).includes(s));
   if (stages.length) filter.stage = { $in: stages };
   if (['supra', 'web', 'crm'].includes(String(req.query.source))) filter.source = String(req.query.source);
+  // Stock-number prefix: L / M lots (e.g. ?stock=L)
+  const stock = String(req.query.stock || '').toUpperCase();
+  if (/^[A-Z]{1,3}$/.test(stock)) filter['vehicle.stockNumber'] = { $regex: `^${stock}`, $options: 'i' };
 
   const q = String(req.query.q || '').trim();
   if (q) {
@@ -402,7 +406,9 @@ function permissionsFor(deal: any, actor: any, roles: any) {
   return {
     edit: (isOwner && EDITABLE_BY_SALES.includes(stage)) || (desk && EDITABLE_BY_REVIEWER.includes(stage)) || (isMyFi && stage === 'in_fi'),
     submit: (isOwner || desk) && ['draft', 'needs_info'].includes(stage),
-    pickup: roles.isReviewer && stage === 'submitted',
+    pickup: (roles.isReviewer || roles.isFm) && stage === 'submitted',
+    // FMs can take a waiting deal themselves, or grab one that is being offered to someone else
+    claim: (roles.isFm || roles.isManager) && (stage === 'ready_for_fi' || (stage === 'offered' && String(deal.offer?.fmId) !== actor.id)),
     returnToQueue: desk && stage === 'picked_up',
     analyze: desk && ['picked_up', 'structured'].includes(stage),
     requestInfo: desk && ['submitted', 'picked_up', 'structured'].includes(stage),
@@ -471,9 +477,9 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   const input = dealInputSchema.parse(req.body || {});
   const { set, unset } = buildDealSet(input, req);
 
-  // FMs in F&I may only adjust the structure (products, rate-affecting fields).
-  const isMyFiOnly = deal.stage === 'in_fi' && !roles.isReviewer;
-  const allowed = Object.keys(set).filter((k) => !isMyFiOnly || k.startsWith('fourSquare.') || k.startsWith('vehicle.bookValue'));
+  // The FM working the deal can correct anything on it (trade-in, co-signer, vehicle…).
+  // This used to keep only Four Square fields, which silently dropped trade-in edits.
+  const allowed = Object.keys(set);
   if (!allowed.length && !unset.length) return ok(res, { deal: toDealDetail(deal) }, 'No changes');
 
   const changedKeys = allowed;
@@ -508,7 +514,8 @@ export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
 
 export const pickupDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
-  assertReviewer(roles);
+  // The online sales team and Finance Managers can both pick up new deals.
+  if (!roles.isReviewer && !roles.isFm) throw new ApiError(403, 'Only the online sales team or a Finance Manager can pick up deals.');
   const updated = await transition(deal, 'picked_up', actor, {
     set: { reviewer: { id: new Types.ObjectId(actor.id), name: actor.name } },
     action: 'picked_up',
@@ -550,22 +557,40 @@ export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const approveDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, actor, roles } = await loadDeal(req);
+  const { deal, actor, roles, settings } = await loadDeal(req);
   if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
   const { override, note } = z.object({ override: z.boolean().optional(), note: z.string().max(500).optional() }).parse(req.body || {});
   if (hasBlockingFlags(deal.analysis?.flags as any)) {
     if (!override) throw new ApiError(400, 'This deal has blocking issues. Fix them, or a manager can approve with override.');
     assertManager(roles);
   }
+  const manual = (settings.assignmentMode || 'manual') === 'manual';
   const updated = await transition(deal, 'ready_for_fi', actor, {
     set: { offer: { round: 1 }, escalatedAt: null },
     action: 'approved',
     meta: { override: !!override, note },
-    systemMessage: `🚀 ${actor.name} approved the deal for F&I${override ? ' (manager override)' : ''}. Finding a Finance Manager…`,
+    systemMessage: `🚀 ${actor.name} approved the deal for F&I${override ? ' (manager override)' : ''}. ${manual ? 'Ready for a Finance Manager to claim.' : 'Finding a Finance Manager…'}`,
   });
-  if (updated) await offerNext(updated._id as Types.ObjectId);
+  if (updated && manual) {
+    // The person who built the deal keeps it if they are a Finance Manager themselves.
+    if (roles.isFm) {
+      try {
+        await claimDeal(String(deal._id), actor, { isManager: roles.isManager });
+      } catch {
+        await announceReadyForFi(updated); // over their limit — leave it for someone else to claim
+      }
+    } else await announceReadyForFi(updated);
+  } else if (updated) await offerNext(updated._id as Types.ObjectId);
   const fresh = await DealDeskDeal.findById(deal._id);
   ok(res, { deal: toDealDetail(fresh) }, 'Approved for F&I');
+});
+
+export const claimHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).claim) throw new ApiError(403, 'Only Finance Managers can claim deals.');
+  await claimDeal(String(deal._id), actor, { isManager: roles.isManager });
+  const fresh = await DealDeskDeal.findById(deal._id);
+  ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, 'Deal claimed — it’s yours');
 });
 
 export const acceptOfferHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -770,6 +795,8 @@ const settingsSchema = z
     maxRateMarkup: z.number().min(0).max(5),
     aiEnabled: z.boolean(),
     requireDocsToSubmit: z.boolean(),
+    assignmentMode: z.enum(['manual', 'auto']),
+    showLiveEstimate: z.boolean(),
     widget: z
       .object({
         enabled: z.boolean(),
