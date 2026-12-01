@@ -114,6 +114,8 @@ import suprahMeetRoute from "./suprahMeet.route";
 // ➕ DEAL DESK — AI Deal Builder, Supra New Deal channel, Deal Queue, F&I rotation
 import dealDeskRoute from "./dealDesk.routes";
 import dealDeskPublicRoute from "./dealDeskPublic.routes";
+import onlineBookingRoute from "./onlineBooking.routes";
+import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 
 
 const router = express.Router();
@@ -315,6 +317,14 @@ const defaultRoutes = [
   {
     path: "/public/deal-desk",
     route: dealDeskPublicRoute,
+  },
+  {
+    path: "/crm/booking",
+    route: onlineBookingRoute,
+  },
+  {
+    path: "/booking",
+    route: onlineBookingPublicRoute,
   },
   {
     path: "/crm/lead-intake",

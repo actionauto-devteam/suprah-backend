@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
-import { DEAL_STAGES, DEAL_SOURCES, DOCUMENT_KINDS, DealStage, DealSource, DealDocumentKind } from '../services/dealDesk/constants';
+import { DEAL_STAGES, DEAL_SOURCES, DOCUMENT_KINDS, DEAL_CLOSED_AS, DECLINE_REASONS, DealStage, DealSource, DealDocumentKind, DealClosedAs, DeclineReason } from '../services/dealDesk/constants';
 
 export interface IDealPersonRef {
   id?: Types.ObjectId;
@@ -226,6 +226,8 @@ export interface IDealDeskDeal extends Document {
   };
   needsInfoNote?: string;
   cancelReason?: string;
+  closedAs?: DealClosedAs;
+  declineReason?: DeclineReason;
   depositRequested?: boolean;
   lastActivityAt: Date;
   createdAt: Date;
@@ -468,6 +470,8 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     },
     needsInfoNote: String,
     cancelReason: String,
+    closedAs: { type: String, enum: DEAL_CLOSED_AS },
+    declineReason: { type: String, enum: DECLINE_REASONS },
     depositRequested: Boolean,
     lastActivityAt: { type: Date, default: Date.now },
   },

@@ -7,6 +7,17 @@ import { maskSsn } from './pii';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
+const CLOSED_AS_LABELS: Record<string, { stage: string; label: string }> = {
+  declined: { stage: 'cancelled', label: 'Declined' },
+  sold: { stage: 'funded', label: 'Sold' },
+};
+
+export function stageLabelOf(stage: string, closedAs?: string | null): string {
+  const closed = closedAs ? CLOSED_AS_LABELS[closedAs] : undefined;
+  if (closed && closed.stage === stage) return closed.label;
+  return STAGE_LABELS[stage as keyof typeof STAGE_LABELS] || stage;
+}
+
 export function personDTO(p: any) {
   if (!p || (!p.id && !p.name)) return null;
   return { id: idOf(p.id), name: p.name || '' };
@@ -31,7 +42,8 @@ export function toDealSummary(d: any) {
     dealNumber: d.dealNumber,
     source: d.source,
     stage: d.stage,
-    stageLabel: STAGE_LABELS[d.stage as keyof typeof STAGE_LABELS] || d.stage,
+    stageLabel: stageLabelOf(d.stage, d.closedAs),
+    closedAs: d.closedAs || null,
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
@@ -101,7 +113,7 @@ export function toDealDetail(d: any) {
       : null,
     stageHistory: (plain.stageHistory || []).map((h: any) => ({
       stage: h.stage,
-      label: STAGE_LABELS[h.stage as keyof typeof STAGE_LABELS] || h.stage,
+      label: stageLabelOf(h.stage, plain.closedAs),
       enteredAt: h.enteredAt,
       exitedAt: h.exitedAt,
       durationMs: h.durationMs,
@@ -111,6 +123,7 @@ export function toDealDetail(d: any) {
     timestamps: plain.timestamps || {},
     needsInfoNote: plain.needsInfoNote,
     cancelReason: plain.cancelReason,
+    declineReason: plain.declineReason,
     depositRequested: !!plain.depositRequested,
   };
 }
