@@ -50,6 +50,20 @@ export async function canResolveLeadReviews(user: any, organizationId: string): 
   }
 }
 
+export async function canMergeLeads(user: any, organizationId: string): Promise<boolean> {
+  if (await canResolveLeadReviews(user, organizationId)) return true;
+  const userId = String(user?._id || user?.id || '');
+  if (!isObjectId(userId) || !isObjectId(organizationId)) return false;
+  try {
+    const { default: CrmUser } = await import('../models/CrmUser.model');
+    const crmUser: any = await CrmUser.findOne({ _id: userId, organizationId }).select('role isActive').lean();
+    return Boolean(crmUser && crmUser.isActive !== false && crmUser.role === 'manager');
+  } catch (err) {
+    logger.warn({ err, organizationId }, '[LeadReview] Merge permission check failed; treating the user as view-only');
+    return false;
+  }
+}
+
 function leadSummary(lead: any) {
   if (!lead) return null;
   return {
