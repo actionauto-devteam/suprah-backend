@@ -600,6 +600,7 @@ const updateAppointment = async (
   if (startTimeChanged) {
     appointment.reminderSent = false;
     appointment.reminderSentAt = undefined;
+    appointment.dayBeforeReminderSentAt = undefined;
     appointment.reminderTime = undefined;
     appointment.rescheduleAwaitingReplyAt = undefined;
     appointment.rescheduleStatedPreference = undefined;

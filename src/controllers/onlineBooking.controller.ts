@@ -6,8 +6,10 @@ import { locationAccess } from '../services/crmLocation.service';
 import {
   bookFromLink,
   bookingSettingsView,
+  cancelFromLink,
   createBookingLink,
   publicBookingView,
+  rescheduleFromLink,
   saveBookingSettings,
 } from '../services/onlineBooking.service';
 
@@ -45,7 +47,17 @@ export const createBookingLinkHandler = asyncHandler(async (req: Request, res: R
 
 export const getPublicBookingHandler = asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(new ApiResponse(200, await publicBookingView(String(req.params.token || '')), 'OK'));
+  res.json(new ApiResponse(200, await publicBookingView(String(req.params.token || ''), new Date(), { change: req.query.change === '1' }), 'OK'));
+});
+
+export const changePublicHandler = asyncHandler(async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, await rescheduleFromLink(String(req.params.token || ''), req.body?.start), 'Moved'));
+});
+
+export const cancelPublicHandler = asyncHandler(async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, await cancelFromLink(String(req.params.token || '')), 'Cancelled'));
 });
 
 export const bookPublicHandler = asyncHandler(async (req: Request, res: Response) => {

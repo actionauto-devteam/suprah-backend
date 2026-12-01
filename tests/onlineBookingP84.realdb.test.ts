@@ -1,4 +1,5 @@
 const mockSendAutomatedSms = jest.fn();
+const mockSendSystemSms = jest.fn();
 
 jest.mock('../src/utils/socketEmitter', () => ({
   emitToOrg: jest.fn(),
@@ -16,6 +17,7 @@ jest.mock('../src/services/telnyx.service', () => ({
 jest.mock('../src/services/communication.service', () => ({
   ...jest.requireActual('../src/services/communication.service'),
   sendAutomatedSms: (...args: unknown[]) => mockSendAutomatedSms(...args),
+  sendSystemSms: (...args: unknown[]) => mockSendSystemSms(...args),
 }));
 
 import express from 'express';
@@ -337,5 +339,94 @@ describe('Review fixes', () => {
     expect(appointment).toBeTruthy();
     expect(((await Lead.findById(kept._id).lean()) as any).status).toBe('Appointment Set');
     expect(await Appointment.countDocuments({ leadId: old._id })).toBe(0);
+  });
+});
+
+describe('Part 2: reminders with directions, change and cancel from the link', () => {
+  const dayPlus = (n: number) => formatInTimeZone(new Date(Date.now() + n * 24 * 60 * 60 * 1000), tz, 'yyyy-MM-dd');
+  const linkFor = async (leadId: unknown) =>
+    tokenOf((await as('rep').post('/api/crm/booking/links').send({ leadId: String(leadId) })).body.data.url);
+  const book = async (token: string, start: Date) => request(app).post(`/api/booking/${token}`).send({ start: start.toISOString() });
+
+  test('the 1-hour reminder of an online booking has directions, other appointments do not', async () => {
+    const { sendReminderFor } = await import('../src/schedulers/appointmentReminder.scheduler');
+    mockSendSystemSms.mockResolvedValue({ status: 'queued' });
+    const lead = await makeLead({ location: 'Action Auto - Orem' });
+    const start = at(dayPlus(2), '15:00');
+    expect((await book(await linkFor(lead._id), start)).status).toBe(200);
+    const online: any = await Appointment.findOne({ leadId: lead._id }).lean();
+    await sendReminderFor(online);
+    expect(mockSendSystemSms.mock.calls.at(-1)[0].body).toMatch(/is scheduled for .+\. Directions: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=1%20Main%20St.* Reply YES to confirm/);
+    const other: any = await Appointment.create({
+      organizationId: ORG, title: 'Walk-in', startTime: at(dayPlus(2), '16:00'), endTime: at(dayPlus(2), '16:30'), type: 'in-person', entryType: 'appointment', status: 'scheduled',
+      createdBy: ids.repCrm, createdByModel: 'CrmUser', participants: [ids.repCrm], participantModel: 'CrmUser',
+      customerBooking: { firstName: 'Walk', lastName: 'In', email: '', phone: nextPhone(), isCustomerBooking: true },
+    });
+    await sendReminderFor(other.toObject());
+    expect(mockSendSystemSms.mock.calls.at(-1)[0].body).not.toContain('Directions');
+  });
+
+  test('the day-before reminder goes out once after 9 AM Utah time, with directions, and not for same-day bookings', async () => {
+    const lead = await makeLead({ location: 'Action Auto - Orem' });
+    const token = await linkFor(lead._id);
+    expect((await book(token, at(dayPlus(3), '13:00'))).status).toBe(200);
+    const appointment: any = await Appointment.findOne({ leadId: lead._id }).lean();
+    mockSendAutomatedSms.mockClear();
+    const { runBookingDayBeforeSweep } = await import('../src/services/onlineBooking.service');
+    expect((await runBookingDayBeforeSweep(at(dayPlus(2), '08:30'))).sent).toBe(0);
+    const sweep = await runBookingDayBeforeSweep(at(dayPlus(2), '09:30'));
+    expect(sweep.sent).toBeGreaterThanOrEqual(1);
+    const text = mockSendAutomatedSms.mock.calls.map((c) => c[0]).find((c) => String(c.leadId) === String(lead._id));
+    expect(text.body).toMatch(/^Hi Pat! See you tomorrow, \w{3}, \w{3} \d{1,2} at 1:00 PM with Beth at Action Auto Orem\. 1 Main St, Orem, UT 84057\. Directions: https:\/\/www\.google\.com\/maps\/search\/.+ Need a different time\? Use your booking link or reply to this text\. Reply STOP to opt out\.$/);
+    expect(((await Appointment.findById(appointment._id).lean()) as any).dayBeforeReminderSentAt).toBeTruthy();
+    mockSendAutomatedSms.mockClear();
+    await runBookingDayBeforeSweep(at(dayPlus(2), '10:00'));
+    expect(mockSendAutomatedSms.mock.calls.some((c) => String(c[0].leadId) === String(lead._id))).toBe(false);
+    const today = await makeLead({ location: 'Action Auto - Orem' });
+    expect((await book(await linkFor(today._id), at(dayPlus(1), '19:30'))).status).toBe(200);
+    mockSendAutomatedSms.mockClear();
+    await runBookingDayBeforeSweep(at(dayPlus(0), '19:00'));
+    expect(mockSendAutomatedSms.mock.calls.some((c) => String(c[0].leadId) === String(today._id))).toBe(false);
+  });
+
+  test('the customer can change the time from the link; the rep is told and the day-before reminder resets', async () => {
+    const lead = await makeLead({ location: 'Action Auto - Orem' });
+    const token = await linkFor(lead._id);
+    const first = at(dayPlus(4), '10:00');
+    expect((await book(token, first)).status).toBe(200);
+    const booked = (await request(app).get(`/api/booking/${token}`)).body.data;
+    expect(booked).toMatchObject({ canChange: true, days: [] });
+    const changeView = (await request(app).get(`/api/booking/${token}?change=1`)).body.data;
+    expect(changeView.booked).not.toBeNull();
+    expect(changeView.days.find((d: any) => d.date === dayPlus(4)).slots).toContain(first.toISOString());
+    await Appointment.updateOne({ leadId: lead._id }, { $set: { dayBeforeReminderSentAt: new Date() } });
+    const next = at(dayPlus(5), '11:00');
+    const res = await request(app).post(`/api/booking/${token}/change`).send({ start: next.toISOString() });
+    expect(res.status).toBe(200);
+    expect(res.body.data.booked.start).toBe(next.toISOString());
+    const moved: any = await Appointment.findOne({ leadId: lead._id }).lean();
+    expect(moved.startTime.toISOString()).toBe(next.toISOString());
+    expect(moved.endTime.getTime() - moved.startTime.getTime()).toBe(30 * 60_000);
+    expect(moved.dayBeforeReminderSentAt).toBeUndefined();
+    expect(moved.changeHistory.at(-1)).toMatchObject({ action: 'updated', byName: 'Customer (online booking)' });
+    const notice: any = await Notification.findOne({ userId: ids.repCrm, title: 'Booking moved' }).lean();
+    expect(notice?.message).toMatch(/^Pat Lee moved their visit to /);
+    expect((await request(app).post(`/api/booking/${token}/change`).send({ start: at(dayPlus(5), '11:10').toISOString() })).status).toBe(409);
+  });
+
+  test('the customer can cancel from the link; the rep is told and the link can book again', async () => {
+    const lead = await makeLead({ location: 'Action Auto - Orem' });
+    const token = await linkFor(lead._id);
+    expect((await book(token, at(dayPlus(6), '10:00'))).status).toBe(200);
+    const res = await request(app).post(`/api/booking/${token}/cancel`).send({});
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ booked: null, canChange: false });
+    expect(res.body.data.days.length).toBeGreaterThan(0);
+    const cancelled: any = await Appointment.findOne({ leadId: lead._id }).lean();
+    expect(cancelled.status).toBe('cancelled');
+    const notice: any = await Notification.findOne({ userId: ids.repCrm, title: 'Booking cancelled' }).lean();
+    expect(notice?.message).toMatch(/^Pat Lee cancelled their visit for /);
+    expect((await request(app).post(`/api/booking/${token}/cancel`).send({})).status).toBe(409);
+    expect((await book(token, at(dayPlus(6), '10:00'))).status).toBe(200);
   });
 });

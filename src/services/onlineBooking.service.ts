@@ -231,9 +231,10 @@ async function loadLink(token: string): Promise<IBookingLink> {
   return link;
 }
 
-async function busyTimesFor(link: IBookingLink, from: Date, to: Date): Promise<BusyTime[]> {
+async function busyTimesFor(link: IBookingLink, from: Date, to: Date, excludeAppointmentId?: unknown): Promise<BusyTime[]> {
   const ids = [link.salesperson.userId, link.salesperson.crmUserId].filter(Boolean);
   const rows: any[] = await Appointment.find({
+    ...(excludeAppointmentId ? { _id: { $ne: excludeAppointmentId } } : {}),
     organizationId: link.organizationId,
     status: { $ne: 'cancelled' },
     transparency: { $ne: 'transparent' },
@@ -259,7 +260,7 @@ async function existingBooking(organizationId: string, leadIds: unknown[]) {
     startTime: { $gt: new Date() },
   })
     .sort({ startTime: 1 })
-    .select('startTime endTime salesperson')
+    .select('startTime endTime salesperson createdBy organizationId customerBooking title')
     .lean();
   if (!appointment) return null;
   const source = booked.find((b) => String(b.appointmentId) === String(appointment._id));
@@ -295,20 +296,22 @@ async function contextFor(link: IBookingLink) {
   return { lead, settings, store, repActive: Boolean(repActive), dealershipName: String(org?.name || store?.name || 'the dealership') };
 }
 
-export async function publicBookingView(token: string, now = new Date()) {
+export async function publicBookingView(token: string, now = new Date(), options: { change?: boolean } = {}) {
   const link = await loadLink(token);
   const { lead, settings, store, repActive, dealershipName } = await contextFor(link);
   const booked = await existingBooking(link.organizationId, [link.leadId, lead?._id]);
   const expired = link.expiresAt.getTime() <= now.getTime();
   const unavailable = !repActive || !lead || !store || !store.ready || lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead?.status);
   const name = firstWord(lead?.firstName);
+  const shownStore = booked ? settings.stores.find((s) => s.code === booked.storeCode) || store : store;
+  const canChange = Boolean(booked && !unavailable && shownStore?.ready && new Date(booked.appointment.startTime).getTime() > now.getTime());
   let days: BookableDay[] = [];
-  if (!booked && !expired && !unavailable && store) {
-    const rules = { hours: store.hours, slotMinutes: settings.slotMinutes, daysAhead: settings.daysAhead, minNoticeMinutes: settings.minNoticeMinutes };
-    const busy = await busyTimesFor(link, now, new Date(now.getTime() + (settings.daysAhead + 1) * DAY_MS));
+  const pickStore = booked ? (options.change && canChange ? shownStore : null) : !expired && !unavailable ? store : null;
+  if (pickStore) {
+    const rules = { hours: pickStore.hours, slotMinutes: settings.slotMinutes, daysAhead: settings.daysAhead, minNoticeMinutes: settings.minNoticeMinutes };
+    const busy = await busyTimesFor(link, now, new Date(now.getTime() + (settings.daysAhead + 1) * DAY_MS), booked?.appointment._id);
     days = bookableDays(rules, busy, now);
   }
-  const shownStore = booked ? settings.stores.find((s) => s.code === booked.storeCode) || store : store;
   const vehicle = lead?.vehicle ? [lead.vehicle.year, lead.vehicle.make, lead.vehicle.model].filter(Boolean).join(' ') : '';
   return {
     dealershipName,
@@ -319,6 +322,7 @@ export async function publicBookingView(token: string, now = new Date()) {
     slotMinutes: settings.slotMinutes,
     expired,
     unavailable,
+    canChange,
     booked: booked
       ? { start: new Date(booked.appointment.startTime).toISOString(), end: new Date(booked.appointment.endTime).toISOString(), when: whenText(new Date(booked.appointment.startTime)) }
       : null,
@@ -418,4 +422,145 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
     await release();
     throw err;
   }
+}
+
+export const DAY_BEFORE_FIRST_HOUR = 9;
+export const DAY_BEFORE_LAST_HOUR = 20;
+
+const customerNameOf = (booking: any) =>
+  [booking?.firstName, booking?.lastName].map((part) => String(part || '').trim()).filter((part) => part && part !== '-').join(' ') || 'A customer';
+
+const repTargetOf = (appointment: any) => String(appointment?.salesperson?.crmUserId || appointment?.salesperson?.userId || '');
+
+const leadMeta = (appointment: any) =>
+  appointment?.leadId ? { leadId: String(appointment.leadId), route: `/crm/leads?leadId=${String(appointment.leadId)}` } : {};
+
+export async function directionsForOnlineBooking(appointmentId: unknown): Promise<string | null> {
+  if (!appointmentId || !mongoose.isValidObjectId(String(appointmentId))) return null;
+  const link: any = await BookingLink.findOne({ appointmentId }).select('organizationId storeCode').lean();
+  if (!link) return null;
+  const settings = await settingsFor(link.organizationId);
+  const address = settings.stores.find((s) => s.code === link.storeCode)?.address;
+  return address ? mapsUrl(address) : null;
+}
+
+export async function runBookingDayBeforeSweep(now = new Date()) {
+  const stats = { scanned: 0, sent: 0, errors: 0 };
+  const hour = Number(formatInTimeZone(now, CALENDAR_TZ, 'H'));
+  if (hour < DAY_BEFORE_FIRST_HOUR || hour >= DAY_BEFORE_LAST_HOUR) return stats;
+  const noon = fromZonedTime(`${formatInTimeZone(now, CALENDAR_TZ, 'yyyy-MM-dd')}T12:00:00`, CALENDAR_TZ).getTime();
+  const dayStart = (offset: number) => fromZonedTime(`${formatInTimeZone(new Date(noon + offset * DAY_MS), CALENDAR_TZ, 'yyyy-MM-dd')}T00:00:00`, CALENDAR_TZ);
+  const links: any[] = await BookingLink.find({ appointmentId: { $ne: null }, bookedAt: { $gte: new Date(now.getTime() - 90 * DAY_MS), $lt: dayStart(0) } })
+    .select('organizationId appointmentId storeCode salesperson')
+    .limit(1000)
+    .lean();
+  if (!links.length) return stats;
+  const appointments: any[] = await Appointment.find({
+    _id: { $in: links.map((l) => l.appointmentId) },
+    status: { $in: ['scheduled', 'confirmed'] },
+    startTime: { $gte: dayStart(1), $lt: dayStart(2) },
+    dayBeforeReminderSentAt: null,
+  })
+    .select('organizationId startTime customerBooking leadId salesperson')
+    .lean();
+  stats.scanned = appointments.length;
+  const views = new Map<string, Awaited<ReturnType<typeof bookingSettingsView>>>();
+  for (const appointment of appointments) {
+    try {
+      const claimed = await Appointment.updateOne(
+        { _id: appointment._id, startTime: appointment.startTime, dayBeforeReminderSentAt: null },
+        { $set: { dayBeforeReminderSentAt: now } },
+        { timestamps: false },
+      );
+      if (!claimed.modifiedCount) continue;
+      const phone = String(appointment.customerBooking?.phone || '').trim();
+      if (!phone) continue;
+      const orgId = String(appointment.organizationId);
+      if (!views.has(orgId)) views.set(orgId, await bookingSettingsView(orgId));
+      const link = links.find((l) => String(l.appointmentId) === String(appointment._id));
+      const store = views.get(orgId)!.stores.find((s) => s.code === link?.storeCode);
+      const first = firstWord(appointment.customerBooking?.firstName);
+      const hello = first && !/^unknown$/i.test(first) ? `Hi ${first}! ` : 'Hi! ';
+      const rep = firstWord(appointment.salesperson?.name || link?.salesperson?.name);
+      const directions = store?.address ? ` ${store.address}. Directions: ${mapsUrl(store.address)}` : '';
+      const sent = await sendAutomatedSms({
+        orgId,
+        toPhone: phone,
+        leadId: appointment.leadId,
+        customerName: customerNameOf(appointment.customerBooking),
+        senderName: 'Online booking',
+        body: `${hello}See you tomorrow, ${whenText(new Date(appointment.startTime))}${rep ? ` with ${rep}` : ''} at ${store?.name || 'our store'}.${directions} Need a different time? Use your booking link or reply to this text. Reply STOP to opt out.`,
+      });
+      if (sent) stats.sent++;
+    } catch (err: any) {
+      stats.errors++;
+      console.warn('[OnlineBooking] day-before reminder not sent', err?.message);
+    }
+  }
+  return stats;
+}
+
+async function upcomingBookingFor(token: string, now: Date) {
+  const link = await loadLink(token);
+  const { lead } = await contextFor(link);
+  const booked = await existingBooking(link.organizationId, [link.leadId, lead?._id]);
+  if (!booked || new Date(booked.appointment.startTime).getTime() <= now.getTime()) {
+    throw new ApiError(409, 'There’s no upcoming visit to change. Please reply to our text and we’ll help.');
+  }
+  return booked.appointment;
+}
+
+export async function rescheduleFromLink(token: string, rawStart: unknown, now = new Date()) {
+  const appointment = await upcomingBookingFor(token, now);
+  const start = new Date(String(rawStart || ''));
+  if (Number.isNaN(start.getTime())) throw new ApiError(400, 'Pick a time first.');
+  const view = await publicBookingView(token, now, { change: true });
+  if (!view.canChange) throw new ApiError(400, NOT_AVAILABLE_MESSAGE);
+  if (!view.days.some((day) => day.slots.includes(start.toISOString()))) throw new ApiError(409, 'That time was just taken. Please pick another time.');
+  const length = Math.max(15 * 60_000, new Date(appointment.endTime).getTime() - new Date(appointment.startTime).getTime());
+  try {
+    await appointmentService.updateAppointment(
+      String(appointment._id),
+      String(appointment.organizationId),
+      String(appointment.createdBy),
+      { startTime: start, endTime: new Date(start.getTime() + length) },
+      { staffEditor: true, actorName: 'Customer (online booking)' },
+    );
+  } catch (err: any) {
+    if (err?.statusCode === 409) throw new ApiError(409, 'That time was just taken. Please pick another time.');
+    if (err?.statusCode >= 400 && err?.statusCode < 500) throw new ApiError(400, 'We couldn’t move your visit. Please reply to our text and we’ll help.');
+    throw err;
+  }
+  const target = repTargetOf(appointment);
+  if (target) {
+    await notificationService.createNotification({
+      userId: target,
+      organizationId: String(appointment.organizationId),
+      type: 'appointment_updated',
+      title: 'Booking moved',
+      message: `${customerNameOf(appointment.customerBooking)} moved their visit to ${whenText(start)}.`,
+      metadata: { appointmentId: String(appointment._id), ...leadMeta(appointment) },
+    }).catch((err) => console.warn('[OnlineBooking] rep notice not sent', err?.message));
+  }
+  return publicBookingView(token, new Date());
+}
+
+export async function cancelFromLink(token: string, now = new Date()) {
+  const appointment = await upcomingBookingFor(token, now);
+  await appointmentService.cancelAppointment(String(appointment._id), String(appointment.organizationId), String(appointment.createdBy), {
+    staffEditor: true,
+    actorName: 'Customer (online booking)',
+  });
+  const target = repTargetOf(appointment);
+  if (target) {
+    await notificationService.createNotification({
+      userId: target,
+      organizationId: String(appointment.organizationId),
+      type: 'appointment_cancelled',
+      title: 'Booking cancelled',
+      message: `${customerNameOf(appointment.customerBooking)} cancelled their visit for ${whenText(new Date(appointment.startTime))}.`,
+      metadata: { appointmentId: String(appointment._id), ...leadMeta(appointment) },
+    }).catch((err) => console.warn('[OnlineBooking] rep notice not sent', err?.message));
+  }
+  return publicBookingView(token, new Date());
 }
