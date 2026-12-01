@@ -10,6 +10,8 @@ import authorize from "../middleware/role.middleware";
 import { ApiError } from "../utils/ApiError";
 import { SUPPORT_EMAIL } from "../utils/userMessages";
 import { confirmCashAsCustomer, listCustomerCashLoads } from "../controllers/loadCash.controller";
+import mapPlacesController from "../controllers/mapPlaces.controller";
+import { mapPlaceLookupLimiter } from "../middleware/rate-limit.middleware";
 
 // Customers asking for shipping on a marketplace vehicle from the customer
 // portal. No organization is needed: the request goes to the dealership that
@@ -56,6 +58,10 @@ router.use((req, res, next) => {
   res.setHeader("Cache-Control", "private, no-store, max-age=0");
   next();
 });
+
+// Address forms' ZIP check (2026-12-01): the shipping quote form (customers
+// and staff), Create/Edit Load and the quote route window. Any signed-in account.
+router.get("/address-check", mapPlaceLookupLimiter, mapPlacesController.checkAddressForForm);
 
 router.post(
   "/",

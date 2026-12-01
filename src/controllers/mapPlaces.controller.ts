@@ -9,6 +9,7 @@ import { areaNameOf, MAX_PLACE_QUERY_LENGTH, placeLookupAvailable, positionOf } 
 import {
   addressAtPosition,
   amazonPlacesSettings,
+  checkTypedAddress,
   MAX_PLACE_SEARCH_LENGTH,
   placeDetails,
   searchPlaces,
@@ -115,4 +116,31 @@ const getPlaceForLoad = asyncHandler(async (req: ExpressRequest, res: ExpressRes
   return res.status(200).json(new ApiResponse(200, { place, available: true }));
 });
 
-export default { getDriverAreaName, lookupPlacePosition, getAddressAtPosition, searchPlacesForLoad, getPlaceForLoad };
+/**
+ * GET /api/quote-requests/address-check?address=&city=&state=&zip=
+ * What a typed address and ZIP really are (2026-12-01), for the address forms
+ * (Create/Edit Load, the quote route window, the shipping quote form): the
+ * street address's real ZIP and city, and the typed ZIP's city. Any signed-in
+ * account, rate-limited by the route. A check that can't run never blocks a
+ * form: it answers available false and the form stays quiet.
+ */
+const checkAddressForForm = asyncHandler(async (req: ExpressRequest, res: ExpressResponse) => {
+  const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
+  const input = {
+    address: text(req.query.address, MAX_PLACE_SEARCH_LENGTH),
+    city: text(req.query.city, 100),
+    state: text(req.query.state, 2),
+    zip: text(req.query.zip, 10),
+  };
+  const quiet = { available: false, address: null, zip: null };
+  const settings = amazonPlacesSettings();
+  if (!settings.enabled) return res.status(200).json(new ApiResponse(200, quiet));
+  try {
+    const result = await checkTypedAddress(input, settings);
+    return res.status(200).json(new ApiResponse(200, { available: true, ...result }));
+  } catch {
+    return res.status(200).json(new ApiResponse(200, quiet));
+  }
+});
+
+export default { getDriverAreaName, lookupPlacePosition, getAddressAtPosition, searchPlacesForLoad, getPlaceForLoad, checkAddressForForm };
