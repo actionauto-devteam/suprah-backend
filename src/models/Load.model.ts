@@ -252,6 +252,10 @@ const locationSchema = new Schema(
     },
     // Google's place ID when the spot came from the map search unchanged.
     placeId: { type: String, trim: true, maxlength: 300, default: undefined },
+    // "address" when the server found the spot from the typed street address
+    // (2026-12-01, services/loadStopPoint), not a pin the dispatcher placed.
+    // Set only by the server; the load form never sends it.
+    coordinatesSource: { type: String, enum: ["address"], default: undefined },
   },
   { _id: false },
 );

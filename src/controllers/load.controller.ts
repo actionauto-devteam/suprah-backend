@@ -35,6 +35,7 @@
       restoreInspectionPhotoKeys,
     } from "../services/loadPhotoStorage.service";
     import { notifyOrgAdmins, safeCreateNotification } from "../utils/safeNotification";
+    import { withStopPoint } from "../services/loadStopPoint.service";
     import { notificationTemplates } from "../utils/notificationTemplates";
     import { getSocketIO } from "../utils/socketEmitter";
     import activityService from "../services/activity.service";
@@ -578,13 +579,20 @@
         }
       }
 
+      // A stop typed without a map pin gets its spot from the street address
+      // (2026-12-01), so every screen and the best route use the same spot.
+      const [pickupWithSpot, deliveryWithSpot] = await Promise.all([
+        withStopPoint(pickupLocation),
+        withStopPoint(deliveryLocation),
+      ]);
+
       const load = await Load.create({
         organizationId,
         orgId: (user as any).orgId,
         createdBy: user._id,
         postType,
-        pickupLocation,
-        deliveryLocation,
+        pickupLocation: pickupWithSpot,
+        deliveryLocation: deliveryWithSpot,
         vehicles: vehiclesWithLinks,
         trailerType,
         dates,
@@ -1201,8 +1209,14 @@
       const effectivePostType = postType ?? load.postType;
 
       if (postType !== undefined) updateData.postType = postType;
-      if (pickupLocation !== undefined) updateData.pickupLocation = pickupLocation;
-      if (deliveryLocation !== undefined) updateData.deliveryLocation = deliveryLocation;
+      // Spots from the street address are kept while the address stays the
+      // same, found again when it changes; a dispatcher's pin is kept (2026-12-01).
+      const [pickupWithSpot, deliveryWithSpot] = await Promise.all([
+        pickupLocation !== undefined ? withStopPoint(pickupLocation, (load as any).pickupLocation) : undefined,
+        deliveryLocation !== undefined ? withStopPoint(deliveryLocation, (load as any).deliveryLocation) : undefined,
+      ]);
+      if (pickupWithSpot !== undefined) updateData.pickupLocation = pickupWithSpot;
+      if (deliveryWithSpot !== undefined) updateData.deliveryLocation = deliveryWithSpot;
       // The edit form sends inspection photos back as signed links (they expire
       // in an hour); store their storage keys instead so the photos keep working.
       if (vehicles !== undefined) updateData.vehicles = restoreInspectionPhotoKeys(vehicles, (load as any).vehicles);

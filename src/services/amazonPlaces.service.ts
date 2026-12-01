@@ -230,6 +230,83 @@ export async function positionOfZip(zip: string, settings = amazonPlacesSettings
   return match ? placeFields(match).position : null;
 }
 
+/* ─────────────── Address forms' ZIP check (2026-12-01) ───────────────
+ * Choosing a state fills in that state's capital ZIP (Create Load, the quote
+ * route window, the shipping quote form), so "Los Angeles, CA" could keep
+ * Sacramento's 95814. The forms ask what the typed street address and the
+ * typed ZIP really are, to fill in the right ZIP or warn. Not saved, so asked
+ * for with the default (single) use; answers are reused for an hour.
+ */
+
+export type TypedAddressCheck = {
+  /** The typed street address, found at house level in the typed state, with its real ZIP and city. */
+  address: { zip: string; city: string } | null;
+  /** The city and state the typed ZIP belongs to. */
+  zip: { city: string; state: string } | null;
+};
+
+const ADDRESS_CHECK_REUSE_MS = 60 * 60 * 1000;
+const ADDRESS_CHECK_MAX_KEPT = 500;
+const addressChecks = new Map<string, { at: number; value: TypedAddressCheck }>();
+
+async function streetAddressMatch(query: string, settings: PlaceSettings): Promise<PlaceFields | null> {
+  const response = await send(settings, "check_address", (places, abortSignal) =>
+    places.send(new GeocodeCommand({ QueryText: query, MaxResults: 1, Filter: { IncludeCountries: ["USA"] } }), { abortSignal }),
+  );
+  const match = response.ResultItems?.[0];
+  return match && HOUSE_LEVEL.has(String(match.PlaceType ?? "")) ? placeFields(match) : null;
+}
+
+async function zipPlace(zip: string, settings: PlaceSettings): Promise<PlaceFields | null> {
+  const response = await send(settings, "check_zip", (places, abortSignal) =>
+    places.send(
+      new GeocodeCommand({
+        QueryComponents: { PostalCode: zip, Country: "USA" },
+        MaxResults: 1,
+        Filter: { IncludeCountries: ["USA"], IncludePlaceTypes: ["PostalCode"] },
+      }),
+      { abortSignal },
+    ),
+  );
+  const match = response.ResultItems?.[0];
+  return match ? placeFields(match) : null;
+}
+
+/** The first five digits of a ZIP ("90012-1234" → "90012"), or "". */
+const fiveDigitZip = (zip: string) => /^\d{5}/.exec(zip.trim())?.[0] ?? "";
+
+/** What a typed street address and ZIP really are. Either part is null when it can't be told. */
+export async function checkTypedAddress(
+  input: { address: string; city: string; state: string; zip: string },
+  settings = amazonPlacesSettings(),
+): Promise<TypedAddressCheck> {
+  const street = input.address.trim();
+  const city = input.city.trim();
+  const state = input.state.trim().toUpperCase();
+  const zip = input.zip.trim();
+  const key = [street, city, state, zip].join("|").toLowerCase();
+  const kept = addressChecks.get(key);
+  if (kept && Date.now() - kept.at < ADDRESS_CHECK_REUSE_MS) return kept.value;
+
+  let address: TypedAddressCheck["address"] = null;
+  if (street && city && /^[A-Z]{2}$/.test(state)) {
+    // Without the ZIP: the ZIP may be the wrong one this check is looking for.
+    const found = await streetAddressMatch(`${street}, ${city}, ${state}`, settings);
+    const foundZip = found ? fiveDigitZip(found.zip) : "";
+    if (found && found.state === state && foundZip) address = { zip: foundZip, city: found.city };
+  }
+  let zipOf: TypedAddressCheck["zip"] = null;
+  if (/^\d{5}$/.test(zip)) {
+    const found = await zipPlace(zip, settings);
+    if (found && (found.city || found.state)) zipOf = { city: found.city, state: found.state };
+  }
+
+  const value = { address, zip: zipOf };
+  if (addressChecks.size >= ADDRESS_CHECK_MAX_KEPT) addressChecks.delete(addressChecks.keys().next().value as string);
+  addressChecks.set(key, { at: Date.now(), value });
+  return value;
+}
+
 /** "Dallas, TX" from an Amazon place: the city and state, or whichever is known. */
 export function areaNameFrom(fields: Pick<PlaceFields, "city" | "state">): string | null {
   const parts = [fields.city.trim(), fields.state.trim()].filter(Boolean);
@@ -253,4 +330,5 @@ export function resetAmazonPlacesForTests() {
   clientRegion = "";
   windowStart = 0;
   used = 0;
+  addressChecks.clear();
 }
