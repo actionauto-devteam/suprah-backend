@@ -121,12 +121,18 @@ describe('Real-DB: merging two lead cards by hand (local MongoDB only)', () => {
     expect(String((await Lead.findById(newer._id).lean() as any).combinedInto.leadId)).toBe(String(keep._id));
   });
 
-  it('lets a manager with lead review access merge, but not a rep or a manager without that access', async () => {
+  it('lets any manager merge, but not a rep', async () => {
     const keep = await makeLead({ email: email() });
     const other = await makeLead({ email: email() });
     expect((await merge(keep._id, { mergeLeadId: String(other._id) }, 'rep')).status).toBe(403);
-    expect((await merge(keep._id, { mergeLeadId: String(other._id) }, 'managerNoAccess')).status).toBe(403);
     expect((await Lead.findById(other._id).lean() as any).status).toBe('Contacted');
+    const plainManager = await makeLead({ email: email() });
+    const plainOther = await makeLead({ email: email() });
+    expect((await merge(plainManager._id, { mergeLeadId: String(plainOther._id) }, 'managerNoAccess')).status).toBe(200);
+    const managerView = await request(app).get('/api/crm/lead-intake/reviews/count').set(as('managerNoAccess'));
+    expect(managerView.body.data).toMatchObject({ canMerge: true, canResolve: false });
+    const repView = await request(app).get('/api/crm/lead-intake/reviews/count').set(as('rep'));
+    expect(repView.body.data).toMatchObject({ canMerge: false, canResolve: false });
     const res = await merge(keep._id, { mergeLeadId: String(other._id) }, 'manager');
     expect(res.status).toBe(200);
     const audit: any = await LeadIntakeAudit.findOne({ organizationId: orgId, leadId: keep._id, event: 'duplicates_combined' }).lean();

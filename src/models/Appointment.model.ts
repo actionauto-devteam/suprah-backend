@@ -77,6 +77,7 @@ export interface IAppointment extends Document {
   reminderSent: boolean;
   reminderTime?: Date;
   reminderSentAt?: Date;
+  dayBeforeReminderSentAt?: Date;
   confirmationRequestedAt?: Date;
   confirmedReplyAt?: Date;
   reminderSms?: IAppointmentSmsNotice;
@@ -267,6 +268,7 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     reminderSent: { type: Boolean, default: false },
     reminderTime: { type: Date },
     reminderSentAt: { type: Date },
+    dayBeforeReminderSentAt: { type: Date },
     confirmationRequestedAt: { type: Date },
     confirmedReplyAt: { type: Date },
     reminderSms: { type: AppointmentSmsNoticeSchema, default: undefined },

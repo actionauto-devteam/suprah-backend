@@ -13,6 +13,7 @@ import {
   startAppointmentSmsNotice,
 } from '../utils/appointmentSmsNotice';
 import { CALENDAR_TZ } from '../constants/calendarTimezone';
+import { directionsForOnlineBooking, runBookingDayBeforeSweep } from '../services/onlineBooking.service';
 
 const CRON_SCHEDULE = process.env.APPOINTMENT_REMINDER_CRON || '*/10 * * * *';
 const LEAD_MINUTES = parseInt(process.env.APPOINTMENT_REMINDER_LEAD_MINUTES || '60', 10);
@@ -35,8 +36,9 @@ function formatApptTime(date: Date): string {
   });
 }
 
-export function buildAppointmentReminderText(title: string, startTime: Date): string {
-  return `Reminder: your appointment "${title}" is scheduled for ${formatApptTime(startTime)}. Reply YES to confirm or CANCEL if you need to reschedule. Reply STOP to opt out.`;
+export function buildAppointmentReminderText(title: string, startTime: Date, directionsUrl?: string | null): string {
+  const directions = directionsUrl ? ` Directions: ${directionsUrl}` : '';
+  return `Reminder: your appointment "${title}" is scheduled for ${formatApptTime(startTime)}.${directions} Reply YES to confirm or CANCEL if you need to reschedule. Reply STOP to opt out.`;
 }
 
 export async function sendReminderFor(appointment: any): Promise<void> {
@@ -62,7 +64,8 @@ export async function sendReminderFor(appointment: any): Promise<void> {
       }),
     );
   } else if (phone) {
-    const text = buildAppointmentReminderText(appointment.title, forStartTime);
+    const directionsUrl = await directionsForOnlineBooking(appointment._id).catch(() => null);
+    const text = buildAppointmentReminderText(appointment.title, forStartTime, directionsUrl);
     sends.push(
       (async () => {
         const started = await startAppointmentSmsNotice(appointment._id, 'reminderSms', forStartTime, 'sending');
@@ -182,6 +185,10 @@ export function initAppointmentReminderScheduler(): void {
       const stats = await runAppointmentReminderSweep();
       if (stats.sent > 0 || stats.errors > 0) {
         logger.info(stats, '[AppointmentReminder] Sweep complete');
+      }
+      const dayBefore = await runBookingDayBeforeSweep();
+      if (dayBefore.sent > 0 || dayBefore.errors > 0) {
+        logger.info(dayBefore, '[AppointmentReminder] Day-before booking reminders');
       }
     } catch (err) {
       logger.error(err, '[AppointmentReminder] Sweep failed');

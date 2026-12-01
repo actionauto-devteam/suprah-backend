@@ -18,8 +18,7 @@ function loadPdfKit(): PdfKitCtor {
   return pdfKit;
 }
 import { computeStructure, monthlyPayment, round1, round2, totalMonthlyIncome } from './calc';
-import { vehicleLabel, customerName } from './serialize';
-import { STAGE_LABELS } from './constants';
+import { vehicleLabel, customerName, stageLabelOf } from './serialize';
 
 export interface SummaryPdfInput {
   deal: any;
@@ -182,7 +181,7 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
     text(dealerName, L, 20, { size: 15, bold: true, color: '#FFFFFF' });
     text('Deal summary & finance computation', L, 41, { size: 9.5, color: '#C7D2FE' });
     text(`Deal #${d.dealNumber}`, L, 20, { size: 15, bold: true, color: '#FFFFFF', width: W, align: 'right' });
-    text(`${STAGE_LABELS[d.stage as keyof typeof STAGE_LABELS] || d.stage} · ${dateStr(ws.dealDate || now)}`, L, 41, { size: 9.5, color: '#C7D2FE', width: W, align: 'right' });
+    text(`${stageLabelOf(d.stage, d.closedAs)} · ${dateStr(ws.dealDate || now)}`, L, 41, { size: 9.5, color: '#C7D2FE', width: W, align: 'right' });
     doc.y = 92;
 
     /* ── deal sheet ── */

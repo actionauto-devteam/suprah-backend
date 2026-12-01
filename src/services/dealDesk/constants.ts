@@ -85,6 +85,22 @@ export const OPEN_STAGES: DealStage[] = [
 
 export const CLOSED_STAGES: DealStage[] = ['signed', 'funded', 'cancelled'];
 
+export const DEAL_CLOSED_AS = ['declined', 'sold'] as const;
+export type DealClosedAs = (typeof DEAL_CLOSED_AS)[number];
+
+export const DECLINE_REASONS = ['credit', 'income', 'customer', 'other'] as const;
+export type DeclineReason = (typeof DECLINE_REASONS)[number];
+
+export const DECLINE_REASON_LABELS: Record<DeclineReason, string> = {
+  credit: 'Credit didn’t verify',
+  income: 'Income didn’t verify',
+  customer: 'Customer backed out',
+  other: 'Other',
+};
+
+export const SOLD_FROM_STAGES: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'in_fi'];
+export const DECLINE_FROM_STAGES: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'in_fi'];
+
 /** Default target minutes per stage (green until target, amber to 2×, red after). */
 export const DEFAULT_SLA_MINUTES: Partial<Record<DealStage, number>> = {
   submitted: 10,

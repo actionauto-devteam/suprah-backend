@@ -7,6 +7,7 @@ import { getLeadIntakeControl, setLeadIntakeMode } from '../services/leadIntakeC
 import { combineLeadsManually, getDuplicateCombineStatus, undoLeadCombine } from '../services/leadDuplicateCombine.service';
 import {
   canResolveLeadReviews,
+  canMergeLeads,
   countPendingLeadReviews,
   findActiveLeadForClosedLead,
   linkUnverifiedLead,
@@ -70,12 +71,13 @@ export const getLeadReviews = asyncHandler(async (req: Request, res: Response) =
 export const getLeadReviewCount = asyncHandler(async (req: Request, res: Response) => {
   const { user } = staffOf(req);
   const orgId = String((req as any).orgId || '');
-  const [pending, canResolve, control] = await Promise.all([
+  const [pending, canResolve, canMerge, control] = await Promise.all([
     countPendingLeadReviews(orgId),
     canResolveLeadReviews(user, orgId),
+    canMergeLeads(user, orgId),
     getLeadIntakeControl(orgId),
   ]);
-  res.json(new ApiResponse(200, { pending, canResolve, intakeMode: control.mode }, 'Leads that need review'));
+  res.json(new ApiResponse(200, { pending, canResolve, canMerge, intakeMode: control.mode }, 'Leads that need review'));
 });
 
 export const resolveReview = asyncHandler(async (req: Request, res: Response) => {
@@ -104,7 +106,9 @@ export const linkLead = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const mergeLeads = asyncHandler(async (req: Request, res: Response) => {
-  const { orgId, actor } = await requireReviewer(req);
+  const { user, actor } = staffOf(req);
+  const orgId = String((req as any).orgId || '');
+  if (!(await canMergeLeads(user, orgId))) throw new ApiError(403, 'Only an organization admin or a manager can merge cards.');
   const result = await combineLeadsManually({
     organizationId: orgId,
     keepLeadId: String(req.params.leadId),

@@ -58,6 +58,7 @@ interface CreateAppointmentData {
   notes?: string;
   outcomeNotes?: string;
   salespersonUserId?: string | null;
+  allowDoubleBooking?: boolean;
 }
 
 export interface AppointmentEditOptions {
@@ -190,8 +191,9 @@ async function planRescheduleNotice(appointment: any) {
   return plannedSmsNotice('sending', appointment.startTime);
 }
 
-const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData) => {
-  data = withoutServerOwnedNoticeFields(data);
+const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: { actorName?: string } = {}) => {
+  const { allowDoubleBooking, ...withoutOverlapFlag } = withoutServerOwnedNoticeFields(data);
+  data = withoutOverlapFlag;
   const start = new Date(data.startTime);
   const end = new Date(data.endTime);
 
@@ -206,10 +208,12 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   const salesperson = isCustomerBooking && data.salespersonUserId
     ? await resolveSalesperson(orgId, data.salespersonUserId)
     : null;
-  if (isCustomerBooking) {
-    if (salesperson) await assertSalespersonAvailable(orgId, salesperson, start, end);
-  } else {
-    await checkUserAvailability(userId, start, end, undefined, orgId);
+  if (allowDoubleBooking !== true) {
+    if (isCustomerBooking) {
+      if (salesperson) await assertSalespersonAvailable(orgId, salesperson, start, end);
+    } else {
+      await checkUserAvailability(userId, start, end, undefined, orgId);
+    }
   }
 
   if (start < new Date()) {
@@ -267,7 +271,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   }
 
   console.log('Appointment created:', appointment._id);
-  await recordAppointmentHistory(appointment, { userId, name: organizer.name || 'Team member' }, 'created');
+  await recordAppointmentHistory(appointment, { userId, name: options.actorName || organizer.name || 'Team member' }, 'created');
 
   try {
     const target = await resolveCalendarTarget(userId, orgId);
@@ -534,6 +538,8 @@ const updateAppointment = async (
   }
 
   updateData = withoutServerOwnedNoticeFields(updateData);
+  const allowDoubleBooking = updateData.allowDoubleBooking === true;
+  delete updateData.allowDoubleBooking;
   const before = appointmentSnapshot(appointment);
   const salespersonChange = Object.prototype.hasOwnProperty.call(updateData, 'salespersonUserId');
   const requestedSalesperson = updateData.salespersonUserId;
@@ -575,7 +581,7 @@ const updateAppointment = async (
     throw new ApiError(400, 'End time must be after start time');
   }
   const activeSalesperson: any = appointment.salesperson;
-  if (isCustomerBooking && activeSalesperson?.userId && appointment.status !== 'cancelled'
+  if (!allowDoubleBooking && isCustomerBooking && activeSalesperson?.userId && appointment.status !== 'cancelled'
     && (timeChanged || (salespersonChange && String(activeSalesperson.userId) !== String(previousSalesperson?.userId || '')))) {
     await assertSalespersonAvailable(orgId, activeSalesperson, appointment.startTime, appointment.endTime, appointment._id);
   }
@@ -594,6 +600,7 @@ const updateAppointment = async (
   if (startTimeChanged) {
     appointment.reminderSent = false;
     appointment.reminderSentAt = undefined;
+    appointment.dayBeforeReminderSentAt = undefined;
     appointment.reminderTime = undefined;
     appointment.rescheduleAwaitingReplyAt = undefined;
     appointment.rescheduleStatedPreference = undefined;
