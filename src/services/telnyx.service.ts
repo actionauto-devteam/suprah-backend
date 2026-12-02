@@ -15,21 +15,9 @@ const {
 export const COMPANY_NUMBER = TELNYX_PHONE_NUMBER;
 export const MESSAGING_PROFILE_ID = TELNYX_MESSAGING_PROFILE_ID;
 
-class TelnyxError extends Error {
-  status: number;
-  detail: any;
-  constructor(status: number, detail: any) {
-    super(`Telnyx API error ${status}: ${JSON.stringify(detail)?.slice(0, 500)}`);
-    this.status = status;
-    this.detail = detail;
-  }
-}
+import { LocalUiAcceptanceModeBlockedError, TelnyxError } from './telnyxErrors';
 
-export class LocalUiAcceptanceModeBlockedError extends Error {
-  constructor(method: string, path: string) {
-    super(`[LOCAL_UI_ACCEPTANCE_MODE] Blocked outbound Telnyx request: ${method} ${path}`);
-  }
-}
+export { LocalUiAcceptanceModeBlockedError, TelnyxError };
 
 async function tx<T = any>(
   method: "GET" | "POST" | "DELETE" | "PATCH",
@@ -119,6 +107,7 @@ export async function transferToAgent(
     client_state: state,
     target_leg_client_state: state,
     timeout_secs: clientState.revision !== undefined ? 20 : 45,
+    ...(clientState.revision !== undefined && clientState.callLogId ? { command_id: `agent-transfer-${clientState.callLogId}-${clientState.revision}` } : {}),
   }, clientState.revision !== undefined ? 8000 : undefined);
 }
 

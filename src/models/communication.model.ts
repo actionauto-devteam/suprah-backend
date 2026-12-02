@@ -194,6 +194,11 @@ export interface ICallLog extends Document {
   textBackSentAt?: Date | null;
   abandonedAt?: Date | null;
   callbackPermission?: { permissionId: string; attempt: number; maxAttempts: number; expiresAt: Date } | null;
+  locationCode?: string | null;
+  locationSource?: "line" | "menu" | "lead";
+  outcome?: string;
+  closedBy?: string;
+  localHangup?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -234,6 +239,11 @@ const CallLogSchema = new Schema<ICallLog>(
     textBackSentAt: { type: Date, default: null },
     abandonedAt: { type: Date, default: null },
     callbackPermission: { type: Schema.Types.Mixed, default: undefined },
+    locationCode: { type: String, default: null },
+    locationSource: { type: String, enum: ["line", "menu", "lead"] },
+    outcome: { type: String },
+    closedBy: { type: String },
+    localHangup: { type: Boolean },
     routing: { type: Schema.Types.Mixed },
     recordingCorrelation: { type: Schema.Types.Mixed, select: false },
   },

@@ -7,6 +7,8 @@ import { getSocketIO } from '../utils/socketEmitter';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
 import Lead from '../models/lead.model';
 import DealershipPhoneNumber from '../models/DealershipPhoneNumber.model';
+import { resolveCallLocationCode } from './dealershipPhoneNumber.service';
+import { isCallGoneError } from './telnyxErrors';
 import config from '../config';
 import mongoose from 'mongoose';
 
@@ -14,7 +16,11 @@ export interface IvrCallbacks {
   missed: (call: any) => Promise<void>;
   ringing?: (call: any) => Promise<void>;
   stopRinging?: (call: any) => Promise<void>;
+  confirmAnswered?: (call: any) => Promise<boolean>;
+  callerGone?: (call: any, reason: string) => Promise<void>;
 }
+
+const tail = (value: unknown) => String(value ?? '').slice(-6);
 
 const timers = new Map<string, NodeJS.Timeout>();
 const HOLD_MUSIC_PATH = '/sounds/hold-music.wav';
@@ -89,7 +95,7 @@ export async function stopHoldAudio(call: any): Promise<void> {
 }
 
 async function advance(call: any, stage: IvrRoutingState['stage'], reason: string, values: Record<string, unknown> = {}): Promise<any> {
-  return CallLog.findOneAndUpdate({
+  const next = await CallLog.findOneAndUpdate({
     _id: call._id, orgId: call.orgId, 'routing.revision': call.routing.revision,
     status: { $in: ['ivr', 'ringing', 'answering'] },
   }, {
@@ -97,6 +103,10 @@ async function advance(call: any, stage: IvrRoutingState['stage'], reason: strin
     $inc: { 'routing.revision': 1 },
     $push: { 'routing.history': { stage, reason, at: new Date() } },
   }, { new: true });
+  if (next) {
+    console.info(`[ivr-route] call=${tail(next._id)} rev=${call.routing.revision}>${next.routing?.revision} stage=${call.routing.stage}>${stage} status=${call.status}>${next.status} reason=${reason}`);
+  }
+  return next;
 }
 
 async function finishMissed(call: any, callbacks: IvrCallbacks, reason = 'final-unanswered'): Promise<void> {
@@ -182,6 +192,11 @@ export async function initializeIvr(call: any, config: RoutingConfig, callbacks:
     await telnyx.answerCall(call.providerCallControlId, { kind: 'ivr-customer', callLogId: String(call._id) });
   } catch (error) {
     clearIvrTimer(String(call._id));
+    if (isCallGoneError(error) && callbacks.callerGone) {
+      console.info(`[ivr-route] call=${tail(call._id)} caller left before the menu answered`);
+      await callbacks.callerGone(initial, 'caller-gone');
+      return true;
+    }
     console.error('[ivr] Answer failed; using legacy inbound flow', error);
     await route(initial, 'all-org', null, 'legacy-initialization-fallback', callbacks);
     return true;
@@ -223,6 +238,11 @@ export async function handleIvrGather(payload: any, callbacks: IvrCallbacks): Pr
   });
   if (!selected) return;
   arm(selected, callbacks);
+  if (leadLocation) {
+    void resolveCallLocationCode(call.orgId, leadLocation)
+      .then((code) => (code ? CallLog.updateOne({ _id: call._id }, { $set: { locationCode: code, locationSource: 'menu' } }) : undefined))
+      .catch(() => undefined);
+  }
   if (leadLocation && call.leadId) {
     const lead = await Lead.findOneAndUpdate({ _id: call.leadId, organizationId: call.orgId }, { $set: { location: leadLocation } }, { new: true });
     if (lead) getSocketIO()?.to(crmStaffRoom(String(call.orgId))).emit('lead:update', lead.toObject());
@@ -250,6 +270,7 @@ async function retryOrReception(call: any, callbacks: IvrCallbacks): Promise<voi
 export async function expireIvr(callId: string, revision: number, callbacks: IvrCallbacks, failure = ''): Promise<void> {
   const call = await CallLog.findOne({ _id: callId, 'routing.revision': revision, status: { $in: ['ivr', 'ringing', 'answering'] } });
   if (!call) return;
+  if (call.status === 'answering' && callbacks.confirmAnswered && await callbacks.confirmAnswered(call).catch(() => false)) return;
   if (call.routing.stage === 'menu') return retryOrReception(call, callbacks);
   const reason = failure || (call.status === 'answering' ? 'answer-timeout' : '');
   if (call.routing.stage === 'selected' || ['initializing', 'routing'].includes(call.routing.stage)) {

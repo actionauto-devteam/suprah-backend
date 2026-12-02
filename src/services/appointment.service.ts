@@ -597,6 +597,22 @@ const updateAppointment = async (
 
   const startTimeChanged = Boolean(updateData.startTime) &&
     new Date(updateData.startTime as any).getTime() !== new Date(previousStartTime).getTime();
+  if (startTimeChanged && previousStatus === 'no-show' && appointment.status === 'no-show') {
+    appointment.status = 'scheduled';
+    appointment.statusHistory = appointment.statusHistory || [];
+    appointment.statusHistory.push({
+      from: 'no-show',
+      to: 'scheduled',
+      changedAt: new Date(),
+      changedBy: userId,
+    });
+    appointment.noShowFollowUpSentAt = undefined;
+    appointment.noShowFollowUpStatus = undefined;
+    appointment.noShowFollowUpAttemptCount = undefined;
+    appointment.noShowFollowUpLastAttemptAt = undefined;
+    appointment.noShowFollowUpNextRetryAt = undefined;
+    appointment.noShowFollowUpFailureReason = undefined;
+  }
   if (startTimeChanged) {
     appointment.reminderSent = false;
     appointment.reminderSentAt = undefined;

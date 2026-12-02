@@ -772,4 +772,24 @@ describe('Real-DB: incoming calls (local MongoDB, simulated Telnyx only)', () =>
     expect(anonymous.status).toBe(401);
     expect((await CallLog.findById(call._id).lean() as any).status).toBe('ringing');
   });
+
+  test('Phase 92: each call event writes one short log line, without phone numbers', async () => {
+    const info = jest.spyOn(console, 'info');
+    try {
+      const from = nextPhone();
+      const { call, controlId, sessionId } = await incoming(from);
+      await webhook('call.hangup', { call_control_id: controlId, call_session_id: sessionId, hangup_cause: 'normal_clearing' });
+      await until(() => CallLog.findById(call._id).lean(), (row: any) => ['canceled', 'missed'].includes(row?.status));
+      await settle();
+      const lines = info.mock.calls.map((args) => args.map(String).join(' ')).filter((line) => line.startsWith('[call-event]'));
+      const started = lines.find((line) => line.startsWith('[call-event] call.initiated') && line.includes(`call=${String(call._id).slice(-6)}`));
+      const ended = lines.find((line) => line.startsWith('[call-event] call.hangup') && line.includes(`cc=${controlId.slice(-6)}`));
+      expect(started).toMatch(/leg=customer .* status=none>ringing .* ok$/);
+      expect(ended).toMatch(/status=ringing>(canceled|missed) cause=normal_clearing .* ok$/);
+      for (const line of lines) expect(line).not.toMatch(/\d{7,}/);
+      expect(lines.join(' ')).not.toContain(from.slice(-10));
+    } finally {
+      info.mockRestore();
+    }
+  });
 });
