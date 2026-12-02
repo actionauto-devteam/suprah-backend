@@ -3,7 +3,7 @@ import Stripe from 'stripe';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
-import DriverPayout from '../models/DriverPayout.model';
+import DriverPayout, { IDriverPayout } from '../models/DriverPayout.model';
 import Load from '../models/Load.model';
 import User, { IUser } from '../models/User.model';
 import { safeCreateNotification } from '../utils/safeNotification';
@@ -12,7 +12,7 @@ import config from '../config';
 import logger from '../utils/logger';
 import { getSignedProofUrl } from '../utils/signedUrlCache';
 import { payoutAccountStatus, payoutFailedNotice } from '../utils/driverPayoutAccount';
-import { driverPayoutFailureReason, isDriverAccountProblem, isStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
+import { driverPayoutFailureReason, isDriverAccountProblem, isStripeError, isTemporaryStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 import Payment from '../models/Payment.model';
 import { driverPayGate } from '../utils/loadBilling';
 import { loadBillingOn } from '../services/loadBilling.service';
@@ -172,6 +172,53 @@ const getOrgAdmins = asyncHandler(async (req: Request, res: Response) => {
 // blocking new attempts for the load after this long.
 const PAYOUT_CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 
+/** What staff see when Stripe didn't confirm a driver payout (2026-12-03). */
+const UNCONFIRMED_PAYOUT =
+  "Stripe didn't confirm this payout, so it may or may not have been sent. Press Send again: Suprah checks with Stripe first and repeats the same payout, so the driver is never paid twice.";
+
+/**
+ * The transfer Stripe already made for this payout, if any: found among the
+ * driver's recent transfers by the payout id Suprah puts on every transfer.
+ */
+async function transferMadeFor(destination: string, payoutId: string): Promise<string | null> {
+  let recent: Stripe.ApiList<Stripe.Transfer>;
+  try {
+    recent = await stripe.transfers.list({ destination, limit: 100 });
+  } catch (error) {
+    logger.warn({ payoutId, ...stripeErrorForLog(error) }, 'Could not check Stripe for an earlier driver payout');
+    throw new ApiError(502, "Stripe couldn't be reached to check the earlier payout, so nothing was sent. Try again in a moment.");
+  }
+  return recent.data.find((transfer) => transfer.metadata?.payoutId === payoutId)?.id ?? null;
+}
+
+/**
+ * Saves a payout Stripe has sent as paid. If saving fails, it's tried once
+ * more as a direct update; if that fails too, the payout stays "sending" (so
+ * Send checks Stripe first and finds this transfer) and the developers are told
+ * in the log. Never throws: the money has already gone out.
+ */
+async function savePaid(payout: IDriverPayout, transferId: string): Promise<void> {
+  const paidAt = new Date();
+  payout.stripeTransferId = transferId;
+  payout.status = 'paid';
+  payout.paidAt = paidAt;
+  payout.failureReason = undefined;
+  try {
+    await payout.save();
+    return;
+  } catch (error) {
+    logger.warn({ error, payoutId: payout._id, transferId }, 'Sent driver payout not saved; trying again');
+  }
+  try {
+    await DriverPayout.updateOne(
+      { _id: payout._id },
+      { $set: { status: 'paid', stripeTransferId: transferId, paidAt }, $unset: { failureReason: '' } },
+    );
+  } catch (error) {
+    logger.error({ error, payoutId: payout._id, transferId }, 'Driver payout SENT by Stripe but not saved as paid: it stays "sending" until checked');
+  }
+}
+
 /**
  * POST /driver-payouts
  */
@@ -235,10 +282,29 @@ const createPayout = asyncHandler(async (req: Request, res: Response) => {
     });
 
   try {
-  const duplicate = await DriverPayout.findOne({ organizationId: orgId, loadId, status: { $in: ['paid', 'processing'] } });
-  if (duplicate) throw new ApiError(400, 'A payout for this load is already being processed or was already paid.');
+  // A payout is sent once (2026-12-03). A paid one, or one Stripe already made
+  // a transfer for, is never sent again. One still "sending" is an earlier
+  // Send that Stripe didn't confirm: Stripe is asked first whether it sent it,
+  // and only if not is the SAME payout repeated, which Stripe never sends twice.
+  const earlier = await DriverPayout.findOne({ organizationId: orgId, loadId, status: { $in: ['paid', 'processing'] } });
+  if (earlier && (earlier.status === 'paid' || earlier.stripeTransferId)) {
+    throw new ApiError(400, 'A payout for this load was already paid.');
+  }
+  if (earlier && Math.round(Number(earlier.amount) * 100) !== Math.round(numericAmount * 100)) {
+    throw new ApiError(409, `An earlier payout of $${Number(earlier.amount).toFixed(2)} for load ${load.loadNumber} wasn't confirmed by Stripe, and the driver's pay is $${numericAmount.toFixed(2)} now. Ask the Suprah developers to check it before sending.`);
+  }
 
-  const payout = await DriverPayout.create({
+  if (earlier) {
+    const alreadySent = await transferMadeFor(driver.stripeConnectAccountId, String(earlier._id));
+    if (alreadySent) {
+      await savePaid(earlier, alreadySent);
+      logger.info({ payoutId: earlier._id, driverId }, 'Driver payout was already sent: marked paid');
+      res.status(201).json(new ApiResponse(201, earlier, 'This payout was already sent'));
+      return;
+    }
+  }
+
+  const payout = earlier ?? await DriverPayout.create({
     organizationId: orgId,
     loadId,
     driverId,
@@ -252,6 +318,7 @@ const createPayout = asyncHandler(async (req: Request, res: Response) => {
     createdBy: userId,
   });
 
+  let transferId: string;
   try {
     const transfer = await stripe.transfers.create(
       {
@@ -264,30 +331,16 @@ const createPayout = asyncHandler(async (req: Request, res: Response) => {
       // A retried request for this same payout never sends a second transfer.
       { idempotencyKey: `driver-payout-${payout._id.toString()}` },
     );
-
-    payout.stripeTransferId = transfer.id;
-    payout.status = "paid";
-    payout.paidAt = new Date();
-    await payout.save();
-
-    safeCreateNotification({
-      userId: driverId,
-      organizationId: orgId,
-      type: 'driver_payout',
-      title: 'Payout Received',
-      message: `You received a payout of $${numericAmount.toFixed(2)} for load ${load.loadNumber}`,
-      metadata: { loadId, amount: numericAmount },
-    });
-
-    await activityService.logFinancialActivity(driverId, orgId, 'payout_received', numericAmount, `Received payout for load ${load.loadNumber}`, { loadId: load._id.toString(), payoutId: payout._id.toString() });
-
-    logger.info(
-      { payoutId: payout._id, driverId, amount: numericAmount },
-      "Driver payout sent successfully",
-    );
-
-    res.status(201).json(new ApiResponse(201, payout, 'Payout sent successfully'));
+    transferId = transfer.id;
   } catch (stripeError: any) {
+    if (!isStripeError(stripeError) || isTemporaryStripeError(stripeError)) {
+      // Stripe may or may not have sent it: the payout stays "sending", so it
+      // can't be sent as a new payout, and the next Send checks first.
+      payout.failureReason = UNCONFIRMED_PAYOUT;
+      logger.warn({ payoutId: payout._id, ...stripeErrorForLog(stripeError) }, 'Driver payout not confirmed by Stripe');
+      await payout.save().catch((error: unknown) => logger.error({ error, payoutId: payout._id }, 'Could not note an unconfirmed driver payout'));
+      throw new ApiError(502, UNCONFIRMED_PAYOUT);
+    }
     payout.status = "failed";
     // Plain words on the payout (staff and the driver see it); Stripe's own
     // text stays out of it and out of the log.
@@ -310,6 +363,33 @@ const createPayout = asyncHandler(async (req: Request, res: Response) => {
     // the driver's payout account, even when Suprah's balance was short.
     throw new ApiError(402, `${payout.failureReason} The failure was recorded on the payout.`);
   }
+
+  // Stripe sent the money: from here on the payout is paid, whatever happens
+  // next. A hiccup in the steps below is logged for the developers and never
+  // marks it failed, so Send can't pay the driver twice (2026-12-03).
+  await savePaid(payout, transferId);
+
+  safeCreateNotification({
+    userId: driverId,
+    organizationId: orgId,
+    type: 'driver_payout',
+    title: 'Payout Received',
+    message: `You received a payout of $${numericAmount.toFixed(2)} for load ${load.loadNumber}`,
+    metadata: { loadId, amount: numericAmount },
+  });
+
+  try {
+    await activityService.logFinancialActivity(driverId, orgId, 'payout_received', numericAmount, `Received payout for load ${load.loadNumber}`, { loadId: load._id.toString(), payoutId: payout._id.toString() });
+  } catch (error) {
+    logger.warn({ error, payoutId: payout._id }, 'Driver payout sent; its activity entry was not saved');
+  }
+
+  logger.info(
+    { payoutId: payout._id, driverId, amount: numericAmount },
+    "Driver payout sent successfully",
+  );
+
+  res.status(201).json(new ApiResponse(201, payout, 'Payout sent successfully'));
   } finally {
     await releaseClaim();
   }
