@@ -397,8 +397,8 @@ function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
   return isDeskFor(deal, actor, roles) ? to : null;
 }
 
-/** Open steps a cash deal can be marked sold from (not while the AI is processing). */
-const SOLD_STAGES: DealStage[] = OPEN_STAGES.filter((st) => st !== 'processing');
+/** Steps a cash deal can be marked sold from: draft and every open step except AI processing. */
+const SOLD_STAGES: DealStage[] = ['draft', ...OPEN_STAGES.filter((st) => st !== 'processing')];
 
 function permissionsFor(deal: any, actor: any, roles: any) {
   const isOwner = String(deal.salesperson?.id) === actor.id || String(deal.createdBy?.id) === actor.id;
