@@ -28,6 +28,7 @@ import {
   REQUIRED_DOCUMENTS_CASH,
   BACK_STEP,
   STAGE_LABELS,
+  isCashDeal,
   DealStage,
 } from '../services/dealDesk/constants';
 import {
@@ -396,6 +397,9 @@ function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
   return isDeskFor(deal, actor, roles) ? to : null;
 }
 
+/** Open steps a cash deal can be marked sold from (not while the AI is processing). */
+const SOLD_STAGES: DealStage[] = OPEN_STAGES.filter((st) => st !== 'processing');
+
 function permissionsFor(deal: any, actor: any, roles: any) {
   const isOwner = String(deal.salesperson?.id) === actor.id || String(deal.createdBy?.id) === actor.id;
   const isOfferedToMe = deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id;
@@ -420,6 +424,10 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     markSigned: (isMyFi || roles.isManager) && stage === 'in_fi',
     markFunded: (isMyFi || roles.isManager) && stage === 'signed',
     cancel: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed'].includes(stage),
+    // Close as declined: same people as cancel, but not while the AI is still processing
+    decline: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed', 'processing'].includes(stage),
+    // Mark sold: cash deals only (finance deals go through signed → funded); managers from any open step, or the deal's own FM
+    markSold: isCashDeal(deal) && SOLD_STAGES.includes(stage) && (roles.isManager || isMyFi),
     backToStructured: desk && stage === 'ready_for_fi',
     back: !!backTo,
     backTo,
