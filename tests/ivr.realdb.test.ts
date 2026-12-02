@@ -14,6 +14,8 @@ jest.mock('../src/services/telnyx.service', () => ({
   transferToAgent: jest.fn().mockResolvedValue({}), hangupCall: jest.fn().mockResolvedValue({}),
   playMissedAndHangup: jest.fn().mockResolvedValue({}), sendSms: jest.fn().mockResolvedValue({ id: 'test-sms' }),
   recordingCommand: jest.fn().mockResolvedValue({ data: { result: 'ok' } }),
+  createTelephonyCredential: jest.fn(), createRtcLoginToken: jest.fn().mockResolvedValue('rtc-token'),
+  deleteTelephonyCredential: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../src/utils/safeNotification', () => ({ notifyOrgAdmins: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../src/utils/aiAgentTask', () => ({ createAiAgentTaskAndNotify: jest.fn() }));
@@ -28,13 +30,13 @@ import Customer from '../src/models/Customer.model';
 import CustomerIdentityLock from '../src/models/CustomerIdentityLock.model';
 import CrmLeadGroup from '../src/models/CrmLeadGroup.model';
 import CallRoutingConfig, { IvrInboundClaim, RoutingConfig } from '../src/models/CallRoutingConfig.model';
-import { CallLog, Conversation, CommunicationMessage, TelephonyCredential } from '../src/models/communication.model';
+import { CallLog, Conversation, CommunicationMessage, TelephonyCredential, TelephonyTabCredential } from '../src/models/communication.model';
 import { CallRecording, CallRecordingSettings } from '../src/models/CallRecording.model';
 import { getInboundRoutingConfig, routingGroupRecipients, validateRoutingGroups } from '../src/services/callRoutingConfig.service';
 import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, expireIvr, recoverIvrCalls, clearIvrTimer } from '../src/services/ivr.service';
 import * as comm from '../src/services/communication.service';
 import * as telnyx from '../src/services/telnyx.service';
-import { listRingingCalls } from '../src/controllers/communication.controller';
+import { claimCall, listRingingCalls } from '../src/controllers/communication.controller';
 import { listRoutingConfigs, saveRoutingConfig } from '../src/controllers/callRoutingConfig.controller';
 
 let orgId: string;
@@ -76,6 +78,7 @@ app.use((req, _res, next) => {
   next();
 });
 app.get('/ringing', listRingingCalls);
+app.post('/claim/:id', claimCall);
 app.get('/configs', listRoutingConfigs);
 app.post('/configs', saveRoutingConfig);
 app.put('/configs/:id', saveRoutingConfig);
@@ -129,6 +132,7 @@ afterAll(async () => {
     Customer.deleteMany({ organizationId: orgId }), CustomerIdentityLock.deleteMany({ organizationId: orgId }),
     IvrInboundClaim.deleteMany({ organizationId: orgId }), CrmLeadGroup.deleteMany({ organizationId: orgId }),
     TelephonyCredential.deleteMany({ userId: { $in: crmIds } }),
+    TelephonyTabCredential.deleteMany({ userId: { $in: crmIds } }),
     User.deleteMany({ organizationId: orgId }), CrmUser.deleteMany({ organizationId: orgId }),
     Organization.deleteMany({ _id: { $in: [orgId, otherOrgId] } }),
   ]);
@@ -248,12 +252,14 @@ describe('Stage 41B local MongoDB verification', () => {
     expect((await CallLog.findById(call._id)).status).toBe('ivr');
     await handleIvrGather(gather(call, '1'), callbacks);
     const selected = await CallLog.findById(call._id);
-    await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
     await comm.handleCallAnswered({ call_session_id: call.providerCallSessionId, call_control_id: 'agent', client_state: tag('agent-leg', selected, selected.routing.revision - 1) });
     expect((await CallLog.findById(call._id)).status).toBe('answering');
     await comm.handleCallAnswered({ call_session_id: call.providerCallSessionId, call_control_id: 'agent', client_state: tag('agent-leg', selected) });
+    expect((await CallLog.findById(call._id)).status).toBe('answering');
+    await comm.handleCallAnswered({ call_session_id: call.providerCallSessionId, call_control_id: 'agent', client_state: tag('agent-leg', claimed) });
     expect((await CallLog.findById(call._id)).status).toBe('in-progress');
-    await comm.handleCallInitiated({ direction: 'outgoing', call_session_id: call.providerCallSessionId, call_control_id: 'agent', client_state: tag('agent-leg', selected) });
+    await comm.handleCallInitiated({ direction: 'outgoing', call_session_id: call.providerCallSessionId, call_control_id: 'agent', client_state: tag('agent-leg', claimed) });
     expect(telnyx.hangupCall).not.toHaveBeenCalled();
   });
   it('counts an untagged answer from the employee leg as picked up, so the ring timer cannot cut in', async () => {
@@ -477,5 +483,216 @@ describe('Stage 41B local MongoDB verification', () => {
       await comm.handleCallHangup({ call_session_id: payload.call_session_id, call_control_id: payload.call_control_id, hangup_cause: 'normal_clearing' });
     }
     expect(telnyx.gatherIvr).not.toHaveBeenCalled();
+  });
+});
+
+describe('Phase 88: answering a call can no longer be cut off by the ring timer, and each tab gets its own phone line', () => {
+  it('pressing Answer starts a new answer window, so the old ring timer and the sweep cannot cut the call', async () => {
+    const call = await select('1');
+    const before = call.routing.revision;
+    const claimedAt = Date.now();
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    expect(claimed.status).toBe('answering');
+    expect(claimed.routing.revision).toBe(before + 1);
+    expect(claimed.routing.stage).toBe('selected');
+    expect(new Date(claimed.routing.deadline).getTime()).toBeGreaterThanOrEqual(claimedAt + 20_000);
+    expect(claimed.routing.history[claimed.routing.history.length - 1]).toMatchObject({ stage: 'selected', reason: 'agent-answering' });
+    expect((telnyx.transferToAgent as jest.Mock).mock.calls[0][2]).toMatchObject({ kind: 'agent-leg', revision: before + 1 });
+    await expireIvr(String(call._id), before, callbacks);
+    await recoverIvrCalls(callbacks, orgId);
+    expect((await CallLog.findById(call._id)).status).toBe('answering');
+    expect(telnyx.hangupCall).not.toHaveBeenCalled();
+    await comm.handleCallAnswered({ call_session_id: call.providerCallSessionId, call_control_id: 'agent-new', client_state: tag('agent-leg', claimed) });
+    expect((await CallLog.findById(call._id)).status).toBe('in-progress');
+  });
+
+  it('if the employee line never picks up, the call moves on when the answer window ends, and says why', async () => {
+    const call = await select('1');
+    await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    await CallLog.updateOne({ _id: call._id }, { $set: { 'routing.deadline': new Date(Date.now() - 1000) } });
+    await recoverIvrCalls(callbacks, orgId);
+    const moved = await CallLog.findById(call._id);
+    expect(moved.status).toBe('ringing');
+    expect(moved.routing.stage).toBe('reception');
+    expect(moved.routing.history.some((entry: any) => entry.reason === 'answer-timeout')).toBe(true);
+  });
+
+  it('when the employee line is declined before it connects, the call moves on and the reason is saved', async () => {
+    const call = await select('1');
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    await comm.handleCallHangup({ call_session_id: `agent-session-${now}`, call_control_id: 'agent-busy', client_state: tag('agent-leg', claimed), hangup_cause: 'user_busy' });
+    const moved = await CallLog.findById(call._id);
+    expect(moved.routing.stage).toBe('reception');
+    expect(moved.routing.history.some((entry: any) => entry.reason === 'agent-failed:user_busy')).toBe(true);
+  });
+
+  it('the browser can confirm the pick-up once, only for its own claim and the current round', async () => {
+    const call = await select('1');
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    const round = claimed.routing.revision;
+    expect(await comm.confirmBrowserAnswered({ callId: String(call._id), orgId, user: { userId: crmIds[2] }, revision: round })).toBeNull();
+    expect(await comm.confirmBrowserAnswered({ callId: String(call._id), orgId, user: { userId: crmIds[1] }, revision: round - 1 })).toBeNull();
+    expect((await CallLog.findById(call._id)).status).toBe('answering');
+    const live = await comm.confirmBrowserAnswered({ callId: String(call._id), orgId, user: { userId: crmIds[1] }, revision: round });
+    expect(live?.status).toBe('in-progress');
+    expect(live?.routing.deadline).toBeNull();
+    expect(await comm.confirmBrowserAnswered({ callId: String(call._id), orgId, user: { userId: crmIds[1] }, revision: round })).toBeNull();
+    await expireIvr(String(call._id), round, callbacks);
+    expect((await CallLog.findById(call._id)).status).toBe('in-progress');
+  });
+
+  it('each browser tab gets its own phone line, reused on its next login, and the call goes to the tab that answered', async () => {
+    const created = telnyx.createTelephonyCredential as jest.Mock;
+    created.mockImplementation(async () => ({ id: `cred-${now}-${++serial}`, sip_username: `tabsip${serial}` }));
+    const browser = `b${now}tabs`;
+    const first = await comm.getRtcToken({ userId: crmIds[1] }, `${browser}:0`);
+    const second = await comm.getRtcToken({ userId: crmIds[1] }, `${browser}:1`);
+    const again = await comm.getRtcToken({ userId: crmIds[1] }, `${browser}:0`);
+    expect(first.tabKey).toBe(`${browser}:0`);
+    expect(second.sipUsername).not.toBe(first.sipUsername);
+    expect(again.sipUsername).toBe(first.sipUsername);
+    expect(created).toHaveBeenCalledTimes(2);
+    expect(await TelephonyTabCredential.countDocuments({ userId: crmIds[1], browserId: browser })).toBe(2);
+    const call = await select('1');
+    await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] }, tabKey: `${browser}:1` });
+    expect((telnyx.transferToAgent as jest.Mock).mock.calls[0][1]).toBe(second.sipUsername);
+  });
+
+  it('a tab whose phone line is gone is told to reconnect without taking the call, and older pages still use the shared line', async () => {
+    const call = await select('1');
+    await expect(comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] }, tabKey: `g${now}gone:3` })).rejects.toMatchObject({ statusCode: 428 });
+    const still = await CallLog.findById(call._id);
+    expect(still.status).toBe('ringing');
+    expect(still.routing.revision).toBe(call.routing.revision);
+    expect(telnyx.transferToAgent).not.toHaveBeenCalled();
+    await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    expect((telnyx.transferToAgent as jest.Mock).mock.calls[0][1]).toBe('test-1');
+  });
+
+  it('two logins racing for the same tab keep one phone line and delete the extra one', async () => {
+    await TelephonyTabCredential.init();
+    const created = telnyx.createTelephonyCredential as jest.Mock;
+    created.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { id: `race-${now}-${++serial}`, sip_username: `racesip${serial}` };
+    });
+    const key = `r${now}race:2`;
+    const [a, b] = await Promise.all([comm.getRtcToken({ userId: crmIds[2] }, key), comm.getRtcToken({ userId: crmIds[2] }, key)]);
+    expect(a.sipUsername).toBe(b.sipUsername);
+    expect(a.tabKey).toBe(key);
+    expect(await TelephonyTabCredential.countDocuments({ userId: crmIds[2], browserId: key.split(':')[0] })).toBe(1);
+    expect(created).toHaveBeenCalledTimes(2);
+    expect(telnyx.deleteTelephonyCredential).toHaveBeenCalledTimes(1);
+  });
+
+  it('if a tab phone line cannot be made, the login falls back to the shared line', async () => {
+    (telnyx.createTelephonyCredential as jest.Mock).mockRejectedValueOnce(new Error('phone service down'));
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = await comm.getRtcToken({ userId: crmIds[3] }, `f${now}fall:0`);
+    expect(result.tabKey).toBeNull();
+    expect(result.sipUsername).toBe('test-3');
+  });
+
+  it('cleanup removes only tab phone lines unused for two days, keeps one it could not remove, and never touches shared lines', async () => {
+    const browser = `c${now}clean`;
+    const old = new Date(Date.now() - 49 * 60 * 60 * 1000);
+    await TelephonyTabCredential.create([
+      { userId: crmIds[4], browserId: browser, slot: 0, credentialId: `old-${now}`, sipUsername: 'oldsip', lastTokenAt: old },
+      { userId: crmIds[4], browserId: browser, slot: 1, credentialId: `new-${now}`, sipUsername: 'newsip', lastTokenAt: new Date() },
+      { userId: crmIds[4], browserId: browser, slot: 2, credentialId: `stuck-${now}`, sipUsername: 'stucksip', lastTokenAt: old },
+    ]);
+    const rowGoneFirst: boolean[] = [];
+    (telnyx.deleteTelephonyCredential as jest.Mock).mockImplementation(async (id: string) => {
+      rowGoneFirst.push(!(await TelephonyTabCredential.exists({ credentialId: id })));
+      if (id === `stuck-${now}`) throw new Error('phone service down');
+    });
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await comm.cleanupIdleTabCredentials()).toBeGreaterThanOrEqual(1);
+    expect(rowGoneFirst.length).toBeGreaterThanOrEqual(2);
+    expect(rowGoneFirst.every(Boolean)).toBe(true);
+    expect(await TelephonyTabCredential.exists({ credentialId: `old-${now}` })).toBeNull();
+    expect(await TelephonyTabCredential.exists({ credentialId: `new-${now}` })).toBeTruthy();
+    expect(await TelephonyTabCredential.exists({ credentialId: `stuck-${now}` })).toBeTruthy();
+    expect(telnyx.deleteTelephonyCredential).not.toHaveBeenCalledWith(`new-${now}`);
+    expect(await TelephonyCredential.countDocuments({ userId: crmIds[4] })).toBe(1);
+  });
+
+  it('a late Telnyx message for the rep line after the browser said "connected" records the line instead of hanging up', async () => {
+    const call = await select('1');
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    await comm.confirmBrowserAnswered({ callId: String(call._id), orgId, user: { userId: crmIds[1] }, revision: claimed.routing.revision });
+    await comm.handleCallInitiated({ direction: 'outgoing', call_session_id: call.providerCallSessionId, call_control_id: 'agent-late', client_state: tag('agent-leg', claimed) });
+    expect(telnyx.hangupCall).not.toHaveBeenCalled();
+    const live = await CallLog.findById(call._id);
+    expect(live.status).toBe('in-progress');
+    expect(live.agentLegCallControlId).toBe('agent-late');
+    await comm.handleCallInitiated({ direction: 'outgoing', call_session_id: call.providerCallSessionId, call_control_id: 'agent-stray', client_state: tag('agent-leg', claimed) });
+    expect(telnyx.hangupCall).toHaveBeenCalledWith('agent-stray');
+
+    const second = await select('1');
+    const taken = await comm.claimInboundCall({ callId: String(second._id), orgId, user: { userId: crmIds[1] } });
+    await comm.confirmBrowserAnswered({ callId: String(second._id), orgId, user: { userId: crmIds[1] }, revision: taken.routing.revision });
+    await comm.handleCallAnswered({ call_session_id: second.providerCallSessionId, call_control_id: 'agent-answered-late', client_state: tag('agent-leg', taken) });
+    const after = await CallLog.findById(second._id);
+    expect(after.status).toBe('in-progress');
+    expect(after.agentLegCallControlId).toBe('agent-answered-late');
+  });
+
+  it('at the last stage, a failed answer is saved with its reason', async () => {
+    const call = await select('0');
+    expect(call.routing.stage).toBe('reception');
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[0] } });
+    await comm.handleCallHangup({ call_session_id: `busy-${now}`, call_control_id: 'agent-busy-last', client_state: tag('agent-leg', claimed), hangup_cause: 'user_busy' });
+    const ended = await CallLog.findById(call._id);
+    expect(ended.status).toBe('missed');
+    expect(ended.routing.history.some((entry: any) => entry.reason === 'agent-failed:user_busy')).toBe(true);
+  });
+
+  it('the Answer response says which tab line the call went to', async () => {
+    (telnyx.createTelephonyCredential as jest.Mock).mockImplementation(async () => ({ id: `echo-${now}-${++serial}`, sip_username: `echosip${serial}` }));
+    const key = `e${now}echo:4`;
+    await comm.getRtcToken({ userId: crmIds[1] }, key);
+    const call = await select('1');
+    const res = await request(app).post(`/claim/${call._id}`).set('x-user', crmIds[1]).send({ tabKey: key });
+    expect(res.status).toBe(200);
+    expect(res.body.data.tabKey).toBe(key);
+    const shared = await select('1');
+    const plain = await request(app).post(`/claim/${shared._id}`).set('x-user', crmIds[1]).send({});
+    expect(plain.status).toBe(200);
+    expect(plain.body.data.tabKey).toBeNull();
+  });
+
+  it('a rep keeps at most 12 tab phone lines; the oldest one is removed to make room', async () => {
+    const browser = `k${now}cap`;
+    const base = Date.now() - 60 * 60 * 1000;
+    await TelephonyTabCredential.create(Array.from({ length: 12 }, (_, i) => ({
+      userId: crmIds[5], browserId: `${browser}${String(i).padStart(2, '0')}`, slot: 0, credentialId: `cap-${now}-${i}`, sipUsername: `capsip${i}`, lastTokenAt: new Date(base + i * 1000),
+    })));
+    (telnyx.createTelephonyCredential as jest.Mock).mockImplementation(async () => ({ id: `capnew-${now}`, sip_username: 'capnewsip' }));
+    (telnyx.deleteTelephonyCredential as jest.Mock).mockReset().mockResolvedValue(undefined);
+    const result = await comm.getRtcToken({ userId: crmIds[5] }, `${browser}new:0`);
+    expect(result.tabKey).toBe(`${browser}new:0`);
+    expect(await TelephonyTabCredential.countDocuments({ userId: crmIds[5] })).toBe(12);
+    expect(telnyx.deleteTelephonyCredential).toHaveBeenCalledTimes(1);
+    expect(telnyx.deleteTelephonyCredential).toHaveBeenCalledWith(`cap-${now}-0`);
+  });
+
+  it('when a tab line cannot give a login, it is removed from Telnyx too and the shared line is used', async () => {
+    (telnyx.createTelephonyCredential as jest.Mock).mockImplementation(async () => ({ id: `tok-${now}`, sip_username: 'toksip' }));
+    (telnyx.deleteTelephonyCredential as jest.Mock).mockReset().mockResolvedValue(undefined);
+    (telnyx.createRtcLoginToken as jest.Mock).mockRejectedValueOnce(new Error('token service down'));
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const result = await comm.getRtcToken({ userId: crmIds[3] }, `t${now}tok:1`);
+    expect(result.tabKey).toBeNull();
+    expect(result.sipUsername).toBe('test-3');
+    expect(telnyx.deleteTelephonyCredential).toHaveBeenCalledWith(`tok-${now}`);
+    expect(await TelephonyTabCredential.exists({ credentialId: `tok-${now}` })).toBeNull();
+  });
+
+  it('answering in the browser after a failed phone answer marks it as a browser answer, so the call can still be recorded', async () => {
+    const call = await select('1');
+    await CallLog.updateOne({ _id: call._id }, { $set: { answeredVia: 'phone' } });
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    expect(claimed.answeredVia).toBe('browser');
   });
 });

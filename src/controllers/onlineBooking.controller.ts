@@ -47,7 +47,8 @@ export const createBookingLinkHandler = asyncHandler(async (req: Request, res: R
 
 export const getPublicBookingHandler = asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(new ApiResponse(200, await publicBookingView(String(req.params.token || ''), new Date(), { change: req.query.change === '1' }), 'OK'));
+  const store = typeof req.query.store === 'string' ? req.query.store : undefined;
+  res.json(new ApiResponse(200, await publicBookingView(String(req.params.token || ''), new Date(), { change: req.query.change === '1', store }), 'OK'));
 });
 
 export const changePublicHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -62,5 +63,5 @@ export const cancelPublicHandler = asyncHandler(async (req: Request, res: Respon
 
 export const bookPublicHandler = asyncHandler(async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json(new ApiResponse(200, await bookFromLink(String(req.params.token || ''), req.body?.start), 'Booked'));
+  res.json(new ApiResponse(200, await bookFromLink(String(req.params.token || ''), req.body?.start, new Date(), req.body?.store), 'Booked'));
 });

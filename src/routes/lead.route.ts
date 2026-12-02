@@ -14,6 +14,7 @@ import {
   updateLeadContact,
   updateLeadDetails,
   assignLead,
+  removeLeadHelperRep,
   updateLead,
   createInquiry,
   markAsRead,
@@ -121,6 +122,7 @@ router.post("/:id/ai-resume", resumeEmailAi);
 router.patch("/:id/contact", updateLeadContact);
 router.patch("/:id/details", updateLeadDetails);
 router.patch("/:id/assign", assignLead);
+router.delete("/:id/helper-reps/:userId", removeLeadHelperRep);
 
 router.patch("/:id", updateLead);
 

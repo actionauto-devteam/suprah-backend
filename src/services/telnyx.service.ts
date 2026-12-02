@@ -118,7 +118,7 @@ export async function transferToAgent(
     from: TELNYX_PHONE_NUMBER,
     client_state: state,
     target_leg_client_state: state,
-    timeout_secs: 45,
+    timeout_secs: clientState.revision !== undefined ? 20 : 45,
   }, clientState.revision !== undefined ? 8000 : undefined);
 }
 
@@ -285,6 +285,15 @@ export async function createTelephonyCredential(tagName: string) {
     }
   );
   return res.data; // { id, sip_username }
+}
+
+export async function deleteTelephonyCredential(credentialId: string): Promise<void> {
+  try {
+    await tx("DELETE", `/telephony_credentials/${encodeURIComponent(credentialId)}`);
+  } catch (error) {
+    if (error instanceof TelnyxError && error.status === 404) return;
+    throw error;
+  }
 }
 
 /** Short-lived JWT the browser uses to log the TelnyxRTC client in. */

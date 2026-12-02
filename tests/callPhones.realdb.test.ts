@@ -313,7 +313,7 @@ describe('Real-DB: customer calls also ring employees\' confirmed phones; first 
     await press(leg, acceptState);
     await wait(200);
     expect(mockTelnyx.bridgeCalls).not.toHaveBeenCalled();
-    expect((await CallLog.findById(call._id).lean() as any).answeredVia).toBeUndefined();
+    expect((await CallLog.findById(call._id).lean() as any).answeredVia).toBe('browser');
   });
 
   test('a missed call or a caller who hangs up also stops the phones', async () => {
@@ -374,6 +374,55 @@ describe('Real-DB: customer calls also ring employees\' confirmed phones; first 
     expect(live.answeredVia).toBe('phone');
     expect(mockTelnyx.answerCall).not.toHaveBeenCalled();
     expect(mockTelnyx.bridgeCalls).toHaveBeenCalledWith(controlId, leg);
+  });
+
+  test('after the phone menu, pressing 1 gives the connection more time, and a failed connection keeps the customer on the line and moves the call on', async () => {
+    const { call, controlId } = await incoming(nextPhone(), MENU);
+    await webhook('call.answered', { call_control_id: controlId, client_state: encode({ kind: 'ivr-customer', callLogId: String(call._id) }) });
+    const menuCall: any = await until(() => CallLog.findById(call._id).lean(), (row: any) => row?.routing?.stage === 'menu');
+    await webhook('call.gather.ended', { call_control_id: controlId, client_state: encode({ kind: 'ivr-menu', callLogId: String(call._id), revision: menuCall.routing.revision }), digits: '1', status: 'valid' });
+    await until(async () => dialsFor(call._id).length, (count) => count === 2);
+    let failBridge: (error: Error) => void = () => undefined;
+    mockTelnyx.bridgeCalls.mockImplementationOnce(() => new Promise((_resolve, reject) => { failBridge = reject; }));
+    const { leg, acceptState } = await answerLeg(call._id, PHONES.tech);
+    const pressedAt = Date.now();
+    await press(leg, acceptState);
+    const answering: any = await until(() => CallLog.findById(call._id).lean(), (row: any) => row?.status === 'answering' && row?.agentLegCallControlId === leg);
+    expect(new Date(answering.routing.deadline).getTime()).toBeGreaterThanOrEqual(pressedAt + 25_000);
+    expect(answering.routing.revision).toBe(Number(acceptState.revision) + 1);
+    expect(answering.routing.history.some((entry: any) => entry.reason === 'agent-answering-phone')).toBe(true);
+    await until(async () => mockTelnyx.bridgeCalls.mock.calls.length, (count) => count > 0);
+    mockTelnyx.hangupCall.mockClear();
+    failBridge(new Error('bridge failed'));
+    const moved: any = await until(() => CallLog.findById(call._id).lean(), (row: any) => (row?.routing?.history || []).some((entry: any) => entry.reason === 'agent-failed:phone-connect-failed'));
+    expect(moved.status).not.toBe('missed');
+    expect(mockTelnyx.hangupCall).toHaveBeenCalledWith(leg);
+    await webhook('call.hangup', { call_control_id: leg, call_session_id: `leg-${leg}`, client_state: encode(acceptState), hangup_cause: 'normal_clearing' });
+    await wait(300);
+    expect(mockTelnyx.hangupCall).not.toHaveBeenCalledWith(controlId);
+  });
+
+  test('if the employee phone hangs up while the call is still connecting, the customer stays on the line and the call moves on', async () => {
+    const { call, controlId } = await incoming(nextPhone(), MENU);
+    await webhook('call.answered', { call_control_id: controlId, client_state: encode({ kind: 'ivr-customer', callLogId: String(call._id) }) });
+    const menuCall: any = await until(() => CallLog.findById(call._id).lean(), (row: any) => row?.routing?.stage === 'menu');
+    await webhook('call.gather.ended', { call_control_id: controlId, client_state: encode({ kind: 'ivr-menu', callLogId: String(call._id), revision: menuCall.routing.revision }), digits: '1', status: 'valid' });
+    await until(async () => dialsFor(call._id).length, (count) => count === 2);
+    let finishBridge: () => void = () => undefined;
+    mockTelnyx.bridgeCalls.mockImplementationOnce(() => new Promise((resolve) => { finishBridge = () => resolve({ data: { result: 'ok' } }); }));
+    const { leg, acceptState } = await answerLeg(call._id, PHONES.tech);
+    await press(leg, acceptState);
+    await until(() => CallLog.findById(call._id).lean(), (row: any) => row?.status === 'answering' && row?.agentLegCallControlId === leg);
+    await until(async () => mockTelnyx.bridgeCalls.mock.calls.length, (count) => count > 0);
+    mockTelnyx.hangupCall.mockClear();
+    await webhook('call.hangup', { call_control_id: leg, call_session_id: `leg-${leg}`, client_state: encode(acceptState), hangup_cause: 'normal_clearing' });
+    const moved: any = await until(() => CallLog.findById(call._id).lean(), (row: any) => (row?.routing?.history || []).some((entry: any) => entry.reason === 'agent-failed:phone-leg-ended'));
+    expect(moved.status).not.toBe('missed');
+    expect(mockTelnyx.hangupCall).not.toHaveBeenCalledWith(controlId);
+    finishBridge();
+    await wait(300);
+    expect((await CallLog.findById(call._id).lean() as any).status).not.toBe('in-progress');
+    expect(mockTelnyx.hangupCall).not.toHaveBeenCalledWith(controlId);
   });
 
   async function pressMenu(digit: string) {

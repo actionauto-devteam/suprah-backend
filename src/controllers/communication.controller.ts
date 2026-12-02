@@ -35,16 +35,17 @@ import EmailCampaign from "../models/EmailCampaign.model";
 import PriceDropEmailLog from "../models/PriceDropEmailLog.model";
 import { emitToOrg } from "../utils/socketEmitter";
 import { canReceiveIvrCall } from '../services/ivr.service';
+import { areBackgroundJobsDisabled } from '../config/backgroundJobs';
 import * as recording from '../services/callRecording.service';
 import { recordingPrincipal } from '../services/callRecordingAccess.service';
 import { attentionOrgIds } from '../services/aiHumanAttention.service';
 import { loadPhoneLeads, classifyInquiryScope } from '../services/vehicleInquiryContext.service';
 import { leadHandlingTimeline, recordLeadHandling } from '../services/leadHandling.service';
 import { openMessageMedia, type OutgoingTextFile } from '../services/textMedia.service';
-import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
+import { recordRepReplySafely } from '../services/leadAutoAssign.service';
 
 function assignmentOf(lead: any) {
-  return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null } : null;
+  return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null, helperReps: lead.helperReps || [] } : null;
 }
 
 const isBulkSend = (value: unknown) => value === true || value === "true";
@@ -157,7 +158,7 @@ export const replyToConversation = asyncHandler(async (req: Request, res: Respon
   });
 
   const assignedLead = (conversation as any).leadId
-    ? await claimUnassignedLeadSafely({ orgId, leadId: (conversation as any).leadId, sender: actor(req), channel: "sms", ipAddress: req.ip })
+    ? await recordRepReplySafely({ orgId, leadId: (conversation as any).leadId, sender: actor(req), channel: "sms", ipAddress: req.ip })
     : null;
 
   res.status(201).json(new ApiResponse(201, { message: result.message, assignment: assignmentOf(assignedLead) }, "Message sent"));
@@ -331,7 +332,7 @@ export async function sendManualLeadSms(input: {
   const textedThatLead = Boolean(leadId) && input.autoAssign !== false
     && (claim?.kind === "proceed" || await leadUsesPhone(orgId, leadId, toPhone));
   const assignedLead = textedThatLead
-    ? await claimUnassignedLeadSafely({ orgId, leadId, sender: user, channel: "sms", ipAddress: input.ipAddress })
+    ? await recordRepReplySafely({ orgId, leadId, sender: user, channel: "sms", ipAddress: input.ipAddress })
     : null;
   return { duplicate: false, message: result.message, conversation: result.conversation, assignedLead };
 }
@@ -871,7 +872,7 @@ export const listActiveCalls = asyncHandler(async (req: Request, res: Response) 
 /** Ringing inbound calls (page-load recovery if a socket event was missed). */
 export const listRingingCalls = asyncHandler(async (req: Request, res: Response) => {
   const orgId = orgOf(req);
-  await comm.recoverPendingIvrCalls(String(orgId));
+  if (!areBackgroundJobsDisabled()) await comm.recoverPendingIvrCalls(String(orgId));
   const userId = String(actor(req).userId);
   const legacyRingingSince = new Date(Date.now() - LEGACY_RINGING_RECOVERY_MS);
   const candidates = await CallLog.find({ orgId, status: "ringing", direction: "inbound", $or: [
@@ -894,8 +895,13 @@ export const listRingingCalls = asyncHandler(async (req: Request, res: Response)
 export const claimCall = asyncHandler(async (req: Request, res: Response) => {
   const orgId = orgOf(req);
   const { id } = req.params;
-  const call = await comm.claimInboundCall({ callId: id, orgId, user: actor(req) });
-  res.json(new ApiResponse(200, { call }, "Call claimed — bridging to your browser"));
+  const call = await comm.claimInboundCall({ callId: id, orgId, user: actor(req), tabKey: req.body?.tabKey });
+  res.json(new ApiResponse(200, { call, tabKey: comm.normalizeTabKey(req.body?.tabKey) }, "Call claimed — bridging to your browser"));
+});
+
+export const confirmCallAnswered = asyncHandler(async (req: Request, res: Response) => {
+  const call = await comm.confirmBrowserAnswered({ callId: req.params.id, orgId: orgOf(req), user: actor(req), revision: req.body?.revision });
+  res.json(new ApiResponse(200, { updated: Boolean(call) }, "Call answer noted"));
 });
 
 /** Browser-originated outbound call lifecycle logging. */
@@ -925,7 +931,7 @@ export const logClientCall = asyncHandler(async (req: Request, res: Response) =>
 /* ------------------------------ WebRTC token ---------------------------- */
 
 export const getRtcToken = asyncHandler(async (req: Request, res: Response) => {
-  const data = await comm.getRtcToken(actor(req));
+  const data = await comm.getRtcToken(actor(req), req.body?.tabKey);
   res.json(new ApiResponse(200, data, "RTC token"));
 });
 

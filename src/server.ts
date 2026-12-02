@@ -9,7 +9,7 @@ import path from "path";
 import { Server } from "socket.io";
 import { setupSocket } from "./socket";
 import { setSocketIO, streamLogToAdmins } from "./utils/socketEmitter";
-import { recoverPendingIvrCalls } from './services/communication.service';
+import { initTabCredentialCleanup, recoverPendingIvrCalls } from './services/communication.service';
 import { recoverRecordings } from './services/callRecording.service';
 import cors from "cors";
 import helmet from "helmet";
@@ -267,6 +267,7 @@ if (require.main === module) {
       // guard the schedulers above rely on.
       initSuprahMeetReminders();
       initCrmCalendarSync();
+      initTabCredentialCleanup();
 
       // Suprah Mail — start the Gmail history poll + socket fan-out engine.
       // Placed after waitForDbConnection() so its first tick never queries a
@@ -276,14 +277,14 @@ if (require.main === module) {
     }
 
     let recoveringIvr = false;
-    const ivrRecoveryTimer = setInterval(() => {
+    const ivrRecoveryTimer = areBackgroundJobsDisabled() ? undefined : setInterval(() => {
       if (recoveringIvr) return;
       recoveringIvr = true;
       recoverPendingIvrCalls().catch(err => logger.error({ err }, 'IVR recovery failed')).finally(() => { recoveringIvr = false; });
     }, 5000);
-    ivrRecoveryTimer.unref();
-    const recordingRecoveryTimer = setInterval(() => { recoverRecordings().catch(err => logger.error({ err }, 'Recording recovery failed')); }, 5000);
-    recordingRecoveryTimer.unref();
+    ivrRecoveryTimer?.unref();
+    const recordingRecoveryTimer = areBackgroundJobsDisabled() ? undefined : setInterval(() => { recoverRecordings().catch(err => logger.error({ err }, 'Recording recovery failed')); }, 5000);
+    recordingRecoveryTimer?.unref();
     const server = httpServer.listen(config.port, () => {
       logger.info(`Server running on port ${config.port}`);
     });
