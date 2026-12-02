@@ -130,7 +130,7 @@ describe('Booking links', () => {
     expect(res.status).toBe(201);
     expect(res.body.data.store).toEqual({ code: 'orem', name: 'Action Auto Orem' });
     expect(res.body.data.url).toMatch(/\/book\/[A-Za-z0-9_-]{16}$/);
-    expect(res.body.data.message).toBe(`Hi Pat! Pick a time that works for you to visit us at Action Auto Orem: ${res.body.data.url}`);
+    expect(res.body.data.message).toBe(`Hi Pat! Pick a time that works for you to visit us at Action Auto Orem. You can also pick another of our stores: ${res.body.data.url}`);
     const link: any = await BookingLink.findOne({ leadId: lead._id }).lean();
     expect(link).toMatchObject({ storeCode: 'orem', salesperson: { name: 'Beth Rep' }, appointmentId: null });
     expect(String(link.salesperson.userId)).toBe(String(ids.repUser));

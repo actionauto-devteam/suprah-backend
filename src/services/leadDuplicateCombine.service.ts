@@ -211,7 +211,7 @@ async function combineWithinLock(
         ...(phoneDonor ? { phone: phoneDonor.phone, normalizedPhone: effectiveContact(phoneDonor).normalizedPhone } : {}),
         ...(emailDonor ? { email: emailDonor.email, normalizedEmail: effectiveContact(emailDonor).normalizedEmail } : {}),
       },
-      ...(newAssignee ? { $push: { assignmentHistory: { from: null, to: newAssignee, changedAt: now } } } : {}),
+      ...(newAssignee ? { $push: { assignmentHistory: { from: null, to: newAssignee, changedAt: now } }, $pull: { helperReps: { userId: newAssignee } } } : {}),
     },
   );
   await moveLeadAwaitingReply(combinedIds, main._id, organizationId);

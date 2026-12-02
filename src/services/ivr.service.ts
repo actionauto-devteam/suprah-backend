@@ -63,6 +63,10 @@ function arm(call: any, callbacks: IvrCallbacks): void {
   timers.set(String(call._id), timer);
 }
 
+export function armIvrTimer(call: any, callbacks: IvrCallbacks): void {
+  arm(call, callbacks);
+}
+
 export async function startHoldAudio(call: any): Promise<void> {
   const claimed = await CallLog.findOneAndUpdate(
     { _id: call._id, status: 'ringing', 'routing.customerAnswered': true, 'routing.holdPlaying': { $ne: true } },
@@ -95,8 +99,8 @@ async function advance(call: any, stage: IvrRoutingState['stage'], reason: strin
   }, { new: true });
 }
 
-async function finishMissed(call: any, callbacks: IvrCallbacks): Promise<void> {
-  const final = await advance(call, 'terminal', 'final-unanswered', {
+async function finishMissed(call: any, callbacks: IvrCallbacks, reason = 'final-unanswered'): Promise<void> {
+  const final = await advance(call, 'terminal', reason, {
     status: 'missed', endedAt: new Date(), 'routing.deadline': null,
   });
   if (!final) return;
@@ -243,17 +247,18 @@ async function retryOrReception(call: any, callbacks: IvrCallbacks): Promise<voi
   } else await route(call, 'reception', call.routing.config.receptionGroupId, 'menu-retries-exhausted', callbacks);
 }
 
-export async function expireIvr(callId: string, revision: number, callbacks: IvrCallbacks): Promise<void> {
+export async function expireIvr(callId: string, revision: number, callbacks: IvrCallbacks, failure = ''): Promise<void> {
   const call = await CallLog.findOne({ _id: callId, 'routing.revision': revision, status: { $in: ['ivr', 'ringing', 'answering'] } });
   if (!call) return;
   if (call.routing.stage === 'menu') return retryOrReception(call, callbacks);
+  const reason = failure || (call.status === 'answering' ? 'answer-timeout' : '');
   if (call.routing.stage === 'selected' || ['initializing', 'routing'].includes(call.routing.stage)) {
-    return route(call, 'reception', call.routing.config.receptionGroupId, 'route-timeout', callbacks);
+    return route(call, 'reception', call.routing.config.receptionGroupId, reason || 'route-timeout', callbacks);
   }
   if (call.routing.stage === 'reception' && call.routing.config.allOrgFallback) {
-    return route(call, 'all-org', null, 'reception-timeout', callbacks);
+    return route(call, 'all-org', null, reason || 'reception-timeout', callbacks);
   }
-  await finishMissed(call, callbacks);
+  await finishMissed(call, callbacks, reason || 'final-unanswered');
 }
 
 export async function recoverIvrCalls(callbacks: IvrCallbacks, orgId?: string): Promise<void> {
@@ -273,7 +278,8 @@ export async function canReceiveIvrCall(call: any, userId: string): Promise<bool
   return extra.includes(String(userId));
 }
 
-export async function ivrAgentFailed(call: any, callbacks: IvrCallbacks): Promise<void> {
+export async function ivrAgentFailed(call: any, callbacks: IvrCallbacks, cause = ''): Promise<void> {
   if (!call.routing) return;
-  await expireIvr(String(call._id), call.routing.revision, callbacks);
+  const detail = String(cause || '').replace(/[^a-z0-9_-]/gi, '').slice(0, 60);
+  await expireIvr(String(call._id), call.routing.revision, callbacks, detail ? `agent-failed:${detail}` : 'agent-failed');
 }

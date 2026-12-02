@@ -58,6 +58,7 @@ export interface ILead extends Document {
   assignedTo?: mongoose.Types.ObjectId;
   assignedAt?: Date;
   assignmentUnseenBy?: mongoose.Types.ObjectId | null;
+  helperReps?: Array<{ userId: mongoose.Types.ObjectId; name?: string; addedAt: Date }>;
   firstContactBy?: 'customer' | 'team' | null;
   firstContactVia?: 'team_text' | 'team_call' | 'added_by_team' | null;
   campaignSentAt?: {
@@ -324,6 +325,20 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
       default: null,
+    },
+
+    helperReps: {
+      type: [
+        new mongoose.Schema(
+          {
+            userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+            name: { type: String, trim: true, maxlength: 120 },
+            addedAt: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
     },
 
     firstContactBy: {
@@ -806,6 +821,10 @@ LeadSchema.index({
   organizationId: 1,
   location: 1,
 });
+LeadSchema.index(
+  { organizationId: 1, 'helperReps.userId': 1 },
+  { partialFilterExpression: { 'helperReps.userId': { $exists: true } }, name: 'lead_org_helper_reps' },
+);
 LeadSchema.index(
   { organizationId: 1, 'combinedInto.leadId': 1 },
   { partialFilterExpression: { 'combinedInto.leadId': { $exists: true } }, name: 'lead_org_combined_into' },

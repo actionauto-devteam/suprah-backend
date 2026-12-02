@@ -265,6 +265,32 @@ const TelephonyCredentialSchema = new Schema<ITelephonyCredential>(
   { timestamps: true }
 );
 
+export interface ITelephonyTabCredential extends Document {
+  userId: string;
+  browserId: string;
+  slot: number;
+  credentialId: string;
+  sipUsername: string;
+  lastTokenAt: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const TelephonyTabCredentialSchema = new Schema<ITelephonyTabCredential>(
+  {
+    userId: { type: String, required: true },
+    browserId: { type: String, required: true },
+    slot: { type: Number, required: true },
+    credentialId: { type: String, required: true },
+    sipUsername: { type: String, required: true },
+    lastTokenAt: { type: Date, required: true, default: Date.now },
+  },
+  { timestamps: true }
+);
+
+TelephonyTabCredentialSchema.index({ userId: 1, browserId: 1, slot: 1 }, { unique: true });
+TelephonyTabCredentialSchema.index({ lastTokenAt: 1 });
+
 /* -------------------------------- exports ------------------------------- */
 
 export const Conversation =
@@ -281,3 +307,7 @@ export const CallLog =
 export const TelephonyCredential =
   mongoose.models.TelephonyCredential ||
   mongoose.model<ITelephonyCredential>("TelephonyCredential", TelephonyCredentialSchema);
+
+export const TelephonyTabCredential =
+  mongoose.models.TelephonyTabCredential ||
+  mongoose.model<ITelephonyTabCredential>("TelephonyTabCredential", TelephonyTabCredentialSchema);

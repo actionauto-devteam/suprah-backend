@@ -216,10 +216,11 @@ export async function createBookingLink(input: { organizationId: string; crmUser
   });
   const url = `${base}/book/${token}`;
   const hello = firstWord(lead.firstName) && !/^unknown$/i.test(firstWord(lead.firstName)) ? `Hi ${firstWord(lead.firstName)}! ` : 'Hi! ';
+  const choice = ready.length > 1 ? '. You can also pick another of our stores' : '';
   return {
     url,
     store: { code: store.code, name: store.name },
-    message: `${hello}Pick a time that works for you to visit us at ${store.name}: ${url}`,
+    message: `${hello}Pick a time that works for you to visit us at ${store.name}${choice}: ${url}`,
   };
 }
 
@@ -296,19 +297,22 @@ async function contextFor(link: IBookingLink) {
   return { lead, settings, store, repActive: Boolean(repActive), dealershipName: String(org?.name || store?.name || 'the dealership') };
 }
 
-export async function publicBookingView(token: string, now = new Date(), options: { change?: boolean } = {}) {
+export async function publicBookingView(token: string, now = new Date(), options: { change?: boolean; store?: string } = {}) {
   const link = await loadLink(token);
-  const { lead, settings, store, repActive, dealershipName } = await contextFor(link);
+  const { lead, settings, repActive, dealershipName } = await contextFor(link);
   const booked = await existingBooking(link.organizationId, [link.leadId, lead?._id]);
   const expired = link.expiresAt.getTime() <= now.getTime();
-  const unavailable = !repActive || !lead || !store || !store.ready || lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead?.status);
+  const ready = settings.stores.filter((s) => s.ready);
+  const wanted = String(options.store || '').trim().toLowerCase().slice(0, 40);
+  const store = ready.find((s) => s.code === wanted) || ready.find((s) => s.code === link.storeCode) || ready[0] || null;
+  const unavailable = !repActive || !lead || !store || lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead?.status);
   const name = firstWord(lead?.firstName);
-  const shownStore = booked ? settings.stores.find((s) => s.code === booked.storeCode) || store : store;
+  const shownStore = booked ? settings.stores.find((s) => s.code === booked.storeCode) || null : store;
   const canChange = Boolean(booked && !unavailable && shownStore?.ready && new Date(booked.appointment.startTime).getTime() > now.getTime());
   let days: BookableDay[] = [];
-  const pickStore = booked ? (options.change && canChange ? shownStore : null) : !expired && !unavailable ? store : null;
-  if (pickStore) {
-    const rules = { hours: pickStore.hours, slotMinutes: settings.slotMinutes, daysAhead: settings.daysAhead, minNoticeMinutes: settings.minNoticeMinutes };
+  const slotStore = booked ? (options.change && canChange ? shownStore : null) : !expired && !unavailable ? store : null;
+  if (slotStore) {
+    const rules = { hours: slotStore.hours, slotMinutes: settings.slotMinutes, daysAhead: settings.daysAhead, minNoticeMinutes: settings.minNoticeMinutes };
     const busy = await busyTimesFor(link, now, new Date(now.getTime() + (settings.daysAhead + 1) * DAY_MS), booked?.appointment._id);
     days = bookableDays(rules, busy, now);
   }
@@ -318,6 +322,8 @@ export async function publicBookingView(token: string, now = new Date(), options
     customerFirstName: name && !/^unknown$/i.test(name) ? name : '',
     repFirstName: firstWord(booked?.repName || link.salesperson.name),
     store: shownStore ? { name: shownStore.name, address: shownStore.address, mapsUrl: shownStore.address ? mapsUrl(shownStore.address) : null } : null,
+    storeCode: shownStore?.code || null,
+    stores: booked || expired || unavailable ? [] : ready.map((s) => ({ code: s.code, name: s.name })),
     vehicle,
     slotMinutes: settings.slotMinutes,
     expired,
@@ -332,12 +338,14 @@ export async function publicBookingView(token: string, now = new Date(), options
 
 const NOT_AVAILABLE_MESSAGE = 'Online booking isn’t available for this link. Please reply to our text and we’ll help.';
 
-export async function bookFromLink(token: string, rawStart: unknown, now = new Date()) {
+export async function bookFromLink(token: string, rawStart: unknown, now = new Date(), rawStore?: unknown) {
   const link = await loadLink(token);
   if (link.expiresAt.getTime() <= now.getTime()) throw new ApiError(410, 'This booking link has expired. Please ask us for a new one.');
-  const current = await publicBookingView(token, now);
+  const wantedStore = typeof rawStore === 'string' ? rawStore.trim().toLowerCase().slice(0, 40) : '';
+  const current = await publicBookingView(token, now, { store: wantedStore || undefined });
   if (current.booked) return current;
-  if (current.unavailable || !current.store) throw new ApiError(400, NOT_AVAILABLE_MESSAGE);
+  if (current.unavailable || !current.store || !current.storeCode) throw new ApiError(400, NOT_AVAILABLE_MESSAGE);
+  if (wantedStore && current.storeCode !== wantedStore) throw new ApiError(400, 'That store can’t take online bookings right now. Please pick another store.');
   const start = new Date(String(rawStart || ''));
   if (Number.isNaN(start.getTime())) throw new ApiError(400, 'Pick a time first.');
 
@@ -353,16 +361,18 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
   const release = () => BookingLink.updateOne({ _id: link._id, appointmentId: null }, { $set: { bookingStartedAt: null } }).catch(() => undefined);
 
   try {
-    const view = await publicBookingView(token, now);
+    const view = await publicBookingView(token, now, { store: current.storeCode });
     if (view.booked) {
       await release();
       return view;
     }
-    if (view.unavailable || !view.store) throw new ApiError(400, NOT_AVAILABLE_MESSAGE);
+    if (view.unavailable || !view.store || view.storeCode !== current.storeCode) throw new ApiError(400, NOT_AVAILABLE_MESSAGE);
     const offered = view.days.some((day) => day.slots.includes(start.toISOString()));
     if (!offered) throw new ApiError(409, 'That time was just taken. Please pick another time.');
 
-    const { lead, store } = await contextFor(link);
+    const { lead, settings } = await contextFor(link);
+    const store = settings.stores.find((s) => s.code === view.storeCode);
+    if (!store) throw new ApiError(400, NOT_AVAILABLE_MESSAGE);
     const firstName = String(lead.firstName || '').trim() || 'Customer';
     const lastName = String(lead.lastName || '').trim() || '-';
     const end = new Date(start.getTime() + view.slotMinutes * 60_000);
@@ -375,7 +385,7 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
           title: `Store visit: ${[firstName, lead.lastName].filter(Boolean).join(' ').trim()}`,
           startTime: start,
           endTime: end,
-          location: [store!.name, store!.address].filter(Boolean).join(', '),
+          location: [store.name, store.address].filter(Boolean).join(', '),
           type: 'in-person',
           entryType: 'appointment',
           participants: [],
@@ -393,19 +403,19 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
       throw err;
     }
 
-    await BookingLink.updateOne({ _id: link._id }, { $set: { appointmentId: appointment._id, bookedAt: new Date() } });
+    await BookingLink.updateOne({ _id: link._id }, { $set: { appointmentId: appointment._id, bookedAt: new Date(), storeCode: store.code } });
 
     const when = whenText(start);
     const phone = String(lead.phone || '').trim();
     if (phone) {
-      const directions = store!.address ? ` ${store!.address}. Directions: ${mapsUrl(store!.address)}` : '';
+      const directions = store.address ? ` ${store.address}. Directions: ${mapsUrl(store.address)}` : '';
       await sendAutomatedSms({
         orgId: link.organizationId,
         toPhone: phone,
         leadId: lead._id,
         customerName: [lead.firstName, lead.lastName].filter(Boolean).join(' '),
         senderName: 'Online booking',
-        body: `You're booked for ${when} with ${firstWord(link.salesperson.name)} at ${store!.name}.${directions} Reply STOP to opt out.`,
+        body: `You're booked for ${when} with ${firstWord(link.salesperson.name)} at ${store.name}.${directions} Reply STOP to opt out.`,
       }).catch((err) => console.warn('[OnlineBooking] confirmation text not sent', err?.message));
     }
     await notificationService.createNotification({
@@ -413,7 +423,7 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
       organizationId: link.organizationId,
       type: 'appointment_created',
       title: 'Booked online',
-      message: `${[firstName, lead.lastName].filter(Boolean).join(' ')} booked a visit for ${when} at ${store!.name}.`,
+      message: `${[firstName, lead.lastName].filter(Boolean).join(' ')} booked a visit for ${when} at ${store.name}.`,
       metadata: { appointmentId: String(appointment._id), leadId: String(lead._id), route: `/crm/leads?leadId=${String(lead._id)}` },
     }).catch((err) => console.warn('[OnlineBooking] rep notice not sent', err?.message));
 

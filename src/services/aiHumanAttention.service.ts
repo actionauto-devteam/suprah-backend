@@ -338,9 +338,18 @@ async function ensureHandoffNote(
   }
 }
 
+async function activeHelperIds(organizationId: string, lead: any): Promise<string[]> {
+  const ids = ((lead?.helperReps || []) as any[])
+    .map((rep) => String(rep?.userId || ''))
+    .filter((id) => mongoose.isValidObjectId(id));
+  if (!ids.length) return [];
+  const active = await User.find({ _id: { $in: ids }, organizationId, isActive: true }).select('_id').lean();
+  return (active as any[]).map((user) => String(user._id));
+}
+
 async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention, leadId: string, agentName: string): Promise<void> {
   const lead = await Lead.findOne({ _id: leadId, organizationId: input.organizationId })
-    .select('firstName lastName assignedTo').lean();
+    .select('firstName lastName assignedTo helperReps').lean();
   if (!lead) throw new Error('Human-attention lead is not in this organization');
   const kind = attentionKindOf(attention);
   const quiet = kind === 'technical' && (await resolveAiChannelMode(input.organizationId, input.channel)).mode === 'training';
@@ -354,9 +363,10 @@ async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention,
       logger.warn({ organizationId: input.organizationId, errorName: err?.name }, '[AiHumanAttention] Could not work out who to tag');
       return null;
     });
-  const assigneeIds = routing?.assigneeIds.length
+  const routedIds = routing?.assigneeIds.length
     ? routing.assigneeIds
     : await recipients(input.organizationId, lead.assignedTo);
+  const assigneeIds = [...new Set([...routedIds, ...(await activeHelperIds(input.organizationId, lead))])];
   await AiAgentTask.findOneAndUpdate({ _id: attention.taskId, organizationId: input.organizationId }, {
     $setOnInsert: {
       organizationId: input.organizationId, leadId, channel: input.channel,
