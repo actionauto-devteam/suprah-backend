@@ -484,7 +484,8 @@ describe('Payments page revenue trend', () => {
       { year: 2026, month: 1 },
       { year: 2026, month: 2 },
     ]);
-    expect(start.toISOString()).toBe('2025-09-01T00:00:00.000Z');
+    // Utah months since 2026-12-02: midnight in Utah on September 1 (summer time, 6 hours behind UTC).
+    expect(start.toISOString()).toBe('2025-09-01T06:00:00.000Z');
   });
 
   it('fills months without paid payments with 0 and rounds to cents', () => {

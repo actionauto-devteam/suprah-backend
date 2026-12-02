@@ -31,7 +31,7 @@ import {
   disputeUpdate,
   keptAmount,
 } from '../utils/paymentDispute';
-import { fillMonthlyRevenue, lastMonths } from '../utils/paymentTrend';
+import { PAID_MONTH, fillMonthlyRevenue, lastMonths, paidSince } from '../utils/paymentTrend';
 import { cleanSearchText, escapeSearchRegex } from '../utils/searchText';
 import mongoose from 'mongoose';
 import { invoiceLinesFrom, taxRateFrom } from '../utils/invoiceLines';
@@ -1223,7 +1223,8 @@ const getPaymentStats = asyncHandler(async (req: Request, res: Response) => {
   const orgId = req.orgId as string;
   // The Payments page's Revenue Trend: money kept from paid payments in each
   // of the last 6 months (2026-11-19: it used to add up only the payments on
-  // the current page, whatever their status).
+  // the current page, whatever their status). Since 2026-12-02 each payment
+  // counts in the Utah month it was paid (see utils/paymentTrend).
   const trend = lastMonths(new Date(), 6);
   const [stats, monthlyRows] = await Promise.all([
     Payment.aggregate([
@@ -1238,10 +1239,10 @@ const getPaymentStats = asyncHandler(async (req: Request, res: Response) => {
       },
     ]),
     Payment.aggregate([
-      { $match: { organizationId: orgId, status: 'succeeded', createdAt: { $gte: trend.start } } },
+      { $match: { organizationId: orgId, status: 'succeeded', ...paidSince(trend.start) } },
       {
         $group: {
-          _id: { year: { $year: '$createdAt' }, month: { $month: '$createdAt' } },
+          _id: PAID_MONTH,
           revenue: { $sum: KEPT_AMOUNT },
         },
       },

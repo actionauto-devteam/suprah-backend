@@ -391,6 +391,13 @@ describe('card disputes', () => {
     expect(byStatus[1].$group.keptAmount).toEqual({ $sum: KEPT_AMOUNT });
     expect(monthly[1].$group.revenue).toEqual({ $sum: KEPT_AMOUNT });
 
+    // Revenue Trend (2026-12-02): grouped by the Utah month each payment was paid.
+    expect(monthly[0].$match).toMatchObject({ organizationId: 'org-1', status: 'succeeded' });
+    expect(monthly[0].$match.$or[0]).toEqual({ paidAt: { $gte: expect.any(Date) } });
+    expect(monthly[0].$match.$or[1]).toEqual({ paidAt: null, createdAt: { $gte: expect.any(Date) } });
+    expect(monthly[0].$match).not.toHaveProperty('createdAt');
+    expect(monthly[1].$group._id.month).toEqual({ $month: { date: { $ifNull: ['$paidAt', '$createdAt'] }, timezone: 'America/Denver' } });
+
     payments.aggregate.mockClear();
     await call(paymentController.getBillingBalance, { orgId: 'org-1' });
     expect(payments.aggregate.mock.calls[0][0][1].$group.balance).toEqual({ $sum: KEPT_AMOUNT });
