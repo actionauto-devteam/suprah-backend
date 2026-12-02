@@ -13,6 +13,7 @@ import membershipService from '../services/membership.service';
 import logger from '../utils/logger';
 import activityService from '../services/activity.service';
 import { getSocketIO, emitToUser } from '../utils/socketEmitter';
+import { signalSuprahPayChange } from '../utils/suprahPayLive';
 import { getIO } from '../socket/supraspace.socket';
 import {
   refundRequestFor,
@@ -191,6 +192,7 @@ async function recordDispute(dispute: Stripe.Dispute) {
 
   const outcome = disputeOutcome(dispute.status);
   if (before.disputeStatus === outcome && before.stripeDisputeId === dispute.id) return;
+  signalSuprahPayChange(dealershipOf(before));
 
   const notice = disputeNotice(before, outcome, details.amount / 100);
   try {
@@ -218,6 +220,8 @@ async function broadcastPaymentSuccess(payment: any) {
   } catch (e) {
     logger.warn({ err: e }, '[Payment] org socket emit failed');
   }
+  // Open SuprahPay screens reload (2026-12-02).
+  signalSuprahPayChange(dealershipOf(payment));
 
   // 2) The paying customer (main socket, resolved by email → User)
   try {
@@ -1034,6 +1038,7 @@ const cancelPayment = asyncHandler(async (req: Request, res: Response) => {
     throw new ApiError(409, 'This invoice changed a moment ago (it may have just been paid). Refresh to see it.');
   }
   payment.status = 'cancelled';
+  signalSuprahPayChange(orgId);
 
   notifyOrgAdmins(orgId, 'general', 'Payment Cancelled',
     `Payment of $${payment.amount.toFixed(2)} for ${payment.customerName} was cancelled.`,
@@ -1126,6 +1131,7 @@ async function recordRefund(filter: Record<string, unknown>, state: { refundedAm
   }
 
   const orgId = dealershipOf(before);
+  signalSuprahPayChange(orgId);
   const amount = Number(before.amount) || 0;
   const refunded = roundCents(state.refundedAmount - (Number(before.refundedAmount) || 0));
   notifyOrgAdmins(
@@ -1707,6 +1713,7 @@ const cancelMyPayment = asyncHandler(async (req: Request, res: Response) => {
     throw new ApiError(409, 'This invoice was already paid, so it can’t be cancelled.');
   }
   payment.status = 'cancelled';
+  signalSuprahPayChange(dealershipOf(payment));
 
   // Let the dealership know + sync dashboards.
   try {

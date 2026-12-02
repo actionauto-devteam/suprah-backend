@@ -73,7 +73,7 @@ jest.mock('../../src/services/activity.service', () => ({
   default: { createActivity: jest.fn(() => Promise.resolve()), logFinancialActivity: jest.fn() },
 }));
 jest.mock('../../src/utils/socketEmitter', () => ({
-  getSocketIO: () => null, emitToUser: jest.fn(), disconnectUserSockets: jest.fn(),
+  getSocketIO: () => null, emitToUser: jest.fn(), emitToOrg: jest.fn(), disconnectUserSockets: jest.fn(),
 }));
 jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
 jest.mock('../../src/utils/safeNotification', () => ({
@@ -363,10 +363,15 @@ describe('card disputes', () => {
       { paymentId: 'pay-1', disputeStatus: 'open', route: '/billing/payments' },
     );
 
+    // Open SuprahPay screens reload (2026-12-02); the signal carries nothing.
+    const { emitToOrg } = jest.requireMock('../../src/utils/socketEmitter');
+    expect(emitToOrg).toHaveBeenCalledWith('org-1', 'suprahpay:changed', {});
+
     // Stripe telling the same thing again (e.g. evidence added) tells nobody twice.
     payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ status: 'succeeded', stripeDisputeId: 'dp_1', disputeStatus: 'open' }));
     await disputeUpdate('charge.dispute.updated', 'under_review');
     expect(notifyOrgAdmins).toHaveBeenCalledTimes(1);
+    expect(emitToOrg).toHaveBeenCalledTimes(1);
   });
 
   it("tells the admins when the bank decides, and a lost dispute is closed out", async () => {

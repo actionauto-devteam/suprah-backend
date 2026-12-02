@@ -42,7 +42,7 @@ jest.mock('../../src/services/activity.service', () => ({
   __esModule: true,
   default: { createActivity: jest.fn(() => Promise.resolve()), logFinancialActivity: jest.fn() },
 }));
-jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: () => null, emitToUser: jest.fn(), streamLogToAdmins: jest.fn() }));
+jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: () => null, emitToUser: jest.fn(), emitToOrg: jest.fn(), streamLogToAdmins: jest.fn() }));
 jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
 jest.mock('../../src/utils/safeNotification', () => ({ safeCreateNotification: jest.fn(), notifyOrgAdmins: jest.fn() }));
 // Deleting a dealership first checks for loads with a driver on them (2026-11-23 tests).
@@ -720,6 +720,8 @@ describe('batch 6: staff Cancel', () => {
       { new: true },
     );
     expect(res.body.data.status).toBe('cancelled');
+    // Open SuprahPay screens reload (2026-12-02); the signal carries nothing.
+    expect(jest.requireMock('../../src/utils/socketEmitter').emitToOrg).toHaveBeenCalledWith(ORG_ID, 'suprahpay:changed', {});
   });
 
   it('an invoice the customer has just paid is marked paid, never cancelled', async () => {
@@ -1059,6 +1061,7 @@ describe('batch 7b: one invoice is never paid twice, and every refund is announc
     expect(safeCreateNotification).toHaveBeenCalledWith(expect.objectContaining({
       type: 'payment_refunded', message: '$20.00 was refunded to you by Action Auto Utah for "Detailing". It can take 5–10 business days to show on your card.',
     }));
+    expect(jest.requireMock('../../src/utils/socketEmitter').emitToOrg).toHaveBeenCalledWith(ORG_ID, 'suprahpay:changed', {});
 
     // Suprah's own Refund button already recorded it: nobody is told again.
     jest.clearAllMocks();
