@@ -7,6 +7,7 @@ import {
   CommunicationMessage,
   CallLog,
   TelephonyCredential,
+  TelephonyTabCredential,
   IActorRef,
   ICommunicationMessage,
 } from "../models/communication.model";
@@ -88,7 +89,7 @@ import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAi
 import { resolveAiChannelMode, decideAiDelivery, assertAiDispatchAllowed, isAttentionScreeningMode, AiWorkflow } from './aiOperatingMode.service';
 import { customerNumberOf, dealershipNumberOf, LIVE_CALL_STATUSES, liveCallCutoff } from "../utils/callActivity";
 import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity } from "../utils/leadActivity";
-import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, emitIvrCall, clearIvrTimer, canReceiveIvrCall, ivrAgentFailed, recoverIvrCalls, startHoldAudio, stopHoldAudio } from './ivr.service';
+import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, emitIvrCall, clearIvrTimer, canReceiveIvrCall, ivrAgentFailed, recoverIvrCalls, startHoldAudio, stopHoldAudio, armIvrTimer } from './ivr.service';
 
 const AI_AGENT_ACTOR_ID = "ai-agent";
 
@@ -104,6 +105,13 @@ function emitToOrg(orgId: any, event: string, payload: any) {
 
 const RING_TIMEOUT_MS = 35_000;
 const RING_RETRY_MIN_MS = 5_000;
+const BROWSER_ANSWER_WINDOW_MS = 25_000;
+const PHONE_BRIDGE_WINDOW_MS = 30_000;
+const TAB_SLOT_LIMIT = 10;
+const TAB_LINE_LIMIT = 12;
+const TAB_CLEANUP_BATCHES = 10;
+const TAB_CREDENTIAL_IDLE_MS = 48 * 60 * 60 * 1000;
+const TAB_CREDENTIAL_CLEANUP_MS = 6 * 60 * 60 * 1000;
 
 /** Resolve the tenant dealership's display name for voice/SMS copy. */
 export async function resolveDealerName(organizationId: any): Promise<string> {
@@ -2270,7 +2278,16 @@ async function handlePhoneAccept(payload: any, state: any): Promise<void> {
   const knownLeg = (pending.phoneLegs || []).some((item: any) => item.callControlId === leg && String(item.userId) === String(state.userId));
   const claimed: any = knownLeg && found.current ? await CallLog.findOneAndUpdate(
     { _id: pending._id, status: "ringing", ...(pending.routing ? { "routing.revision": pending.routing.revision } : {}) },
-    { $set: { status: "answering", answeredBy: { userId: String(state.userId), name: await staffDisplayName(String(state.userId)) }, answeredVia: "phone", agentLegCallControlId: leg } },
+    {
+      $set: {
+        status: "answering", answeredBy: { userId: String(state.userId), name: await staffDisplayName(String(state.userId)) }, answeredVia: "phone", agentLegCallControlId: leg,
+        ...(pending.routing ? { "routing.deadline": new Date(Date.now() + PHONE_BRIDGE_WINDOW_MS) } : {}),
+      },
+      ...(pending.routing ? {
+        $inc: { "routing.revision": 1 },
+        $push: { "routing.history": { stage: pending.routing.stage, reason: "agent-answering-phone", at: new Date() } },
+      } : {}),
+    },
     { new: true },
   ) : null;
   if (!claimed) {
@@ -2278,7 +2295,7 @@ async function handlePhoneAccept(payload: any, state: any): Promise<void> {
     await markPhoneLegs(pending._id, [leg], "ended");
     return;
   }
-  if (claimed.routing) clearIvrTimer(String(claimed._id));
+  if (claimed.routing) armIvrTimer(claimed, ivrCallbacks);
   const timer = ringTimers.get(String(claimed._id));
   if (timer) {
     clearTimeout(timer);
@@ -2295,32 +2312,39 @@ async function handlePhoneAccept(payload: any, state: any): Promise<void> {
       { $set: { status: "in-progress", answeredAt: new Date(), ...(claimed.routing ? { "routing.deadline": null } : {}) } },
       { new: true },
     );
+    if (live?.routing) clearIvrTimer(String(live._id));
     if (live) emitCallUpdate(live);
     if (live?.leadId) await recordLeadAnswered(live.leadId, live.orgId, live.answeredAt);
   } catch (error: any) {
     console.error("[comm] Could not connect the call to the employee phone", { callId: String(claimed._id), error: String(error?.message || error).slice(0, 200) });
-    await telnyx.hangupCall(leg).catch(() => {});
-    await markPhoneLegs(claimed._id, [leg], "ended");
     const reset = await CallLog.findOneAndUpdate(
       { _id: claimed._id, status: { $in: ["answering", "in-progress"] }, agentLegCallControlId: leg },
-      { $set: { status: "answering" } },
+      { $set: { status: "answering", agentLegCallControlId: null } },
       { new: true },
     );
+    await telnyx.hangupCall(leg).catch(() => {});
+    await markPhoneLegs(claimed._id, [leg], "ended");
     if (!reset) return;
-    if (reset.routing) await ivrAgentFailed(reset, ivrCallbacks);
-    else if (!(await returnLegacyCallToRinging(reset, "phone-connect-failed"))) {
-      const missed = await CallLog.findOneAndUpdate(
-        { _id: reset._id, status: "answering" },
-        { $set: { status: "missed", endedAt: new Date(), answeredBy: null, textBackSentAt: new Date() } },
-        { new: true },
-      );
-      if (missed) {
-        emitCallUpdate(missed);
-        await releaseLegacyCaller(missed);
-        await sendMissedCallTextBack(missed);
-        await notifyMissedCall(missed);
-      }
-    }
+    await phoneAnswerFailed(reset, "phone-connect-failed");
+  }
+}
+
+async function phoneAnswerFailed(reset: any, reason: string): Promise<void> {
+  if (reset.routing) {
+    await ivrAgentFailed(reset, ivrCallbacks, reason);
+    return;
+  }
+  if (await returnLegacyCallToRinging(reset, reason)) return;
+  const missed = await CallLog.findOneAndUpdate(
+    { _id: reset._id, status: "answering" },
+    { $set: { status: "missed", endedAt: new Date(), answeredBy: null, textBackSentAt: new Date() } },
+    { new: true },
+  );
+  if (missed) {
+    emitCallUpdate(missed);
+    await releaseLegacyCaller(missed);
+    await sendMissedCallTextBack(missed);
+    await notifyMissedCall(missed);
   }
 }
 
@@ -2329,9 +2353,18 @@ async function handlePhoneLegHangup(payload: any, state: any): Promise<void> {
   if (!state?.callLogId || !mongoose.isValidObjectId(String(state.callLogId))) return;
   await markPhoneLegs(state.callLogId, [leg], "ended");
   const call: any = await CallLog.findById(state.callLogId).lean();
-  if (call && call.answeredVia === "phone" && call.agentLegCallControlId === leg && ["answering", "in-progress"].includes(call.status)) {
+  if (!call || call.answeredVia !== "phone" || call.agentLegCallControlId !== leg) return;
+  if (call.status === "in-progress") {
     await telnyx.hangupCall(call.providerCallControlId).catch(() => {});
+    return;
   }
+  if (call.status !== "answering") return;
+  const reset = await CallLog.findOneAndUpdate(
+    { _id: call._id, status: "answering", agentLegCallControlId: leg },
+    { $set: { agentLegCallControlId: null } },
+    { new: true },
+  );
+  if (reset) await phoneAnswerFailed(reset, "phone-leg-ended");
 }
 
 async function pushIncomingCall(call: any): Promise<void> {
@@ -2527,7 +2560,7 @@ export async function handleCallInitiated(payload: any) {
   if (clientState?.kind === 'agent-leg') {
     if (clientState.revision !== undefined) {
       const active = await CallLog.findOneAndUpdate({ _id: clientState.callLogId, 'routing.revision': clientState.revision, $or: [
-        { status: 'answering' }, { status: 'in-progress', agentLegCallControlId: payload.call_control_id },
+        { status: 'answering' }, { status: 'in-progress', agentLegCallControlId: { $in: [null, payload.call_control_id] } },
       ] }, {
         $set: { agentLegCallControlId: payload.call_control_id },
       }, { new: true });
@@ -2689,7 +2722,7 @@ export async function handleCallInitiated(payload: any) {
 
 /** Atomic first-to-answer claim. Two agents clicking Answer at once: exactly
  *  one findOneAndUpdate wins; the loser gets null and a 409. */
-export async function claimInboundCall(opts: { callId: string; orgId: any; user: IActorRef }) {
+export async function claimInboundCall(opts: { callId: string; orgId: any; user: IActorRef; tabKey?: unknown }) {
   const pending = await CallLog.findOne({ _id: opts.callId, orgId: opts.orgId, status: 'ringing' });
   if (!pending) throw Object.assign(new Error('Call already answered or ended'), { statusCode: 409 });
   if (pending?.routing && !await canReceiveIvrCall(pending, String(opts.user.userId))) {
@@ -2698,27 +2731,25 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
   if (!pending.routing && pending.ringRecipientIds?.length && !pending.ringRecipientIds.includes(String(opts.user.userId))) {
     throw Object.assign(new Error('This call is for another team'), { statusCode: 403 });
   }
+  const cred: any = await browserCredentialFor(opts.user, opts.tabKey);
+  if (!cred) {
+    throw Object.assign(new Error("Your phone line isn't connected yet. Please try again."), { statusCode: 428 });
+  }
   const call = await CallLog.findOneAndUpdate(
-    { _id: opts.callId, orgId: opts.orgId, status: "ringing", ...(pending?.routing ? { 'routing.revision': pending.routing.revision } : {}) },
-    { $set: { status: "answering", answeredBy: opts.user } },
+    { _id: opts.callId, orgId: opts.orgId, status: "ringing", ...(pending.routing ? { 'routing.revision': pending.routing.revision } : {}) },
+    pending.routing
+      ? {
+        $set: { status: "answering", answeredBy: opts.user, answeredVia: "browser", 'routing.deadline': new Date(Date.now() + BROWSER_ANSWER_WINDOW_MS) },
+        $inc: { 'routing.revision': 1 },
+        $push: { 'routing.history': { stage: pending.routing.stage, reason: 'agent-answering', at: new Date() } },
+      }
+      : { $set: { status: "answering", answeredBy: opts.user, answeredVia: "browser" } },
     { new: true }
   );
   if (!call) {
     throw Object.assign(new Error("Call already answered or ended"), { statusCode: 409 });
   }
-
-  const cred: any = await TelephonyCredential.findOne({ userId: opts.user.userId }).lean();
-  if (!cred) {
-    // Roll back so another agent can take it.
-    await CallLog.updateOne(
-      { _id: call._id, status: "answering" },
-      { $set: { status: "ringing", answeredBy: null } }
-    );
-    throw Object.assign(
-      new Error("Your softphone is not registered yet — open the communications panel first"),
-      { statusCode: 428 }
-    );
-  }
+  if (call.routing) armIvrTimer(call, ivrCallbacks);
 
   const timer = ringTimers.get(String(call._id));
   if (timer && !call.routing) {
@@ -2737,7 +2768,7 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
     });
   } catch (err: any) {
     if (call.routing) {
-      await ivrAgentFailed(call, ivrCallbacks);
+      await ivrAgentFailed(call, ivrCallbacks, 'transfer-failed');
       throw Object.assign(new Error('Could not bridge the call; trying the fallback route'), { statusCode: 502 });
     }
     console.error("[comm] Could not connect the call to the employee's browser", { callId: String(call._id), error: String(err?.message || err).slice(0, 200) });
@@ -2786,6 +2817,13 @@ export async function handleCallAnswered(payload: any) {
   const untaggedAgentLeg = !clientState && Boolean(payload?.call_control_id) && payload.call_control_id !== existingCall?.providerCallControlId;
   if (existingCall?.routing) {
     const taggedAgentLeg = clientState?.kind === 'agent-leg' && clientState.revision === existingCall.routing.revision;
+    if (taggedAgentLeg && existingCall.status === 'in-progress' && !existingCall.agentLegCallControlId && payload?.call_control_id) {
+      await CallLog.updateOne(
+        { _id: existingCall._id, status: 'in-progress', 'routing.revision': existingCall.routing.revision, agentLegCallControlId: null },
+        { $set: { agentLegCallControlId: payload.call_control_id } },
+      );
+      return;
+    }
     if (!(taggedAgentLeg || untaggedAgentLeg) || existingCall.status !== 'answering') return;
   } else if (String(clientState?.kind || '').startsWith('ivr-')) return;
 
@@ -2813,6 +2851,29 @@ export async function handleCallAnswered(payload: any) {
   }
 }
 
+export async function confirmBrowserAnswered(opts: { callId: string; orgId: any; user: IActorRef; revision?: unknown }) {
+  if (!mongoose.isValidObjectId(String(opts.callId))) return null;
+  const userId = String(opts.user.userId || "");
+  if (!userId) return null;
+  const answeredBy: unknown[] = [userId, ...(mongoose.isValidObjectId(userId) ? [new mongoose.Types.ObjectId(userId)] : [])];
+  const existing: any = await CallLog.findOne({ _id: opts.callId, orgId: opts.orgId, status: "answering", "answeredBy.userId": { $in: answeredBy } });
+  if (!existing) return null;
+  if (existing.routing && Number(opts.revision) !== existing.routing.revision) return null;
+  const call = await CallLog.findOneAndUpdate(
+    { _id: existing._id, status: "answering", ...(existing.routing ? { "routing.revision": existing.routing.revision } : {}) },
+    { $set: { status: "in-progress", answeredAt: new Date(), ...(existing.routing ? { "routing.deadline": null } : {}) } },
+    { new: true }
+  );
+  if (!call) return null;
+  if (call.routing) {
+    clearIvrTimer(String(call._id));
+    await stopHoldAudio(call);
+  }
+  emitCallUpdate(call);
+  if (call.leadId) await recordLeadAnswered(call.leadId, call.orgId, call.answeredAt);
+  return call;
+}
+
 /** call.hangup — finalize whichever leg ends the session. */
 export async function handleCallHangup(payload: any, attempt = 0): Promise<void> {
   const sessionId = payload?.call_session_id;
@@ -2834,7 +2895,7 @@ export async function handleCallHangup(payload: any, attempt = 0): Promise<void>
   if (call.routing && payload.call_control_id !== call.providerCallControlId) {
     if (clientState?.kind !== 'agent-leg' || clientState.revision !== call.routing.revision) return;
     if (call.status !== 'in-progress') {
-      await ivrAgentFailed(call, ivrCallbacks);
+      await ivrAgentFailed(call, ivrCallbacks, cause);
       return;
     }
   }
@@ -3141,7 +3202,99 @@ export async function listActiveCalls(orgId: unknown) {
 
 /* ----------------------------- WebRTC tokens ---------------------------- */
 
-export async function getRtcToken(user: IActorRef) {
+function parseTabKey(raw: unknown): { browserId: string; slot: number } | null {
+  const match = /^([a-z0-9]{12,40}):(\d{1,2})$/.exec(typeof raw === "string" ? raw : "");
+  if (!match) return null;
+  const slot = Number(match[2]);
+  return slot < TAB_SLOT_LIMIT ? { browserId: match[1], slot } : null;
+}
+
+export function normalizeTabKey(raw: unknown): string | null {
+  const tab = parseTabKey(raw);
+  return tab ? `${tab.browserId}:${tab.slot}` : null;
+}
+
+async function retireTabCredential(row: any, filter: Record<string, unknown> = {}): Promise<boolean> {
+  const gone: any = await TelephonyTabCredential.findOneAndDelete({ _id: row._id, ...filter }).lean();
+  if (!gone) return false;
+  try {
+    await telnyx.deleteTelephonyCredential(gone.credentialId);
+    return true;
+  } catch (error: any) {
+    console.error("[comm] Could not remove an unused phone line", { id: String(gone._id), error: String(error?.message || error).slice(0, 200) });
+    await TelephonyTabCredential.create(gone).catch(() => undefined);
+    return false;
+  }
+}
+
+async function browserCredentialFor(user: IActorRef, rawTabKey: unknown) {
+  const tab = parseTabKey(rawTabKey);
+  if (tab) return TelephonyTabCredential.findOne({ userId: String(user.userId), browserId: tab.browserId, slot: tab.slot }).lean();
+  return TelephonyCredential.findOne({ userId: user.userId }).lean();
+}
+
+async function tabCredentialFor(user: IActorRef, tab: { browserId: string; slot: number }) {
+  const key = { userId: String(user.userId), browserId: tab.browserId, slot: tab.slot };
+  const found = await TelephonyTabCredential.findOneAndUpdate(key, { $set: { lastTokenAt: new Date() } }, { new: true });
+  if (found) return found;
+  const lines: any[] = await TelephonyTabCredential.find({ userId: key.userId }).sort({ lastTokenAt: -1 }).select("_id credentialId lastTokenAt").lean();
+  for (const old of lines.slice(TAB_LINE_LIMIT - 1)) await retireTabCredential(old, { lastTokenAt: old.lastTokenAt });
+  const created = await telnyx.createTelephonyCredential(`suprah-tab-${key.userId.slice(-8)}-${tab.browserId.slice(0, 8)}-${tab.slot}`);
+  try {
+    return await TelephonyTabCredential.create({ ...key, credentialId: created.id, sipUsername: created.sip_username, lastTokenAt: new Date() });
+  } catch (error: any) {
+    await telnyx.deleteTelephonyCredential(created.id).catch(() => undefined);
+    if (error?.code !== 11000) throw error;
+    const winner = await TelephonyTabCredential.findOneAndUpdate(key, { $set: { lastTokenAt: new Date() } }, { new: true });
+    if (!winner) throw error;
+    return winner;
+  }
+}
+
+export async function cleanupIdleTabCredentials(now = new Date()): Promise<number> {
+  const cutoff = new Date(now.getTime() - TAB_CREDENTIAL_IDLE_MS);
+  const skipped: unknown[] = [];
+  let removed = 0;
+  for (let batch = 0; batch < TAB_CLEANUP_BATCHES; batch += 1) {
+    const idle: any[] = await TelephonyTabCredential.find({ lastTokenAt: { $lt: cutoff }, _id: { $nin: skipped } })
+      .sort({ lastTokenAt: 1 }).limit(100).select("_id credentialId").lean();
+    if (!idle.length) break;
+    for (const row of idle) {
+      if (await retireTabCredential(row, { lastTokenAt: { $lt: cutoff } })) removed += 1;
+      else skipped.push(row._id);
+    }
+  }
+  return removed;
+}
+
+let tabCredentialCleanupTimer: NodeJS.Timeout | undefined;
+
+export function initTabCredentialCleanup(): void {
+  if (tabCredentialCleanupTimer) return;
+  const run = () => {
+    void cleanupIdleTabCredentials().catch((error) => console.error("[comm] Phone line cleanup failed", error));
+  };
+  tabCredentialCleanupTimer = setInterval(run, TAB_CREDENTIAL_CLEANUP_MS);
+  tabCredentialCleanupTimer.unref();
+  setTimeout(run, 60_000).unref();
+}
+
+export async function getRtcToken(user: IActorRef, rawTabKey?: unknown) {
+  const tab = parseTabKey(rawTabKey);
+  if (tab) {
+    try {
+      const line = await tabCredentialFor(user, tab);
+      try {
+        const token = await telnyx.createRtcLoginToken(line.credentialId);
+        return { token, sipUsername: line.sipUsername, callerNumber: telnyx.COMPANY_NUMBER, tabKey: `${tab.browserId}:${tab.slot}` };
+      } catch (error) {
+        await retireTabCredential(line).catch(() => false);
+        throw error;
+      }
+    } catch (error: any) {
+      console.error("[comm] Tab phone line unavailable; using the shared line", { error: String(error?.message || error).slice(0, 200) });
+    }
+  }
   let cred = await TelephonyCredential.findOne({ userId: user.userId });
   if (!cred) {
     const created = await telnyx.createTelephonyCredential(
@@ -3154,7 +3307,7 @@ export async function getRtcToken(user: IActorRef) {
     );
   }
   const token = await telnyx.createRtcLoginToken(cred!.credentialId);
-  return { token, sipUsername: cred!.sipUsername, callerNumber: telnyx.COMPANY_NUMBER };
+  return { token, sipUsername: cred!.sipUsername, callerNumber: telnyx.COMPANY_NUMBER, tabKey: null };
 }
 
 /* ------------------------- thread lookup (leads UI) ---------------------- */
