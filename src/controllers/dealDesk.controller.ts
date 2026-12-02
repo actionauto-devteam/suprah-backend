@@ -28,9 +28,13 @@ import {
   REQUIRED_DOCUMENTS_CASH,
   BACK_STEP,
   STAGE_LABELS,
+  DECLINE_REASONS,
+  DECLINE_REASON_LABELS,
+  SOLD_FROM_STAGES,
   isCashDeal,
   DealStage,
 } from '../services/dealDesk/constants';
+import { startDealForLead } from '../services/dealDesk/fromLead';
 import {
   assertAdmin,
   assertCanView,
@@ -397,9 +401,6 @@ function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
   return isDeskFor(deal, actor, roles) ? to : null;
 }
 
-/** Open steps a cash deal can be marked sold from (not while the AI is processing). */
-const SOLD_STAGES: DealStage[] = OPEN_STAGES.filter((st) => st !== 'processing');
-
 function permissionsFor(deal: any, actor: any, roles: any) {
   const isOwner = String(deal.salesperson?.id) === actor.id || String(deal.createdBy?.id) === actor.id;
   const isOfferedToMe = deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id;
@@ -427,7 +428,7 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     // Close as declined: same people as cancel, but not while the AI is still processing
     decline: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed', 'processing'].includes(stage),
     // Mark sold: cash deals only (finance deals go through signed → funded); managers from any open step, or the deal's own FM
-    markSold: isCashDeal(deal) && SOLD_STAGES.includes(stage) && (roles.isManager || isMyFi),
+    markSold: isCashDeal(deal) && SOLD_FROM_STAGES.includes(stage) && (roles.isManager || isMyFi),
     backToStructured: desk && stage === 'ready_for_fi',
     back: !!backTo,
     backTo,
@@ -652,6 +653,50 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   if (wasInFi && (to === 'signed' || to === 'cancelled')) await onLeaveFi(deal);
   if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   ok(res, { deal: toDealDetail(updated) }, 'Deal updated');
+});
+
+export const startDealFromLead = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles, settings } = await contextFromRequest(req);
+  const { deal, reused } = await startDealForLead(actor, roles, settings, String(req.params.leadId || ''));
+  ok(res, { deal: toDealDetail(deal), reused, permissions: permissionsFor(deal, actor, roles) }, reused ? 'Deal already open' : 'Deal created', reused ? 200 : 201);
+});
+
+export const declineDeal = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).decline) throw new ApiError(403, 'You can’t close this deal as declined.');
+  const { reason, note } = z
+    .object({ reason: z.enum(DECLINE_REASONS), note: z.string().trim().max(500).optional() })
+    .parse(req.body || {});
+  if (reason === 'other' && !(note && note.length >= 3)) throw new ApiError(400, 'Add a short note for “Other”.');
+  const why = note ? `${DECLINE_REASON_LABELS[reason]}: ${note}` : DECLINE_REASON_LABELS[reason];
+  const wasInFi = deal.stage === 'in_fi';
+  const wasOffered = deal.stage === 'offered' ? String(deal.offer?.fmId || '') : '';
+  const updated = await transition(deal, 'cancelled', actor, {
+    set: { cancelReason: why, closedAs: 'declined', declineReason: reason, offer: { round: 1 } },
+    action: 'declined',
+    meta: { reason, note: note || undefined },
+    systemMessage: `🚫 ${actor.name} closed the deal as declined: ${why}`,
+  });
+  if (wasInFi) await onLeaveFi(deal);
+  if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
+  ok(res, { deal: toDealDetail(updated) }, 'Deal closed as declined');
+});
+
+export const markDealSold = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).markSold) throw new ApiError(403, 'Only a manager or this deal’s Finance Manager can mark a cash deal sold.');
+  const wasInFi = deal.stage === 'in_fi';
+  const wasOffered = deal.stage === 'offered' ? String(deal.offer?.fmId || '') : '';
+  const updated = await transition(deal, 'funded', actor, {
+    force: true,
+    set: { closedAs: 'sold', offer: { round: 1 }, ...(deal.timestamps?.signedAt ? {} : { 'timestamps.signedAt': new Date() }) },
+    action: 'sold',
+    meta: { from: deal.stage },
+    systemMessage: `💰 ${actor.name} marked the cash deal sold.`,
+  });
+  if (wasInFi) await onLeaveFi(deal);
+  if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
+  ok(res, { deal: toDealDetail(updated) }, 'Deal marked sold');
 });
 
 export const revealSsn = asyncHandler(async (req: Request, res: Response) => {

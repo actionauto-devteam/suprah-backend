@@ -33,6 +33,7 @@ router.get('/metrics', c.getMetrics);
 
 router.get('/deals', c.listDeals);
 router.post('/deals', c.createDeal);
+router.post('/deals/from-lead/:leadId', c.startDealFromLead);
 router.get('/deals/:id', c.getDeal);
 router.patch('/deals/:id', c.updateDeal);
 router.delete('/deals/:id', c.deleteDraftDeal);
@@ -46,6 +47,8 @@ router.post('/deals/:id/offer/accept', c.acceptOfferHandler);
 router.post('/deals/:id/offer/decline', c.declineOfferHandler);
 router.post('/deals/:id/release', c.releaseHandler);
 router.post('/deals/:id/stage', c.changeStage);
+router.post('/deals/:id/decline', c.declineDeal);
+router.post('/deals/:id/sold', c.markDealSold);
 router.post('/deals/:id/reveal-ssn', c.revealSsn);
 router.post('/deals/:id/assign', c.assignDealHandler);
 router.post('/deals/:id/claim', c.claimHandler);
