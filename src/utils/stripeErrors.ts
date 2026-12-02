@@ -107,6 +107,15 @@ export function refundProblemMessage(err: unknown): string {
 }
 
 /** Why a driver payout wasn't sent, as saved on the payout (staff and the driver see it). */
+/**
+ * A driver payout Stripe refused because of the driver's payout account: not
+ * Suprah's available balance running short, and not Stripe being unreachable.
+ * Only then is the driver told to fix their account (2026-12-03).
+ */
+export function isDriverAccountProblem(err: unknown): boolean {
+  return isStripeError(err) && !isTemporaryStripeError(err) && String(fieldsOf(err).code ?? '') !== 'balance_insufficient';
+}
+
 export function driverPayoutFailureReason(err: unknown): string {
   if (String(fieldsOf(err).code ?? '') === 'balance_insufficient') {
     return "There wasn't enough available money for this payout yet. Card payments take a few days to become available; try again later.";

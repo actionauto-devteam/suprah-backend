@@ -181,3 +181,14 @@ describe('the link to Stripe\'s sign-up pages', () => {
     }
   });
 });
+
+describe('a refused driver payout: whose problem it is (2026-12-03)', () => {
+  it("only a refusal about the driver's payout account counts as the driver's to fix", () => {
+    const { isDriverAccountProblem } = jest.requireActual('../../src/utils/stripeErrors');
+    expect(isDriverAccountProblem({ type: 'StripeInvalidRequestError', code: 'account_invalid' })).toBe(true);
+    expect(isDriverAccountProblem({ type: 'StripeInvalidRequestError', code: 'balance_insufficient' })).toBe(false);
+    expect(isDriverAccountProblem({ type: 'StripeConnectionError' })).toBe(false);
+    expect(isDriverAccountProblem({ type: 'StripeRateLimitError' })).toBe(false);
+    expect(isDriverAccountProblem(new TypeError('boom'))).toBe(false);
+  });
+});

@@ -322,6 +322,32 @@ describe("batch 8: paying a load's driver", () => {
     expect(driverPayouts.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 500 }));
     expect(stripe.transfers.create.mock.calls[0][0]).toMatchObject({ amount: 50000, destination: 'acct_driver' });
   });
+
+  // 2026-12-03: staff see the real reason, and the driver is told only when their payout account is the problem.
+  it.each([
+    ['Suprah balance short', { type: 'StripeInvalidRequestError', code: 'balance_insufficient' }, /^There wasn't enough available money for this payout yet\./, false],
+    ['Stripe unreachable', { type: 'StripeConnectionError' }, /^Payments couldn't be reached when this payout was sent\./, false],
+    ["the driver's account", { type: 'StripeInvalidRequestError', code: 'account_invalid' }, /^The payout wasn't sent\. Check that the driver's payout account is fully set up/, true],
+  ])('a refused payout (%s) says why, and tells the driver only about their account', async (_case, refusal, reason, driverTold) => {
+    suprahPay();
+    loads.findOne.mockResolvedValueOnce(delivered({ billTo: 'dealership', method: 'suprahpay', invoiceId: 'inv-2' }));
+    payments.findById.mockReturnValueOnce(q({ status: 'succeeded' }));
+    users.findOne.mockResolvedValueOnce({ _id: 'driver-1', name: 'Dee', email: 'dee@example.com', stripeConnectAccountId: 'acct_driver' });
+    loads.findOneAndUpdate.mockResolvedValueOnce({ _id: LOAD_ID });
+    loads.updateOne.mockReturnValue(Promise.resolve());
+    driverPayouts.findOne.mockResolvedValueOnce(null);
+    const payout: any = { _id: 'po-2', description: 'Payout for load L-100', save: jest.fn() };
+    driverPayouts.create.mockResolvedValueOnce(payout);
+    stripe.transfers.create.mockRejectedValueOnce(refusal);
+    (safeCreateNotification as jest.Mock).mockClear();
+
+    const { error } = await pay({});
+    expect(error).toMatchObject({ statusCode: 402, message: expect.stringMatching(reason) });
+    expect(error.message).toMatch(/The failure was recorded on the payout\.$/);
+    expect(payout).toMatchObject({ status: 'failed', failureReason: expect.stringMatching(reason) });
+    const toldDriver = (safeCreateNotification as jest.Mock).mock.calls.some(([n]) => n.userId === 'driver-1' && n.title === "Payout couldn't be sent");
+    expect(toldDriver).toBe(driverTold);
+  });
 });
 
 describe('batch 8: cash on delivery (COD)', () => {

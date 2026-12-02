@@ -12,7 +12,7 @@ import config from '../config';
 import logger from '../utils/logger';
 import { getSignedProofUrl } from '../utils/signedUrlCache';
 import { payoutAccountStatus, payoutFailedNotice } from '../utils/driverPayoutAccount';
-import { driverPayoutFailureReason, isStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
+import { driverPayoutFailureReason, isDriverAccountProblem, isStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 import Payment from '../models/Payment.model';
 import { driverPayGate } from '../utils/loadBilling';
 import { loadBillingOn } from '../services/loadBilling.service';
@@ -294,15 +294,21 @@ const createPayout = asyncHandler(async (req: Request, res: Response) => {
     payout.failureReason = driverPayoutFailureReason(stripeError);
     logger.warn({ payoutId: payout._id, ...stripeErrorForLog(stripeError) }, "Driver payout not sent");
     await payout.save();
-    // The driver is told too, so they can fix their payout account.
-    safeCreateNotification({
-      userId: driverId,
-      organizationId: orgId,
-      type: 'driver_payout',
-      ...payoutFailedNotice(load.loadNumber, numericAmount),
-      metadata: { loadId, amount: numericAmount, payoutId: payout._id.toString(), route: '/driver/settings' },
-    });
-    throw new ApiError(402, 'The payout could not be sent. Check that the driver\'s payout account is fully set up, then try again. The failure was recorded on the payout.');
+    // The driver is told only when their payout account is the problem, so
+    // they can fix it; not when Suprah's available balance is short or Stripe
+    // couldn't be reached, which staff handle by sending again (2026-12-03).
+    if (isDriverAccountProblem(stripeError)) {
+      safeCreateNotification({
+        userId: driverId,
+        organizationId: orgId,
+        type: 'driver_payout',
+        ...payoutFailedNotice(load.loadNumber, numericAmount),
+        metadata: { loadId, amount: numericAmount, payoutId: payout._id.toString(), route: '/driver/settings' },
+      });
+    }
+    // Staff see the real reason (2026-12-03): it used to always say to check
+    // the driver's payout account, even when Suprah's balance was short.
+    throw new ApiError(402, `${payout.failureReason} The failure was recorded on the payout.`);
   }
   } finally {
     await releaseClaim();
