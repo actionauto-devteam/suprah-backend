@@ -5,6 +5,7 @@
  *   org:<orgId>:staff   reviewers, FMs and managers — the whole queue
  *   user:<userId>       a person's own deals, offers and alerts
  *   deal:<dealId>       anyone with the deal workspace open (thread, detail)
+ *   org:<orgId>:transfers  everyone in the org — the vehicle transfer line
  */
 import { toDealSummary, toMessageDTO } from './serialize';
 
@@ -22,6 +23,7 @@ export const rooms = {
   staff: (orgId: string) => `org:${orgId}:staff`,
   user: (userId: string) => `user:${userId}`,
   deal: (dealId: string) => `deal:${dealId}`,
+  transfers: (orgId: string) => `org:${orgId}:transfers`,
 };
 
 function safeEmit(targets: string[], event: string, payload: unknown) {
@@ -53,4 +55,9 @@ export function emitToUser(userId: string, event: string, payload: unknown) {
 
 export function emitToStaff(orgId: string, event: string, payload: unknown) {
   safeEmit([rooms.staff(orgId)], event, payload);
+}
+
+/** Vehicle transfer line — everyone in the org sees it. */
+export function emitTransfers(orgId: string, event: string, payload: unknown) {
+  safeEmit([rooms.transfers(orgId)], event, payload);
 }

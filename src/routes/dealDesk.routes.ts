@@ -8,6 +8,7 @@ import multer from 'multer';
 import crmAuth from '../middleware/crmAuth.middleware';
 import { ApiError } from '../utils/ApiError';
 import * as c from '../controllers/dealDesk.controller';
+import * as vt from '../controllers/vehicleTransfer.controller';
 import { bootDealDesk } from '../services/dealDesk/boot';
 
 bootDealDesk();
@@ -32,9 +33,9 @@ router.get('/metrics', c.getMetrics);
 
 router.get('/deals', c.listDeals);
 router.post('/deals', c.createDeal);
-router.post('/deals/from-lead/:leadId', c.startDealFromLead);
 router.get('/deals/:id', c.getDeal);
 router.patch('/deals/:id', c.updateDeal);
+router.delete('/deals/:id', c.deleteDraftDeal);
 router.post('/deals/:id/submit', c.submitDeal);
 router.post('/deals/:id/pickup', c.pickupDeal);
 router.post('/deals/:id/return', c.returnToQueue);
@@ -45,8 +46,6 @@ router.post('/deals/:id/offer/accept', c.acceptOfferHandler);
 router.post('/deals/:id/offer/decline', c.declineOfferHandler);
 router.post('/deals/:id/release', c.releaseHandler);
 router.post('/deals/:id/stage', c.changeStage);
-router.post('/deals/:id/decline', c.declineDeal);
-router.post('/deals/:id/sold', c.markDealSold);
 router.post('/deals/:id/reveal-ssn', c.revealSsn);
 router.post('/deals/:id/assign', c.assignDealHandler);
 router.post('/deals/:id/claim', c.claimHandler);
@@ -73,5 +72,20 @@ router.post('/lenders', c.createLender);
 router.post('/lenders/import-partners', c.importPartnerLenders);
 router.put('/lenders/:lenderId', c.updateLender);
 router.delete('/lenders/:lenderId', c.deleteLender);
+
+/* Vehicle transfers — the lot "order line" (same auth, prefix and socket namespace) */
+router.get('/transfers', vt.getBoard);
+router.post('/transfers', vt.createTransfer);
+router.get('/transfers/stats', vt.getTransferStats);
+router.put('/transfers/settings', vt.updateTransferSettings);
+router.get('/transfers/people', vt.listTransferPeople);
+router.post('/transfers/up-next', vt.upNext);
+router.get('/transfers/:id', vt.getTransfer);
+router.patch('/transfers/:id', vt.updateTransfer);
+router.post('/transfers/:id/start', vt.startTransfer);
+router.post('/transfers/:id/complete', vt.completeTransfer);
+router.post('/transfers/:id/release', vt.releaseTransfer);
+router.post('/transfers/:id/cancel', vt.cancelTransfer);
+router.post('/transfers/:id/move', vt.moveTransfer);
 
 export default router;

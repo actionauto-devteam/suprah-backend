@@ -28,13 +28,8 @@ import {
   REQUIRED_DOCUMENTS_CASH,
   BACK_STEP,
   STAGE_LABELS,
-  DECLINE_FROM_STAGES,
-  DECLINE_REASONS,
-  DECLINE_REASON_LABELS,
-  SOLD_FROM_STAGES,
   DealStage,
 } from '../services/dealDesk/constants';
-import { startDealForLead } from '../services/dealDesk/fromLead';
 import {
   assertAdmin,
   assertCanView,
@@ -425,8 +420,6 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     markSigned: (isMyFi || roles.isManager) && stage === 'in_fi',
     markFunded: (isMyFi || roles.isManager) && stage === 'signed',
     cancel: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed'].includes(stage),
-    decline: (roles.isReviewer || isOwner || isMyFi) && DECLINE_FROM_STAGES.includes(stage),
-    markSold: (roles.isManager || isMyFi) && deal.fourSquare?.purchaseType === 'cash' && SOLD_FROM_STAGES.includes(stage),
     backToStructured: desk && stage === 'ready_for_fi',
     back: !!backTo,
     backTo,
@@ -439,6 +432,8 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     revealSsn: (isMyFi || roles.isManager) && !!deal.creditApp?.ssnLast4,
     uploadDocs: (isOwner || roles.isStaff) && !['funded', 'cancelled'].includes(stage),
     message: true,
+    // Drafts never reached the desk, so the person who started one (or a manager) can throw it away
+    deleteDraft: stage === 'draft' && (isOwner || roles.isManager),
   };
 }
 
@@ -651,50 +646,6 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   ok(res, { deal: toDealDetail(updated) }, 'Deal updated');
 });
 
-export const startDealFromLead = asyncHandler(async (req: Request, res: Response) => {
-  const { actor, roles, settings } = await contextFromRequest(req);
-  const { deal, reused } = await startDealForLead(actor, roles, settings, String(req.params.leadId || ''));
-  ok(res, { deal: toDealDetail(deal), reused, permissions: permissionsFor(deal, actor, roles) }, reused ? 'Deal already open' : 'Deal created', reused ? 200 : 201);
-});
-
-export const declineDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, actor, roles } = await loadDeal(req);
-  if (!permissionsFor(deal, actor, roles).decline) throw new ApiError(403, 'You can’t close this deal as declined.');
-  const { reason, note } = z
-    .object({ reason: z.enum(DECLINE_REASONS), note: z.string().trim().max(500).optional() })
-    .parse(req.body || {});
-  if (reason === 'other' && !(note && note.length >= 3)) throw new ApiError(400, 'Add a short note for “Other”.');
-  const why = note ? `${DECLINE_REASON_LABELS[reason]}: ${note}` : DECLINE_REASON_LABELS[reason];
-  const wasInFi = deal.stage === 'in_fi';
-  const wasOffered = deal.stage === 'offered' ? String(deal.offer?.fmId || '') : '';
-  const updated = await transition(deal, 'cancelled', actor, {
-    set: { cancelReason: why, closedAs: 'declined', declineReason: reason, offer: { round: 1 } },
-    action: 'declined',
-    meta: { reason, note: note || undefined },
-    systemMessage: `🚫 ${actor.name} closed the deal as declined: ${why}`,
-  });
-  if (wasInFi) await onLeaveFi(deal);
-  if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
-  ok(res, { deal: toDealDetail(updated) }, 'Deal closed as declined');
-});
-
-export const markDealSold = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, actor, roles } = await loadDeal(req);
-  if (!permissionsFor(deal, actor, roles).markSold) throw new ApiError(403, 'Only a manager or this deal’s Finance Manager can mark a cash deal sold.');
-  const wasInFi = deal.stage === 'in_fi';
-  const wasOffered = deal.stage === 'offered' ? String(deal.offer?.fmId || '') : '';
-  const updated = await transition(deal, 'funded', actor, {
-    force: true,
-    set: { closedAs: 'sold', offer: { round: 1 }, ...(deal.timestamps?.signedAt ? {} : { 'timestamps.signedAt': new Date() }) },
-    action: 'sold',
-    meta: { from: deal.stage },
-    systemMessage: `💰 ${actor.name} marked the cash deal sold.`,
-  });
-  if (wasInFi) await onLeaveFi(deal);
-  if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
-  ok(res, { deal: toDealDetail(updated) }, 'Deal marked sold');
-});
-
 export const revealSsn = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   if (!permissionsFor(deal, actor, roles).revealSsn) throw new ApiError(403, 'Not allowed');
@@ -769,6 +720,25 @@ export const deleteDocument = asyncHandler(async (req: Request, res: Response) =
   await logEvent(deal, actor, 'document_deleted', { kind: doc.kind, name: doc.name });
   emitDealChanged(deal, 'document_deleted');
   ok(res, { deal: toDealDetail(deal) }, 'Document removed');
+});
+
+/* ───────────────────────── delete draft ───────────────────────── */
+
+export const deleteDraftDeal = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (deal.stage !== 'draft') throw new ApiError(409, 'Only drafts can be deleted. Cancel the deal instead.');
+  if (!permissionsFor(deal, actor, roles).deleteDraft) throw new ApiError(403, 'Only the person who started this draft or a manager can delete it.');
+  // Guard against a submit racing the delete: only remove it if it is still a draft.
+  const removed = await DealDeskDeal.findOneAndDelete({ _id: deal._id, stage: 'draft' });
+  if (!removed) throw new ApiError(409, 'This deal was just submitted — refresh and cancel it instead.');
+  const keys = (deal.documents || []).map((d: any) => d.key).filter(Boolean);
+  for (const key of keys) deleteDealFile(key).catch(() => {});
+  await DealDeskMessage.deleteMany({ dealId: deal._id }).catch(() => {});
+  await logEvent(deal, actor, 'draft_deleted', { dealNumber: deal.dealNumber, documents: keys.length });
+  const payload = { dealId: String(deal._id), dealNumber: deal.dealNumber };
+  emitToStaff(String(deal.organizationId), 'deal:removed', payload);
+  for (const uid of new Set([deal.salesperson?.id, deal.createdBy?.id].filter(Boolean).map(String))) emitToUser(uid, 'deal:removed', payload);
+  ok(res, payload, 'Draft deleted');
 });
 
 /* ───────────────────────── thread ───────────────────────── */

@@ -81,6 +81,7 @@ export function registerDealDeskNamespace(io: any) {
       const roles = rolesFor(actor, settings);
       socket.data.roles = roles;
       socket.join(rooms.user(actor.id));
+      socket.join(rooms.transfers(actor.orgId));
       if (roles.isStaff) socket.join(rooms.staff(actor.orgId));
       else socket.leave(rooms.staff(actor.orgId));
       socket.emit('ready', { actor: { id: actor.id, name: actor.name }, roles });
