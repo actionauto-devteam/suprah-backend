@@ -471,4 +471,23 @@ describe('Real-DB: customer calls also ring employees\' confirmed phones; first 
     await until(async () => dialsFor(call._id).length, (count) => count === 3);
     expect(dialsFor(call._id).map((opts: any) => opts.to).sort()).toEqual([PHONES.tech, PHONES.mate, PHONES.rep].sort());
   });
+
+  test('Phase 92: a repeated "answered" or "pressed 1" message for the same phone does not replay the prompt or cut the live call', async () => {
+    const { call } = await incoming(nextPhone(), SERVICE);
+    await until(async () => dialsFor(call._id).length, (count) => count === 2);
+    const { leg, acceptState } = await answerLeg(call._id, PHONES.tech);
+    const dial: any = dialsFor(call._id).find((opts: any) => opts.to === PHONES.tech);
+    await webhook('call.answered', { call_control_id: leg, call_session_id: `leg-${leg}`, client_state: encode(dial.clientState) });
+    await wait(200);
+    expect(mockTelnyx.gatherDigit.mock.calls.filter(([id]) => id === leg)).toHaveLength(1);
+    await press(leg, acceptState);
+    await until(() => CallLog.findById(call._id).lean(), (row: any) => row?.status === 'in-progress');
+    await press(leg, acceptState);
+    await wait(200);
+    const live: any = await CallLog.findById(call._id).lean();
+    expect(live).toMatchObject({ status: 'in-progress', agentLegCallControlId: leg });
+    expect(mockTelnyx.speakFinal.mock.calls.some(([id]) => id === leg)).toBe(false);
+    expect(mockTelnyx.hangupCall).not.toHaveBeenCalledWith(leg);
+    expect(mockTelnyx.bridgeCalls).toHaveBeenCalledTimes(1);
+  });
 });

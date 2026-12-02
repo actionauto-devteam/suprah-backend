@@ -10,6 +10,7 @@ import { Server } from "socket.io";
 import { setupSocket } from "./socket";
 import { setSocketIO, streamLogToAdmins } from "./utils/socketEmitter";
 import { initTabCredentialCleanup, recoverPendingIvrCalls } from './services/communication.service';
+import { initCallSweep } from './services/callLifecycle.service';
 import { recoverRecordings } from './services/callRecording.service';
 import cors from "cors";
 import helmet from "helmet";
@@ -285,6 +286,7 @@ if (require.main === module) {
     ivrRecoveryTimer?.unref();
     const recordingRecoveryTimer = areBackgroundJobsDisabled() ? undefined : setInterval(() => { recoverRecordings().catch(err => logger.error({ err }, 'Recording recovery failed')); }, 5000);
     recordingRecoveryTimer?.unref();
+    const callSweepTimer = areBackgroundJobsDisabled() ? undefined : initCallSweep();
     const server = httpServer.listen(config.port, () => {
       logger.info(`Server running on port ${config.port}`);
     });
@@ -303,6 +305,7 @@ if (require.main === module) {
     const shutdown = async (signal: string) => {
       clearInterval(ivrRecoveryTimer);
       clearInterval(recordingRecoveryTimer);
+      if (callSweepTimer) clearInterval(callSweepTimer);
       if (customerIdentityTimer) clearInterval(customerIdentityTimer);
       logger.info(`[${signal}] Received. Starting graceful shutdown...`);
 

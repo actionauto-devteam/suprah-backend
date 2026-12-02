@@ -283,8 +283,8 @@ describe('Real-DB: texts and calls go out from the right dealership number (loca
   });
 
   test('a dealership with no ready numbers keeps using the current Suprah number, exactly as before', async () => {
-    expect(await resolveOutboundNumber({ organizationId: plainOrgId, channel: 'texts' })).toEqual({ number: COMPANY, label: '', source: 'company' });
-    expect(await resolveOutboundNumber({ organizationId: plainOrgId, channel: 'calls', contactedNumber: LEHI })).toEqual({ number: COMPANY, label: '', source: 'company' });
+    expect(await resolveOutboundNumber({ organizationId: plainOrgId, channel: 'texts' })).toEqual({ number: COMPANY, label: '', source: 'company', location: '' });
+    expect(await resolveOutboundNumber({ organizationId: plainOrgId, channel: 'calls', contactedNumber: LEHI })).toEqual({ number: COMPANY, label: '', source: 'company', location: '' });
     const phone = nextPhone();
     const { message } = await sendSmsFromUser({ orgId: plainOrgId, user: staff, toPhone: phone, body: 'Hello', destinationPolicy: 'manual' });
     expect(lastSentFrom()).toBe(COMPANY);

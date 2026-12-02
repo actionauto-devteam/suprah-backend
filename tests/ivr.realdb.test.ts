@@ -36,6 +36,8 @@ import { getInboundRoutingConfig, routingGroupRecipients, validateRoutingGroups 
 import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, expireIvr, recoverIvrCalls, clearIvrTimer } from '../src/services/ivr.service';
 import * as comm from '../src/services/communication.service';
 import * as telnyx from '../src/services/telnyx.service';
+import { TelnyxError } from '../src/services/telnyxErrors';
+import CrmLocation from '../src/models/CrmLocation.model';
 import { claimCall, listRingingCalls } from '../src/controllers/communication.controller';
 import { listRoutingConfigs, saveRoutingConfig } from '../src/controllers/callRoutingConfig.controller';
 
@@ -131,6 +133,7 @@ afterAll(async () => {
     Lead.deleteMany({ organizationId: orgId }), CallRoutingConfig.deleteMany({ organizationId: orgId }),
     Customer.deleteMany({ organizationId: orgId }), CustomerIdentityLock.deleteMany({ organizationId: orgId }),
     IvrInboundClaim.deleteMany({ organizationId: orgId }), CrmLeadGroup.deleteMany({ organizationId: orgId }),
+    CallRecording.deleteMany({ organizationId: orgId }),
     TelephonyCredential.deleteMany({ userId: { $in: crmIds } }),
     TelephonyTabCredential.deleteMany({ userId: { $in: crmIds } }),
     User.deleteMany({ organizationId: orgId }), CrmUser.deleteMany({ organizationId: orgId }),
@@ -196,7 +199,7 @@ describe('Stage 41B local MongoDB verification', () => {
   it('stops the music before connecting the employee, and brings it back if that employee fails', async () => {
     const call = await select('1');
     await comm.handleSpeakEnded({ call_control_id: call.providerCallControlId, client_state: tag('ivr-hold', call) });
-    (telnyx.transferToAgent as jest.Mock).mockRejectedValueOnce(new Error('bridge failed'));
+    (telnyx.transferToAgent as jest.Mock).mockRejectedValueOnce(new TelnyxError(422, [{ detail: 'Call is not active' }]));
     await expect(comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } })).rejects.toMatchObject({ statusCode: 502 });
     expect(telnyx.stopPlayback).toHaveBeenCalledWith(call.providerCallControlId);
     expect((telnyx.stopPlayback as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan((telnyx.transferToAgent as jest.Mock).mock.invocationCallOrder[0]);
@@ -694,5 +697,170 @@ describe('Phase 88: answering a call can no longer be cut off by the ring timer,
     await CallLog.updateOne({ _id: call._id }, { $set: { answeredVia: 'phone' } });
     const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
     expect(claimed.answeredVia).toBe('browser');
+  });
+});
+
+describe('Phase 92: calls that are already talking stay connected, and a caller who is gone does not ring anyone', () => {
+  async function claimWithLeg(leg: string) {
+    const call = await select('1');
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    await comm.handleCallInitiated({ direction: 'outgoing', call_control_id: leg, call_session_id: `agent-${leg}`, client_state: tag('agent-leg', claimed) });
+    return { call, claimed };
+  }
+
+  it('when both "answered" messages are lost, the server sees the rep line answered and keeps the call instead of moving it on', async () => {
+    const { call } = await claimWithLeg('agent-live');
+    const pickedUpAt = new Date(Date.now() - 25_000);
+    await CallLog.updateOne(
+      { _id: call._id },
+      { $set: { 'recordingCorrelation.answerControlId': 'agent-live', 'routing.deadline': new Date(Date.now() - 1000), 'routing.history.$[picked].at': pickedUpAt } },
+      { arrayFilters: [{ 'picked.reason': 'agent-answering' }] },
+    );
+    await comm.recoverPendingIvrCalls(orgId);
+    const kept = await CallLog.findById(call._id);
+    expect(kept.status).toBe('in-progress');
+    expect(kept.answeredAt.getTime()).toBe(pickedUpAt.getTime());
+    expect(kept.routing.deadline).toBeNull();
+    expect(kept.routing.stage).toBe('selected');
+    expect(kept.routing.history.some((entry: any) => entry.reason === 'answer-confirmed-late')).toBe(true);
+    expect(kept.routing.history.some((entry: any) => entry.reason === 'answer-timeout')).toBe(false);
+    expect(telnyx.hangupCall).not.toHaveBeenCalledWith('agent-live');
+    expect(telnyx.sendSms).not.toHaveBeenCalled();
+  });
+
+  it('without proof from the current rep line, the call still moves on when the answer window ends', async () => {
+    const { call } = await claimWithLeg('agent-now');
+    await CallLog.updateOne({ _id: call._id }, { $set: { 'recordingCorrelation.answerControlId': 'agent-from-an-older-round', 'routing.deadline': new Date(Date.now() - 1000) } });
+    await comm.recoverPendingIvrCalls(orgId);
+    const moved = await CallLog.findById(call._id);
+    expect(moved.status).toBe('ringing');
+    expect(moved.routing.stage).toBe('reception');
+    expect(moved.routing.history.some((entry: any) => entry.reason === 'answer-timeout')).toBe(true);
+    expect(telnyx.hangupCall).toHaveBeenCalledWith('agent-now');
+  });
+
+  it('a slow transfer reply does not drop the rep or move the call on; the rep line can still connect', async () => {
+    const call = await select('1');
+    (telnyx.transferToAgent as jest.Mock).mockRejectedValueOnce(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }));
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    expect(claimed.status).toBe('answering');
+    const waiting = await CallLog.findById(call._id);
+    expect(waiting.status).toBe('answering');
+    expect(waiting.routing.stage).toBe('selected');
+    expect(waiting.routing.history.some((entry: any) => String(entry.reason).startsWith('agent-failed'))).toBe(false);
+    expect((telnyx.transferToAgent as jest.Mock).mock.calls[0][2]).toMatchObject({ kind: 'agent-leg', revision: claimed.routing.revision });
+    await comm.handleCallAnswered({ call_session_id: call.providerCallSessionId, call_control_id: 'agent-slow', client_state: tag('agent-leg', claimed) });
+    expect((await CallLog.findById(call._id)).status).toBe('in-progress');
+  });
+
+  it('a hang-up from a different rep line does not move or end the call; only the line in use counts', async () => {
+    const { call, claimed } = await claimWithLeg('agent-real');
+    await comm.handleCallHangup({ call_session_id: 'agent-x', call_control_id: 'agent-stray', client_state: tag('agent-leg', claimed), hangup_cause: 'user_busy' });
+    let current = await CallLog.findById(call._id);
+    expect(current.status).toBe('answering');
+    expect(current.routing.stage).toBe('selected');
+    await comm.handleCallAnswered({ call_session_id: 'agent-x', call_control_id: 'agent-real', client_state: tag('agent-leg', claimed) });
+    await comm.handleCallHangup({ call_session_id: 'agent-x', call_control_id: 'agent-stray', client_state: tag('agent-leg', claimed), hangup_cause: 'normal_clearing' });
+    current = await CallLog.findById(call._id);
+    expect(current.status).toBe('in-progress');
+    await comm.handleCallHangup({ call_session_id: 'agent-x', call_control_id: 'agent-real', client_state: tag('agent-leg', claimed), hangup_cause: 'normal_clearing' });
+    expect((await CallLog.findById(call._id)).status).toBe('completed');
+  });
+
+  it('a caller who hangs up before the call is saved ends quietly: no ringing and no text', async () => {
+    await CallRoutingConfig.create({ ...config, organizationId: orgId, updatedBy: crmIds[0] });
+    try {
+      const control = `early-${now}`;
+      const session = `early-session-${now}`;
+      const hangup = comm.handleCallHangup({ call_control_id: control, call_session_id: session, hangup_cause: 'normal_clearing' });
+      await comm.handleCallInitiated({ direction: 'incoming', call_control_id: control, call_session_id: session, from: '+18015550666', to: config.inboundNumber });
+      await hangup;
+      const call = await CallLog.findOne({ orgId, providerCallControlId: control });
+      expect(call.status).toBe('canceled');
+      expect(call.routing.stage).toBe('terminal');
+      expect(mockGlobalEmit.mock.calls.some(([event]: any[]) => event === 'comm:call:incoming')).toBe(false);
+      expect(mockEmit.mock.calls.some(([event]: any[]) => event === 'comm:call:incoming')).toBe(false);
+      expect(telnyx.sendSms).not.toHaveBeenCalled();
+    } finally {
+      await CallRoutingConfig.deleteMany({ organizationId: orgId });
+    }
+  });
+
+  it('when the caller is already gone as the menu answers, the call ends instead of ringing every employee', async () => {
+    await CallRoutingConfig.create({ ...config, organizationId: orgId, updatedBy: crmIds[0] });
+    try {
+      const control = `gone-${now}`;
+      (telnyx.answerCall as jest.Mock).mockRejectedValueOnce(new TelnyxError(422, [{ title: 'Call has already ended' }]));
+      await comm.handleCallInitiated({ direction: 'incoming', call_control_id: control, call_session_id: `gone-session-${now}`, from: '+18015550665', to: config.inboundNumber });
+      const call = await CallLog.findOne({ orgId, providerCallControlId: control });
+      expect(call.status).toBe('canceled');
+      expect(call.routing.allOrg).toBe(false);
+      expect(call.routing.history.some((entry: any) => entry.reason === 'caller-gone')).toBe(true);
+      expect(call.routing.history.some((entry: any) => entry.reason === 'legacy-initialization-fallback')).toBe(false);
+      expect(telnyx.sendSms).not.toHaveBeenCalled();
+    } finally {
+      await CallRoutingConfig.deleteMany({ organizationId: orgId });
+    }
+  });
+
+  it('a rep who tries to answer a call that moved on or ended is told what really happened', async () => {
+    const call = await select('1');
+    await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    await expect(comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[2] } }))
+      .rejects.toMatchObject({ statusCode: 409, message: 'Another teammate answered this call.' });
+    await CallLog.updateOne({ _id: call._id }, { $set: { status: 'ivr' } });
+    await expect(comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[2] } }))
+      .rejects.toMatchObject({ statusCode: 409, message: 'This call moved to another group.' });
+    await CallLog.updateOne({ _id: call._id }, { $set: { status: 'missed' } });
+    await expect(comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[2] } }))
+      .rejects.toMatchObject({ statusCode: 409, message: 'This call already ended.' });
+  });
+
+  it('the store the caller picks in the menu is saved on the call', async () => {
+    const location = { _id: new mongoose.Types.ObjectId(), organizationId: orgId, code: `orem${String(now).slice(-5)}`, name: 'Orem', aliasKeys: ['orem'], status: 'active' };
+    await CrmLocation.collection.insertOne(location as any);
+    try {
+      const call = await select('1');
+      let saved: any = null;
+      for (let i = 0; i < 50 && !saved?.locationCode; i += 1) {
+        saved = await CallLog.findById(call._id).lean();
+        if (!saved?.locationCode) await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      expect(saved.locationCode).toBe(location.code);
+      expect(saved.locationSource).toBe('menu');
+      const other = await select('4');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect((await CallLog.findById(other._id).lean() as any).locationCode ?? null).toBeNull();
+    } finally {
+      await CrmLocation.deleteMany({ _id: location._id });
+    }
+  });
+
+  it('if the caller hangs up while the answer is being confirmed but the rep line did answer, the call is completed with no missed-call text', async () => {
+    const { call } = await claimWithLeg('agent-talked');
+    await CallLog.updateOne({ _id: call._id }, { $set: { 'recordingCorrelation.answerControlId': 'agent-talked', startedAt: new Date(Date.now() - 20_000) } });
+    await comm.handleCallHangup({ call_session_id: call.providerCallSessionId, call_control_id: call.providerCallControlId, hangup_cause: 'normal_clearing' });
+    const done = await CallLog.findById(call._id);
+    expect(done.status).toBe('completed');
+    expect(done.abandonedAt ?? null).toBeNull();
+    expect(done.answeredAt).toBeTruthy();
+    expect(telnyx.sendSms).not.toHaveBeenCalled();
+  });
+
+  it('if the ring round changes just as a rep presses Answer, the answer is tried once more on the new round', async () => {
+    const call = await select('1');
+    jest.spyOn(CallLog, 'findOneAndUpdate').mockImplementationOnce((() => Promise.resolve(null)) as any);
+    const claimed = await comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } });
+    expect(claimed.status).toBe('answering');
+    expect(claimed.routing.history.filter((entry: any) => entry.reason === 'agent-answering')).toHaveLength(1);
+  });
+
+  it('if the second try also misses while the call still rings, the rep is asked to try again instead of being told it ended', async () => {
+    const call = await select('1');
+    jest.spyOn(CallLog, 'findOneAndUpdate')
+      .mockImplementationOnce((() => Promise.resolve(null)) as any)
+      .mockImplementationOnce((() => Promise.resolve(null)) as any);
+    await expect(comm.claimInboundCall({ callId: String(call._id), orgId, user: { userId: crmIds[1] } }))
+      .rejects.toMatchObject({ statusCode: 425, message: 'This call just moved. Please try answering again.' });
   });
 });

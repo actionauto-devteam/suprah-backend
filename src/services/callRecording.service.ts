@@ -4,6 +4,7 @@ import { CallLog } from '../models/communication.model';
 import { CallRecording, CallRecordingEvent, CallRecordingShare, CallRecordingSettings, DEFAULT_RECORDING_ANNOUNCEMENT } from '../models/CallRecording.model';
 import { ApiError } from '../utils/ApiError';
 import * as telnyx from './telnyx.service';
+import { closeOutboundCall, markOutboundAnswered } from './callLifecycle.service';
 import * as media from './callRecordingStorage.service';
 import { RecordingPrincipal, recordingAudit, recordingPrincipal } from './callRecordingAccess.service';
 import { getSocketIO } from '../utils/socketEmitter';
@@ -70,7 +71,11 @@ async function locate(payload: any): Promise<any> {
     const call: any = await CallLog.findById(tag.callLogId).select('+recordingCorrelation');
     if (!call || call.direction !== 'outbound' || hashToken(tag.token) !== call.recordingCorrelation?.tokenHash) return null;
     const known = call.recordingCorrelation?.connectionId;
-    if (!payload.connection_id || (known && known !== payload.connection_id) || payload.to !== call.to || payload.from !== call.from) return null;
+    if (!payload.connection_id || (known && known !== payload.connection_id)) return null;
+    const lastTen = (value: unknown) => String(value ?? '').replace(/\D/g, '').slice(-10);
+    if (lastTen(payload.to).length !== 10 || lastTen(payload.to) !== lastTen(call.to)) return null;
+    const fromDigits = lastTen(payload.from);
+    if (fromDigits.length === 10 && !/@/.test(String(payload.from || '')) && fromDigits !== lastTen(call.from)) return null;
     return call;
   }
   if (!payload.call_session_id) return null;
@@ -235,9 +240,9 @@ export async function observeRecordingCall(type: string, payload: any) {
   const update: any = { 'recordingCorrelation.connectionId': connectionId };
   if (type === 'call.hangup') {
     if (![call.providerCallControlId, call.agentLegCallControlId, call.recordingCorrelation?.answerControlId].includes(payload.call_control_id)) return;
-    if (call.direction === 'outbound' && call.recordingCorrelation?.verified && !call.endedAt) {
-      call.endedAt = new Date();
-      await CallLog.updateOne({ _id: call._id }, { $set: { status: call.answeredAt ? 'completed' : 'failed', endedAt: call.endedAt, hangupCause: payload.hangup_cause, durationSec: call.answeredAt ? Math.max(0, Math.round((call.endedAt.getTime() - call.answeredAt.getTime()) / 1000)) : 0 } });
+    if (call.direction === 'outbound' && call.recordingCorrelation?.verified) {
+      const closed: any = await closeOutboundCall(call._id, { source: 'webhook', cause: payload.hangup_cause, sipCode: payload.sip_hangup_cause });
+      call.endedAt = closed?.endedAt || call.endedAt || new Date();
     }
     const record: any = await CallRecording.findOne({ callLogId: call._id });
     if (record && !['deleted', 'deleting'].includes(record.state)) {
@@ -251,7 +256,7 @@ export async function observeRecordingCall(type: string, payload: any) {
     Object.assign(update, { providerCallSessionId: payload.call_session_id, providerCallControlId: payload.call_control_id, 'recordingCorrelation.verified': true, 'recordingCorrelation.legId': payload.call_leg_id, ...(payload.client_state ? { 'recordingCorrelation.clientState': payload.client_state } : {}) });
     if (type === 'call.answered') {
       update['recordingCorrelation.answerControlId'] = payload.call_control_id;
-      if (!call.endedAt) { update.status = 'in-progress'; update.answeredAt = call.answeredAt || new Date(); }
+      if (!call.endedAt) await markOutboundAnswered({ _id: call._id }, call.answeredAt || new Date());
     }
   } else if (call.direction === 'inbound') {
     if (type === 'call.initiated' && payload.call_control_id === call.providerCallControlId) {

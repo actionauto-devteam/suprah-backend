@@ -80,6 +80,15 @@ export interface OutboundNumber {
   number: string;
   label: string;
   source: 'contacted' | 'location' | 'main' | 'company';
+  location: string;
+}
+
+export async function resolveCallLocationCode(organizationId: unknown, raw: unknown): Promise<string | null> {
+  const orgId = String(organizationId ?? '');
+  const key = normalizeLocationKey(raw);
+  if (!key || !mongoose.isValidObjectId(orgId)) return null;
+  const row: any = await CrmLocation.findOne({ organizationId: orgId, aliasKeys: key }).select('code').lean().catch(() => null);
+  return row?.code ? String(row.code) : null;
 }
 
 const sameText = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -107,24 +116,25 @@ export async function resolveOutboundNumber(opts: {
   const company = String(telnyx.COMPANY_NUMBER || '');
   const companyNumber = normalizeDealershipNumber(company);
   const labelFor = (number: string | null) => rows.find((row) => row.number === number)?.label || '';
+  const storeOf = (row: any) => (row?.kind === 'location' ? String(row.location || '') : '');
 
   const contacted = normalizeDealershipNumber(opts.contactedNumber);
   if (contacted) {
     const row = ready.find((item) => item.number === contacted);
-    if (row) return { number: row.number, label: row.label, source: 'contacted' };
-    if (company && contacted === companyNumber) return { number: company, label: labelFor(companyNumber), source: 'contacted' };
+    if (row) return { number: row.number, label: row.label, source: 'contacted', location: storeOf(row) };
+    if (company && contacted === companyNumber) return { number: company, label: labelFor(companyNumber), source: 'contacted', location: storeOf(rows.find((item) => item.number === companyNumber)) };
   }
 
   const locationRows = ready.filter((row) => row.kind === 'location' && row.location);
   if (locationRows.length && opts.leadId && mongoose.isValidObjectId(String(opts.leadId))) {
     const lead: any = await mongoose.model('Lead').findOne({ _id: opts.leadId, organizationId: orgId }).select('location').lean().catch(() => null);
     const row = lead?.location ? await locationRowForLead(orgId, locationRows, lead.location) : null;
-    if (row) return { number: row.number, label: row.label, source: 'location' };
+    if (row) return { number: row.number, label: row.label, source: 'location', location: storeOf(row) };
   }
 
   const main = ready.find((row) => row.kind === 'main');
-  if (main) return { number: main.number, label: main.label, source: 'main' };
-  if (company) return { number: company, label: labelFor(companyNumber), source: 'company' };
+  if (main) return { number: main.number, label: main.label, source: 'main', location: '' };
+  if (company) return { number: company, label: labelFor(companyNumber), source: 'company', location: storeOf(rows.find((item) => item.number === companyNumber)) };
   return null;
 }
 

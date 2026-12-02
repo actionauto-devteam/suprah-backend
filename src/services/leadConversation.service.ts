@@ -45,6 +45,7 @@ export interface ConversationItem {
     id: string;
     status: string;
     label: string;
+    outcome?: string | null;
     live: boolean;
     durationSec?: number | null;
     answeredBy?: string | null;
@@ -108,7 +109,18 @@ const CALL_LABELS: Record<string, string> = {
   canceled: 'Ended before answer',
 };
 
-const callLabel = (call: any): string => (call.status === 'missed' && call.abandonedAt ? 'Missed (caller hung up)' : CALL_LABELS[call.status] || call.status);
+const OUTBOUND_OUTCOME_LABELS: Record<string, string> = {
+  'no-answer': 'No answer',
+  busy: 'Busy',
+  rejected: 'Declined',
+  'bad-number': 'Number not reachable',
+  'rep-ended': 'Ended before answer',
+};
+
+const callLabel = (call: any): string => {
+  if (call.direction === 'outbound' && !call.answeredAt && OUTBOUND_OUTCOME_LABELS[call.outcome]) return OUTBOUND_OUTCOME_LABELS[call.outcome];
+  return call.status === 'missed' && call.abandonedAt ? 'Missed (caller hung up)' : CALL_LABELS[call.status] || call.status;
+};
 
 const AI_ACTOR = 'ai-agent';
 const SYSTEM_ACTORS = ['system', 'system-webchat-ack'];
@@ -341,6 +353,7 @@ export async function loadConversationItems(organizationId: string, lead: any, o
         id: String(call._id),
         status: call.status,
         label: callLabel(call),
+        outcome: call.direction === 'outbound' ? call.outcome || null : null,
         live,
         durationSec: call.durationSec ?? null,
         answeredBy: call.answeredBy?.name || null,

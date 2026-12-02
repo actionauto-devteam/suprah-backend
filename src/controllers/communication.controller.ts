@@ -907,7 +907,7 @@ export const confirmCallAnswered = asyncHandler(async (req: Request, res: Respon
 /** Browser-originated outbound call lifecycle logging. */
 export const logClientCall = asyncHandler(async (req: Request, res: Response) => {
   const orgId = orgOf(req);
-  const { clientCallId, event, toPhone, customerId, leadId, hangupCause } = req.body || {};
+  const { clientCallId, event, toPhone, customerId, leadId, hangupCause, sipCode, localHangup, talkMs } = req.body || {};
   if (!clientCallId || !event) throw new ApiError(400, "clientCallId and event are required");
 
   const call = await comm.logClientCall({
@@ -918,7 +918,10 @@ export const logClientCall = asyncHandler(async (req: Request, res: Response) =>
     toPhone,
     customerId,
     leadId,
-    hangupCause,
+    hangupCause: typeof hangupCause === "string" ? hangupCause : undefined,
+    sipCode: Number.isFinite(Number(sipCode)) ? Number(sipCode) : undefined,
+    localHangup: localHangup === true,
+    talkMs: Number.isFinite(Number(talkMs)) ? Number(talkMs) : undefined,
   });
   let correlation;
   if (event === 'start' && call) {
@@ -938,6 +941,45 @@ export const getRtcToken = asyncHandler(async (req: Request, res: Response) => {
 function isUntaggedBrowserLineEvent(payload: any): boolean {
   const connectionId = process.env.TELNYX_SIP_CONNECTION_ID || "";
   return Boolean(connectionId) && String(payload?.connection_id || "") === connectionId && !payload?.client_state;
+}
+
+const CALL_EVENT_TYPES = new Set(["call.initiated", "call.answered", "call.bridged", "call.hangup", "call.speak.ended", "call.gather.ended"]);
+const tailOf = (value: unknown) => String(value ?? "").slice(-6) || "-";
+
+function eventLeg(payload: any, tag: any, call: any): string {
+  if (call?.providerCallControlId && payload?.call_control_id === call.providerCallControlId) return "customer";
+  const kind = String(tag?.kind || "");
+  if (kind === "agent-leg") return "rep";
+  if (kind.startsWith("phone-")) return "phone";
+  if (kind === "recording-outbound") return "out";
+  if (kind.startsWith("ivr-") || kind === "voicemail-greeting") return "customer";
+  if (isUntaggedBrowserLineEvent(payload)) return "browser";
+  return "other";
+}
+
+async function callSnapshot(payload: any, tag: any): Promise<any> {
+  const id = String(tag?.callLogId || "");
+  const query = isValidObjectId(id) ? { _id: id } : payload?.call_session_id ? { providerCallSessionId: String(payload.call_session_id) } : null;
+  if (!query) return null;
+  return CallLog.findOne(query).select("status routing.revision routing.stage providerCallControlId").lean().catch(() => null);
+}
+
+function logCallEvent(type: string, payload: any, tag: any, before: any, after: any, ms: number, ok: boolean): void {
+  const call = after || before;
+  const parts = [
+    `[call-event] ${type}`,
+    `leg=${eventLeg(payload, tag, call)}`,
+    `cc=${tailOf(payload?.call_control_id)}`,
+    `call=${tailOf(call?._id)}`,
+    `rev=${before?.routing?.revision ?? "-"}>${after?.routing?.revision ?? "-"}`,
+    `stage=${before?.routing?.stage ?? "-"}>${after?.routing?.stage ?? "-"}`,
+    `status=${before?.status ?? "none"}>${after?.status ?? "none"}`,
+    ...(payload?.hangup_cause ? [`cause=${String(payload.hangup_cause).slice(0, 40)}`] : []),
+    ...(tag?.kind === "ivr-menu" && payload?.digits ? [`digit=${String(payload.digits).slice(0, 2)}`] : []),
+    `ms=${ms}`,
+    ok ? "ok" : "error",
+  ];
+  console.info(parts.join(" "));
 }
 
 /* ------------------------------ Telnyx webhook --------------------------- */
@@ -994,6 +1036,11 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
     catch (err) { console.error("[comm] Do Not Contact check after dialing failed", err); }
   }
 
+  const callEvent = CALL_EVENT_TYPES.has(type);
+  const eventTag = callEvent ? recording.decodeRecordingState(payload.client_state) : null;
+  const before = callEvent ? await callSnapshot(payload, eventTag) : null;
+  const handledAt = Date.now();
+  let handled = true;
   try {
     const browserLine = isUntaggedBrowserLineEvent(payload);
     switch (type) {
@@ -1022,8 +1069,13 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
       default:
         break; // ignore everything else
     }
-    if (['call.initiated', 'call.answered', 'call.bridged', 'call.hangup'].includes(type)) await recording.observeRecordingCall(type, payload);
   } catch (err) {
+    handled = false;
     console.error(`[comm] webhook handler error for ${type}:`, err);
+  }
+  if (callEvent) logCallEvent(type, payload, eventTag, before, await callSnapshot(payload, eventTag), Date.now() - handledAt, handled);
+  if (['call.initiated', 'call.answered', 'call.bridged', 'call.hangup'].includes(type)) {
+    try { await recording.observeRecordingCall(type, payload); }
+    catch (err) { console.error('[recording] Call evidence will be retried from the queue', err); }
   }
 });
