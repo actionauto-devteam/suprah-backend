@@ -29,6 +29,7 @@ import {
   utahToday,
 } from '../utils/dealershipPayouts';
 import { getPlatformSettings } from './suprahPaySettings.service';
+import { createPayoutAccount, payoutSetupLink } from './stripePayoutAccounts.service';
 import { isStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 
 /**
@@ -212,14 +213,15 @@ export async function payoutAccountLink(
 
   let accountId = org.suprahPay?.stripeAccountId;
   if (!accountId) {
-    const account = await stripe.accounts.create({
-      type: 'express',
-      country: 'US',
-      business_type: 'company',
-      ...(adminEmail ? { email: adminEmail } : {}),
-      business_profile: { name: String(org.name || '').slice(0, 100) || undefined },
-      capabilities: { transfers: { requested: true } },
-      metadata: { organizationId: String(orgId) },
+    // Stripe needs a contact email for an account that receives payouts (2026-12-02).
+    if (!adminEmail?.trim()) {
+      throw new ApiError(400, 'Your account needs an email address before you can set up the payout account. Add one in your profile, then try again.');
+    }
+    const newAccountId = await createPayoutAccount(stripe, {
+      kind: 'dealership',
+      email: adminEmail.trim(),
+      name: String(org.name || ''),
+      organizationId: String(orgId),
     }).catch(refused);
     // Saved only if no other admin connected one at the same moment. Payouts
     // count payments from the first time a payout account was connected; a
@@ -228,14 +230,14 @@ export async function payoutAccountLink(
       { _id: orgId, $or: [{ 'suprahPay.stripeAccountId': { $exists: false } }, { 'suprahPay.stripeAccountId': null }] },
       [{
         $set: {
-          'suprahPay.stripeAccountId': account.id,
+          'suprahPay.stripeAccountId': newAccountId,
           'suprahPay.payoutsStartAt': { $ifNull: ['$suprahPay.payoutsStartAt', '$$NOW'] },
           'suprahPay.payoutAccountSetAt': '$$NOW',
         },
       }],
       { new: true, projection: { 'suprahPay.stripeAccountId': 1 } },
     ).lean();
-    if (saved?.suprahPay?.stripeAccountId === account.id) {
+    if (saved?.suprahPay?.stripeAccountId === newAccountId) {
       alertPayoutAccountSetUp(
         String(orgId),
         String(org.name || 'A dealership'),
@@ -245,17 +247,16 @@ export async function payoutAccountLink(
     }
     accountId = saved?.suprahPay?.stripeAccountId
       ?? (await Organization.findById(orgId).select('suprahPay.stripeAccountId').lean())?.suprahPay?.stripeAccountId
-      ?? account.id;
+      ?? newAccountId;
   }
 
   const site = String(config.frontendUrl || config.corsOrigin || 'http://localhost:3000').split(',')[0].trim();
-  const link = await stripe.accountLinks.create({
-    account: accountId,
-    refresh_url: `${site}/billing?payoutAccount=refresh`,
-    return_url: `${site}/billing?payoutAccount=done`,
-    type: 'account_onboarding',
-  }).catch(refused);
-  return link.url;
+  return payoutSetupLink(
+    stripe,
+    accountId,
+    { refresh: `${site}/billing?payoutAccount=refresh`, return: `${site}/billing?payoutAccount=done` },
+    { orgId: String(orgId) },
+  ).catch(refused);
 }
 
 /* ─────────────────────────── Sending a payout ───────────────────────────── */

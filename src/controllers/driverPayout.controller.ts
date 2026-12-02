@@ -16,6 +16,7 @@ import { driverPayoutFailureReason, isStripeError, payoutSetupProblemMessage, st
 import Payment from '../models/Payment.model';
 import { driverPayGate } from '../utils/loadBilling';
 import { loadBillingOn } from '../services/loadBilling.service';
+import { createPayoutAccount, payoutSetupLink } from '../services/stripePayoutAccounts.service';
 
 const stripe = new Stripe(config.stripe.secretKey, {
   apiVersion: "2026-02-25.clover",
@@ -435,24 +436,21 @@ const initiateDriverOnboarding = asyncHandler(async (req: Request, res: Response
 
   let accountId = user.stripeConnectAccountId;
   if (!accountId) {
-    const account = await stripe.accounts.create({
-      type: 'express', email: user.email, capabilities: { transfers: { requested: true } },
-      metadata: { userId },
-    }).catch(refused);
-    accountId = account.id;
+    // Created with Stripe's Accounts v2 (2026-12-02); see stripePayoutAccounts.service.
+    accountId = await createPayoutAccount(stripe, { kind: 'driver', email: user.email, userId: String(userId) }).catch(refused);
     user.stripeConnectAccountId = accountId;
     await user.save();
   }
 
   const frontendUrl = (config.frontendUrl || config.corsOrigin || 'http://localhost:3000').split(',')[0].trim();
-  const accountLink = await stripe.accountLinks.create({
-    account: accountId,
-    refresh_url: `${frontendUrl}/driver/settings?stripe=refresh`,
-    return_url: `${frontendUrl}/driver/settings?stripe=success`,
-    type: 'account_onboarding',
-  }).catch(refused);
+  const url = await payoutSetupLink(
+    stripe,
+    accountId,
+    { refresh: `${frontendUrl}/driver/settings?stripe=refresh`, return: `${frontendUrl}/driver/settings?stripe=success` },
+    { userId: String(userId) },
+  ).catch(refused);
 
-  res.json(new ApiResponse(200, { url: accountLink.url }, 'URL generated'));
+  res.json(new ApiResponse(200, { url }, 'URL generated'));
 });
 
 const getMyPayouts = asyncHandler(async (req: Request, res: Response) => {
