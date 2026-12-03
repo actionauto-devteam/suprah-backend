@@ -14,15 +14,17 @@ import {
   payoutAccountForAdmin,
   recentPayouts,
   sendDealershipPayout,
+  setPayoutSchedule,
   weekStartUtah,
 } from '../services/dealershipPayouts.service';
 import { isDealershipAdmin } from './suprahPaySettings.controller';
-import { payoutAccountHold } from '../utils/dealershipPayouts';
+import { normalizePayoutSchedule, payoutAccountHold, payoutCutoff, payoutScheduleView, utahToday } from '../utils/dealershipPayouts';
 
 /**
- * Suprah's weekly payouts to dealerships (2026-11-21). Dealership routes sit
- * behind the payments router's staff check (connecting needs a dealership
- * admin); super admin routes behind the admin router's super-admin check.
+ * Suprah's payouts to dealerships (2026-11-21), on each dealership's payout
+ * schedule (2026-12-01). Dealership routes sit behind the payments router's
+ * staff check (connecting needs a dealership admin); super admin routes behind
+ * the admin router's super-admin check.
  */
 
 const orgIdOf = (req: Request) => {
@@ -52,10 +54,13 @@ export const connectDealershipPayoutAccount = asyncHandler(async (req: Request, 
  */
 export const getDealershipPayouts = asyncHandler(async (req: Request, res: Response) => {
   const orgId = orgIdOf(req);
-  const org = await Organization.findById(orgId).select('suprahPay.payoutsStartAt suprahPay.stripeAccountId').lean();
+  const org = await Organization.findById(orgId)
+    .select('suprahPay.payoutsStartAt suprahPay.stripeAccountId suprahPay.payoutSchedule.frequency suprahPay.payoutSchedule.weekday suprahPay.payoutSchedule.monthDay suprahPay.payoutSchedule.anchor')
+    .lean();
   if (!org) throw new ApiError(404, "Your dealership couldn't be found.");
 
-  const cutoff = weekStartUtah(new Date());
+  const now = new Date();
+  const cutoff = payoutCutoff(normalizePayoutSchedule(org.suprahPay?.payoutSchedule), now);
   const starts = [{ _id: orgId, payoutsStartAt: org.suprahPay?.payoutsStartAt }];
   const [dueNow, everything, history] = await Promise.all([
     owedByDealership(starts, cutoff),
@@ -73,8 +78,13 @@ export const getDealershipPayouts = asyncHandler(async (req: Request, res: Respo
     payoutsStartAt: org.suprahPay?.payoutsStartAt ?? null,
     /** Everything Suprah owes the dealership right now. */
     balance: summary(everything.get(String(orgId))),
-    /** Paid before this Monday (Utah time): goes in this week's payout once approved. */
+    /**
+     * Paid before the latest payout day (Utah time): goes in the next payout
+     * once approved. Named thisWeek from when every payout was weekly.
+     */
     thisWeek: { ...summary(dueNow.get(String(orgId))), cutoff },
+    /** The dealership's payout schedule and payout days (2026-12-01). */
+    schedule: payoutScheduleView(org.suprahPay?.payoutSchedule, now),
     history: history.map((p) => ({
       _id: String(p._id),
       amount: p.amount,
@@ -93,7 +103,7 @@ export const getDealershipPayouts = asyncHandler(async (req: Request, res: Respo
 /* ─────────────────────────── Super admins ───────────────────────────────── */
 
 /**
- * GET /api/admin/suprahpay/payouts: this week's list, one row per dealership
+ * GET /api/admin/suprahpay/payouts: the payouts list (each dealership on its own payout days), one row per dealership
  * with SuprahPay on or a payout account, and the latest payouts. An archived
  * dealership stays on the list while Suprah still owes it money, or a payment
  * is on hold for a dispute (2026-11-23).
@@ -105,9 +115,19 @@ export const listPayoutsForAdmin = asyncHandler(async (_req: Request, res: Respo
     .limit(1000)
     .lean();
   const relevant = orgs.filter((org) => suprahPayOn(org) || org.suprahPay?.stripeAccountId);
-  const cutoff = weekStartUtah(new Date());
+  const now = new Date();
+  const today = utahToday(now);
+  const cutoff = weekStartUtah(now);
+  // Each dealership's own payout days (2026-12-01).
+  const scheduleOf = new Map(relevant.map((org) => {
+    const schedule = normalizePayoutSchedule(org.suprahPay?.payoutSchedule);
+    return [String(org._id), { view: payoutScheduleView(schedule, now), cutoff: payoutCutoff(schedule, now) }];
+  }));
   const [owed, history] = await Promise.all([
-    owedByDealership(relevant.map((org) => ({ _id: org._id, payoutsStartAt: org.suprahPay?.payoutsStartAt })), cutoff),
+    owedByDealership(
+      relevant.map((org) => ({ _id: org._id, payoutsStartAt: org.suprahPay?.payoutsStartAt, cutoff: scheduleOf.get(String(org._id))?.cutoff })),
+      cutoff,
+    ),
     recentPayouts({}, 50),
   ]);
   const listed = relevant.filter((org) => {
@@ -120,7 +140,13 @@ export const listPayoutsForAdmin = asyncHandler(async (_req: Request, res: Respo
     cutoff,
     dealerships: listed.map((org) => {
       const row = owed.get(String(org._id));
+      const planned = scheduleOf.get(String(org._id));
+      const view = planned?.view ?? payoutScheduleView(undefined, now);
       return {
+        // Payout schedule (2026-12-01): Send shows from the payout day until it's sent.
+        schedule: view,
+        payoutCutoff: planned?.cutoff ?? cutoff,
+        overdue: (row?.amount ?? 0) > 0 && view.lastPayoutDay < today,
         _id: String(org._id),
         name: org.name,
         archived: org.status === 'archived',
@@ -157,6 +183,15 @@ export const listPayoutsForAdmin = asyncHandler(async (_req: Request, res: Respo
 export const sendPayoutForAdmin = asyncHandler(async (req: Request, res: Response) => {
   const payout = await sendDealershipPayout(req.params.orgId, req.body?.amount, String(req.user?._id));
   res.json(new ApiResponse(200, payout, 'Payout sent'));
+});
+
+/**
+ * PUT /api/admin/suprahpay/payouts/:orgId/schedule
+ * { frequency: 'weekly' | 'biweekly', weekday: 1–7 } or { frequency: 'monthly', monthDay: 1–28 }
+ */
+export const setPayoutScheduleForAdmin = asyncHandler(async (req: Request, res: Response) => {
+  const schedule = await setPayoutSchedule(req.params.orgId, req.body, String(req.user?._id));
+  res.json(new ApiResponse(200, schedule, 'Payout schedule saved'));
 });
 
 /** GET /api/admin/suprahpay/payouts/:orgId/payout-account — what to check before confirming it. */

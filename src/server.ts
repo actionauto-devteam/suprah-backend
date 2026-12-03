@@ -46,6 +46,7 @@ import { initStaleShiftAutoClockoutScheduler } from "./schedulers/staleShiftAuto
 import { initConnectionLossShiftAlertScheduler } from "./schedulers/connectionLossShiftAlert.scheduler";
 import { initLotTechLocationEscalationScheduler } from "./schedulers/lotTechLocationEscalation.scheduler";
 import { initPresenceOfflineScheduler } from "./schedulers/presenceOffline.scheduler";
+import { initPayoutDayScheduler } from "./schedulers/payoutDay.scheduler";
 import { initDriverComplianceExpiryScheduler } from "./schedulers/driverComplianceExpiry.scheduler";
 import { initDriverCredentialReminderScheduler } from "./schedulers/driverCredentialReminder.scheduler";
 import { initCustomerRequestAvailabilityScheduler } from "./schedulers/customerRequestAvailability.scheduler";
@@ -260,6 +261,8 @@ if (require.main === module) {
       initDriverCredentialReminderScheduler();
       initCustomerRequestAvailabilityScheduler();
       initCalendarShipmentSyncScheduler();
+      // SuprahPay payout day notice for super admins (2026-12-01).
+      initPayoutDayScheduler();
       // Do not also start the legacy org-wide driver alert scheduler.
       startProjectDeadlineReminders();
       startCalendarReminderSweep();

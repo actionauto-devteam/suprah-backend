@@ -23,6 +23,7 @@ import {
   getPayoutAccountForAdmin,
   listPayoutsForAdmin,
   sendPayoutForAdmin,
+  setPayoutScheduleForAdmin,
 } from "../controllers/dealershipPayouts.controller";
 import auth from "../middleware/auth.middleware";
 import { requireSuperAdmin } from "../middleware/rbac.middleware";
@@ -48,9 +49,11 @@ router.put("/plan-limits", updatePlanLimitsForAdmin);
 router.put("/suprahpay/settings", updatePlatformSettingsForAdmin);
 router.get("/suprahpay/dealerships", listDealershipsForAdmin);
 router.put("/suprahpay/dealerships/:id", setDealershipSuprahPayForAdmin);
-// Weekly payouts to dealerships: review the list, then Send per dealership.
+// Payouts to dealerships: review the list, then Send per dealership on its payout day.
 router.get("/suprahpay/payouts", listPayoutsForAdmin);
 router.post("/suprahpay/payouts/:orgId/send", sendPayoutForAdmin);
+// Each dealership's payout schedule (2026-12-01): weekly, every two weeks or monthly.
+router.put("/suprahpay/payouts/:orgId/schedule", setPayoutScheduleForAdmin);
 // A new or replaced payout account is held until a super admin confirms it (2026-11-23).
 router.get("/suprahpay/payouts/:orgId/payout-account", getPayoutAccountForAdmin);
 router.post("/suprahpay/payouts/:orgId/confirm-account", confirmPayoutAccountForAdmin);

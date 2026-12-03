@@ -13,6 +13,8 @@ jest.mock('stripe', () => {
     checkout: { sessions: { retrieve: jest.fn(), create: jest.fn(), expire: jest.fn() } },
     accounts: { retrieve: jest.fn(), create: jest.fn() },
     accountLinks: { create: jest.fn() },
+    // Payout accounts are created with Stripe's Accounts v2 (2026-12-02).
+    v2: { core: { accounts: { create: jest.fn() }, accountLinks: { create: jest.fn() } } },
     transfers: { create: jest.fn() },
     refunds: { create: jest.fn() },
   };
@@ -389,21 +391,37 @@ describe('dealership payouts: sending (super admins)', () => {
 describe('dealership payouts: the payout account (dealership admins)', () => {
   it('creates the Stripe account once and keeps the first start date on a reconnect', async () => {
     orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', suprahPay: {} }));
-    stripe.accounts.create.mockResolvedValueOnce({ id: 'acct_new' });
+    stripe.v2.core.accounts.create.mockResolvedValueOnce({ id: 'acct_new' });
     orgs.findOneAndUpdate.mockReturnValue(lean({ suprahPay: { stripeAccountId: 'acct_new' } }));
     stripe.accountLinks.create.mockResolvedValueOnce({ url: 'https://connect.stripe.com/setup/x' });
 
     expect(await payoutAccountLink(ORG_ID, { email: 'owner@example.com', name: 'Olivia Owner' })).toBe('https://connect.stripe.com/setup/x');
-    expect(stripe.accounts.create).toHaveBeenCalledWith(expect.objectContaining({ type: 'express', capabilities: { transfers: { requested: true } } }));
+    // Accounts v2 (2026-12-02): an Express account that only receives Suprah's transfers.
+    expect(stripe.v2.core.accounts.create).toHaveBeenCalledWith(expect.objectContaining({
+      contact_email: 'owner@example.com',
+      dashboard: 'express',
+      configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
+    }));
+    expect(stripe.accounts.create).not.toHaveBeenCalled();
     const update = orgs.findOneAndUpdate.mock.calls[0][1];
     expect(update[0].$set['suprahPay.payoutsStartAt']).toEqual({ $ifNull: ['$suprahPay.payoutsStartAt', '$$NOW'] });
     expect(stripe.accountLinks.create).toHaveBeenCalledWith(expect.objectContaining({ account: 'acct_new', type: 'account_onboarding' }));
+  });
+
+  it('an admin without an email address is told to add one, and nothing is created (2026-12-02)', async () => {
+    orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', suprahPay: {} }));
+    await expect(payoutAccountLink(ORG_ID, { email: '  ', name: 'Olivia Owner' }))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/needs an email address/) });
+    expect(stripe.v2.core.accounts.create).not.toHaveBeenCalled();
+    expect(stripe.accounts.create).not.toHaveBeenCalled();
+    expect(orgs.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('only a dealership admin can start the setup', async () => {
     const { error } = await call(connectDealershipPayoutAccount, { user: STAFF, orgId: ORG_ID, orgRole: 'member' });
     expect(error?.statusCode).toBe(403);
     expect(stripe.accounts.create).not.toHaveBeenCalled();
+    expect(stripe.v2.core.accounts.create).not.toHaveBeenCalled();
   });
 });
 
@@ -554,14 +572,14 @@ describe("Stripe's own text never reaches a screen", () => {
   it('a dealership admin setting up the payout account gets a plain message when Stripe refuses', async () => {
     const warn = jest.spyOn(logger, 'warn');
     orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', suprahPay: {} }));
-    stripe.accounts.create.mockRejectedValueOnce(CONNECT_OFF);
+    stripe.v2.core.accounts.create.mockRejectedValueOnce(CONNECT_OFF);
     const refused = await payoutAccountLink(ORG_ID, { email: 'owner@example.com', name: 'Olivia Owner' }).catch((e) => e);
     expect(refused).toMatchObject({ statusCode: 502, message: expect.stringMatching(/^Payout account setup isn't available right now\./) });
     expect(refused.message).not.toMatch(STRIPE_WORDS);
     expect(logged(warn)).toContain('StripeInvalidRequestError');
     expect(logged(warn)).not.toMatch(/signed up for Connect|owner@example\.com/);
 
-    stripe.accounts.create.mockRejectedValueOnce({ type: 'StripeConnectionError', message: 'socket hang up' });
+    stripe.v2.core.accounts.create.mockRejectedValueOnce({ type: 'StripeConnectionError', message: 'socket hang up' });
     await expect(payoutAccountLink(ORG_ID, { email: 'owner@example.com', name: 'Olivia Owner' })).rejects.toMatchObject({ message: expect.stringMatching(/couldn't be reached just now/) });
     warn.mockRestore();
   });
@@ -569,7 +587,7 @@ describe("Stripe's own text never reaches a screen", () => {
   it('a driver setting up their payout account gets the same plain message', async () => {
     const save = jest.fn();
     (User as unknown as Record<string, jest.Mock>).findById.mockResolvedValueOnce({ _id: 'drv-1', role: 'driver', email: 'd@example.com', save });
-    stripe.accounts.create.mockRejectedValueOnce(CONNECT_OFF);
+    stripe.v2.core.accounts.create.mockRejectedValueOnce(CONNECT_OFF);
     const { error } = await call(driverPayoutController.initiateDriverOnboarding, { user: { _id: 'drv-1', role: 'driver' } });
     expect(error).toMatchObject({ statusCode: 502, message: expect.stringMatching(/^Payout account setup isn't available right now\./) });
     expect(save).not.toHaveBeenCalled();
@@ -804,7 +822,7 @@ describe('batch 7: payout account safety', () => {
   it('setting up a payout account tells the dealership admins (with who did it) and the super admins', async () => {
     superAdmins();
     orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', suprahPay: {} }));
-    stripe.accounts.create.mockResolvedValueOnce({ id: 'acct_new' });
+    stripe.v2.core.accounts.create.mockResolvedValueOnce({ id: 'acct_new' });
     orgs.findOneAndUpdate.mockReturnValue(lean({ suprahPay: { stripeAccountId: 'acct_new' } }));
     stripe.accountLinks.create.mockResolvedValueOnce({ url: 'https://connect.stripe.com/setup/x' });
 
@@ -823,7 +841,7 @@ describe('batch 7: payout account safety', () => {
   it('a replaced account says so to the super admins', async () => {
     superAdmins();
     orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', suprahPay: { payoutConfirmedAccountId: 'acct_old' } }));
-    stripe.accounts.create.mockResolvedValueOnce({ id: 'acct_new' });
+    stripe.v2.core.accounts.create.mockResolvedValueOnce({ id: 'acct_new' });
     orgs.findOneAndUpdate.mockReturnValue(lean({ suprahPay: { stripeAccountId: 'acct_new' } }));
     stripe.accountLinks.create.mockResolvedValueOnce({ url: 'https://connect.stripe.com/setup/y' });
 

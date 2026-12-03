@@ -5,6 +5,8 @@ import Payment from '../models/Payment.model';
 import Organization from '../models/Organization.model';
 import DealershipPayout, { IDealershipPayout } from '../models/DealershipPayout.model';
 import AuditLog from '../models/AuditLog.model';
+import SystemConfig from '../models/SystemConfig.model';
+import emailService from './email.service';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { notifyOrgAdmins, safeCreateNotification } from '../utils/safeNotification';
@@ -19,14 +21,22 @@ import {
   payoutBankOf,
   payoutHoldMessage,
   weekStartUtah,
+  normalizePayoutSchedule,
+  parsePayoutScheduleInput,
+  payoutCutoff,
+  payoutDayLabel,
+  payoutScheduleView,
+  utahToday,
 } from '../utils/dealershipPayouts';
 import { getPlatformSettings } from './suprahPaySettings.service';
+import { createPayoutAccount, payoutSetupLink } from './stripePayoutAccounts.service';
 import { isStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 
 /**
- * Suprah's weekly payouts to dealerships (2026-11-21, decision A4): each
- * dealership connects a Stripe payout account; every week a super admin
- * reviews what each dealership is owed and presses Send.
+ * Suprah's payouts to dealerships (2026-11-21, decision A4): each dealership
+ * connects a Stripe payout account; on its payout day (its schedule, Phase 3
+ * 2026-12-01; weekly on Mondays unless a super admin set another) a super
+ * admin reviews what the dealership is owed and presses Send.
  *
  * Safety: only one payout per dealership at a time; the super admin's
  * reviewed amount must match; the payout is recorded before Stripe is asked,
@@ -57,10 +67,12 @@ async function alreadySentByPayment(orgIds: string[]): Promise<Map<string, numbe
 
 /**
  * What each dealership is owed for payments paid before `cutoff` (and from
- * when it connected its payout account). Two database reads for all of them.
+ * when it connected its payout account). A dealership's own `cutoff` (its
+ * latest payout day, 2026-12-01) wins over the shared one. Two database reads
+ * for all of them.
  */
 export async function owedByDealership(
-  orgs: Array<{ _id: unknown; payoutsStartAt?: Date | null }>,
+  orgs: Array<{ _id: unknown; payoutsStartAt?: Date | null; cutoff?: Date }>,
   cutoff: Date,
 ): Promise<Map<string, OwedSummary>> {
   const started = orgs.filter((org) => org.payoutsStartAt instanceof Date || org.payoutsStartAt);
@@ -69,11 +81,13 @@ export async function owedByDealership(
 
   const orgIds = started.map((org) => String(org._id));
   const startOf = new Map(started.map((org) => [String(org._id), new Date(org.payoutsStartAt as Date)]));
+  const cutoffOf = new Map(started.map((org) => [String(org._id), org.cutoff ?? cutoff]));
+  const latestCutoff = new Date(Math.max(...[...cutoffOf.values()].map((c) => c.getTime())));
   const [payments, alreadySent, platform] = await Promise.all([
     Payment.find({
       organizationId: { $in: orgIds },
       status: { $in: ['succeeded', 'refunded'] },
-      paidAt: { $lt: cutoff },
+      paidAt: { $lt: latestCutoff },
     }).select(PAYOUT_PAYMENT_FIELDS).lean(),
     alreadySentByPayment(orgIds),
     getPlatformSettings(),
@@ -84,6 +98,7 @@ export async function owedByDealership(
     const orgId = String(payment.organizationId);
     const start = startOf.get(orgId);
     if (!start || !payment.paidAt || new Date(payment.paidAt) < start) continue;
+    if (new Date(payment.paidAt) >= (cutoffOf.get(orgId) as Date)) continue;
     const list = byOrg.get(orgId) ?? [];
     list.push(payment);
     byOrg.set(orgId, list);
@@ -198,14 +213,15 @@ export async function payoutAccountLink(
 
   let accountId = org.suprahPay?.stripeAccountId;
   if (!accountId) {
-    const account = await stripe.accounts.create({
-      type: 'express',
-      country: 'US',
-      business_type: 'company',
-      ...(adminEmail ? { email: adminEmail } : {}),
-      business_profile: { name: String(org.name || '').slice(0, 100) || undefined },
-      capabilities: { transfers: { requested: true } },
-      metadata: { organizationId: String(orgId) },
+    // Stripe needs a contact email for an account that receives payouts (2026-12-02).
+    if (!adminEmail?.trim()) {
+      throw new ApiError(400, 'Your account needs an email address before you can set up the payout account. Add one in your profile, then try again.');
+    }
+    const newAccountId = await createPayoutAccount(stripe, {
+      kind: 'dealership',
+      email: adminEmail.trim(),
+      name: String(org.name || ''),
+      organizationId: String(orgId),
     }).catch(refused);
     // Saved only if no other admin connected one at the same moment. Payouts
     // count payments from the first time a payout account was connected; a
@@ -214,14 +230,14 @@ export async function payoutAccountLink(
       { _id: orgId, $or: [{ 'suprahPay.stripeAccountId': { $exists: false } }, { 'suprahPay.stripeAccountId': null }] },
       [{
         $set: {
-          'suprahPay.stripeAccountId': account.id,
+          'suprahPay.stripeAccountId': newAccountId,
           'suprahPay.payoutsStartAt': { $ifNull: ['$suprahPay.payoutsStartAt', '$$NOW'] },
           'suprahPay.payoutAccountSetAt': '$$NOW',
         },
       }],
       { new: true, projection: { 'suprahPay.stripeAccountId': 1 } },
     ).lean();
-    if (saved?.suprahPay?.stripeAccountId === account.id) {
+    if (saved?.suprahPay?.stripeAccountId === newAccountId) {
       alertPayoutAccountSetUp(
         String(orgId),
         String(org.name || 'A dealership'),
@@ -231,17 +247,16 @@ export async function payoutAccountLink(
     }
     accountId = saved?.suprahPay?.stripeAccountId
       ?? (await Organization.findById(orgId).select('suprahPay.stripeAccountId').lean())?.suprahPay?.stripeAccountId
-      ?? account.id;
+      ?? newAccountId;
   }
 
   const site = String(config.frontendUrl || config.corsOrigin || 'http://localhost:3000').split(',')[0].trim();
-  const link = await stripe.accountLinks.create({
-    account: accountId,
-    refresh_url: `${site}/billing?payoutAccount=refresh`,
-    return_url: `${site}/billing?payoutAccount=done`,
-    type: 'account_onboarding',
-  }).catch(refused);
-  return link.url;
+  return payoutSetupLink(
+    stripe,
+    accountId,
+    { refresh: `${site}/billing?payoutAccount=refresh`, return: `${site}/billing?payoutAccount=done` },
+    { orgId: String(orgId) },
+  ).catch(refused);
 }
 
 /* ─────────────────────────── Sending a payout ───────────────────────────── */
@@ -388,7 +403,7 @@ export async function confirmPayoutAccount(orgId: string, bankIdSeen: unknown, c
     String(orgId),
     'admin_broadcast',
     'SuprahPay payout account confirmed',
-    `Suprah confirmed your dealership's SuprahPay payout account${bank?.last4 ? ` (bank account ending in ${bank.last4})` : ''}. Weekly payouts go to it from now on. If you don't recognize it, contact Suprah AI support at ${SUPPORT_EMAIL}.`,
+    `Suprah confirmed your dealership's SuprahPay payout account${bank?.last4 ? ` (bank account ending in ${bank.last4})` : ''}. Your payouts go to it from now on. If you don't recognize it, contact Suprah AI support at ${SUPPORT_EMAIL}.`,
     { route: '/billing' },
   );
   logger.info({ orgId: String(orgId) }, 'Dealership payout account confirmed');
@@ -396,8 +411,9 @@ export async function confirmPayoutAccount(orgId: string, bankIdSeen: unknown, c
 }
 
 /**
- * Sends a dealership what it's owed for this week (super admins). The amount
- * the super admin reviewed must still be right.
+ * Sends a dealership what it's owed up to its latest payout day (super
+ * admins). Before its payout day there is nothing to send, so the server
+ * refuses too. The amount the super admin reviewed must still be right.
  */
 export async function sendDealershipPayout(orgId: string, expectedAmount: unknown, approvedBy: string) {
   if (!mongoose.isValidObjectId(orgId)) throw new ApiError(400, "That dealership couldn't be found.");
@@ -442,9 +458,14 @@ export async function sendDealershipPayout(orgId: string, expectedAmount: unknow
   if (!claimed) throw new ApiError(409, 'A payout for this dealership is already being sent. Refresh in a moment.');
 
   try {
-    const cutoff = weekStartUtah(new Date());
+    const now = new Date();
+    const schedule = normalizePayoutSchedule(org.suprahPay?.payoutSchedule);
+    const cutoff = payoutCutoff(schedule, now);
     const owed = (await owedByDealership([{ _id: orgId, payoutsStartAt: org.suprahPay?.payoutsStartAt }], cutoff)).get(String(orgId));
-    if (!owed || owed.amount <= 0) throw new ApiError(409, 'There is nothing to send to this dealership this week.');
+    if (!owed || owed.amount <= 0) {
+      const next = payoutScheduleView(org.suprahPay?.payoutSchedule, now).nextPayoutDay;
+      throw new ApiError(409, `There is nothing to send to this dealership until its next payout day, ${payoutDayLabel(next)}.`);
+    }
     if (cents(owed.amount) !== cents(expected)) {
       throw new ApiError(409, `The amount changed since the list was opened: it is now ${dollars(owed.amount)}. Refresh and check it again.`);
     }
@@ -520,6 +541,146 @@ export function recentPayouts(filter: Record<string, unknown>, limit: number) {
     .sort({ createdAt: -1 })
     .limit(Math.min(200, Math.max(1, limit)))
     .lean();
+}
+
+/* ─────────────────────── Payout schedules (Phase 3, 2026-12-01) ─────────────────────── */
+
+/**
+ * Sets a dealership's payout schedule (super admins). The dealership's admins
+ * are told the new schedule and their next payout day.
+ */
+export async function setPayoutSchedule(orgId: string, body: unknown, updatedBy: string) {
+  if (!mongoose.isValidObjectId(orgId)) throw new ApiError(400, "That dealership couldn't be found.");
+  const now = new Date();
+  const parsed = parsePayoutScheduleInput(body, now);
+  if (typeof parsed === 'string') throw new ApiError(400, parsed);
+
+  const org = await Organization.findOneAndUpdate(
+    { _id: orgId },
+    {
+      $set: {
+        'suprahPay.payoutSchedule': {
+          ...parsed,
+          updatedAt: now,
+          ...(mongoose.isValidObjectId(updatedBy) ? { updatedBy: new mongoose.Types.ObjectId(updatedBy) } : {}),
+        },
+      },
+    },
+    { new: true, projection: { name: 1 } },
+  ).lean();
+  if (!org) throw new ApiError(404, "That dealership couldn't be found.");
+
+  const view = payoutScheduleView(parsed, now);
+  const nextDay = view.payoutDayToday ? view.lastPayoutDay : view.nextPayoutDay;
+  AuditLog.create({
+    entityType: 'Billing',
+    entityId: String(orgId),
+    organizationId: String(orgId),
+    action: 'UPDATE',
+    reason: 'SuprahPay payout schedule changed',
+    performedBy: updatedBy,
+    changes: { schedule: view.label },
+  }).catch(() => undefined);
+  void notifyOrgAdmins(
+    String(orgId),
+    'admin_broadcast',
+    'SuprahPay payout schedule changed',
+    `Suprah now sends your dealership's payouts ${view.label.charAt(0).toLowerCase()}${view.label.slice(1)}. Your next payout day is ${payoutDayLabel(nextDay)}.`,
+    { route: '/billing' },
+  );
+  logger.info({ orgId: String(orgId), schedule: view.label }, 'Dealership payout schedule changed');
+  return view;
+}
+
+const escapeHtml = (value: string) =>
+  value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+/**
+ * The payout day notice (2026-12-01): on the morning of a payout day, every
+ * super admin gets one bell notification and one email listing the
+ * dealerships whose payout day is today and that have money to send, plus any
+ * still waiting from an earlier payout day. Sent once a day, even after a
+ * restart. Nothing is sent on days without a payout due.
+ */
+export async function sendPayoutDayNotices(now: Date = new Date()) {
+  const today = utahToday(now);
+  const orgs = await Organization.find({})
+    .select('name status subscription.tier suprahPay')
+    .sort({ name: 1 })
+    .limit(1000)
+    .lean();
+  // Every dealership with a payout account: money it's owed is still paid
+  // after SuprahPay is turned off or the dealership is archived.
+  const relevant = orgs.filter((org) => !!org.suprahPay?.stripeAccountId);
+  const rows = relevant.map((org) => {
+    const schedule = normalizePayoutSchedule(org.suprahPay?.payoutSchedule);
+    return { org, view: payoutScheduleView(schedule, now), cutoff: payoutCutoff(schedule, now) };
+  });
+  const owed = await owedByDealership(
+    rows.map(({ org, cutoff }) => ({ _id: org._id, payoutsStartAt: org.suprahPay?.payoutsStartAt, cutoff })),
+    now,
+  );
+  const withAmount = rows
+    .map((row) => ({ ...row, amount: owed.get(String(row.org._id))?.amount ?? 0 }))
+    .filter((row) => row.amount > 0);
+  const dueToday = withAmount.filter((row) => row.view.lastPayoutDay === today);
+  const overdue = withAmount.filter((row) => row.view.lastPayoutDay < today);
+  if (!dueToday.length) return { sent: false as const, dueToday: 0, overdue: overdue.length };
+
+  // Once a day: whoever records today's notice first sends it.
+  const claim = await SystemConfig.updateOne(
+    { key: `payout_day_notice:${today}` },
+    { $setOnInsert: { key: `payout_day_notice:${today}`, value: { sentAt: now.toISOString(), dealerships: dueToday.length } } },
+    { upsert: true },
+  );
+  if (!claim.upsertedCount) return { sent: false as const, alreadySent: true as const, dueToday: dueToday.length, overdue: overdue.length };
+
+  const line = (row: (typeof withAmount)[number]) => {
+    const hold = payoutAccountHold(row.org.suprahPay);
+    return `${String(row.org.name || 'A dealership')}: ${dollars(row.amount)}${hold ? ' (confirm its payout account first)' : ''}`;
+  };
+  const total = dollars(cents(dueToday.reduce((sum, row) => sum + row.amount, 0)));
+  const count = `${dueToday.length} dealership${dueToday.length === 1 ? '' : 's'}`;
+  const shown = dueToday.slice(0, 5).map(line).join('; ');
+  const more = dueToday.length > 5 ? `; and ${dueToday.length - 5} more` : '';
+  const late = overdue.length ? ` ${overdue.length} more from an earlier payout day ${overdue.length === 1 ? 'is' : 'are'} still waiting.` : '';
+  await notifySuperAdmins(
+    `Payout day: ${count} to pay`,
+    `${shown}${more}. Total ${total}.${late} Open Admin, SuprahPay to review and send.`,
+  );
+
+  const link = `${String(config.frontendUrl || '').replace(/\/+$/, '')}/admin/suprahpay`;
+  const day = payoutDayLabel(today);
+  const textLines = [
+    `Today (${day}) is the payout day for ${count}. Total: ${total}.`,
+    '',
+    ...dueToday.map((row) => `- ${line(row)}`),
+    ...(overdue.length ? ['', 'Still waiting from an earlier payout day:', ...overdue.map((row) => `- ${line(row)}`)] : []),
+    '',
+    `Review and send them in Admin, SuprahPay: ${link}`,
+  ];
+  const item = (row: (typeof withAmount)[number]) => `<li>${escapeHtml(line(row))}</li>`;
+  const html = [
+    `<p>Today (${escapeHtml(day)}) is the payout day for ${escapeHtml(count)}. Total: <strong>${escapeHtml(total)}</strong>.</p>`,
+    `<ul>${dueToday.map(item).join('')}</ul>`,
+    overdue.length ? `<p>Still waiting from an earlier payout day:</p><ul>${overdue.map(item).join('')}</ul>` : '',
+    `<p><a href="${escapeHtml(link)}">Review and send them in Admin, SuprahPay</a></p>`,
+  ].join('');
+  const superAdmins = await User.find({ role: 'super_admin' }).select('email').lean();
+  const results = await Promise.allSettled(
+    superAdmins
+      .filter((admin) => typeof admin.email === 'string' && admin.email.includes('@'))
+      .map((admin) => emailService.sendEmail({
+        to: String(admin.email),
+        subject: `Suprah AI payout day: ${count} to pay (${day})`,
+        text: textLines.join('\n'),
+        html,
+      })),
+  );
+  const failed = results.filter((r) => r.status === 'rejected').length;
+  if (failed) logger.warn({ failed }, 'Some payout day emails were not sent');
+  logger.info({ dueToday: dueToday.length, overdue: overdue.length }, 'Payout day notice sent');
+  return { sent: true as const, dueToday: dueToday.length, overdue: overdue.length };
 }
 
 export { weekStartUtah };

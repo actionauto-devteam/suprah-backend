@@ -13,7 +13,7 @@ jest.mock('stripe', () => {
     checkout: { sessions: { retrieve: jest.fn(), create: jest.fn(), expire: jest.fn() } },
     accounts: { retrieve: jest.fn(), create: jest.fn() },
     accountLinks: { create: jest.fn() },
-    transfers: { create: jest.fn() },
+    transfers: { create: jest.fn(), list: jest.fn() },
     refunds: { create: jest.fn() },
   };
   return { __esModule: true, default: jest.fn(() => instance), instance };
@@ -29,7 +29,7 @@ jest.mock('../../src/models/Load.model', () => ({
 jest.mock('../../src/models/Organization.model', () => ({ __esModule: true, default: { findById: jest.fn(), find: jest.fn() } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findById: jest.fn(), find: jest.fn() } }));
 jest.mock('../../src/models/SystemConfig.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findOneAndUpdate: jest.fn() } }));
-jest.mock('../../src/models/DriverPayout.model', () => ({ __esModule: true, default: { find: jest.fn(), findOne: jest.fn(), create: jest.fn() } }));
+jest.mock('../../src/models/DriverPayout.model', () => ({ __esModule: true, default: { find: jest.fn(), findOne: jest.fn(), create: jest.fn(), updateOne: jest.fn() } }));
 jest.mock('../../src/models/DealershipPayout.model', () => ({ __esModule: true, default: { aggregate: jest.fn(), find: jest.fn() } }));
 jest.mock('../../src/services/referral.service', () => ({ __esModule: true, default: { processPaymentReward: jest.fn() } }));
 jest.mock('../../src/services/membership.service', () => ({ __esModule: true, default: {} }));
@@ -321,6 +321,106 @@ describe("batch 8: paying a load's driver", () => {
     expect(error).toBeUndefined();
     expect(driverPayouts.create).toHaveBeenCalledWith(expect.objectContaining({ amount: 500 }));
     expect(stripe.transfers.create.mock.calls[0][0]).toMatchObject({ amount: 50000, destination: 'acct_driver' });
+  });
+
+  // Everything up to the transfer, for one Send (2026-12-03 tests).
+  const readyToSend = (earlier: unknown = null) => {
+    suprahPay();
+    loads.findOne.mockResolvedValueOnce(delivered({ billTo: 'dealership', method: 'suprahpay', invoiceId: 'inv-2' }));
+    payments.findById.mockReturnValueOnce(q({ status: 'succeeded' }));
+    users.findOne.mockResolvedValueOnce({ _id: 'driver-1', name: 'Dee', email: 'dee@example.com', stripeConnectAccountId: 'acct_driver' });
+    loads.findOneAndUpdate.mockResolvedValueOnce({ _id: LOAD_ID });
+    loads.updateOne.mockReturnValue(Promise.resolve());
+    driverPayouts.findOne.mockResolvedValueOnce(earlier);
+    (safeCreateNotification as jest.Mock).mockClear();
+  };
+  const toldDriverFailed = () =>
+    (safeCreateNotification as jest.Mock).mock.calls.some(([n]) => n.userId === 'driver-1' && n.title === "Payout couldn't be sent");
+
+  // 2026-12-03: staff see the real reason, and the driver is told only when their payout account is the problem.
+  it.each([
+    ['Suprah balance short', { type: 'StripeInvalidRequestError', code: 'balance_insufficient' }, /^There wasn't enough available money for this payout yet\./, false],
+    ["the driver's account", { type: 'StripeInvalidRequestError', code: 'account_invalid' }, /^The payout wasn't sent\. Check that the driver's payout account is fully set up/, true],
+  ])('a refused payout (%s) says why, and tells the driver only about their account', async (_case, refusal, reason, driverTold) => {
+    readyToSend();
+    const payout: any = { _id: 'po-2', description: 'Payout for load L-100', save: jest.fn() };
+    driverPayouts.create.mockResolvedValueOnce(payout);
+    stripe.transfers.create.mockRejectedValueOnce(refusal);
+
+    const { error } = await pay({});
+    expect(error).toMatchObject({ statusCode: 402, message: expect.stringMatching(reason) });
+    expect(error.message).toMatch(/The failure was recorded on the payout\.$/);
+    expect(payout).toMatchObject({ status: 'failed', failureReason: expect.stringMatching(reason) });
+    expect(toldDriverFailed()).toBe(driverTold);
+  });
+
+  // 2026-12-03: a payout is sent once.
+  it("Stripe not confirming leaves the payout 'sending' (never failed), and the driver isn't told", async () => {
+    for (const unconfirmed of [{ type: 'StripeConnectionError' }, { type: 'StripeAPIError' }, new Error('socket hang up')]) {
+      readyToSend();
+      const payout: any = { _id: 'po-4', status: 'processing', description: 'Payout for load L-100', save: jest.fn(() => Promise.resolve()) };
+      driverPayouts.create.mockResolvedValueOnce(payout);
+      stripe.transfers.create.mockRejectedValueOnce(unconfirmed);
+      const { error } = await pay({});
+      expect(error).toMatchObject({ statusCode: 502, message: expect.stringMatching(/^Stripe didn't confirm this payout/) });
+      expect(payout.status).toBe('processing');
+      expect(payout.failureReason).toMatch(/never paid twice/);
+      expect(toldDriverFailed()).toBe(false);
+    }
+  });
+
+  it('pressing Send again after an unconfirmed payout: one Stripe already sent is marked paid, with no new transfer', async () => {
+    const earlier: any = { _id: 'po-3', status: 'processing', amount: 500, description: 'Payout for load L-100', save: jest.fn(() => Promise.resolve()) };
+    readyToSend(earlier);
+    stripe.transfers.list.mockResolvedValueOnce({ data: [{ id: 'tr_other', metadata: { payoutId: 'po-9' } }, { id: 'tr_sent', metadata: { payoutId: 'po-3' } }] });
+    const { error } = await pay({});
+    expect(error).toBeUndefined();
+    expect(stripe.transfers.list).toHaveBeenCalledWith({ destination: 'acct_driver', limit: 100 });
+    expect(stripe.transfers.create).not.toHaveBeenCalled();
+    expect(driverPayouts.create).not.toHaveBeenCalled();
+    expect(earlier).toMatchObject({ status: 'paid', stripeTransferId: 'tr_sent' });
+  });
+
+  it("pressing Send again after an unconfirmed payout Stripe never sent repeats the SAME payout (same key), not a new one", async () => {
+    const earlier: any = { _id: 'po-3', status: 'processing', amount: 500, description: 'Payout for load L-100', save: jest.fn(() => Promise.resolve()) };
+    readyToSend(earlier);
+    stripe.transfers.list.mockResolvedValueOnce({ data: [] });
+    stripe.transfers.create.mockResolvedValueOnce({ id: 'tr_now' });
+    const { error } = await pay({});
+    expect(error).toBeUndefined();
+    expect(driverPayouts.create).not.toHaveBeenCalled();
+    expect(stripe.transfers.create.mock.calls[0][1]).toEqual({ idempotencyKey: 'driver-payout-po-3' });
+    expect(earlier).toMatchObject({ status: 'paid', stripeTransferId: 'tr_now' });
+  });
+
+  it("a paid payout is never sent again, and an unconfirmed one isn't repeated at a different amount", async () => {
+    readyToSend({ _id: 'po-1', status: 'paid', amount: 500 });
+    expect((await pay({})).error).toMatchObject({ statusCode: 400, message: 'A payout for this load was already paid.' });
+    readyToSend({ _id: 'po-3', status: 'processing', amount: 450 });
+    expect((await pay({})).error).toMatchObject({ statusCode: 409, message: expect.stringMatching(/wasn't confirmed by Stripe/) });
+    readyToSend({ _id: 'po-3', status: 'processing', amount: 500 });
+    stripe.transfers.list.mockRejectedValueOnce({ type: 'StripeConnectionError' });
+    expect((await pay({})).error).toMatchObject({ statusCode: 502, message: expect.stringMatching(/^Stripe couldn't be reached to check the earlier payout/) });
+    expect(stripe.transfers.create).not.toHaveBeenCalled();
+  });
+
+  it('once Stripe has sent the money, a hiccup afterwards never marks the payout failed', async () => {
+    readyToSend();
+    const payout: any = { _id: 'po-5', status: 'processing', description: 'Payout for load L-100', save: jest.fn(() => Promise.reject(new Error('db hiccup'))) };
+    driverPayouts.create.mockResolvedValueOnce(payout);
+    stripe.transfers.create.mockResolvedValueOnce({ id: 'tr_5' });
+    driverPayouts.updateOne.mockResolvedValueOnce({ modifiedCount: 1 });
+    const activity = jest.requireMock('../../src/services/activity.service').default;
+    activity.logFinancialActivity.mockRejectedValueOnce(new Error('activity down'));
+
+    const { error } = await pay({});
+    expect(error).toBeUndefined();
+    expect(payout.status).toBe('paid');
+    expect(driverPayouts.updateOne).toHaveBeenCalledWith(
+      { _id: 'po-5' },
+      { $set: { status: 'paid', stripeTransferId: 'tr_5', paidAt: expect.any(Date) }, $unset: { failureReason: '' } },
+    );
+    expect((safeCreateNotification as jest.Mock).mock.calls.some(([n]) => n.title === 'Payout Received')).toBe(true);
   });
 });
 
