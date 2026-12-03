@@ -100,7 +100,6 @@ export const PLAN_GATED_ROUTES: GatedRoute[] = [
     except: ['/calls/active', '/calls/ringing'],
   },
   { prefix: '/crm/phone-numbers', signIn: 'crm', feature: 'calling' },
-  { prefix: '/crm/my-call-phone', signIn: 'crm', feature: 'calling' },
   // Customers calling their dealership through the app is a customer feature,
   // so it stays open on every plan, for both sides (2026-11-28).
   { prefix: '/crm/sms-campaigns', signIn: 'crm', feature: 'sms_campaigns' },
