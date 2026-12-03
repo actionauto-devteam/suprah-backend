@@ -29,6 +29,7 @@ import logger from '../utils/logger';
 import { notifyOrgAdmins } from '../utils/safeNotification';
 import { SUPRAHPAY_PAGE_NOTE, suprahPayPageBranding } from '../utils/paymentBranding';
 import { SUPRAH_ISSUER_NAME } from '../utils/loadBilling';
+import { isLocalServerOnLiveDatabase } from '../utils/localServer';
 import {
   PAID_TIERS,
   TIER_IDS,
@@ -1048,6 +1049,12 @@ export async function syncPlan(orgId: unknown, options: { sub?: Stripe.Subscript
       sub = await stripe.subscriptions.retrieve(subId, { expand: ['default_payment_method'] });
     } catch (error: any) {
       if (error?.code !== 'resource_missing') throw error;
+      // A developer's computer can use the live database with another Stripe
+      // account's keys, so only the live site ends a plan Stripe can't find (2026-12-03).
+      if (isLocalServerOnLiveDatabase()) {
+        logger.warn({ organizationId: String(org._id) }, "Plan not found with this computer's Stripe keys; left as it is");
+        return false;
+      }
       await endCardPlan(org, subId, 'cancelled');
       return true;
     }

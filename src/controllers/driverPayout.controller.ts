@@ -12,6 +12,7 @@ import config from '../config';
 import logger from '../utils/logger';
 import { getSignedProofUrl } from '../utils/signedUrlCache';
 import { payoutAccountStatus, payoutFailedNotice } from '../utils/driverPayoutAccount';
+import { isLocalServerOnLiveDatabase } from '../utils/localServer';
 import { driverPayoutFailureReason, isDriverAccountProblem, isStripeError, isTemporaryStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 import Payment from '../models/Payment.model';
 import { driverPayGate } from '../utils/loadBilling';
@@ -556,7 +557,12 @@ const getDriverConnectStatus = asyncHandler(async (req: Request, res: Response) 
     const account = await stripe.accounts.retrieve(user.stripeConnectAccountId);
     res.json(new ApiResponse(200, payoutAccountStatus(account), 'Status retrieved'));
   } catch (err: any) {
-    if (err?.code === 'resource_missing') {
+    // The account is gone, or it's in another Stripe account (Stripe says
+    // account_invalid), for example after a move to a new one: the driver can
+    // connect again. Only the live site removes a saved account, because a
+    // developer's computer can use the live database with other keys (2026-12-03).
+    const accountMissing = err?.code === 'resource_missing' || err?.code === 'account_invalid';
+    if (accountMissing && !isLocalServerOnLiveDatabase()) {
       user.stripeConnectAccountId = undefined; await user.save();
       return res.json(new ApiResponse(200, { connected: false }, 'Account deleted'));
     }

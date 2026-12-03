@@ -801,6 +801,10 @@ describe('batch 6: Stripe records Stripe no longer has', () => {
 import { payoutAccountHold, payoutBankOf } from '../../src/utils/dealershipPayouts';
 import { confirmPayoutAccount, payoutAccountFor, payoutAccountForAdmin } from '../../src/services/dealershipPayouts.service';
 import { notifyOrgAdmins } from '../../src/utils/safeNotification';
+import fs from 'fs';
+import path from 'path';
+import ts from 'typescript';
+import { isLocalServerOnLiveDatabase } from '../../src/utils/localServer';
 
 describe('batch 7: payout account safety', () => {
   const BANK = { id: 'ba_1', object: 'bank_account', bank_name: 'STRIPE TEST BANK', last4: '6789', default_for_currency: true };
@@ -931,6 +935,96 @@ describe('batch 7: payout account safety', () => {
     payments.find.mockReturnValue(lean([]));
     const { res } = await call(listPayoutsForAdmin, {});
     expect(res.body.data.dealerships[0]).toMatchObject({ payoutAccountHold: 'replaced', payoutAccountConnected: true });
+  });
+
+  // 2026-12-03: developers' computers can use the live database with another Stripe account's keys.
+  describe("a payout account Stripe can't find", () => {
+    const saved = { env: process.env.NODE_ENV, live: process.env.ALLOW_PRODUCTION_DB };
+    const notFound = () => Object.assign(new Error('No such account'), { code: 'resource_missing' });
+    const developersComputer = () => {
+      process.env.NODE_ENV = 'development';
+      process.env.ALLOW_PRODUCTION_DB = 'live-database.example.net';
+    };
+    beforeEach(() => { delete process.env.ALLOW_PRODUCTION_DB; });
+    afterEach(() => {
+      process.env.NODE_ENV = saved.env;
+      if (saved.live === undefined) delete process.env.ALLOW_PRODUCTION_DB;
+      else process.env.ALLOW_PRODUCTION_DB = saved.live;
+    });
+
+    it("a dealership's is removed on the live site, so it can be set up again; a developer's computer leaves it", async () => {
+      orgs.findById.mockReturnValue(lean({ _id: ORG_ID, suprahPay: { stripeAccountId: 'acct_dealer' } }));
+      orgs.updateOne.mockClear();
+      stripe.accounts.retrieve.mockRejectedValueOnce(notFound()).mockRejectedValueOnce(notFound());
+
+      developersComputer();
+      expect(await payoutAccountFor(ORG_ID)).toEqual({ connected: true, error: expect.stringMatching(/live site/) });
+      expect(orgs.updateOne).not.toHaveBeenCalled();
+
+      delete process.env.ALLOW_PRODUCTION_DB;
+      expect(await payoutAccountFor(ORG_ID)).toEqual({ connected: false, needsReconnect: true });
+      expect(orgs.updateOne).toHaveBeenCalledWith(
+        { _id: ORG_ID, 'suprahPay.stripeAccountId': 'acct_dealer' },
+        { $unset: { 'suprahPay.stripeAccountId': '' } },
+      );
+    });
+
+    it("a driver's is removed on the live site; a developer's computer leaves it", async () => {
+      const driver = { _id: 'drv-1', role: 'driver', stripeConnectAccountId: 'acct_driver' as string | undefined, save: jest.fn(() => Promise.resolve()) };
+      (User.findById as jest.Mock).mockResolvedValue(driver);
+      stripe.accounts.retrieve.mockRejectedValueOnce(notFound()).mockRejectedValueOnce(notFound());
+
+      developersComputer();
+      const onComputer = await call(driverPayoutController.getDriverConnectStatus, { user: { _id: 'drv-1' } });
+      expect(onComputer.res.body.data).toMatchObject({ connected: true, error: expect.any(String) });
+      expect(driver.save).not.toHaveBeenCalled();
+      expect(driver.stripeConnectAccountId).toBe('acct_driver');
+
+      delete process.env.ALLOW_PRODUCTION_DB;
+      const onLive = await call(driverPayoutController.getDriverConnectStatus, { user: { _id: 'drv-1' } });
+      expect(onLive.res.body.data).toEqual({ connected: false });
+      expect(driver.save).toHaveBeenCalledTimes(1);
+      expect(driver.stripeConnectAccountId).toBeUndefined();
+    });
+
+    it("a driver's account in another Stripe account is removed, so they can connect again; any other Stripe problem leaves it", async () => {
+      const driver = { _id: 'drv-1', role: 'driver', stripeConnectAccountId: 'acct_old' as string | undefined, save: jest.fn(() => Promise.resolve()) };
+      (User.findById as jest.Mock).mockResolvedValue(driver);
+      const refuse = (type: string, code?: string) => stripe.accounts.retrieve.mockRejectedValueOnce(Object.assign(new Error('Stripe said no'), { type, code }));
+      const status = async () => (await call(driverPayoutController.getDriverConnectStatus, { user: { _id: 'drv-1' } })).res.body.data;
+
+      // Stripe unreachable, a wrong key, or a key without this permission.
+      for (const type of ['StripeConnectionError', 'StripeAuthenticationError', 'StripePermissionError']) {
+        refuse(type);
+        expect(await status()).toMatchObject({ connected: true, error: expect.any(String) });
+      }
+      expect(driver.save).not.toHaveBeenCalled();
+
+      // What Stripe answers for an account under another Stripe account.
+      developersComputer();
+      refuse('StripePermissionError', 'account_invalid');
+      expect(await status()).toMatchObject({ connected: true });
+      expect(driver.stripeConnectAccountId).toBe('acct_old');
+
+      delete process.env.ALLOW_PRODUCTION_DB;
+      refuse('StripePermissionError', 'account_invalid');
+      expect(await status()).toEqual({ connected: false });
+      expect(driver.stripeConnectAccountId).toBeUndefined();
+      expect(driver.save).toHaveBeenCalledTimes(1);
+    });
+
+    it("the live server (the compiled build) is never taken for a developer's computer", () => {
+      const env = { NODE_ENV: 'development', ALLOW_PRODUCTION_DB: 'live-database.example.net' } as NodeJS.ProcessEnv;
+      expect(isLocalServerOnLiveDatabase(env)).toBe(true);
+      expect(isLocalServerOnLiveDatabase({ ...env, NODE_ENV: 'production' })).toBe(false);
+      expect(isLocalServerOnLiveDatabase({ ...env, ALLOW_PRODUCTION_DB: ' ' })).toBe(false);
+
+      const source = fs.readFileSync(path.join(__dirname, '../../src/utils/localServer.ts'), 'utf8');
+      const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } });
+      const compiled = {} as { isLocalServerOnLiveDatabase: typeof isLocalServerOnLiveDatabase };
+      new Function('exports', '__filename', outputText)(compiled, '/app/dist/utils/localServer.js');
+      expect(compiled.isLocalServerOnLiveDatabase(env)).toBe(false);
+    });
   });
 
   it('who confirmed which account stays on the server', () => {
