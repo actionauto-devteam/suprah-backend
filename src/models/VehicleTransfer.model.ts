@@ -35,6 +35,8 @@ export interface IVehicleTransfer extends mongoose.Document {
   refType: 'vin' | 'stock';
   vehicleLabel?: string;
   keySource: string;
+  /** Where the car is sitting right now (Orem, Lehi, Orem Overflow, Lehi Overflow/Ranch…). */
+  vehicleLot?: string;
   locationKey: string;
   locationName: string;
   notes?: string;
@@ -61,6 +63,7 @@ const VehicleTransferSchema = new Schema<IVehicleTransfer>(
     refType: { type: String, enum: ['vin', 'stock'], default: 'stock' },
     vehicleLabel: { type: String, trim: true, maxlength: 120 },
     keySource: { type: String, required: true, trim: true, maxlength: 80 },
+    vehicleLot: { type: String, trim: true, maxlength: 80 },
     locationKey: { type: String, required: true, trim: true, lowercase: true, maxlength: 40 },
     locationName: { type: String, required: true, trim: true, maxlength: 60 },
     notes: { type: String, trim: true, maxlength: 500 },
@@ -103,6 +106,8 @@ export interface IVehicleTransferSettings extends mongoose.Document {
   techIds: Types.ObjectId[];
   managerIds: Types.ObjectId[];
   keySources: string[];
+  /** Quick picks for "Where's the car now?" */
+  vehicleLots: string[];
   /** Coaching targets, in minutes. Times over these show amber, then red at 2×. */
   targetWaitMinutes: number;
   targetTransferMinutes: number;
@@ -122,6 +127,7 @@ export const DEFAULT_TRANSFER_LOCATIONS: ITransferLocation[] = [
   { key: 'lehi', name: 'Lehi', active: true },
 ];
 export const DEFAULT_KEY_SOURCES = ['Key kiosk', 'Key board', 'Lot tech has keys', 'Sales desk', 'Service'];
+export const DEFAULT_VEHICLE_LOTS = ['Orem', 'Lehi', 'Orem Overflow', 'Lehi Overflow/Ranch'];
 
 const VehicleTransferSettingsSchema = new Schema<IVehicleTransferSettings>(
   {
@@ -130,6 +136,7 @@ const VehicleTransferSettingsSchema = new Schema<IVehicleTransferSettings>(
     techIds: { type: [Schema.Types.ObjectId], default: [] },
     managerIds: { type: [Schema.Types.ObjectId], default: [] },
     keySources: { type: [String], default: () => [...DEFAULT_KEY_SOURCES] },
+    vehicleLots: { type: [String], default: () => [...DEFAULT_VEHICLE_LOTS] },
     targetWaitMinutes: { type: Number, default: 10, min: 1, max: 240 },
     targetTransferMinutes: { type: Number, default: 15, min: 1, max: 240 },
   },
@@ -149,3 +156,40 @@ export async function nextTransferNumber(organizationId: Types.ObjectId | string
   const doc = await VehicleTransferCounter.findOneAndUpdate({ organizationId }, { $inc: { seq: 1 } }, { upsert: true, new: true, setDefaultsOnInsert: true }).lean();
   return (doc as any).seq;
 }
+
+/* ───────────────────────── notes board ───────────────────────── */
+
+export const TRANSFER_NOTE_KINDS = ['note', 'message', 'disclosure'] as const;
+export type TransferNoteKind = (typeof TRANSFER_NOTE_KINDS)[number];
+
+export interface ITransferNote extends mongoose.Document {
+  organizationId: Types.ObjectId;
+  /** Set when the note is about one transfer; empty = the shared board. */
+  transferId?: Types.ObjectId | null;
+  kind: TransferNoteKind;
+  body: string;
+  pinned: boolean;
+  locationKey?: string | null;
+  author: { id?: Types.ObjectId; name?: string };
+  editedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const TransferNoteSchema = new Schema<ITransferNote>(
+  {
+    organizationId: { type: Schema.Types.ObjectId, required: true, index: true },
+    transferId: { type: Schema.Types.ObjectId, default: null, index: true },
+    kind: { type: String, enum: TRANSFER_NOTE_KINDS, default: 'note' },
+    body: { type: String, required: true, trim: true, maxlength: 2000 },
+    pinned: { type: Boolean, default: false },
+    locationKey: { type: String, trim: true, lowercase: true, maxlength: 40, default: null },
+    author: { type: PersonSchema, required: true },
+    editedAt: { type: Date },
+  },
+  { timestamps: true },
+);
+TransferNoteSchema.index({ organizationId: 1, transferId: 1, pinned: -1, createdAt: -1 });
+
+export const TransferNote =
+  (mongoose.models.TransferNote as mongoose.Model<ITransferNote>) || mongoose.model<ITransferNote>('TransferNote', TransferNoteSchema);
