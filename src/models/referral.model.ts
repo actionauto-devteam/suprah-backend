@@ -5,6 +5,8 @@ export interface IReferral extends Document {
     referrerId: mongoose.Types.ObjectId;
     referredUserId: mongoose.Types.ObjectId;
     referralCodeUsed: string;
+    /** When a payment claimed this referral's reward (2026-11-30): only one ever can. */
+    rewardClaimedAt?: Date | null;
     createdAt: Date;
     updatedAt: Date;
 }
@@ -35,6 +37,10 @@ const ReferralSchema = new Schema(
             required: true,
             trim: true,
             uppercase: true,
+        },
+        rewardClaimedAt: {
+            type: Date,
+            default: null,
         },
     },
     {
