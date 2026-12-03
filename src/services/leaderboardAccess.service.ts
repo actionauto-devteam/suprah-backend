@@ -25,20 +25,49 @@ export async function leaderboardViewer(id: string, orgId: string): Promise<Lead
   return recordingPrincipal(id, orgId);
 }
 
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export async function leaderboardRole(viewer: LeaderboardViewer): Promise<{ view: boolean; edit: boolean }> {
+  let crmRole = '';
+  let mainAdmin = false;
+  let mainManager = false;
+  const readMain = (main: any) => {
+    mainAdmin = mainAdmin || ['admin', 'super_admin'].includes(String(main?.role || '')) || main?.organizationRole === 'admin';
+    mainManager = mainManager || main?.organizationRole === 'manager';
+  };
+  if (viewer.kind === 'crm') {
+    const crm: any = await CrmUser.findOne({ _id: viewer.id, organizationId: viewer.orgId }).select('role email').lean();
+    crmRole = String(crm?.role || '');
+    const email = String(crm?.email || '').trim().toLowerCase();
+    if (email) {
+      readMain(await User.findOne({ email, organizationId: viewer.orgId, isActive: { $ne: false }, role: { $in: STAFF_ROLES } }).select('role organizationRole').lean());
+    }
+  } else {
+    const main: any = await User.findOne({ _id: viewer.id, organizationId: viewer.orgId }).select('role organizationRole email').lean();
+    readMain(main);
+    const email = String(main?.email || '').trim();
+    if (email) {
+      const crm: any = await CrmUser.findOne({
+        email: new RegExp(`^${escapeRegex(email)}$`, 'i'),
+        organizationId: viewer.orgId,
+        isActive: true,
+        isOffboarded: { $ne: true },
+        isSystem: { $ne: true },
+      }).select('role').lean();
+      crmRole = String(crm?.role || '');
+    }
+  }
+  const admin = viewer.admin || crmRole === 'admin' || mainAdmin;
+  return { view: admin || crmRole === 'manager' || mainManager, edit: admin };
+}
+
 export async function canViewLeaderboard(viewer: LeaderboardViewer): Promise<boolean> {
-  if (viewer.admin) return true;
-  const grant = await LeaderboardAccess.exists({
-    organizationId: viewer.orgId,
-    principalId: viewer.id,
-    principalKind: viewer.kind,
-    allowed: true,
-  });
-  return Boolean(grant);
+  return (await leaderboardRole(viewer)).view;
 }
 
 export async function requireLeaderboardAccess(viewer: LeaderboardViewer): Promise<void> {
   if (!(await canViewLeaderboard(viewer))) {
-    throw new ApiError(403, 'You do not have access to the Leaderboard. Ask an admin to give you access.');
+    throw new ApiError(403, 'The Leaderboard is for managers and admins.');
   }
 }
 

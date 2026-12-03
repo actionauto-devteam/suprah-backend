@@ -489,6 +489,44 @@ describe('Stage 41B local MongoDB verification', () => {
   });
 });
 
+describe('Phase 97: the recording notice no longer hangs up a call that was answered', () => {
+  it('the notice ending on the rep line, the browser line or the other side of a connected call does not hang up', async () => {
+    const answered = await select('1');
+    const agentLeg = `agent-${answered._id}`;
+    await CallLog.updateOne({ _id: answered._id }, { $set: { status: 'in-progress', agentLegCallControlId: agentLeg, answeredAt: new Date() } });
+    await comm.handleSpeakEnded({ call_control_id: agentLeg, call_session_id: answered.providerCallSessionId, client_state: tag('agent-leg', answered), status: 'completed' });
+    await comm.handleSpeakEnded({ call_control_id: `browser-${answered._id}`, call_session_id: answered.providerCallSessionId, status: 'completed' });
+    const outbound = await CallLog.create({ orgId, direction: 'outbound', from: config.inboundNumber, to: '+18015559901', status: 'in-progress',
+      providerCallControlId: `out-${now}-${++serial}`, providerCallSessionId: `out-session-${now}-${serial}` });
+    const outboundTag = Buffer.from(JSON.stringify({ kind: 'recording-outbound', callLogId: String(outbound._id) })).toString('base64');
+    await comm.handleSpeakEnded({ call_control_id: `out-browser-${serial}`, call_session_id: outbound.providerCallSessionId, client_state: outboundTag, status: 'completed' });
+    await comm.handleSpeakEnded({ call_control_id: `out-browser-plain-${serial}`, call_session_id: outbound.providerCallSessionId, status: 'completed' });
+    await comm.handleSpeakEnded({ call_control_id: outbound.providerCallControlId, call_session_id: outbound.providerCallSessionId, status: 'completed' });
+    await comm.handleSpeakEnded({ call_control_id: agentLeg, client_state: tag('agent-leg', answered), status: 'completed' });
+    await comm.handleSpeakEnded({ call_control_id: `out-browser-nosession-${serial}`, client_state: outboundTag, status: 'completed' });
+    await comm.handleSpeakEnded({ call_control_id: outbound.providerCallControlId, status: 'completed' });
+    expect(telnyx.hangupCall).not.toHaveBeenCalled();
+    expect((await CallLog.findById(answered._id)).status).toBe('in-progress');
+  });
+
+  it('the missed-call message and a call with no dealership still hang up after speaking', async () => {
+    const missedCall = await CallLog.create({ orgId, direction: 'inbound', from: '+18015559902', to: config.inboundNumber, status: 'missed',
+      providerCallControlId: `missed-${now}-${++serial}`, providerCallSessionId: `missed-session-${now}-${serial}` });
+    await comm.handleSpeakEnded({ call_control_id: missedCall.providerCallControlId, call_session_id: missedCall.providerCallSessionId, status: 'completed' });
+    expect(telnyx.hangupCall).toHaveBeenCalledWith(missedCall.providerCallControlId);
+    (telnyx.hangupCall as jest.Mock).mockClear();
+    await comm.handleSpeakEnded({ call_control_id: missedCall.providerCallControlId, call_session_id: missedCall.providerCallSessionId, client_state: tag('agent-leg', missedCall), status: 'completed' });
+    expect(telnyx.hangupCall).toHaveBeenCalledWith(missedCall.providerCallControlId);
+    const refused = `refused-${now}-${++serial}`;
+    await comm.handleSpeakEnded({ call_control_id: refused, call_session_id: `refused-session-${now}-${serial}`, status: 'completed' });
+    expect(telnyx.hangupCall).toHaveBeenCalledWith(refused);
+    const ended = await CallLog.create({ orgId, direction: 'outbound', from: config.inboundNumber, to: '+18015559903', status: 'completed',
+      providerCallControlId: `ended-${now}-${++serial}`, providerCallSessionId: `ended-session-${now}-${serial}` });
+    await comm.handleSpeakEnded({ call_control_id: `ended-other-${serial}`, call_session_id: ended.providerCallSessionId, status: 'completed' });
+    expect(telnyx.hangupCall).toHaveBeenCalledWith(`ended-other-${serial}`);
+  });
+});
+
 describe('Phase 88: answering a call can no longer be cut off by the ring timer, and each tab gets its own phone line', () => {
   it('pressing Answer starts a new answer window, so the old ring timer and the sweep cannot cut the call', async () => {
     const call = await select('1');

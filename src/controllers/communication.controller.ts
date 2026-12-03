@@ -42,10 +42,10 @@ import { attentionOrgIds } from '../services/aiHumanAttention.service';
 import { loadPhoneLeads, classifyInquiryScope } from '../services/vehicleInquiryContext.service';
 import { leadHandlingTimeline, recordLeadHandling } from '../services/leadHandling.service';
 import { openMessageMedia, type OutgoingTextFile } from '../services/textMedia.service';
-import { recordRepReplySafely } from '../services/leadAutoAssign.service';
+import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
 
 function assignmentOf(lead: any) {
-  return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null, helperReps: lead.helperReps || [] } : null;
+  return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null } : null;
 }
 
 const isBulkSend = (value: unknown) => value === true || value === "true";
@@ -158,7 +158,7 @@ export const replyToConversation = asyncHandler(async (req: Request, res: Respon
   });
 
   const assignedLead = (conversation as any).leadId
-    ? await recordRepReplySafely({ orgId, leadId: (conversation as any).leadId, sender: actor(req), channel: "sms", ipAddress: req.ip })
+    ? await claimUnassignedLeadSafely({ orgId, leadId: (conversation as any).leadId, sender: actor(req), channel: "sms", ipAddress: req.ip })
     : null;
 
   res.status(201).json(new ApiResponse(201, { message: result.message, assignment: assignmentOf(assignedLead) }, "Message sent"));
@@ -332,7 +332,7 @@ export async function sendManualLeadSms(input: {
   const textedThatLead = Boolean(leadId) && input.autoAssign !== false
     && (claim?.kind === "proceed" || await leadUsesPhone(orgId, leadId, toPhone));
   const assignedLead = textedThatLead
-    ? await recordRepReplySafely({ orgId, leadId, sender: user, channel: "sms", ipAddress: input.ipAddress })
+    ? await claimUnassignedLeadSafely({ orgId, leadId, sender: user, channel: "sms", ipAddress: input.ipAddress })
     : null;
   return { duplicate: false, message: result.message, conversation: result.conversation, assignedLead };
 }
@@ -468,7 +468,7 @@ export async function buildLeadTimeline(
   const beforeDate = cursor?.occurredAt || null;
 
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: orgId })
-    .select("firstName lastName email phone vehicle channel source subject body parsedContent comments notes statusHistory assignmentHistory createdAt updatedAt")
+    .select("firstName lastName email phone vehicle channel source subject body parsedContent comments notes statusHistory assignmentHistory splitHistory createdAt updatedAt")
     .lean();
   if (!lead) throw new ApiError(404, "Lead not found");
   const handling = await leadHandlingTimeline(orgId, lead).catch(() => null);
@@ -901,8 +901,66 @@ export const claimCall = asyncHandler(async (req: Request, res: Response) => {
 
 export const confirmCallAnswered = asyncHandler(async (req: Request, res: Response) => {
   const call = await comm.confirmBrowserAnswered({ callId: req.params.id, orgId: orgOf(req), user: actor(req), revision: req.body?.revision });
+  const id = String(req.params.id || "");
+  if (req.body?.timings && isValidObjectId(id) && await CallLog.exists({ _id: id, orgId: orgOf(req) })) logAnswerTimings(id, req.body);
   res.json(new ApiResponse(200, { updated: Boolean(call) }, "Call answer noted"));
 });
+
+export const reportCallQuality = asyncHandler(async (req: Request, res: Response) => {
+  const id = String(req.params.id || "");
+  if (isValidObjectId(id) && await CallLog.exists({ _id: id, orgId: orgOf(req) })) logCallQuality(id, req.body);
+  res.json(new ApiResponse(200, { received: true }, "Call quality noted"));
+});
+
+const ANSWER_TIMING_KEYS = ["tapToMic", "micToLine", "lineToClaim", "claimToLeg", "legToActive"] as const;
+const QUALITY_PATHS = new Set(["host", "srflx", "prflx", "relay"]);
+const QUALITY_PROTOCOLS = new Set(["udp", "tcp", "tls"]);
+
+function reportedMs(value: unknown): number | null {
+  const number = Number(value);
+  return value !== null && value !== "" && Number.isFinite(number) && number >= 0 ? Math.min(Math.round(number), 600_000) : null;
+}
+
+function reportedToken(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9:._-]{1,64}$/.test(value) ? value : null;
+}
+
+function logAnswerTimings(callId: unknown, body: any): void {
+  const timings = body?.timings;
+  if (!timings || typeof timings !== "object") return;
+  const parts = ANSWER_TIMING_KEYS.map((key) => {
+    const ms = reportedMs(timings[key]);
+    return ms === null ? "" : `${key}=${ms}ms`;
+  }).filter(Boolean);
+  if (!parts.length) return;
+  console.info([
+    `[call-answer] call=${tailOf(callId)}`,
+    ...parts,
+    `line=${body?.lineReused === true ? "reused" : body?.lineReused === false ? "new" : "-"}`,
+    `resumed=${body?.resumed === true ? "yes" : "no"}`,
+    `net=${reportedToken(body?.network) ?? "-"}`,
+    `leg=${tailOf(reportedToken(body?.legId))}`,
+  ].join(" "));
+}
+
+function logCallQuality(callId: string, body: any): void {
+  const pick = (value: unknown, allowed: Set<string>) => (typeof value === "string" && allowed.has(value) ? value : "-");
+  const seconds = reportedMs(body?.at);
+  const metrics = ([["rtt", body?.rttMs], ["jitter", body?.jitterMs], ["buffer", body?.jitterBufferMs], ["lost", body?.packetsLost], ["received", body?.packetsReceived]] as const)
+    .map(([name, value]) => {
+      const number = reportedMs(value);
+      return number === null ? "" : `${name}=${number}`;
+    })
+    .filter(Boolean);
+  console.info([
+    `[call-quality] call=${tailOf(callId)}`,
+    `at=${seconds === null ? "-" : Math.min(seconds, 7200)}s`,
+    `dir=${body?.direction === "outbound" ? "out" : body?.direction === "inbound" ? "in" : "-"}`,
+    `path=${pick(body?.candidateType, QUALITY_PATHS)}/${pick(body?.protocol, QUALITY_PROTOCOLS)}`,
+    ...metrics,
+    `net=${reportedToken(body?.network) ?? "-"}`,
+  ].join(" "));
+}
 
 /** Browser-originated outbound call lifecycle logging. */
 export const logClientCall = asyncHandler(async (req: Request, res: Response) => {
@@ -964,7 +1022,7 @@ async function callSnapshot(payload: any, tag: any): Promise<any> {
   return CallLog.findOne(query).select("status routing.revision routing.stage providerCallControlId").lean().catch(() => null);
 }
 
-function logCallEvent(type: string, payload: any, tag: any, before: any, after: any, ms: number, ok: boolean): void {
+function logCallEvent(type: string, payload: any, tag: any, before: any, after: any, ms: number, ok: boolean, delayMs: number | null = null): void {
   const call = after || before;
   const parts = [
     `[call-event] ${type}`,
@@ -977,6 +1035,7 @@ function logCallEvent(type: string, payload: any, tag: any, before: any, after: 
     ...(payload?.hangup_cause ? [`cause=${String(payload.hangup_cause).slice(0, 40)}`] : []),
     ...(tag?.kind === "ivr-menu" && payload?.digits ? [`digit=${String(payload.digits).slice(0, 2)}`] : []),
     `ms=${ms}`,
+    ...(delayMs === null ? [] : [`delay=${delayMs}`]),
     ok ? "ok" : "error",
   ];
   console.info(parts.join(" "));
@@ -999,6 +1058,8 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
   const event = req.body?.data;
   const type: string = event?.event_type || "";
   const payload = event?.payload || {};
+  const occurredAt = Date.parse(String(event?.occurred_at || ""));
+  const deliveryDelayMs = Number.isFinite(occurredAt) ? Math.max(0, Date.now() - occurredAt) : null;
 
   if (type.startsWith('call.recording.')) {
     await recording.enqueueRecordingEvent(event.id, type, payload);
@@ -1061,7 +1122,7 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
         if (!browserLine && recording.decodeRecordingState(payload.client_state)?.kind !== 'recording-outbound') await comm.handleCallHangup(payload);
         break;
       case "call.speak.ended":
-        if (!await recording.finishRecordingDisclosure(payload)) await comm.handleSpeakEnded(payload);
+        if (!browserLine && !await recording.finishRecordingDisclosure(payload)) await comm.handleSpeakEnded(payload);
         break;
       case 'call.gather.ended':
         await comm.handleCallGatherEnded(payload);
@@ -1073,7 +1134,7 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
     handled = false;
     console.error(`[comm] webhook handler error for ${type}:`, err);
   }
-  if (callEvent) logCallEvent(type, payload, eventTag, before, await callSnapshot(payload, eventTag), Date.now() - handledAt, handled);
+  if (callEvent) logCallEvent(type, payload, eventTag, before, await callSnapshot(payload, eventTag), Date.now() - handledAt, handled, deliveryDelayMs);
   if (['call.initiated', 'call.answered', 'call.bridged', 'call.hangup'].includes(type)) {
     try { await recording.observeRecordingCall(type, payload); }
     catch (err) { console.error('[recording] Call evidence will be retried from the queue', err); }

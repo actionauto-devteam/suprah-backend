@@ -14,8 +14,10 @@ import {
   badgesByKey,
   buildCheckpoints,
   buildEntries,
+  buildByAction,
   buildFeed,
   buildRecords,
+  EVENT_SCORES,
   buildTrend,
   clearLeaderboardCache,
   companyWallTimeUtc,
@@ -168,6 +170,43 @@ describe('Real-DB: Leaderboard numbers from real records (local test DB only)', 
     expect(totals).toMatchObject({ callsMade: 3, callsAnswered: 1, callsTotal: 4, missedCalls: 1, incomingCalls: 2, leadsCreated: 3, activeUsers: 3, appointmentsCompleted: 1, transactionsCompleted: 1, onboardingsCompleted: 1, messagesSent: 3 });
   });
 
+  it('gives half a sale to each rep on a split deal, and nothing to a second rep added before the split rule', async () => {
+    const splitLead = new mongoose.Types.ObjectId();
+    const helperLead = new mongoose.Types.ObjectId();
+    const goneLead = new mongoose.Types.ObjectId();
+    await Lead.collection.insertMany([
+      { _id: goneLead, organizationId: orgId, firstName: 'Gus', lastName: 'Gone', phone: '+18015550013', source: 'Website', status: 'Sold', assignedTo: anaMain, splitRep: { userId: new mongoose.Types.ObjectId(), name: 'Left Company', markedAt: mst('2026-06-10T09:00:00') }, createdAt: mst('2026-06-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: mst('2026-06-10T19:00:00'), changedBy: caraCrm }] },
+      { _id: splitLead, organizationId: orgId, firstName: 'Sam', lastName: 'Split', phone: '+18015550011', source: 'Website', status: 'Sold', assignedTo: anaMain, splitRep: { userId: benMain, name: 'Ben Main', markedAt: mst('2026-06-10T09:00:00') }, createdAt: mst('2026-06-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: mst('2026-06-10T16:00:00'), changedBy: anaCrm }] },
+      { _id: helperLead, organizationId: orgId, firstName: 'Hal', lastName: 'Helper', phone: '+18015550012', source: 'Website', status: 'Sold', assignedTo: benMain, helperReps: [{ userId: anaMain, name: 'Ana Caller', addedAt: mst('2026-06-01T09:00:00') }], createdAt: mst('2026-06-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: mst('2026-06-10T17:00:00'), changedBy: benMain }] },
+    ] as any[]);
+    const purchase = await CustomerPurchase.collection.insertOne({ organizationId: ORG, leadId: splitLead, vehicle: { label: '2021 Ford F-150' }, soldAt: mst('2026-06-10T18:00:00'), salespersonId: anaMain, salespersonName: 'Ana Caller', source: 'manual', createdBy: { userId: String(caraCrm), name: 'Cara Admin' }, createdAt: mst('2026-06-10T18:05:00') } as any);
+    try {
+      const period = resolvePeriod({ period: 'custom', from: '2026-06-10', to: '2026-06-10' }, NOW);
+      const data = await loadPeriodData(ORG, period.start, period.end);
+      const byPerson = kpisByPerson(data);
+      expect(byPerson.get('ana@p55.test')).toMatchObject({ leadsConverted: 1, transactionsCompleted: 0.5 });
+      expect(byPerson.get('ben@p55.test')).toMatchObject({ leadsConverted: 1.5, transactionsCompleted: 0.5 });
+      expect(byPerson.get('cara@p55.test')?.leadsConverted ?? 0).toBe(0);
+      expect(teamTotals(data, byPerson)).toMatchObject({ transactionsCompleted: 1 });
+      const actions = new Map(buildByAction(data).map((row) => [row._id, row.count]));
+      expect(actions.get('lead_converted')).toBe(2.5);
+      expect(actions.get('transaction_completed')).toBe(1);
+      const feed = buildFeed(data, 50).filter((item) => item.customer === 'Sam Split');
+      const sold = feed.filter((item) => item.actionType === 'lead_converted');
+      const sale = feed.filter((item) => item.actionType === 'transaction_completed');
+      expect(sold).toHaveLength(2);
+      expect(sold.every((item) => item.score === EVENT_SCORES.lead_converted / 2 && item.detail.includes('split deal (half)'))).toBe(true);
+      expect(sale.map((item) => item.score)).toEqual([EVENT_SCORES.transaction_completed / 2, EVENT_SCORES.transaction_completed / 2]);
+      const helperSold = buildFeed(data, 50).filter((item) => item.customer === 'Hal Helper' && item.actionType === 'lead_converted');
+      expect(helperSold).toHaveLength(1);
+      expect(helperSold[0].score).toBe(EVENT_SCORES.lead_converted);
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: [splitLead, helperLead, goneLead] } });
+      await CustomerPurchase.collection.deleteOne({ _id: purchase.insertedId });
+      clearLeaderboardCache();
+    }
+  });
+
   it('ranks everyone by calls, hides former staff and compares with the day before', async () => {
     const period = resolvePeriod({ period: 'custom', from: '2026-11-10', to: '2026-11-10' }, NOW);
     const prev = previousPeriod(period);
@@ -249,22 +288,26 @@ describe('Real-DB: Leaderboard numbers from real records (local test DB only)', 
     expect(await UserBadge.exists({ organizationId: orgId, badgeId: 'top_weekly', periodKey: 'week-2026-11-09' })).toBeTruthy();
   });
 
-  it('lets admins choose who can see the Leaderboard', async () => {
+  it('lets admins and managers see the Leaderboard, and old grants no longer give access', async () => {
     const admin = await leaderboardViewer(String(caraCrm), ORG);
     const eve = await leaderboardViewer(String(eveCrm), ORG);
+    const ana = await leaderboardViewer(String(anaCrm), ORG);
     const ben = await leaderboardViewer(String(benMain), ORG);
     expect(admin.admin).toBe(true);
     expect(await canViewLeaderboard(admin)).toBe(true);
-    expect(await canViewLeaderboard(eve)).toBe(false);
+    expect(await canViewLeaderboard(eve)).toBe(true);
+    expect(await canViewLeaderboard(ana)).toBe(false);
     expect(await canViewLeaderboard(ben)).toBe(false);
 
     await setLeaderboardAccess({ admin, principalId: String(eveCrm), principalKind: 'crm', allowed: true });
+    await setLeaderboardAccess({ admin, principalId: String(anaCrm), principalKind: 'crm', allowed: true });
     await setLeaderboardAccess({ admin, principalId: String(benMain), principalKind: 'main', allowed: true });
-    expect(await canViewLeaderboard(eve)).toBe(true);
-    expect(await canViewLeaderboard(ben)).toBe(true);
+    expect(await canViewLeaderboard(ana)).toBe(false);
+    expect(await canViewLeaderboard(ben)).toBe(false);
 
     await setLeaderboardAccess({ admin, principalId: String(eveCrm), principalKind: 'crm', allowed: false });
-    expect(await canViewLeaderboard(eve)).toBe(false);
+    await setLeaderboardAccess({ admin, principalId: String(anaCrm), principalKind: 'crm', allowed: false });
+    expect(await canViewLeaderboard(eve)).toBe(true);
 
     expect(await errorOf(setLeaderboardAccess({ admin: ben, principalId: String(eveCrm), principalKind: 'crm', allowed: true }))).toMatchObject({ status: 403 });
     expect(await errorOf(setLeaderboardAccess({ admin, principalId: String(caraCrm), principalKind: 'crm', allowed: false }))).toMatchObject({ status: 400 });

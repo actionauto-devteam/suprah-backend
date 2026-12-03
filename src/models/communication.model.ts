@@ -149,6 +149,7 @@ const CommunicationMessageSchema = new Schema<ICommunicationMessage>(
 );
 
 CommunicationMessageSchema.index({ conversationId: 1, createdAt: -1 });
+CommunicationMessageSchema.index({ orgId: 1, createdAt: 1 });
 
 /* --------------------------------- CallLog ------------------------------ */
 

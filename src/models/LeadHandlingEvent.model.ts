@@ -34,6 +34,7 @@ const LeadHandlingEventSchema = new Schema<ILeadHandlingEvent>(
 
 LeadHandlingEventSchema.index({ organizationId: 1, leadId: 1, at: -1 });
 LeadHandlingEventSchema.index({ organizationId: 1, 'actor.userId': 1 });
+LeadHandlingEventSchema.index({ organizationId: 1, action: 1, at: 1 });
 
 const LeadHandlingEvent = mongoose.model<ILeadHandlingEvent>('LeadHandlingEvent', LeadHandlingEventSchema);
 

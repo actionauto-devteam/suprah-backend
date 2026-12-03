@@ -29,6 +29,7 @@ const WebChatMessageSchema: Schema<IWebChatMessage> = new Schema(
 
 WebChatMessageSchema.index({ sessionId: 1, createdAt: 1 });
 WebChatMessageSchema.index({ leadId: 1, createdAt: 1 });
+WebChatMessageSchema.index({ organizationId: 1, createdAt: 1 });
 
 const WebChatMessage = mongoose.model<IWebChatMessage>('WebChatMessage', WebChatMessageSchema);
 

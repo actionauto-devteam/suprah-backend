@@ -52,13 +52,9 @@ async function firstActiveOwner(organizationId: string, ids: unknown[]): Promise
   return '';
 }
 
-async function activeHelperIds(organizationId: string, lead: any): Promise<string[]> {
-  const ids: string[] = [];
-  for (const rep of (lead?.helperReps || []) as any[]) {
-    const id = await firstActiveOwner(organizationId, [rep?.userId]);
-    if (id) ids.push(id);
-  }
-  return ids;
+async function activeSplitIds(organizationId: string, lead: any): Promise<string[]> {
+  const id = lead?.splitRep?.userId ? await firstActiveOwner(organizationId, [lead.splitRep.userId]) : '';
+  return id ? [id] : [];
 }
 
 async function teamWithMembers(organizationId: string, groupId: unknown): Promise<LeadTeam | null> {
@@ -133,12 +129,12 @@ async function pickLeadNoticePeople(
 ): Promise<{ audience: Exclude<LeadNoticeAudience, 'admins' | 'nobody'>; ids: string[] } | null> {
   const leadId = validId(input.leadId);
   const lead: any = leadId
-    ? await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo helperReps status comments notes.authorType notes.mentionedGroupIds').lean()
+    ? await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo splitRep status comments notes.authorType notes.mentionedGroupIds').lean()
     : null;
 
   const customerReply = input.assignedOwnerOnly || input.type === 'lead_message';
   const owner = await firstActiveOwner(organizationId, customerReply ? [lead?.assignedTo] : [...(input.ownerIds || []), lead?.assignedTo]);
-  const owners = [...new Set([owner, ...(await activeHelperIds(organizationId, lead))].filter(Boolean))];
+  const owners = [...new Set([owner, ...(await activeSplitIds(organizationId, lead))].filter(Boolean))];
   if (owners.length) return { audience: 'owner', ids: owners };
   if (customerReply) {
     if (!lead || lead.status === NOT_A_LEAD_STATUS) return { audience: 'owner', ids: [] };

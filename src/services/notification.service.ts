@@ -69,6 +69,7 @@ const TYPE_CATEGORY_MAP: Record<string, NotificationCategory> = {
   missed_call: 'crm',
   lead_message: 'crm',
   lead_rep_replied: 'crm',
+  lead_split_deal: 'crm',
   automation_alert: 'crm',
   suprah_meet_invited: 'crm', suprah_meet_reminder: 'crm', suprah_meet_live: 'crm',
 
@@ -317,6 +318,7 @@ const createNotification = async (params: CreateNotificationParams) => {
       missed_call: metadata?.route || '/crm/leads',
       lead_message: metadata?.route || '/crm/leads',
       lead_rep_replied: metadata?.route || '/crm/leads',
+      lead_split_deal: metadata?.route || '/crm/leads',
       automation_alert: metadata?.route || '/crm/settings/ai-agent?tab=automation',
       new_lead: metadata?.route || '/crm/dashboard',
       lead_assigned: '/crm/dashboard',

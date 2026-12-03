@@ -14,6 +14,7 @@ import { isGenuineDemoLead } from '../constants/leadSource';
 import { computeScore, DEFAULT_KPI_WEIGHTS } from './kpiEngine.service';
 import { COMPANY_TZ, addDaysToDateStr, getCompanyDayRange, toCompanyDateStr, zoneOffsetMinutes } from '../utils/companyTimezone';
 import { ApiError } from '../utils/ApiError';
+import { soldCreditShares } from '../utils/soldCredit';
 
 export const PERIOD_PRESETS = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'custom'] as const;
 export type PeriodPreset = (typeof PERIOD_PRESETS)[number];
@@ -65,6 +66,7 @@ export interface StaffEvent {
   responseMin?: number;
   channel?: 'text' | 'chat' | 'email';
   detail?: string;
+  credit?: number;
 }
 
 export interface CallRow {
@@ -430,7 +432,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
       .select('assignedTo source phone createdAt')
       .lean(),
     Lead.find({ organizationId: orgObjectId, statusHistory: { $elemMatch: { to: { $in: SOLD_STATUSES }, changedAt: range } } })
-      .select('assignedTo statusHistory firstName lastName phone email')
+      .select('assignedTo splitRep statusHistory firstName lastName phone email')
       .lean(),
     Appointment.find({ organizationId: { $in: orgIds.map(String) }, createdAt: range, status: { $ne: 'cancelled' }, entryType: { $nin: NOT_APPOINTMENTS } })
       .select('salesperson createdBy createdAt startTime customerBooking leadId title')
@@ -454,7 +456,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
   const leadInfo = new Map<string, any>();
   if (leadIds.size) {
     const leads = await Lead.find({ _id: { $in: Array.from(leadIds) }, organizationId: orgObjectId })
-      .select('firstName lastName phone email createdAt')
+      .select('firstName lastName phone email createdAt assignedTo splitRep')
       .lean();
     for (const lead of leads as any[]) leadInfo.set(String(lead._id), lead);
   }
@@ -593,16 +595,22 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
       .filter((item: any) => SOLD_STATUSES.includes(item.to) && item.changedAt && inRange(new Date(item.changedAt), start, end))
       .sort((a: any, b: any) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())[0];
     if (!entry) continue;
-    const key = (lead.assignedTo && keyOf(people, lead.assignedTo)) || (entry.changedBy && keyOf(people, entry.changedBy));
-    if (!key) continue;
-    events.push({
-      id: `${String(lead._id)}:sold`,
-      type: 'lead_converted',
-      key,
-      at: new Date(entry.changedAt),
-      leadId: String(lead._id),
-      customer: leadName(lead),
-      detail: String(entry.to),
+    const fallback = entry.changedBy ? keyOf(people, entry.changedBy) : null;
+    const shares = soldCreditShares(lead.assignedTo, lead.splitRep);
+    const credits = shares.length ? shares : [{ userId: '', credit: 1 }];
+    credits.forEach((share, index) => {
+      const key = (share.userId && keyOf(people, share.userId)) || (credits.length === 1 ? fallback : null);
+      if (!key) return;
+      events.push({
+        id: index ? `${String(lead._id)}:sold:split` : `${String(lead._id)}:sold`,
+        type: 'lead_converted',
+        key,
+        at: new Date(entry.changedAt),
+        leadId: String(lead._id),
+        customer: leadName(lead),
+        detail: String(entry.to),
+        ...(share.credit !== 1 ? { credit: share.credit } : {}),
+      });
     });
   }
 
@@ -625,18 +633,24 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
   }
 
   for (const purchase of purchaseDocs as any[]) {
-    const key = (purchase.salespersonId && keyOf(people, purchase.salespersonId)) || keyOf(people, purchase.createdBy?.userId);
-    if (!key) continue;
     const vehicle = purchase.vehicle || {};
-    events.push({
-      id: String(purchase._id),
-      type: 'transaction_completed',
-      key,
+    const linkedLead = purchase.leadId ? leadInfo.get(String(purchase.leadId)) : null;
+    const base = {
+      type: 'transaction_completed' as const,
       at: new Date(purchase.soldAt),
       leadId: purchase.leadId ? String(purchase.leadId) : undefined,
-      customer: leadName(leadInfo.get(String(purchase.leadId || ''))),
+      customer: leadName(linkedLead),
       detail: String(vehicle.label || [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ')),
-    });
+    };
+    const shares = linkedLead ? soldCreditShares(linkedLead.assignedTo, linkedLead.splitRep) : [];
+    const splitKeys = shares.length === 2 ? shares.map((share) => keyOf(people, share.userId)) : [];
+    if (splitKeys.length === 2 && splitKeys.every(Boolean)) {
+      splitKeys.forEach((key, index) => events.push({ ...base, id: index ? `${String(purchase._id)}:split` : String(purchase._id), key: key as string, credit: 0.5 }));
+      continue;
+    }
+    const key = (purchase.salespersonId && keyOf(people, purchase.salespersonId)) || keyOf(people, purchase.createdBy?.userId);
+    if (!key) continue;
+    events.push({ ...base, id: String(purchase._id), key });
   }
 
   for (const customer of customerDocs as any[]) {
@@ -759,9 +773,9 @@ export function kpisByPerson(data: PeriodData): Map<string, LeaderboardKpis> {
     } else if (event.type === 'appointment_created') {
       kpis.appointmentsCompleted += 1;
     } else if (event.type === 'lead_converted') {
-      kpis.leadsConverted += 1;
+      kpis.leadsConverted += event.credit ?? 1;
     } else if (event.type === 'transaction_completed') {
-      kpis.transactionsCompleted += 1;
+      kpis.transactionsCompleted += event.credit ?? 1;
     } else if (event.type === 'onboarding_completed') {
       kpis.onboardingsCompleted += 1;
     }
@@ -914,15 +928,15 @@ export function buildTrend(data: PeriodData, fromDate: string, days: number) {
   for (const event of data.events) {
     const bucket = buckets.get(toCompanyDateStr(event.at));
     if (!bucket) continue;
-    bucket.count += 1;
-    bucket.score += EVENT_SCORES[event.type];
+    bucket.count += event.credit ?? 1;
+    bucket.score += EVENT_SCORES[event.type] * (event.credit ?? 1);
   }
   return Array.from(buckets.entries()).map(([day, value]) => ({ _id: day, count: value.count, score: Math.round(value.score * 10) / 10 }));
 }
 
 export function buildByAction(data: PeriodData) {
   const counts = new Map<string, number>();
-  for (const event of data.events) counts.set(event.type, (counts.get(event.type) || 0) + 1);
+  for (const event of data.events) counts.set(event.type, (counts.get(event.type) || 0) + (event.credit ?? 1));
   const followUps = data.events.filter((event) => event.followUp).length;
   if (followUps) counts.set('follow_up_sent', followUps);
   return Array.from(counts.entries())
@@ -938,7 +952,8 @@ function eventDetail(event: StaffEvent): string {
   if (event.type === 'appointment_created' && event.detail) {
     return `For ${new Date(event.detail).toLocaleString('en-US', { timeZone: COMPANY_TZ, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
   }
-  return event.detail || '';
+  const half = event.credit !== undefined && event.credit < 1 ? 'split deal (half)' : '';
+  return [event.detail || '', half].filter(Boolean).join(', ');
 }
 
 export function formatDuration(totalSec: number): string {
@@ -959,7 +974,7 @@ export function buildFeed(data: PeriodData, limit: number) {
       actionType: event.type,
       sourceModule: EVENT_MODULES[event.type],
       timestamp: event.at.toISOString(),
-      score: EVENT_SCORES[event.type],
+      score: EVENT_SCORES[event.type] * (event.credit ?? 1),
       followUp: Boolean(event.followUp),
       customer: event.customer || '',
       detail: eventDetail(event),

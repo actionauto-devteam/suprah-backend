@@ -203,6 +203,26 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
     expect(await sweepTriggers(later(2 * MINUTE))).toBe(0);
   });
 
+  it('14. assigning a lead to its split partner clears the split, and assigning it to someone else keeps the split', async () => {
+    const auto = await automation({
+      steps: [{ id: 'm', type: 'send_message', config: { body: 'Hi {first_name}!', timing: { when: 'on', amount: null, unit: null }, assignTo: String(rep) } }],
+    });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    const other = new mongoose.Types.ObjectId();
+    const toPartner = await lead({ assignedTo: admin, splitRep: { userId: rep, name: 'Engine Rep', markedAt: new Date() } });
+    const keeps = await lead({ firstName: 'Kept', assignedTo: admin, splitRep: { userId: other, name: 'Other Rep', markedAt: new Date() } });
+    expect(await sweepTriggers(later(MINUTE))).toBe(2);
+    expect(await runDueSteps(later(MINUTE))).toBe(2);
+    const cleared: any = await Lead.findById(toPartner._id).lean();
+    expect(String(cleared.assignedTo)).toBe(String(rep));
+    expect(cleared.splitRep).toBeUndefined();
+    expect(cleared.splitHistory.at(-1)).toMatchObject({ fromName: 'Engine Rep', to: null, reason: 'reassigned', changedByName: 'Automation' });
+    const kept: any = await Lead.findById(keeps._id).lean();
+    expect(String(kept.assignedTo)).toBe(String(rep));
+    expect(String(kept.splitRep.userId)).toBe(String(other));
+  });
+
   it('3. repeat once per 365 days per phone stops a second run for the same contact', async () => {
     const auto = await automation({ trigger: { source: 'suprah_leads', event: 'lead_status_changed' } });
     await setAutomationStatus(org, actor, String(auto._id), 'active');

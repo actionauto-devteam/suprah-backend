@@ -51,6 +51,7 @@ import { resolveOrgSystemUserId } from '../utils/orgSystemUser';
 import { NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadStatus';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
+import { clearSplitAfterOwnerChange } from './leadSplit.service';
 
 const MINUTE = 60 * 1000;
 const OVERLAP_MS = 2 * MINUTE;
@@ -500,9 +501,10 @@ async function assignLead(orgId: string, leadId: string | null, userId: string |
   await Lead.updateOne(
     { _id: lead._id },
     userId
-      ? { $set: { assignedTo: new mongoose.Types.ObjectId(userId), assignedAt: new Date(), assignmentUnseenBy: new mongoose.Types.ObjectId(userId) }, $push: { assignmentHistory: history }, $pull: { helperReps: { userId: new mongoose.Types.ObjectId(userId) } } }
-      : { $set: { assignmentUnseenBy: null }, $unset: { assignedTo: '', assignedAt: '', helperReps: '' }, $push: { assignmentHistory: history } },
+      ? { $set: { assignedTo: new mongoose.Types.ObjectId(userId), assignedAt: new Date(), assignmentUnseenBy: new mongoose.Types.ObjectId(userId) }, $push: { assignmentHistory: history } }
+      : { $set: { assignmentUnseenBy: null }, $unset: { assignedTo: '', assignedAt: '' }, $push: { assignmentHistory: history } },
   );
+  await clearSplitAfterOwnerChange(orgId, lead._id, userId, { name: 'Automation' });
   emitToOrg(orgId, 'lead:update', { leadId: String(lead._id) });
   return userId ? 'Assigned the lead' : 'Removed the assigned team member';
 }

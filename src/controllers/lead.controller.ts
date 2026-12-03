@@ -63,7 +63,8 @@ import {
 import { UNMAPPED_LEAD_LOCATION_LABEL } from '../services/leadLocation.service';
 import { activeLeadStores, labelsForStore, resolveLeadStore, storeForLabel, storeForStock } from '../utils/leadStore';
 import { stockLetterCountsFrom, stockLetterCountsStages, stockLetterFilterCondition } from '../utils/leadStockLetter';
-import { recordRepReplySafely, removeHelperRep } from '../services/leadAutoAssign.service';
+import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
+import { clearSplitAfterOwnerChange, isSoldStatus, setLeadSplit } from '../services/leadSplit.service';
 import { canMergeLeads } from '../services/leadIntakeReview.service';
 import { getCompanyDayRange } from '../utils/companyTimezone';
 import {
@@ -877,7 +878,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
       if (!mongoose.isValidObjectId(assignedTo)) {
         return res.status(400).json({ message: 'Pick a team member from the list' });
       }
-      appendLeadCondition(query, { $or: [{ assignedTo }, { 'helperReps.userId': assignedTo }] });
+      appendLeadCondition(query, { $or: [{ assignedTo }, { 'splitRep.userId': assignedTo }] });
     }
 
     const handledBy = typeof req.query.handledBy === 'string' ? req.query.handledBy.trim() : '';
@@ -973,7 +974,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
       'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
       'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
       'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt ' +
-      'firstContactBy firstContactVia campaignSentAt openedBy helperReps';
+      'firstContactBy firstContactVia campaignSentAt openedBy splitRep';
 
     let leads: any[];
     if (sortBy === "waiting_longest") {
@@ -1190,7 +1191,7 @@ export const getAssignedNewCount = async (req: Request, res: Response) => {
       }),
       Lead.countDocuments({
         organizationId: orgId,
-        $or: [{ assignedTo: viewerId }, { 'helperReps.userId': viewerId }],
+        $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
         ...countedLeadFilter(),
       }),
     ]);
@@ -1243,7 +1244,7 @@ export const getLeadById = async (req: Request, res: Response) => {
         'parsedContent threadId messageId isRead isPending channel ' +
         'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
         'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
-        'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt combinedInto openedBy helperReps'
+        'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt combinedInto openedBy splitRep'
       )
       .lean();
 
@@ -1720,6 +1721,9 @@ export const assignLead = async (req: Request, res: Response) => {
     if (!lead) {
       return res.status(404).json({ message: 'Lead not found' });
     }
+    if (isSoldStatus(lead.status) && !(await canMergeLeads((req as any).crmUser || actingUser, String(orgId)))) {
+      return res.status(403).json({ message: 'This lead is sold, so only a manager or an admin can change its rep.' });
+    }
 
     let assigneeUser: IUser | null = null;
     if (assignedTo) {
@@ -1741,14 +1745,15 @@ export const assignLead = async (req: Request, res: Response) => {
 
     lead.assignedTo = assigneeUser?._id;
     lead.assignedAt = assigneeUser ? new Date() : undefined;
-    if (assigneeUser && lead.helperReps?.some((rep) => String(rep.userId) === String(assigneeUser!._id))) {
-      lead.helperReps = lead.helperReps.filter((rep) => String(rep.userId) !== String(assigneeUser!._id));
-    }
-    if (!assigneeUser && lead.helperReps?.length) lead.helperReps = [];
     const actingUserId = await viewerUserId(req);
     lead.assignmentUnseenBy =
       assigneeUser && String(assigneeUser._id) !== actingUserId ? assigneeUser._id : null;
     await lead.save();
+    const splitEntry = await clearSplitAfterOwnerChange(String(orgId), lead._id, assigneeUser ? String(assigneeUser._id) : null, {
+      userId: actingUserId || null,
+      name: String((actingUser as any).fullName || (actingUser as any).name || (actingUser as any).email || ''),
+    });
+    if (splitEntry) lead.set('splitRep', undefined);
 
     await activityService.createActivity({
       userId: (actingUser as any)._id.toString(),
@@ -1809,7 +1814,7 @@ export const assignLead = async (req: Request, res: Response) => {
 export const updateLead = async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const { status, reason } = req.body;
+    const { status, reason, afterReply } = req.body;
     const user = req.user || req.crmUser;
     if (!user) throw new ApiError(401, 'Please authenticate');
     const userId = user._id;
@@ -1821,6 +1826,9 @@ export const updateLead = async (req: Request, res: Response) => {
     }
 
     const fromStatus = currentLead.status;
+    if (afterReply === true && status === 'Contacted' && isSoldStatus(fromStatus)) {
+      return res.json(currentLead);
+    }
     const isClosing = status === 'Closed' && fromStatus !== 'Closed';
     const isReopening = fromStatus === 'Closed' && status !== 'Closed';
     if (isReopening && currentLead.combinedInto?.via === 'link') {
@@ -2073,7 +2081,7 @@ export const getNeedsReplyCount = async (req: Request, res: Response) => {
     }
     const count = await Lead.countDocuments({
       organizationId: orgId,
-      $or: [{ assignedTo: viewerId }, { 'helperReps.userId': viewerId }],
+      $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
       'followUp.awaitingReplySince': { $ne: null },
       status: { $nin: LIFECYCLE_TERMINAL_STATUSES },
       'combinedInto.leadId': { $exists: false },
@@ -2176,30 +2184,44 @@ export const markLeadOpened = async (req: Request, res: Response) => {
   }
 };
 
-export const removeLeadHelperRep = async (req: Request, res: Response) => {
+export const setLeadSplitHandler = async (req: Request, res: Response) => {
   try {
-    const { id, userId } = req.params;
+    const { id } = req.params;
     const orgId = req.orgId;
-    if (!orgId || !mongoose.isValidObjectId(String(id)) || !mongoose.isValidObjectId(String(userId))) {
+    if (!orgId || !mongoose.isValidObjectId(String(id))) {
       return res.status(404).json({ message: 'Lead not found' });
     }
     const actor: any = (req as any).crmUser || (req as any).user;
     if (!actor) return res.status(401).json({ message: 'Please authenticate' });
-    if (!(await canMergeLeads(actor, String(orgId)))) {
-      return res.status(403).json({ message: 'Only a manager or an admin can remove the second rep.' });
+    const raw = req.body?.userId;
+    if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+      return res.status(400).json({ message: 'Pick a team member from the list' });
     }
-    const lead = await removeHelperRep({
+    const [canManage, userId] = await Promise.all([canMergeLeads(actor, String(orgId)), viewerUserId(req)]);
+    const result = await setLeadSplit({
       orgId: String(orgId),
       leadId: String(id),
-      userId: String(userId),
-      actorId: actor._id ? String(actor._id) : undefined,
+      partnerId: raw ?? null,
+      actor: {
+        userId: userId || null,
+        actorId: String(actor._id),
+        name: String(actor.fullName || actor.name || actor.email || 'Team member'),
+        canManage,
+      },
       ipAddress: req.ip,
     });
-    if (!lead) return res.status(404).json({ message: 'This rep is no longer on the lead.' });
-    return res.json(new ApiResponse(200, lead, 'Second rep removed'));
+    const saved: any = result.lead;
+    const message = !result.changed ? 'No change' : saved.splitRep ? 'Split deal saved' : 'Split deal removed';
+    return res.json(new ApiResponse(200, {
+      _id: String(saved._id),
+      assignedTo: saved.assignedTo ? String(saved.assignedTo) : null,
+      status: saved.status,
+      splitRep: saved.splitRep || null,
+    }, message));
   } catch (error) {
-    console.error('[ERROR] Error removing the second rep:', error);
-    return res.status(500).json({ message: 'Error removing the second rep' });
+    if (error instanceof ApiError) return res.status(error.statusCode).json({ message: error.message });
+    console.error('[ERROR] Error saving the split deal:', error);
+    return res.status(500).json({ message: 'Error saving the split deal' });
   }
 };
 
@@ -2574,13 +2596,14 @@ export async function sendLeadEmailReply(input: {
 
   const previousStatus = lead.status;
   const repliedAt = new Date();
-  const historyEntry = statusHistoryEntry(previousStatus, 'Contacted', userId);
+  const keepStatus = isSoldStatus(previousStatus);
+  const historyEntry = keepStatus ? null : statusHistoryEntry(previousStatus, 'Contacted', userId);
 
   const updatedLead =
     (await Lead.findOneAndUpdate(
       { _id: lead._id, organizationId: orgId, status: previousStatus },
       {
-        $set: { status: 'Contacted', isRead: true, isPending: false, 'followUp.lastRepResponseAt': repliedAt },
+        $set: { ...(keepStatus ? {} : { status: 'Contacted' }), isRead: true, isPending: false, 'followUp.lastRepResponseAt': repliedAt },
         ...(historyEntry ? { $push: { statusHistory: historyEntry } } : {}),
       },
       { new: true },
@@ -2594,7 +2617,7 @@ export async function sendLeadEmailReply(input: {
   const claimable = !LIFECYCLE_TERMINAL_STATUSES.includes(previousStatus) && !(lead as any).combinedInto?.leadId;
   const repliedLead =
     (claimable
-      ? await recordRepReplySafely({ orgId, leadId: lead._id, sender: { userId }, channel: 'email', ipAddress: input.ipAddress, emit: false })
+      ? await claimUnassignedLeadSafely({ orgId, leadId: lead._id, sender: { userId }, channel: 'email', ipAddress: input.ipAddress, emit: false })
       : null)
     || updatedLead;
 
@@ -2748,11 +2771,12 @@ export const bulkReplyToInquiries = async (req: Request, res: Response) => {
           phone: lead.phone,
           customerId: lead.customerId,
         }, { channel: 'email', purpose: 'bulk_reply', actor: staffAuditActor(user) });
-        const historyEntry = statusHistoryEntry(lead.status, 'Contacted', userId);
+        const keepStatus = isSoldStatus(lead.status);
+        const historyEntry = keepStatus ? null : statusHistoryEntry(lead.status, 'Contacted', userId);
         const contactedLead = await Lead.findOneAndUpdate(
           { _id: lead._id, organizationId: orgId, status: lead.status },
           {
-            $set: { status: 'Contacted', isRead: true, isPending: false, 'followUp.lastRepResponseAt': new Date() },
+            $set: { ...(keepStatus ? {} : { status: 'Contacted' }), isRead: true, isPending: false, 'followUp.lastRepResponseAt': new Date() },
             ...(historyEntry ? { $push: { statusHistory: historyEntry } } : {}),
           },
           { new: true },

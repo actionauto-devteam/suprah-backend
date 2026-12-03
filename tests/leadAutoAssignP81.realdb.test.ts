@@ -143,12 +143,15 @@ describe('Real-DB: Phase 81 auto-assign the person who sends the first text or e
     expect(activity.metadata.channel).toBe('email');
   });
 
-  it('never takes a lead that already has someone assigned; the sender joins as the second rep instead', async () => {
+  it('never takes a lead that already has someone assigned, and does not add the sender as a second rep', async () => {
     const phone = nextPhone();
     const lead = await makeLead({ phone }, { assignedTo: ids.otherRep });
     const res = await sendText({ toPhone: phone, body: 'Covering for my teammate.', leadId: String(lead._id), clientRequestId: nextRequestId() }).expect(201);
-    expect(res.body.data.assignment).toMatchObject({ assignedTo: String(ids.otherRep), helperReps: [expect.objectContaining({ name: 'Kamden Rep' })] });
+    expect(res.body.data.assignment).toBeNull();
     expect(String((await assigneeOf(lead._id)).assignedTo)).toBe(String(ids.otherRep));
+    const reps: any = await Lead.findById(lead._id).select('helperReps splitRep').lean();
+    expect(reps.helperReps ?? []).toEqual([]);
+    expect(reps.splitRep ?? null).toBeNull();
   });
 
   it('does not assign from a bulk text', async () => {

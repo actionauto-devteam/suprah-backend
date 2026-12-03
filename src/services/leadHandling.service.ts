@@ -458,7 +458,7 @@ function leadOpeners(openers: any[], identities: Map<string, Identity>): { peopl
 
 export async function leadHandlingTimeline(
   orgId: string,
-  lead: { _id: unknown; statusHistory?: any[]; assignmentHistory?: any[] },
+  lead: { _id: unknown; statusHistory?: any[]; assignmentHistory?: any[]; splitHistory?: any[] },
 ): Promise<{ statusActorOf: (entry: any) => string; entries: LeadHandlingTimelineEntry[] }> {
   const events: any[] = await LeadHandlingEvent.find({
     organizationId: orgId,
@@ -468,6 +468,7 @@ export async function leadHandlingTimeline(
   const ids = [
     ...(lead.statusHistory || []).map((entry) => entry?.changedBy),
     ...(lead.assignmentHistory || []).flatMap((entry) => [entry?.to, entry?.from, entry?.changedBy]),
+    ...(lead.splitHistory || []).flatMap((entry) => [entry?.to, entry?.from, entry?.changedBy]),
     ...events.map((event) => event.actor?.userId),
   ].filter(Boolean).map(String);
   const identities = await loadIdentities(ids).catch(() => new Map<string, Identity>());
@@ -483,6 +484,29 @@ export async function leadHandlingTimeline(
       title: entry.to ? `Assigned to ${nameOf(entry.to, 'Former team member')}` : 'Unassigned',
       body: entry.from ? `Before: ${nameOf(entry.from, 'Former team member')}` : undefined,
       actor: nameOf(entry.changedBy),
+      occurredAt: at,
+    });
+  }
+  for (const [index, entry] of (lead.splitHistory || []).entries()) {
+    const at = validDate(entry?.changedAt);
+    if (!at) continue;
+    const partner = entry.to ? nameOf(entry.to, entry.toName || 'Former team member') : '';
+    const before = entry.from ? nameOf(entry.from, entry.fromName || 'Former team member') : '';
+    const cleared = entry.reason === 'reassigned'
+      ? 'Cleared when the lead was reassigned'
+      : entry.reason === 'unassigned'
+        ? 'Cleared when the lead was unassigned'
+        : '';
+    entries.push({
+      id: `split:${at.getTime()}:${index}`,
+      channel: 'appointment',
+      title: !entry.to ? 'Split deal removed' : entry.from ? `Split deal changed to ${partner}` : `Split deal with ${partner}`,
+      body: !entry.to
+        ? [before ? `Before: ${before}` : '', cleared].filter(Boolean).join('. ') || undefined
+        : entry.from
+          ? `Before: ${before}`
+          : 'Each rep gets half a sale',
+      actor: entry.changedBy ? nameOf(entry.changedBy, entry.changedByName || 'Team member') : entry.changedByName || 'Team member',
       occurredAt: at,
     });
   }

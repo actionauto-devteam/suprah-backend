@@ -88,12 +88,16 @@ interface RawPushPayload {
   // browser; hashed and returned separately for the caller to pass as the
   // Web Push `topic` option.
   topic?: string;
+  ttlSeconds?: number;
   [key: string]: unknown;
 }
 
-export function normalizePushPayload(payload: RawPushPayload): { payload: Record<string, unknown>; topic?: string } {
+const MAX_PUSH_TTL_SECONDS = 86400;
+
+export function normalizePushPayload(payload: RawPushPayload): { payload: Record<string, unknown>; topic?: string; ttl?: number } {
   if (!payload || typeof payload !== 'object') return { payload };
-  const { source, topic, ...rest } = payload;
+  const { source, topic, ttlSeconds, ...rest } = payload;
+  const ttl = Number.isInteger(ttlSeconds) && Number(ttlSeconds) >= 0 && Number(ttlSeconds) <= MAX_PUSH_TTL_SECONDS ? Number(ttlSeconds) : undefined;
 
   if (typeof rest.body === 'string') {
     rest.body = truncatePushBody(rest.body as string);
@@ -102,5 +106,5 @@ export function normalizePushPayload(payload: RawPushPayload): { payload: Record
     rest.title = `${source} • ${rest.title}`;
   }
 
-  return { payload: rest, topic: topic ? deriveWebPushTopic(topic) : undefined };
+  return { payload: rest, topic: topic ? deriveWebPushTopic(topic) : undefined, ...(ttl !== undefined ? { ttl } : {}) };
 }

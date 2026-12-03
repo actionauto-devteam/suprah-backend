@@ -52,5 +52,6 @@ router.get("/conversations/:id/messages", ctrl.getConversationMessages);
 router.post("/conversations/:id/reply", ctrl.replyToConversation);
 router.post("/calls/:id/claim", ctrl.claimCall);
 router.post("/calls/:id/answered", ctrl.confirmCallAnswered);
+router.post("/calls/:id/quality", ctrl.reportCallQuality);
 
 export default router;

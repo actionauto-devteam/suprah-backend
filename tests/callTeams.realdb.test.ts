@@ -261,8 +261,15 @@ describe('Real-DB: calls ring the number\'s team, and missed calls notify people
       .filter(([, payload]: any[]) => payload?.tag === `incoming-call-${call._id}`), (rows: any[]) => rows.length >= 2);
     expect(pushed.map(([id]: any[]) => String(id))).toEqual(expect.arrayContaining([String(ids.techUser), String(ids.techCrm)]));
     expect(pushed.map(([id]: any[]) => String(id))).not.toContain(String(ids.repCrm));
-    expect(pushed[0][1]).toMatchObject({ title: 'Incoming call', data: { url: `/crm/leads?leadId=${call.leadId}` } });
-    expect(pushed[0][1].body).toContain('Calling Service Department');
+    expect(pushed[0][1]).toMatchObject({
+      body: 'On Service Department',
+      topic: `incoming-call-${call._id}`,
+      ttlSeconds: 60,
+      callActions: [{ action: 'answer', title: 'Answer' }, { action: 'decline', title: 'Decline' }],
+      data: { url: `/crm/leads?leadId=${call.leadId}&incomingCall=${call._id}`, callId: String(call._id) },
+    });
+    expect(pushed[0][1].title).toMatch(/^Incoming call from \S/);
+    expect(pushed[0][1].actions).toBeUndefined();
     const newLead = await until(async () => mockNotifyOrgAdmins.mock.calls.filter((args: any[]) => args[1] === 'new_lead' && args[4]?.leadId === String(call.leadId)), (rows: any[]) => rows.length >= 1);
     expect(newLead[0][4]).toMatchObject({ source: 'Inbound Call', channel: 'phone', route: `/crm/leads?leadId=${call.leadId}` });
   });
