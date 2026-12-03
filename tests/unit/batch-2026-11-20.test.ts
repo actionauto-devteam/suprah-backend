@@ -73,7 +73,7 @@ jest.mock('../../src/services/activity.service', () => ({
   default: { createActivity: jest.fn(() => Promise.resolve()), logFinancialActivity: jest.fn() },
 }));
 jest.mock('../../src/utils/socketEmitter', () => ({
-  getSocketIO: () => null, emitToUser: jest.fn(), disconnectUserSockets: jest.fn(),
+  getSocketIO: () => null, emitToUser: jest.fn(), emitToOrg: jest.fn(), disconnectUserSockets: jest.fn(),
 }));
 jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
 jest.mock('../../src/utils/safeNotification', () => ({
@@ -363,10 +363,15 @@ describe('card disputes', () => {
       { paymentId: 'pay-1', disputeStatus: 'open', route: '/billing/payments' },
     );
 
+    // Open SuprahPay screens reload (2026-12-02); the signal carries nothing.
+    const { emitToOrg } = jest.requireMock('../../src/utils/socketEmitter');
+    expect(emitToOrg).toHaveBeenCalledWith('org-1', 'suprahpay:changed', {});
+
     // Stripe telling the same thing again (e.g. evidence added) tells nobody twice.
     payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ status: 'succeeded', stripeDisputeId: 'dp_1', disputeStatus: 'open' }));
     await disputeUpdate('charge.dispute.updated', 'under_review');
     expect(notifyOrgAdmins).toHaveBeenCalledTimes(1);
+    expect(emitToOrg).toHaveBeenCalledTimes(1);
   });
 
   it("tells the admins when the bank decides, and a lost dispute is closed out", async () => {
@@ -390,6 +395,13 @@ describe('card disputes', () => {
     const [byStatus, monthly] = payments.aggregate.mock.calls.map((c) => c[0]);
     expect(byStatus[1].$group.keptAmount).toEqual({ $sum: KEPT_AMOUNT });
     expect(monthly[1].$group.revenue).toEqual({ $sum: KEPT_AMOUNT });
+
+    // Revenue Trend (2026-12-02): grouped by the Utah month each payment was paid.
+    expect(monthly[0].$match).toMatchObject({ organizationId: 'org-1', status: 'succeeded' });
+    expect(monthly[0].$match.$or[0]).toEqual({ paidAt: { $gte: expect.any(Date) } });
+    expect(monthly[0].$match.$or[1]).toEqual({ paidAt: null, createdAt: { $gte: expect.any(Date) } });
+    expect(monthly[0].$match).not.toHaveProperty('createdAt');
+    expect(monthly[1].$group._id.month).toEqual({ $month: { date: { $ifNull: ['$paidAt', '$createdAt'] }, timezone: 'America/Denver' } });
 
     payments.aggregate.mockClear();
     await call(paymentController.getBillingBalance, { orgId: 'org-1' });
