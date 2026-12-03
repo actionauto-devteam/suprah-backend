@@ -321,6 +321,29 @@ describe('renewals, failed payments and the end of a plan', () => {
     expect(notifySuperAdmins).toHaveBeenCalledTimes(1);
   });
 
+  it("a plan Stripe can't find ends on the live site; a developer's computer leaves it", async () => {
+    const saved = { env: process.env.NODE_ENV, live: process.env.ALLOW_PRODUCTION_DB };
+    orgs.findById.mockReturnValue(q(org({ subscription: { tier: 'suprah_premium_ultra' } }, { stripeSubscriptionId: 'sub_1' })));
+    orgs.findOneAndUpdate.mockResolvedValue({ _id: ORG_ID });
+    stripe.subscriptions.retrieve.mockRejectedValue(Object.assign(new Error('No such subscription'), { code: 'resource_missing' }));
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.ALLOW_PRODUCTION_DB = 'live-database.example.net';
+      expect(await syncPlan(ORG_ID, { force: true })).toBe(false);
+      expect(orgs.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(notifyOrgAdmins).not.toHaveBeenCalled();
+
+      delete process.env.ALLOW_PRODUCTION_DB;
+      expect(await syncPlan(ORG_ID, { force: true })).toBe(true);
+      expect(orgs.findOneAndUpdate.mock.calls[0][1].$set).toMatchObject({ 'subscription.tier': 'suprah_go' });
+      expect(notifyOrgAdmins).toHaveBeenCalledWith(ORG_ID, 'general', 'Plan ended', expect.stringMatching(/Suprah Go/), expect.anything());
+    } finally {
+      process.env.NODE_ENV = saved.env;
+      if (saved.live === undefined) delete process.env.ALLOW_PRODUCTION_DB;
+      else process.env.ALLOW_PRODUCTION_DB = saved.live;
+    }
+  });
+
   it('after about two weeks of failed payments the plan ends and the dealership is on Suprah Go', async () => {
     const failedAt = new Date(Date.now() - FAILED_PAYMENT_GRACE_MS - 60_000);
     orgs.findById.mockReturnValue(q(org({ subscription: { tier: 'suprah_premium_pro' } }, { stripeSubscriptionId: 'sub_1', failedAt })));

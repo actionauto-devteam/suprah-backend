@@ -7,6 +7,7 @@ import logger from "../utils/logger";
 import { getCoordinatesFromZip } from "../utils/calculations";
 import { safeCreateNotification } from "../utils/safeNotification";
 import { emitToUser } from "../utils/socketEmitter";
+import { isLocalServerOnLiveDatabase } from "../utils/localServer";
 import { isOrganizationActive } from "./activeOrganizations.service";
 import {
   DriverLoadCompatibility,
@@ -170,15 +171,6 @@ export function newLoadAlertText(load: any, compatibility: DriverLoadCompatibili
   };
 }
 
-// A developer's computer connected to the live database must never message
-// real drivers about its test loads. Developers run the TypeScript source
-// (npm run dev); the live server runs the compiled build, so it keeps sending
-// alerts whatever its NODE_ENV or database override says.
-function isLocalServerOnLiveDatabase(env: NodeJS.ProcessEnv = process.env): boolean {
-  const runningFromSource = __filename.endsWith(".ts");
-  return runningFromSource && env.NODE_ENV !== "production" && Boolean(String(env.ALLOW_PRODUCTION_DB ?? "").trim());
-}
-
 const DRIVERS_CHECKED_AT_ONCE = 8;
 
 async function forEachLimited<T>(items: T[], limit: number, work: (item: T) => Promise<void>) {
@@ -199,6 +191,8 @@ async function forEachLimited<T>(items: T[], limit: number, work: (item: T) => P
 export async function announceNewBoardLoad(loadId: string) {
   const summary = { fits: 0, checkFirst: 0, notEligible: 0 };
   try {
+    // A developer's computer connected to the live database must never message
+    // real drivers about its test loads.
     if (isLocalServerOnLiveDatabase()) {
       logger.warn(
         { loadId },

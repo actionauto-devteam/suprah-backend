@@ -13,6 +13,7 @@ import { notifyOrgAdmins, safeCreateNotification } from '../utils/safeNotificati
 import User from '../models/User.model';
 import { SUPPORT_EMAIL } from '../utils/userMessages';
 import { payoutAccountStatus } from '../utils/driverPayoutAccount';
+import { isLocalServerOnLiveDatabase } from '../utils/localServer';
 import {
   OwedSummary,
   PayoutPayment,
@@ -128,6 +129,12 @@ export async function payoutAccountFor(orgId: string) {
     };
   } catch (error: any) {
     if (isMissingAccount(error)) {
+      // A developer's computer can use the live database with another Stripe
+      // account's keys, so only the live site removes a saved account (2026-12-03).
+      if (isLocalServerOnLiveDatabase()) {
+        logger.warn({ orgId }, "Payout account not found with this computer's Stripe keys; left as it is");
+        return { connected: true as const, error: "This computer can't check the payout account. Open it on the live site." };
+      }
       // The account isn't in this Stripe account any more (for example after a
       // move to a new Stripe account): set up again.
       await Organization.updateOne(

@@ -12,6 +12,7 @@ import config from '../config';
 import logger from '../utils/logger';
 import { getSignedProofUrl } from '../utils/signedUrlCache';
 import { payoutAccountStatus, payoutFailedNotice } from '../utils/driverPayoutAccount';
+import { isLocalServerOnLiveDatabase } from '../utils/localServer';
 import { driverPayoutFailureReason, isDriverAccountProblem, isStripeError, isTemporaryStripeError, payoutSetupProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
 import Payment from '../models/Payment.model';
 import { driverPayGate } from '../utils/loadBilling';
@@ -556,7 +557,9 @@ const getDriverConnectStatus = asyncHandler(async (req: Request, res: Response) 
     const account = await stripe.accounts.retrieve(user.stripeConnectAccountId);
     res.json(new ApiResponse(200, payoutAccountStatus(account), 'Status retrieved'));
   } catch (err: any) {
-    if (err?.code === 'resource_missing') {
+    // Only the live site removes a saved account: a developer's computer can use
+    // the live database with another Stripe account's keys (2026-12-03).
+    if (err?.code === 'resource_missing' && !isLocalServerOnLiveDatabase()) {
       user.stripeConnectAccountId = undefined; await user.save();
       return res.json(new ApiResponse(200, { connected: false }, 'Account deleted'));
     }
