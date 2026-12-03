@@ -16,6 +16,14 @@ router.put('/access',              analyticsController.saveAccess);
 
 router.get('/leaderboard',         analyticsController.getLeaderboard);
 
+router.get('/leaderboard/settings', analyticsController.getBoardSettingsHandler);
+
+router.put('/leaderboard/settings', analyticsController.saveBoardSettingsHandler);
+
+router.get('/leaderboard/employees', analyticsController.getEmployeesBoard);
+
+router.get('/leaderboard/locations', analyticsController.getLocationsBoard);
+
 router.get('/records',             analyticsController.getRecords);
 
 router.get('/my-stats',            analyticsController.getMyStats);

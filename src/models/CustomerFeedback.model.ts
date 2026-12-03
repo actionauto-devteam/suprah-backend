@@ -53,6 +53,8 @@ const CustomerFeedbackSchema = new Schema<ICustomerFeedback>(
 CustomerFeedbackSchema.index({ tokenHash: 1 }, { unique: true, name: 'customer_feedback_token' });
 CustomerFeedbackSchema.index({ organizationId: 1, customerId: 1, createdAt: -1 });
 CustomerFeedbackSchema.index({ organizationId: 1, leadId: 1, createdAt: -1 });
+CustomerFeedbackSchema.index({ organizationId: 1, createdAt: -1 });
+CustomerFeedbackSchema.index({ organizationId: 1, answeredAt: -1 });
 
 const CustomerFeedback = mongoose.model<ICustomerFeedback>('CustomerFeedback', CustomerFeedbackSchema);
 

@@ -59,6 +59,22 @@ export interface ILead extends Document {
   assignedAt?: Date;
   assignmentUnseenBy?: mongoose.Types.ObjectId | null;
   helperReps?: Array<{ userId: mongoose.Types.ObjectId; name?: string; addedAt: Date }>;
+  splitRep?: {
+    userId: mongoose.Types.ObjectId;
+    name?: string;
+    markedAt: Date;
+    markedBy?: { userId?: mongoose.Types.ObjectId; name?: string };
+  };
+  splitHistory?: Array<{
+    from?: mongoose.Types.ObjectId | null;
+    fromName?: string;
+    to?: mongoose.Types.ObjectId | null;
+    toName?: string;
+    changedAt: Date;
+    changedBy?: mongoose.Types.ObjectId;
+    changedByName?: string;
+    reason?: 'reassigned' | 'unassigned';
+  }>;
   firstContactBy?: 'customer' | 'team' | null;
   firstContactVia?: 'team_text' | 'team_call' | 'added_by_team' | null;
   campaignSentAt?: {
@@ -334,6 +350,41 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
             userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
             name: { type: String, trim: true, maxlength: 120 },
             addedAt: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+
+    splitRep: {
+      type: new mongoose.Schema(
+        {
+          userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
+          name: { type: String, trim: true, maxlength: 120 },
+          markedAt: { type: Date, required: true },
+          markedBy: {
+            userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            name: { type: String, trim: true, maxlength: 120 },
+          },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+
+    splitHistory: {
+      type: [
+        new mongoose.Schema(
+          {
+            from: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            fromName: { type: String, trim: true, maxlength: 120 },
+            to: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            toName: { type: String, trim: true, maxlength: 120 },
+            changedAt: { type: Date, required: true },
+            changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            changedByName: { type: String, trim: true, maxlength: 120 },
+            reason: { type: String, enum: ['reassigned', 'unassigned'] },
           },
           { _id: false },
         ),
@@ -824,6 +875,10 @@ LeadSchema.index({
 LeadSchema.index(
   { organizationId: 1, 'helperReps.userId': 1 },
   { partialFilterExpression: { 'helperReps.userId': { $exists: true } }, name: 'lead_org_helper_reps' },
+);
+LeadSchema.index(
+  { organizationId: 1, 'splitRep.userId': 1 },
+  { partialFilterExpression: { 'splitRep.userId': { $exists: true } }, name: 'lead_org_split_rep' },
 );
 LeadSchema.index(
   { organizationId: 1, 'combinedInto.leadId': 1 },

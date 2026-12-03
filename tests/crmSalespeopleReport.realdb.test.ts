@@ -202,6 +202,39 @@ describe('Real-DB proof: CRM report by salesperson (local dev MongoDB only)', ()
     expect(rows.some((row: any) => ['Demo', 'Combined', 'TooOld', 'OtherOrg'].includes(row.firstName))).toBe(false);
   });
 
+  it('gives half a sale to each rep on a split deal, with the split shown on both reps\' lead rows', async () => {
+    const decFrom = new Date('2026-12-01T07:00:00.000Z');
+    const decRange = { from: decFrom.toISOString(), to: new Date('2026-12-08T06:59:59.999Z').toISOString() };
+    const created = new Date(decFrom.getTime() + 5 * 60 * 60 * 1000);
+    await Lead.collection.insertMany([
+      lead('Split', { assignedTo: ids.anaUser, status: 'Sold', createdAt: created, splitRep: { userId: ids.benUser, name: 'Ben Lot', markedAt: created } }),
+      lead('OldHelper', { assignedTo: ids.anaUser, status: 'In Finance', createdAt: created, helperReps: [{ userId: ids.benUser, name: 'Ben Lot', addedAt: created }] }),
+      lead('SplitOpen', { assignedTo: ids.anaUser, status: 'Contacted', createdAt: created, splitRep: { userId: ids.benUser, name: 'Ben Lot', markedAt: created } }),
+    ] as any[]);
+    try {
+      const res = await request(app).get('/api/crm/reports/salespeople').query({ ...decRange, leads: '1' }).set(as('manager'));
+      expect(res.status).toBe(200);
+      const byName = new Map<string, any>(res.body.data.rows.map((row: any) => [row.name, row]));
+      expect(byName.get('Ana Sales')).toMatchObject({ leads: 3, sold: 1.5, soldLeads: 2, working: 1 });
+      expect(byName.get('Ben Lot')).toMatchObject({ leads: 0, sold: 0.5, soldLeads: 0, working: 0 });
+      expect(res.body.data.totals).toMatchObject({ leads: 3, sold: 2, soldLeads: 2, working: 1 });
+      const rows = res.body.data.leads.map((row: any) => `${row.salesperson}:${row.firstName}:${row.splitWith}`);
+      expect(rows.sort()).toEqual(['Ana Sales:OldHelper:', 'Ana Sales:Split:Ben Lot', 'Ana Sales:SplitOpen:Ben Lot', 'Ben Lot:Split:Ana Sales', 'Ben Lot:SplitOpen:Ana Sales']);
+      expect(rows.some((row: string) => row.startsWith('Ben Lot:OldHelper'))).toBe(false);
+      const mine = await request(app).get('/api/crm/reports/salespeople').query({ ...decRange, leads: '1' }).set(as('ben'));
+      expect(mine.status).toBe(200);
+      expect(mine.body.data.rows).toEqual([expect.objectContaining({ name: 'Ben Lot', sold: 0.5, leads: 0 })]);
+      expect(mine.body.data.leads.map((row: any) => `${row.firstName}:${row.splitWith}`).sort()).toEqual(['Split:Ana Sales', 'SplitOpen:Ana Sales']);
+      await Lead.collection.updateOne({ _id: leadIds.Split }, { $set: { status: 'Contacted' } });
+      const quiet = await request(app).get('/api/crm/reports/salespeople').query({ ...decRange, leads: '1' }).set(as('ben'));
+      expect(quiet.status).toBe(200);
+      expect(quiet.body.data.rows).toEqual([expect.objectContaining({ name: 'Ben Lot', sold: 0, leads: 0 })]);
+      expect(quiet.body.data.leads.map((row: any) => `${row.salesperson}:${row.firstName}:${row.splitWith}`).sort()).toEqual(['Ben Lot:Split:Ana Sales', 'Ben Lot:SplitOpen:Ana Sales']);
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: [leadIds.Split, leadIds.OldHelper, leadIds.SplitOpen] } });
+    }
+  });
+
   it('refuses a missing or too long date range', async () => {
     const missing = await request(app).get('/api/crm/reports/salespeople').query({ from: range.from }).set(as('manager'));
     expect(missing.status).toBe(400);

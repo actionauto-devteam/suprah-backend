@@ -192,6 +192,7 @@ describe('Real-DB: combining existing duplicate leads (local MongoDB only)', () 
     const olderView: any = await buildLeadConversation(ORG, String(older._id));
     expect(olderView.combine.combinedInto).toMatchObject({ leadId: String(main._id) });
 
+    await Lead.collection.updateOne({ _id: main._id }, { $set: { splitRep: { userId: new mongoose.Types.ObjectId(), name: 'Partner Rep', markedAt: new Date() } } });
     const undone = await undoLeadCombine(ORG, String(main._id), admin);
     expect(undone).toEqual({ mainLeadId: String(main._id), restoredLeadIds: [String(older._id)] });
     const restored: any = await Lead.findById(older._id).lean();
@@ -204,6 +205,8 @@ describe('Real-DB: combining existing duplicate leads (local MongoDB only)', () 
     const mainAfterUndo: any = await Lead.findById(main._id).lean();
     expect(mainAfterUndo.inquiryCount).toBeUndefined();
     expect(mainAfterUndo.assignedTo).toBeUndefined();
+    expect(mainAfterUndo.splitRep).toBeUndefined();
+    expect(mainAfterUndo.splitHistory.at(-1)).toMatchObject({ fromName: 'Partner Rep', to: null, reason: 'unassigned' });
     expect(await LeadIntakeAudit.countDocuments({ organizationId: orgId, event: 'duplicates_uncombined' })).toBe(1);
     await expect(undoLeadCombine(ORG, String(main._id), admin)).rejects.toMatchObject({ statusCode: 404 });
     expect(await runDuplicateCombine(ORG)).toBeNull();

@@ -345,6 +345,20 @@ it('delivers to the assigned representative linked CRM identity without double a
   } finally { await CrmUser.deleteOne({ _id: crmId, organizationId: ids.org }); }
 });
 
+it('also hands the task to an active split partner, and leaves out an inactive one', async () => {
+  intent = 'human_request';
+  const f = await fixture('sms');
+  await Lead.collection.updateOne({ _id: new mongoose.Types.ObjectId(f.leadId) }, { $set: { splitRep: { userId: ids.admin, name: 'Local Boss', markedAt: new Date() } } });
+  await screenAiHumanAttention(await begin(f));
+  const task = await AiAgentTask.findOne({ leadId: f.leadId }).lean();
+  expect(task?.assigneeIds.map(String).sort()).toEqual([String(ids.rep), String(ids.admin)].sort());
+  const g = await fixture('sms');
+  await Lead.collection.updateOne({ _id: new mongoose.Types.ObjectId(g.leadId) }, { $set: { splitRep: { userId: ids.inactive, name: 'Inactive Rep', markedAt: new Date() } } });
+  await screenAiHumanAttention(await begin(g));
+  const other = await AiAgentTask.findOne({ leadId: g.leadId }).lean();
+  expect(other?.assigneeIds.map(String)).toEqual([String(ids.rep)]);
+});
+
 it('keeps STOP/opt-outs ahead of semantic classification', async () => {
   const f = await fixture('sms');
   await handleInboundSms({ id: `attention-stop-${serial}`, from: f.phone, to: '+18015550999', text: 'STOP' }, ids.org);

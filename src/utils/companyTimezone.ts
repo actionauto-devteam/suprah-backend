@@ -69,6 +69,32 @@ export function getCompanyDayRange(dateStr: string): { start: Date; end: Date } 
   };
 }
 
+export function zoneDateStr(date: Date, timeZone: string): string {
+  return new Date(date.getTime() + zoneOffsetMinutes(date, timeZone) * 60_000).toISOString().split('T')[0];
+}
+
+export function zoneDayStart(dateStr: string, timeZone: string): Date {
+  const wall = Date.parse(`${dateStr}T00:00:00.000Z`);
+  const candidates = new Set<number>();
+  for (const probe of [wall - 86_400_000, wall, wall + 86_400_000]) candidates.add(wall - zoneOffsetMinutes(new Date(probe), timeZone) * 60_000);
+  const inDay = [...candidates].filter((at) => zoneDateStr(new Date(at), timeZone) === dateStr).sort((a, b) => a - b);
+  return inDay.length ? new Date(inDay[0]) : zoneMidnightUtc(dateStr, timeZone);
+}
+
+export function zoneDayRange(dateStr: string, timeZone: string): { start: Date; end: Date } {
+  return { start: zoneDayStart(dateStr, timeZone), end: zoneDayStart(addDaysToDateStr(dateStr, 1), timeZone) };
+}
+
+export function isValidTimeZone(timeZone: unknown): timeZone is string {
+  if (typeof timeZone !== 'string' || !timeZone.trim() || timeZone.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getCompanyToday(now: Date = new Date()): { todayStr: string; start: Date; end: Date } {
   const todayStr = toCompanyDateStr(now);
   return { todayStr, ...getCompanyDayRange(todayStr) };

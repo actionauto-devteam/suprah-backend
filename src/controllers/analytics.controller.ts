@@ -13,6 +13,7 @@ import { evaluateBadges } from '../services/badge.service';
 import { getPeriodKey, getPeriodRange } from '../services/kpiEngine.service';
 import {
   leaderboardViewer,
+  leaderboardRole,
   canViewLeaderboard,
   requireLeaderboardAccess,
   listLeaderboardStaff,
@@ -38,6 +39,7 @@ import {
   RankMetric,
 } from '../services/leaderboardStats.service';
 import { COMPANY_TZ, addDaysToDateStr, getCompanyDayRange, toCompanyDateStr } from '../utils/companyTimezone';
+import { buildBoard, getBoardSettings, saveBoardSettings } from '../services/leaderboardBoard.service';
 import mongoose from 'mongoose';
 // @ts-ignore
 import { Parser } from 'json2csv';
@@ -85,8 +87,40 @@ function periodPayload(period: ResolvedPeriod) {
 
 export const getAccess = asyncHandler(async (req: Request, res: ExpressResponse) => {
   const viewer = await viewerOf(req);
+  const role = await leaderboardRole(viewer);
   res.setHeader('Cache-Control', 'no-store');
-  res.json(new ApiResponse(200, { canView: await canViewLeaderboard(viewer), isAdmin: viewer.admin }, 'Leaderboard access'));
+  res.json(new ApiResponse(200, { canView: role.view, isAdmin: role.edit, canEditSettings: role.edit }, 'Leaderboard access'));
+});
+
+export const getBoardSettingsHandler = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const viewer = await viewerOf(req);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, await getBoardSettings(viewer.orgId), 'Leaderboard settings'));
+});
+
+export const saveBoardSettingsHandler = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const viewer = await viewerOf(req);
+  if (!(await leaderboardRole(viewer)).edit) throw new ApiError(403, 'Only admins can change the Leaderboard settings');
+  const actor: any = (req as any).crmUser || (req as any).user || {};
+  const saved = await saveBoardSettings(
+    viewer.orgId,
+    { columns: req.body?.columns, timezone: req.body?.timezone },
+    { id: viewer.id, kind: viewer.kind, name: String(actor.fullName || actor.name || actor.email || 'Admin') },
+  );
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, saved, 'Leaderboard settings saved'));
+});
+
+export const getEmployeesBoard = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const viewer = await viewerOf(req);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, await buildBoard(viewer.orgId, 'employees', req.query as any), 'Leaderboard employees'));
+});
+
+export const getLocationsBoard = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const viewer = await viewerOf(req);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, await buildBoard(viewer.orgId, 'locations', req.query as any), 'Leaderboard locations'));
 });
 
 export const requireAccess = asyncHandler(async (req: Request, _res: ExpressResponse, next: NextFunction) => {
@@ -479,6 +513,10 @@ export const triggerBadgeEvaluation = asyncHandler(async (req: Request, res: Exp
 export default {
   getAccess,
   requireAccess,
+  getBoardSettingsHandler,
+  saveBoardSettingsHandler,
+  getEmployeesBoard,
+  getLocationsBoard,
   getAccessStaff,
   saveAccess,
   getLeaderboard,

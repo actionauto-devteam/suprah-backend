@@ -14,6 +14,8 @@ const {
 
 export const COMPANY_NUMBER = TELNYX_PHONE_NUMBER;
 export const MESSAGING_PROFILE_ID = TELNYX_MESSAGING_PROFILE_ID;
+export const REQUEST_TIMEOUT_MS = 8000;
+export const AGENT_CALL_HEADER = "X-Suprah-Call-Id";
 
 import { LocalUiAcceptanceModeBlockedError, TelnyxError } from './telnyxErrors';
 
@@ -23,7 +25,7 @@ async function tx<T = any>(
   method: "GET" | "POST" | "DELETE" | "PATCH",
   path: string,
   body?: any,
-  timeoutMs?: number
+  timeoutMs: number = REQUEST_TIMEOUT_MS
 ): Promise<T> {
   if (isLocalUiAcceptanceMode()) throw new LocalUiAcceptanceModeBlockedError(method, path);
 
@@ -35,7 +37,7 @@ async function tx<T = any>(
       Accept: "application/json",
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+    signal: AbortSignal.timeout(timeoutMs),
   });
 
   const text = await res.text();
@@ -101,14 +103,16 @@ export async function transferToAgent(
   clientState: Record<string, any>
 ) {
   const state = Buffer.from(JSON.stringify(clientState)).toString("base64");
+  const callLogId = typeof clientState.callLogId === "string" ? clientState.callLogId : "";
   return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/transfer`, {
     to: `sip:${sipUsername}@sip.telnyx.com`,
     from: TELNYX_PHONE_NUMBER,
     client_state: state,
     target_leg_client_state: state,
     timeout_secs: clientState.revision !== undefined ? 20 : 45,
-    ...(clientState.revision !== undefined && clientState.callLogId ? { command_id: `agent-transfer-${clientState.callLogId}-${clientState.revision}` } : {}),
-  }, clientState.revision !== undefined ? 8000 : undefined);
+    ...(callLogId ? { custom_headers: [{ name: AGENT_CALL_HEADER, value: callLogId }] } : {}),
+    ...(clientState.revision !== undefined && callLogId ? { command_id: `agent-transfer-${callLogId}-${clientState.revision}` } : {}),
+  });
 }
 
 export async function answerCall(callControlId: string, clientState?: Record<string, unknown>) {
@@ -213,41 +217,6 @@ export async function deleteProviderRecording(id: string) {
   return tx('DELETE', `/recordings/${encodeURIComponent(id)}`, undefined, 8000);
 }
 
-const encodeState = (state: Record<string, unknown>) => Buffer.from(JSON.stringify(state)).toString("base64");
-
-export async function dialPhone(opts: { to: string; from: string; timeoutSecs: number; clientState: Record<string, unknown> }) {
-  const connectionId = process.env.TELNYX_VOICE_APP_ID || "";
-  if (!connectionId) throw new Error("TELNYX_VOICE_APP_ID is not configured");
-  const res = await tx<{ data?: { call_control_id?: string } }>("POST", "/calls", {
-    connection_id: connectionId,
-    to: opts.to,
-    from: opts.from,
-    timeout_secs: opts.timeoutSecs,
-    client_state: encodeState(opts.clientState),
-  }, 8000);
-  const callControlId = String(res?.data?.call_control_id || "");
-  if (!callControlId) throw new Error("Telnyx did not return a call id");
-  return { callControlId };
-}
-
-export async function gatherDigit(callControlId: string, payload: string, clientState: Record<string, unknown>) {
-  return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/gather_using_speak`, {
-    payload, voice: "female", language: "en-US",
-    minimum_digits: 1, maximum_digits: 1, maximum_tries: 2, valid_digits: "1", timeout_millis: 8000,
-    client_state: encodeState(clientState),
-  }, 8000);
-}
-
-export async function speakFinal(callControlId: string, payload: string) {
-  return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/speak`, {
-    payload, voice: "female", language: "en-US", client_state: encodeState({ kind: "phone-bye" }),
-  }, 8000);
-}
-
-export async function bridgeCalls(callControlId: string, otherCallControlId: string) {
-  return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/bridge`, { call_control_id: otherCallControlId }, 8000);
-}
-
 /** Answer + play an "we missed you" message + hang up (missed-call path). */
 export async function playMissedAndHangup(callControlId: string, message: string) {
   try {
@@ -294,6 +263,7 @@ export async function createRtcLoginToken(credentialId: string): Promise<string>
     {
       method: "POST",
       headers: { Authorization: `Bearer ${TELNYX_API_KEY}` },
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     }
   );
   const token = await res.text();

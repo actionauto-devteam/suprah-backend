@@ -293,7 +293,7 @@ describe('Real-DB: sales calls for all locations also ring one chosen department
     expect(await ringingFor('oremCrm')).not.toContain(String(call._id));
     const pushed = await pushesFor(call._id);
     expect(pushed.map(([userId]: any[]) => String(userId))).toEqual(expect.arrayContaining([id('maryCrm'), id('lehiCrm')]));
-    expect(pushed[0][1].body).toContain('Calling Lehi Sales');
+    expect(pushed[0][1].body).toBe('On Lehi Sales');
   });
 
   test('the same people ring for the Orem number, and the Lehi team does not', async () => {
@@ -388,7 +388,7 @@ describe('Real-DB: sales calls for all locations also ring one chosen department
     expect(new Set(lehiRouted.routing.recipientIds)).toEqual(new Set([...both('lehi'), ...both('mary'), ...both('beth')]));
     expect(await ringingFor('maryCrm')).toContain(String(lehi.call._id));
     const pushed = await pushesFor(lehi.call._id);
-    expect(pushed[0][1].body).toContain('Calling Main, Lehi');
+    expect(pushed[0][1].body).toBe('On Main, Lehi');
     expect((await claim(lehi.call._id, 'maryCrm')).status).toBe(200);
 
     const orem = await pressMenu('2');

@@ -17,6 +17,7 @@ import { emitToOrg } from '../utils/socketEmitter';
 import { moveLeadAwaitingReply } from '../utils/leadActivity';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
+import { clearSplitAfterOwnerChange } from './leadSplit.service';
 
 export const MAX_COMBINE_GROUP_SIZE = 10;
 const MAX_SCANNED_LEADS = 50_000;
@@ -211,7 +212,7 @@ async function combineWithinLock(
         ...(phoneDonor ? { phone: phoneDonor.phone, normalizedPhone: effectiveContact(phoneDonor).normalizedPhone } : {}),
         ...(emailDonor ? { email: emailDonor.email, normalizedEmail: effectiveContact(emailDonor).normalizedEmail } : {}),
       },
-      ...(newAssignee ? { $push: { assignmentHistory: { from: null, to: newAssignee, changedAt: now } }, $pull: { helperReps: { userId: newAssignee } } } : {}),
+      ...(newAssignee ? { $push: { assignmentHistory: { from: null, to: newAssignee, changedAt: now } } } : {}),
     },
   );
   await moveLeadAwaitingReply(combinedIds, main._id, organizationId);
@@ -515,6 +516,9 @@ export async function undoLeadCombine(
           { _id: record.mainLeadId, organizationId },
           { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) },
         );
+      }
+      if ('assignedTo' in set || 'assignedTo' in unset) {
+        await clearSplitAfterOwnerChange(organizationId, record.mainLeadId, 'assignedTo' in set ? String(set.assignedTo) : null, { userId: actor.userId || null, name: actor.name || undefined });
       }
     }
     await LeadIntakeAudit.create({

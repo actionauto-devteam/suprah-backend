@@ -19,6 +19,11 @@ export function isTelnyxRejection(error: unknown): boolean {
   return error instanceof TelnyxError && error.status >= 400 && error.status < 500;
 }
 
+export function isRequestTimeout(error: unknown): boolean {
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
 export function isCallGoneError(error: unknown): boolean {
   return error instanceof TelnyxError && (error.status === 404 || error.status === 422);
 }

@@ -87,7 +87,7 @@ async function sendToSubscriptions(
 ) {
   if (!subscriptions.length) return { sent: 0, failed: 0, pruned: 0 };
 
-  const { payload: normalized, topic } = normalizePushPayload(payload as any);
+  const { payload: normalized, topic, ttl } = normalizePushPayload(payload as any);
   const stringifiedPayload = JSON.stringify(normalized);
   const endpointsToPrune: string[] = [];
   let sent = 0;
@@ -109,7 +109,7 @@ async function sendToSubscriptions(
         await webpush.sendNotification(
           { endpoint: sub.endpoint, keys: sub.keys },
           stringifiedPayload,
-          { TTL: 86400, urgency: 'high', timeout: 15_000, ...(topic ? { topic } : {}) }
+          { TTL: ttl ?? 86400, urgency: 'high', timeout: 15_000, ...(topic ? { topic } : {}) }
         );
         sent += 1;
         delivered = true;

@@ -72,8 +72,6 @@ const inquiryRecords = () => import("./leadInquiry.service");
 const notifyLeadPeople = async (input: LeadNoticeInput) => (await import("./leadNoticeRouting.service")).notifyLeadPeople(input);
 import { getInboundRoutingConfig, getConfiguredInboundOrganization, routingGroupRecipients } from './callRoutingConfig.service';
 import { allLocationsRing } from './allLocationsRing.service';
-import { handleStaffPhoneVerifyAnswered, handleStaffPhoneVerifyGather } from './staffCallPhone.service';
-import StaffCallPhone from "../models/StaffCallPhone.model";
 import CrmUser from "../models/CrmUser.model";
 import UnifiedPushService from "./unifiedPush.service";
 import { leadDisplayName, notifyLeadMessage, notifyLeadMessageUnlessHandoff } from "./leadMessageNotice.service";
@@ -81,7 +79,7 @@ import type { LeadNoticeInput } from "./leadNoticeRouting.service";
 import { loadReplyKnowledge } from "./aiKnowledgeRuntime.service";
 import { DealershipLine, findDealershipLine, leadFieldsForLine, resolveCallLocationCode, resolveOutboundNumber } from './dealershipPhoneNumber.service';
 import { closeOutboundCall, markOutboundAnswered } from './callLifecycle.service';
-import { isTelnyxRejection } from './telnyxErrors';
+import { isRequestTimeout, isTelnyxRejection } from './telnyxErrors';
 import { isDealershipNumber } from './dealershipOwnNumbers.service';
 import { inboundTextOf, isPictureOnly, mediaLabel, prepareOutgoingTextFiles, storeIncomingTextMedia, type OutgoingTextFile } from './textMedia.service';
 import { IvrInboundClaim } from '../models/CallRoutingConfig.model';
@@ -108,7 +106,8 @@ function emitToOrg(orgId: any, event: string, payload: any) {
 const RING_TIMEOUT_MS = 35_000;
 const RING_RETRY_MIN_MS = 5_000;
 const BROWSER_ANSWER_WINDOW_MS = 25_000;
-const PHONE_BRIDGE_WINDOW_MS = 30_000;
+const LEGACY_TRANSFER_WAIT_MS = 50_000;
+const INCOMING_CALL_PUSH_TTL_SECONDS = 60;
 const TAB_SLOT_LIMIT = 10;
 const TAB_LINE_LIMIT = 12;
 const TAB_CLEANUP_BATCHES = 10;
@@ -2137,238 +2136,44 @@ async function followUpAbandonedCall(call: any): Promise<void> {
   await notifyMissedCall(claimed);
 }
 
-const PHONE_LEG_LIMIT = 15;
-
-function spokenCaller(call: any): string {
-  if (call.customerName) return String(call.customerName);
-  const digits = String(call.from || "").replace(/\D/g, "").slice(-10);
-  if (digits.length !== 10) return "an unknown number";
-  const spaced = (part: string) => part.split("").join(" ");
-  return `${spaced(digits.slice(0, 3))}, ${spaced(digits.slice(3, 6))}, ${spaced(digits.slice(6))}`;
+function realName(name: unknown): string | undefined {
+  const parts = String(name || "").trim().split(/\s+/).filter((part) => part && !/^unknown$/i.test(part));
+  return parts.length ? parts.join(" ") : undefined;
 }
 
-async function staffDisplayName(userId: string): Promise<string> {
-  if (!mongoose.isValidObjectId(userId)) return "Team member";
-  const crm: any = await CrmUser.findById(userId).select("fullName").lean().catch(() => null);
-  if (crm?.fullName) return String(crm.fullName);
-  const user: any = await User.findById(userId).select("name").lean().catch(() => null);
-  return String(user?.name || "Team member");
-}
-
-async function activeStaffIds(orgId: string, userIds: string[]): Promise<Set<string>> {
-  const valid = userIds.filter((id) => mongoose.isValidObjectId(id));
-  const [crm, users] = await Promise.all([
-    CrmUser.find({ _id: { $in: valid }, organizationId: orgId, isActive: true, isOffboarded: { $ne: true } }).select("_id").lean(),
-    User.find({ _id: { $in: valid }, organizationId: orgId, isActive: true }).select("_id").lean(),
-  ]);
-  return new Set([...crm, ...users].map((row: any) => String(row._id)));
-}
-
-async function phoneTargets(call: any): Promise<{ userId: string; phone: string }[]> {
-  const orgId = String(call.orgId);
-  const ids: string[] | null = call.routing
-    ? (call.routing.allOrg ? null : (call.routing.recipientIds || []))
-    : (call.ringRecipientIds?.length ? call.ringRecipientIds : null);
-  if (ids && !ids.length) return [];
-  const rows: any[] = await StaffCallPhone.find({
-    organizationId: orgId, enabled: true, verifiedAt: { $ne: null }, ...(ids ? { userId: { $in: ids } } : {}),
-  }).select("userId phone").limit(PHONE_LEG_LIMIT * 3).lean();
-  if (!rows.length) return [];
-  const active = await activeStaffIds(orgId, rows.map((row) => String(row.userId)));
-  const seen = new Set<string>([normalizePhone(call.from || "")]);
-  const targets: { userId: string; phone: string }[] = [];
-  for (const row of rows) {
-    if (!active.has(String(row.userId)) || seen.has(row.phone)) continue;
-    seen.add(row.phone);
-    targets.push({ userId: String(row.userId), phone: row.phone });
-    if (targets.length === PHONE_LEG_LIMIT) break;
-  }
-  return targets;
-}
-
-async function markPhoneLegs(callId: any, callControlIds: string[], state: "answered" | "ended"): Promise<void> {
-  if (!callControlIds.length) return;
-  await CallLog.updateOne(
-    { _id: callId },
-    { $set: { "phoneLegs.$[leg].state": state } },
-    { arrayFilters: [{ "leg.callControlId": { $in: callControlIds } }] },
-  ).catch(() => undefined);
-}
-
-async function stopPhoneLegs(call: any, keep?: string): Promise<void> {
-  const fresh: any = await CallLog.findById(call._id).select("phoneLegs").lean().catch(() => null);
-  const legs = (fresh?.phoneLegs || []).filter((leg: any) => leg.state !== "ended" && leg.callControlId !== keep);
-  if (!legs.length) return;
-  await Promise.all(legs.map((leg: any) => telnyx.hangupCall(leg.callControlId).catch(() => {})));
-  await markPhoneLegs(call._id, legs.map((leg: any) => leg.callControlId), "ended");
-}
-
-async function startPhoneLegs(call: any): Promise<void> {
+async function callerNameByPhone(orgId: any, phone: string): Promise<string | undefined> {
   try {
-    const targets = await phoneTargets(call);
-    if (!targets.length) return;
-    const deadline = call.routing?.deadline
-      ? new Date(call.routing.deadline).getTime()
-      : new Date(call.startedAt || call.createdAt || Date.now()).getTime() + RING_TIMEOUT_MS;
-    const timeoutSecs = Math.max(10, Math.min(35, Math.round((deadline - Date.now()) / 1000)));
-    const from = call.to || telnyx.COMPANY_NUMBER;
-    await Promise.all(targets.map(async (target) => {
-      try {
-        const { callControlId } = await telnyx.dialPhone({
-          to: target.phone,
-          from,
-          timeoutSecs,
-          clientState: { kind: "phone-leg", callLogId: String(call._id), userId: target.userId, ...(call.routing ? { revision: call.routing.revision } : {}) },
-        });
-        await CallLog.updateOne({ _id: call._id }, { $push: { phoneLegs: { userId: target.userId, phone: target.phone, callControlId, state: "dialing", at: new Date() } } });
-        const stillRinging = await CallLog.exists({ _id: call._id, status: "ringing", ...(call.routing ? { "routing.revision": call.routing.revision } : {}) });
-        if (!stillRinging) {
-          await telnyx.hangupCall(callControlId).catch(() => {});
-          await markPhoneLegs(call._id, [callControlId], "ended");
-        }
-      } catch (error: any) {
-        if (!(error instanceof telnyx.LocalUiAcceptanceModeBlockedError)) {
-          console.error("[comm] Could not ring an employee phone", { callId: String(call._id), error: String(error?.message || error).slice(0, 200) });
-        }
-      }
-    }));
-  } catch (error) {
-    console.error("[comm] Employee phone ringing failed", error);
+    const normalizedPhone = normalizeIdentityPhone(phone);
+    if (!orgId || !normalizedPhone) return undefined;
+    const leads: any[] = await mongoose.model('Lead').find({ organizationId: orgId, normalizedPhone })
+      .sort({ updatedAt: -1, _id: -1 }).limit(5).select("firstName lastName").maxTimeMS(1500).lean();
+    const names = new Map<string, string>();
+    for (const lead of leads) {
+      const name = realName(`${lead.firstName || ""} ${lead.lastName || ""}`);
+      if (name && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    }
+    return names.size === 1 ? [...names.values()][0] : undefined;
+  } catch {
+    return undefined;
   }
 }
 
-async function phoneLegCall(state: any) {
-  if (!state?.callLogId || !mongoose.isValidObjectId(String(state.callLogId))) return null;
-  const call: any = await CallLog.findById(state.callLogId);
-  if (!call) return null;
-  if (call.routing && call.routing.revision !== state.revision) return { call, current: false };
-  return { call, current: call.status === "ringing" };
-}
-
-async function handlePhoneLegAnswered(payload: any, state: any): Promise<void> {
+async function endRetiredPhoneLeg(payload: any): Promise<void> {
   const leg = String(payload?.call_control_id || "");
-  const found = await phoneLegCall(state);
-  if (!found?.current) {
-    await telnyx.hangupCall(leg).catch(() => {});
-    if (found?.call) await markPhoneLegs(found.call._id, [leg], "ended");
-    return;
-  }
-  const { call } = found;
-  if ((call.phoneLegs || []).some((item: any) => item.callControlId === leg && item.state === "answered")) return;
-  await markPhoneLegs(call._id, [leg], "answered");
-  const line = calledLine(call) || (await resolveDealerName(call.orgId));
-  await telnyx.gatherDigit(leg, `Call for ${line} from ${spokenCaller(call)}. Press 1 to take the call.`, {
-    kind: "phone-accept", callLogId: String(call._id), userId: String(state.userId), ...(call.routing ? { revision: call.routing.revision } : {}),
-  }).catch(async () => {
-    await telnyx.hangupCall(leg).catch(() => {});
-    await markPhoneLegs(call._id, [leg], "ended");
-  });
+  if (leg) await telnyx.hangupCall(leg).catch(() => {});
 }
 
-async function handlePhoneAccept(payload: any, state: any): Promise<void> {
+async function endRetiredPhoneBridge(payload: any, state: any): Promise<void> {
   const leg = String(payload?.call_control_id || "");
-  const found = await phoneLegCall(state);
-  if (!found?.call) {
-    await telnyx.hangupCall(leg).catch(() => {});
-    return;
-  }
-  if (String(payload?.digits || "") !== "1") {
-    await telnyx.hangupCall(leg).catch(() => {});
-    await markPhoneLegs(found.call._id, [leg], "ended");
-    return;
-  }
-  const pending = found.call;
-  if (pending.agentLegCallControlId === leg && ["answering", "in-progress"].includes(pending.status)) return;
-  const knownLeg = (pending.phoneLegs || []).some((item: any) => item.callControlId === leg && String(item.userId) === String(state.userId));
-  const claimed: any = knownLeg && found.current ? await CallLog.findOneAndUpdate(
-    { _id: pending._id, status: "ringing", ...(pending.routing ? { "routing.revision": pending.routing.revision } : {}) },
-    {
-      $set: {
-        status: "answering", answeredBy: { userId: String(state.userId), name: await staffDisplayName(String(state.userId)) }, answeredVia: "phone", agentLegCallControlId: leg,
-        ...(pending.routing ? { "routing.deadline": new Date(Date.now() + PHONE_BRIDGE_WINDOW_MS) } : {}),
-      },
-      ...(pending.routing ? {
-        $inc: { "routing.revision": 1 },
-        $push: { "routing.history": { stage: pending.routing.stage, reason: "agent-answering-phone", at: new Date() } },
-      } : {}),
-    },
-    { new: true },
-  ) : null;
-  if (!claimed) {
-    await telnyx.speakFinal(leg, "Sorry, someone else already answered this call. Goodbye.").catch(() => telnyx.hangupCall(leg).catch(() => {}));
-    await markPhoneLegs(pending._id, [leg], "ended");
-    return;
-  }
-  if (claimed.routing) armIvrTimer(claimed, ivrCallbacks);
-  const timer = ringTimers.get(String(claimed._id));
-  if (timer) {
-    clearTimeout(timer);
-    ringTimers.delete(String(claimed._id));
-  }
-  await stopPhoneLegs(claimed, leg);
-  emitCallUpdate(claimed);
-  try {
-    if (!claimed.routing?.customerAnswered) await telnyx.answerCall(claimed.providerCallControlId);
-    if (claimed.routing) await stopHoldAudio(claimed);
-    await telnyx.bridgeCalls(claimed.providerCallControlId, leg);
-    const live = await CallLog.findOneAndUpdate(
-      { _id: claimed._id, status: "answering", agentLegCallControlId: leg },
-      { $set: { status: "in-progress", answeredAt: new Date(), ...(claimed.routing ? { "routing.deadline": null } : {}) } },
-      { new: true },
-    );
-    if (live?.routing) clearIvrTimer(String(live._id));
-    if (live) emitCallUpdate(live);
-    if (live?.leadId) await recordLeadAnswered(live.leadId, live.orgId, live.answeredAt);
-  } catch (error: any) {
-    console.error("[comm] Could not connect the call to the employee phone", { callId: String(claimed._id), error: String(error?.message || error).slice(0, 200) });
-    const reset = await CallLog.findOneAndUpdate(
-      { _id: claimed._id, status: { $in: ["answering", "in-progress"] }, agentLegCallControlId: leg },
-      { $set: { status: "answering", agentLegCallControlId: null } },
-      { new: true },
-    );
-    await telnyx.hangupCall(leg).catch(() => {});
-    await markPhoneLegs(claimed._id, [leg], "ended");
-    if (!reset) return;
-    await phoneAnswerFailed(reset, "phone-connect-failed");
-  }
+  if (!leg || !mongoose.isValidObjectId(String(state?.callLogId || ""))) return;
+  const call: any = await CallLog.findOne({ _id: state.callLogId, answeredVia: "phone", agentLegCallControlId: leg, status: "in-progress" })
+    .select("providerCallControlId").lean().catch(() => null);
+  if (call?.providerCallControlId) await telnyx.hangupCall(call.providerCallControlId).catch(() => {});
 }
 
-async function phoneAnswerFailed(reset: any, reason: string): Promise<void> {
-  if (reset.routing) {
-    await ivrAgentFailed(reset, ivrCallbacks, reason);
-    return;
-  }
-  if (await returnLegacyCallToRinging(reset, reason)) return;
-  const missed = await CallLog.findOneAndUpdate(
-    { _id: reset._id, status: "answering" },
-    { $set: { status: "missed", endedAt: new Date(), answeredBy: null, textBackSentAt: new Date() } },
-    { new: true },
-  );
-  if (missed) {
-    emitCallUpdate(missed);
-    await releaseLegacyCaller(missed);
-    await sendMissedCallTextBack(missed);
-    await notifyMissedCall(missed);
-  }
-}
-
-async function handlePhoneLegHangup(payload: any, state: any): Promise<void> {
-  const leg = String(payload?.call_control_id || "");
-  if (!state?.callLogId || !mongoose.isValidObjectId(String(state.callLogId))) return;
-  await markPhoneLegs(state.callLogId, [leg], "ended");
-  const call: any = await CallLog.findById(state.callLogId).lean();
-  if (!call || call.answeredVia !== "phone" || call.agentLegCallControlId !== leg) return;
-  if (call.status === "in-progress") {
-    await telnyx.hangupCall(call.providerCallControlId).catch(() => {});
-    return;
-  }
-  if (call.status !== "answering") return;
-  const reset = await CallLog.findOneAndUpdate(
-    { _id: call._id, status: "answering", agentLegCallControlId: leg },
-    { $set: { agentLegCallControlId: null } },
-    { new: true },
-  );
-  if (reset) await phoneAnswerFailed(reset, "phone-leg-ended");
+async function endRetiredPhoneLegs(call: any): Promise<void> {
+  const legs = ((call?.phoneLegs || []) as any[]).filter((leg) => leg?.state !== "ended" && leg?.callControlId);
+  await Promise.all(legs.map((leg) => telnyx.hangupCall(String(leg.callControlId)).catch(() => {})));
 }
 
 async function pushIncomingCall(call: any): Promise<void> {
@@ -2379,18 +2184,31 @@ async function pushIncomingCall(call: any): Promise<void> {
       const staff: any[] = await CrmUser.find({ organizationId: call.orgId, isActive: true, isSystem: { $ne: true }, isOffboarded: { $ne: true } }).select("_id").lean();
       ids = staff.map((user) => String(user._id));
     }
-    const caller = call.customerName || prettyPhone(call.from);
-    const line = calledLine(call);
-    const payload = {
-      title: "Incoming call",
-      body: [caller, line ? `Calling ${line}` : ""].filter(Boolean).join(" · "),
-      tag: `incoming-call-${call._id}`,
-      data: { url: call.leadId ? `/crm/leads?leadId=${call.leadId}` : "/crm/leads" },
-    };
+    const payload = incomingCallPushPayload(call);
     await Promise.allSettled([...new Set(ids.map(String))].map((id) => UnifiedPushService.sendToUser(id, payload)));
   } catch (error) {
     console.error("[comm] Incoming call push failed", error);
   }
+}
+
+export function incomingCallPushPayload(call: any) {
+  const callId = String(call._id);
+  const caller = call.customerName || prettyPhone(call.from);
+  const line = calledLine(call);
+  const query = new URLSearchParams({ ...(call.leadId ? { leadId: String(call.leadId) } : {}), incomingCall: callId });
+  return {
+    title: `Incoming call from ${caller}`,
+    body: line ? `On ${line}` : "Customer call",
+    tag: `incoming-call-${callId}`,
+    topic: `incoming-call-${callId}`,
+    ttlSeconds: INCOMING_CALL_PUSH_TTL_SECONDS,
+    callActions: [{ action: "answer", title: "Answer" }, { action: "decline", title: "Decline" }],
+    data: {
+      url: `/crm/leads?${query.toString()}`,
+      callId,
+      ...(typeof call.routing?.revision === "number" ? { callRevision: call.routing.revision } : {}),
+    },
+  };
 }
 
 async function confirmAnsweredFromEvidence(call: any): Promise<boolean> {
@@ -2453,11 +2271,7 @@ async function claimMissError(callId: string, orgId: any): Promise<Error> {
 
 const ivrCallbacks = {
   missed: finishIvrMissed,
-  ringing: async (call: any) => {
-    await startPhoneLegs(call);
-    void pushIncomingCall(call);
-  },
-  stopRinging: (call: any) => stopPhoneLegs(call),
+  ringing: (call: any) => pushIncomingCall(call),
   confirmAnswered: confirmAnsweredFromEvidence,
   callerGone: endGoneCaller,
 };
@@ -2545,12 +2359,39 @@ function armLegacyRingTimer(call: any, delayMs: number): void {
     );
     if (still) {
       emitToOrg(orgId, "comm:call:update", { call: still.toObject() });
-      await stopPhoneLegs(still);
       await startVoicemail(still);
       await sendMissedCallTextBack(still);
       await notifyMissedCall(still);
     }
   }, delayMs);
+  ringTimers.set(callId, timer);
+}
+
+async function waitForUnconfirmedTransfer(call: any): Promise<any> {
+  const still = await CallLog.findOne({ _id: call._id, status: "answering" });
+  if (!still || ringTimers.has(String(call._id))) return still || call;
+  armLegacyTransferWait(still);
+  emitCallUpdate(still);
+  return still;
+}
+
+function armLegacyTransferWait(call: any): void {
+  const callId = String(call._id);
+  const existing = ringTimers.get(callId);
+  if (existing) clearTimeout(existing);
+  const timer = setTimeout(async () => {
+    ringTimers.delete(callId);
+    const missed = await CallLog.findOneAndUpdate(
+      { _id: call._id, status: "answering" },
+      { $set: { status: "missed", endedAt: new Date(), answeredBy: null, hangupCause: "transfer-not-confirmed", textBackSentAt: new Date() } },
+      { new: true }
+    ).catch(() => null);
+    if (!missed) return;
+    emitCallUpdate(missed);
+    await releaseLegacyCaller(missed);
+    await sendMissedCallTextBack(missed);
+    await notifyMissedCall(missed);
+  }, LEGACY_TRANSFER_WAIT_MS);
   ringTimers.set(callId, timer);
 }
 
@@ -2566,7 +2407,6 @@ async function returnLegacyCallToRinging(call: any, reason: string): Promise<boo
   if (!reopened) return false;
   armLegacyRingTimer(reopened, remaining);
   emitRingingCall(reopened);
-  void startPhoneLegs(reopened);
   return true;
 }
 
@@ -2590,12 +2430,8 @@ function resolveCompanyNumberOrg(to: string): string | null {
 
 export async function handleCallGatherEnded(payload: any): Promise<void> {
   const state = decodeClientState(payload?.client_state);
-  if (state?.kind === 'phone-verify-gather') {
-    await handleStaffPhoneVerifyGather(payload, state);
-    return;
-  }
-  if (state?.kind === 'phone-accept') {
-    await handlePhoneAccept(payload, state);
+  if (String(state?.kind || '').startsWith('phone-')) {
+    await endRetiredPhoneLeg(payload);
     return;
   }
   await handleIvrGather(payload, ivrCallbacks);
@@ -2753,7 +2589,7 @@ export async function handleCallInitiated(payload: any) {
     providerCallControlId: callControlId,
     providerCallSessionId: callSessionId,
     startedAt: new Date(),
-    customerName: displayName,
+    customerName: realName(displayName) || (await callerNameByPhone(orgId, from)),
     ...(line ? { lineLabel: line.label } : {}),
     ...(ringTeam.length ? { ringGroupId: line!.ringGroupId, ringRecipientIds: ringRecipients } : {}),
     ...(allLocations ? { extraRingGroupId: allLocations.groupId } : {}),
@@ -2782,13 +2618,13 @@ export async function handleCallInitiated(payload: any) {
   const legacyCall = inboundRouting ? await CallLog.findById(call._id) : call;
   emitRingingCall(legacyCall);
   armLegacyRingTimer(call, RING_TIMEOUT_MS);
-  void startPhoneLegs(legacyCall);
   void pushIncomingCall(legacyCall);
 }
 
 /** Atomic first-to-answer claim. Two agents clicking Answer at once: exactly
  *  one findOneAndUpdate wins; the loser gets null and a 409. */
 export async function claimInboundCall(opts: { callId: string; orgId: any; user: IActorRef; tabKey?: unknown }, retried = false): Promise<any> {
+  const startedAt = Date.now();
   const pending = await CallLog.findOne({ _id: opts.callId, orgId: opts.orgId, status: 'ringing' });
   if (!pending) throw await claimMissError(opts.callId, opts.orgId);
   if (pending?.routing && !await canReceiveIvrCall(pending, String(opts.user.userId))) {
@@ -2818,6 +2654,7 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
     }
     throw await claimMissError(opts.callId, opts.orgId);
   }
+  const lookupMs = Date.now() - startedAt;
   if (call.routing) armIvrTimer(call, ivrCallbacks);
 
   const timer = ringTimers.get(String(call._id));
@@ -2825,8 +2662,12 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
     clearTimeout(timer);
     ringTimers.delete(String(call._id));
   }
-  await stopPhoneLegs(call);
+  const holdStartedAt = Date.now();
   if (call.routing) await stopHoldAudio(call);
+  const transferStartedAt = Date.now();
+  const logClaim = (result: string) => console.info(
+    `[call-claim] call=${String(call._id).slice(-6)} rev=${call.routing?.revision ?? "-"} line=${parseTabKey(opts.tabKey) ? "tab" : "shared"} lookup=${lookupMs}ms hold=${transferStartedAt - holdStartedAt}ms transfer=${Date.now() - transferStartedAt}ms total=${Date.now() - startedAt}ms result=${result}`
+  );
 
   try {
     await telnyx.transferToAgent(call.providerCallControlId!, cred.sipUsername, {
@@ -2836,12 +2677,15 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
       ...(call.routing ? { revision: call.routing.revision } : {}),
     });
   } catch (err: any) {
+    if (call.routing ? !isTelnyxRejection(err) : isRequestTimeout(err)) {
+      logClaim("unconfirmed");
+      console.error("[comm] The transfer to the employee's browser was not confirmed; waiting for the answer", { callId: String(call._id), error: String(err?.message || err).slice(0, 200) });
+      if (!call.routing) return waitForUnconfirmedTransfer(call);
+      emitCallUpdate(call);
+      return call;
+    }
+    logClaim("failed");
     if (call.routing) {
-      if (!isTelnyxRejection(err)) {
-        console.error("[comm] The transfer to the employee's browser was not confirmed; waiting for the answer", { callId: String(call._id), error: String(err?.message || err).slice(0, 200) });
-        emitCallUpdate(call);
-        return call;
-      }
       await ivrAgentFailed(call, ivrCallbacks, 'transfer-failed');
       throw Object.assign(new Error('Could not bridge the call; trying the fallback route'), { statusCode: 502 });
     }
@@ -2861,6 +2705,7 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
     throw Object.assign(new Error("Could not bridge the call"), { statusCode: 502 });
   }
 
+  logClaim("ok");
   emitCallUpdate(call);
   return call;
 }
@@ -2868,15 +2713,10 @@ export async function claimInboundCall(opts: { callId: string; orgId: any; user:
 /** call.answered — the agent leg picked up → call is live. */
 export async function handleCallAnswered(payload: any) {
   const clientState = decodeClientState(payload?.client_state);
-  if (clientState?.kind === 'phone-verify') {
-    await handleStaffPhoneVerifyAnswered(payload, clientState);
+  if (String(clientState?.kind || '').startsWith('phone-')) {
+    await endRetiredPhoneLeg(payload);
     return;
   }
-  if (clientState?.kind === 'phone-leg') {
-    await handlePhoneLegAnswered(payload, clientState);
-    return;
-  }
-  if (String(clientState?.kind || '').startsWith('phone-')) return;
   if (clientState?.kind === 'ivr-customer') {
     await handleIvrCustomerAnswered(payload, ivrCallbacks);
     return;
@@ -2955,11 +2795,10 @@ export async function handleCallHangup(payload: any, attempt = 0, waited = 0): P
   const sessionId = payload?.call_session_id;
   const clientState = decodeClientState(payload?.client_state);
   const cause = payload?.hangup_cause;
-  if (clientState?.kind === 'phone-leg' || clientState?.kind === 'phone-accept') {
-    await handlePhoneLegHangup(payload, clientState);
+  if (String(clientState?.kind || '').startsWith('phone-')) {
+    await endRetiredPhoneBridge(payload, clientState);
     return;
   }
-  if (String(clientState?.kind || '').startsWith('phone-')) return;
 
   const query: any = clientState?.callLogId
     ? { _id: clientState.callLogId }
@@ -2999,7 +2838,7 @@ export async function handleCallHangup(payload: any, attempt = 0, waited = 0): P
     }, { new: true });
     clearIvrTimer(String(call._id));
     if (final) emitIvrCall(final);
-    await stopPhoneLegs(call);
+    await endRetiredPhoneLegs(call);
     if (final && abandoned) await followUpAbandonedCall(final);
     return;
   }
@@ -3039,7 +2878,7 @@ export async function handleCallHangup(payload: any, attempt = 0, waited = 0): P
     clearTimeout(timer);
     ringTimers.delete(String(call._id));
   }
-  await stopPhoneLegs(saved);
+  await endRetiredPhoneLegs(saved);
 
   emitToOrg(saved.orgId, "comm:call:update", { call: saved.toObject() });
 
@@ -3080,7 +2919,16 @@ export async function handleSpeakEnded(payload: any) {
     else if (call && tag?.kind === 'ivr-hold') await startHoldAudio(call);
     return;
   }
-  if (id) await telnyx.hangupCall(id).catch(() => {});
+  if (!id) return;
+  if (call) {
+    if (LIVE_CALL_STATUSES.includes(String(call.status))) return;
+    await telnyx.hangupCall(id).catch(() => {});
+    return;
+  }
+  if (tag?.kind === 'agent-leg' || tag?.kind === 'recording-outbound') return;
+  const sessionId = String(payload?.call_session_id || '');
+  if (sessionId && await CallLog.exists({ providerCallSessionId: sessionId, status: { $in: LIVE_CALL_STATUSES } })) return;
+  await telnyx.hangupCall(id).catch(() => {});
 }
 
 const BROWSER_CALL_CHECK_WINDOW_MS = 10 * 60 * 1000;
@@ -3326,21 +3174,21 @@ async function browserCredentialFor(user: IActorRef, rawTabKey: unknown) {
   return TelephonyCredential.findOne({ userId: user.userId }).lean();
 }
 
-async function tabCredentialFor(user: IActorRef, tab: { browserId: string; slot: number }) {
+async function tabCredentialFor(user: IActorRef, tab: { browserId: string; slot: number }): Promise<{ line: any; created: boolean }> {
   const key = { userId: String(user.userId), browserId: tab.browserId, slot: tab.slot };
   const found = await TelephonyTabCredential.findOneAndUpdate(key, { $set: { lastTokenAt: new Date() } }, { new: true });
-  if (found) return found;
+  if (found) return { line: found, created: false };
   const lines: any[] = await TelephonyTabCredential.find({ userId: key.userId }).sort({ lastTokenAt: -1 }).select("_id credentialId lastTokenAt").lean();
   for (const old of lines.slice(TAB_LINE_LIMIT - 1)) await retireTabCredential(old, { lastTokenAt: old.lastTokenAt });
-  const created = await telnyx.createTelephonyCredential(`suprah-tab-${key.userId.slice(-8)}-${tab.browserId.slice(0, 8)}-${tab.slot}`);
+  const credential = await telnyx.createTelephonyCredential(`suprah-tab-${key.userId.slice(-8)}-${tab.browserId.slice(0, 8)}-${tab.slot}`);
   try {
-    return await TelephonyTabCredential.create({ ...key, credentialId: created.id, sipUsername: created.sip_username, lastTokenAt: new Date() });
+    return { line: await TelephonyTabCredential.create({ ...key, credentialId: credential.id, sipUsername: credential.sip_username, lastTokenAt: new Date() }), created: true };
   } catch (error: any) {
-    await telnyx.deleteTelephonyCredential(created.id).catch(() => undefined);
+    await telnyx.deleteTelephonyCredential(credential.id).catch(() => undefined);
     if (error?.code !== 11000) throw error;
     const winner = await TelephonyTabCredential.findOneAndUpdate(key, { $set: { lastTokenAt: new Date() } }, { new: true });
     if (!winner) throw error;
-    return winner;
+    return { line: winner, created: false };
   }
 }
 
@@ -3373,15 +3221,20 @@ export function initTabCredentialCleanup(): void {
 }
 
 export async function getRtcToken(user: IActorRef, rawTabKey?: unknown) {
+  const startedAt = Date.now();
+  const logToken = (line: string, created: boolean) => console.info(
+    `[rtc-token] user=${String(user.userId).slice(-6)} line=${line} created=${created ? "yes" : "no"} ms=${Date.now() - startedAt}`
+  );
   const tab = parseTabKey(rawTabKey);
   if (tab) {
     try {
-      const line = await tabCredentialFor(user, tab);
+      const { line, created } = await tabCredentialFor(user, tab);
       try {
         const token = await telnyx.createRtcLoginToken(line.credentialId);
+        logToken("tab", created);
         return { token, sipUsername: line.sipUsername, callerNumber: telnyx.COMPANY_NUMBER, tabKey: `${tab.browserId}:${tab.slot}` };
       } catch (error) {
-        await retireTabCredential(line).catch(() => false);
+        if (!isRequestTimeout(error)) await retireTabCredential(line).catch(() => false);
         throw error;
       }
     } catch (error: any) {
@@ -3389,6 +3242,7 @@ export async function getRtcToken(user: IActorRef, rawTabKey?: unknown) {
     }
   }
   let cred = await TelephonyCredential.findOne({ userId: user.userId });
+  const createdShared = !cred;
   if (!cred) {
     const created = await telnyx.createTelephonyCredential(
       `suprah-${user.email || user.userId}`
@@ -3400,6 +3254,7 @@ export async function getRtcToken(user: IActorRef, rawTabKey?: unknown) {
     );
   }
   const token = await telnyx.createRtcLoginToken(cred!.credentialId);
+  logToken("shared", createdShared);
   return { token, sipUsername: cred!.sipUsername, callerNumber: telnyx.COMPANY_NUMBER, tabKey: null };
 }
 
