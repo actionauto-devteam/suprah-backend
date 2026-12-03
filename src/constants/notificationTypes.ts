@@ -20,6 +20,7 @@ export const NOTIFICATION_TYPES = [
   'vehicle_reengagement_blocked',
   'ai_agent_handoff_needed', 'ai_technical_failures_alert', 'lead_note_mention', 'missed_call', 'lead_message', 'lead_rep_replied', 'lead_split_deal', 'automation_alert',
   'new_lead', 'lead_assigned', 'lead_status_changed', 'lead_new_inquiry', 'lead_inquiry_review',
+  'one_room_mention', 'one_room_prep', 'one_room_ready',
   'crm_message', 'crm_task_assigned', 'crm_task_due', 'crm_biometric', 'crm_timeproof',
   'feed_mention_post', 'feed_mention_comment', 'feed_comment_on_post', 'feed_announcement',
   'pm_task_assigned', 'pm_task_comment', 'pm_task_status', 'pm_task_updated',

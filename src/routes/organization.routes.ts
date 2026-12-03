@@ -11,6 +11,7 @@ import {
     removeMember,
     updateMemberDispatcherAccess,
     updateMemberFinanceAccess,
+    updateMemberOneRoomAccess,
     updateOrganization,
     updateOwnOrganizationSubscription,
 } from '../controllers/organization.controller';
@@ -30,6 +31,7 @@ router.delete('/:id', authorize(['super_admin']), deleteOrganization);
 router.get('/:id/members', getMembers);
 router.patch('/:id/members/:userId/dispatcher-access', requireAdmin, updateMemberDispatcherAccess);
 router.patch('/:id/members/:userId/finance-access', requireAdmin, updateMemberFinanceAccess);
+router.patch('/:id/members/:userId/one-room-access', requireAdmin, updateMemberOneRoomAccess);
 router.delete('/:id/members/:userId', requireAdmin, removeMember);
 
 export default router;
