@@ -26,6 +26,8 @@ jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default:
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: jest.fn() } }));
 jest.mock('../../src/utils/safeNotification', () => ({ notifyOrgAdmins: jest.fn(() => Promise.resolve()), safeCreateNotification: jest.fn(() => Promise.resolve()) }));
 jest.mock('../../src/services/dealershipPayouts.service', () => ({ notifySuperAdmins: jest.fn(() => Promise.resolve()) }));
+// Plan limits (Phase 2a) are tested in batch-2026-11-27-plan-limits: here they're off.
+jest.mock('../../src/services/planLimits.service', () => ({ downgradeProblem: jest.fn(), forgetOrgTier: jest.fn(), planLimitsView: jest.fn() }));
 
 import fs from 'fs';
 import path from 'path';
@@ -82,6 +84,9 @@ const sub = (tier: string, fields: Record<string, unknown> = {}) => ({
   items: { data: [{ id: 'si_1', price: { id: PRICE[tier], metadata: { tier } }, current_period_start: 1_764_000_000, current_period_end: 1_766_600_000 }] },
   ...fields,
 });
+
+// Tests never take the computer-only testing switches from the terminal they run in (2026-11-30).
+for (const name of ['PLAN_BUYING_TEST_OPEN', 'PLAN_LIMITS_TEST_START', 'PLAN_TEST_CAPS']) delete process.env[name];
 
 beforeEach(() => {
   jest.resetAllMocks();

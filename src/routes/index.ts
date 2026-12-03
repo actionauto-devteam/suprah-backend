@@ -1,4 +1,5 @@
 import express from "express";
+import { planGatesFor } from "../services/planLimits.service";
 import vehicleRoute from "./vehicle.route";
 import dashboardRoute from "./dashboard.route";
 import syncRoute from "./sync.route";
@@ -606,6 +607,8 @@ const defaultRoutes = [
   },
 ];
 defaultRoutes.forEach((route) => {
-  router.use(route.path, route.route);
+  // Plan limits (2026-11-27): a plan check runs first for the modules a plan
+  // can lock or count (see services/planLimits); none for every other module.
+  router.use(route.path, ...planGatesFor(route.path), route.route);
 });
 export default router;

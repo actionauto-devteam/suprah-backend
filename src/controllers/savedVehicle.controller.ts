@@ -7,6 +7,7 @@ import Vehicle from '../models/Vehicle.model';
 import membershipService from '../services/membership.service';
 import { isOnMarketplace } from '../utils/marketplaceVehicle';
 import { wishlistEntries } from '../utils/wishlist';
+import { planShows, planShowsCheck } from '../services/planListings.service';
 import { normalizeCustomerVehicle } from './vehicle.controller';
 
 // The Wishlist uses Shop's rules (2026-11-09): only cars for sale can be
@@ -26,7 +27,7 @@ export const getSavedVehicles = asyncHandler(async (req: Request, res: Response)
         membershipService.getMemberPricingForUser(userId.toString()).catch(() => undefined),
     ]);
 
-    const data = wishlistEntries(savedIds, vehicles as any[], (vehicle) => normalizeCustomerVehicle(vehicle, member));
+    const data = wishlistEntries(savedIds, vehicles as any[], (vehicle) => normalizeCustomerVehicle(vehicle, member), await planShowsCheck());
     res.status(200).json({ success: true, data });
 });
 
@@ -38,8 +39,8 @@ export const saveVehicle = asyncHandler(async (req: Request, res: Response) => {
     if (!mongoose.Types.ObjectId.isValid(vehicleId)) throw new ApiError(400, "This car link isn't valid. Refresh the page and try again.");
 
     // Only a car that's for sale in Shop can be saved.
-    const vehicle = await Vehicle.findById(vehicleId).select('status isArchived isDeleted').lean();
-    if (!isOnMarketplace(vehicle as any)) {
+    const vehicle = await Vehicle.findById(vehicleId).select('status isArchived isDeleted organizationId').lean();
+    if (!isOnMarketplace(vehicle as any) || !(await planShows(vehicle as any))) {
         throw new ApiError(404, "This car is no longer available, so it can't be added to your Wishlist.");
     }
 

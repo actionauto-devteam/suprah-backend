@@ -80,8 +80,24 @@ export function anyChannelLive(modes: Pick<AiChannelModes, AiChannel>): boolean 
   return AI_CHANNELS.some((channel) => modes[channel] === 'live');
 }
 
+/**
+ * A plan without Autrix AI, once plan limits start (2026-11-29). The plan check
+ * is loaded when first needed, so this file stays light; if anything about it
+ * fails, the AI works as the dealership set it.
+ */
+async function planTurnsAiOff(organizationId: unknown): Promise<boolean> {
+  try {
+    const { planBlocksAutrixAi } = await import('./planLimitsCore.service');
+    return await planBlocksAutrixAi(organizationId);
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveAiChannelModes(organizationId: any): Promise<AiChannelModes> {
   if (!isAiMasterSwitchOn()) return modesFromMetadata({}, false);
+  // Every channel is off on such a plan, as if the dealership had turned the AI off itself.
+  if (await planTurnsAiOff(organizationId)) return { sms: 'off', email: 'off', webchat: 'off', source: 'configured' };
   try {
     const org = await Organization.findById(organizationId).select('metadata').lean();
     return modesFromMetadata((org as any)?.metadata || {}, true);

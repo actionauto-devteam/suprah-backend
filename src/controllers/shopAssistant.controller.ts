@@ -5,6 +5,8 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import Vehicle from '../models/Vehicle.model';
+import { withPlanListings } from '../services/planListings.service';
+import { MARKETPLACE_VEHICLE_FILTER } from '../utils/marketplaceVehicle';
 import ShopAssistantChat, { IShopPreferences } from '../models/ShopAssistantChat.model';
 import membershipService from '../services/membership.service';
 import logger from '../utils/logger';
@@ -42,7 +44,8 @@ function getSessionId(req: Request): string {
 
 
 async function fetchVehicleContext(prefs: IShopPreferences) {
-  const filter: any = { status: 'Ready for Sale', isDeleted: false };
+  // The cars Shop lists: ready for sale, not archived (2026-11-29).
+  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };
 
   if (prefs.brands.length) {
     filter.make = { $in: prefs.brands.map((b) => new RegExp(`^${b.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i')) };
@@ -59,7 +62,8 @@ async function fetchVehicleContext(prefs: IShopPreferences) {
     if (prefs.budgetMin != null) filter.price.$gte = Math.round(prefs.budgetMin * 0.85);
   }
 
-  const pool = await Vehicle.find(filter)
+  // Only cars their dealership's plan shows in Shop (2026-11-28).
+  const pool = await Vehicle.find(await withPlanListings(filter))
     .sort({ dateAdded: -1 })
     .limit(30)
     .select(
@@ -67,9 +71,10 @@ async function fetchVehicleContext(prefs: IShopPreferences) {
     )
     .lean();
 
+  const forSale = await withPlanListings({ ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false });
   const [total, makes] = await Promise.all([
-    Vehicle.countDocuments({ status: 'Ready for Sale', isDeleted: false }),
-    Vehicle.distinct('make', { status: 'Ready for Sale', isDeleted: false }),
+    Vehicle.countDocuments(forSale),
+    Vehicle.distinct('make', forSale),
   ]);
 
   return {

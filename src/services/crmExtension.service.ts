@@ -25,6 +25,7 @@ import { notificationTemplates } from '../utils/notificationTemplates';
 import { getSocketIO } from '../utils/socketEmitter';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
 import activityService from './activity.service';
+import { leadByHandProblem } from './planLimits.service';
 
 const MAX_PHONE_INPUT = 40;
 const MAX_EMAIL_INPUT = 254;
@@ -388,6 +389,9 @@ export async function createExtensionLead(orgId: string, crmUser: any, input: Ex
 
   const existing = await existingLeadLookup(orgId, normalizedPhone, normalizedEmail);
   if (existing) return { created: false, leadId: existing.matches[0]?.id || null, lookup: existing };
+  // The plan's active lead cap applies here too, like Add Lead in the CRM (2026-11-29).
+  const overPlan = await leadByHandProblem(orgId, crmUser);
+  if (overPlan) throw overPlan;
 
   const staff = await resolveCrmStaff(orgId, crmUser);
   const hasVehicle = Boolean(vehicle.vin || vehicle.stock || (vehicle.year && vehicle.make && vehicle.model));

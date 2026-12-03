@@ -18,6 +18,7 @@ import {
     quoteStatusChangedMeanwhile,
 } from '../utils/quoteEditConflict';
 import logger from '../utils/logger';
+import { planListingQuery } from '../services/planListings.service';
 import activityService from '../services/activity.service';
 import { safeCreateNotification, notifyOrgAdmins } from '../utils/safeNotification';
 import { notificationTemplates } from '../utils/notificationTemplates';
@@ -477,12 +478,13 @@ const createCustomerQuoteRequest = asyncHandler(async (req: Request, res: Respon
     if (!mongoose.Types.ObjectId.isValid(vehicleId)) {
         throw new ApiError(400, 'Choose a vehicle to get a shipping quote for.');
     }
-    // Only vehicles customers can see on the marketplace.
+    // Only vehicles customers can see on the marketplace (and shown on the dealership's plan, 2026-11-28).
     const vehicle: any = await Vehicle.findOne({
         _id: vehicleId,
         isDeleted: false,
         isArchived: { $ne: true },
         status: 'Ready for Sale',
+        ...(await planListingQuery()),
     }).lean();
     if (!vehicle?.organizationId) {
         throw new ApiError(404, "This vehicle is no longer available, so we can't quote shipping for it. Refresh the page and choose another vehicle.");

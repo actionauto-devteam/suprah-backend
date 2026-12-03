@@ -23,6 +23,8 @@ import {
   savedPlanBuyingOpen,
   startPlanCheckout,
 } from '../services/planBilling.service';
+import { planAccess, planLimitsStart, savePlanLimitsStart } from '../services/planLimits.service';
+import { planListingsFor } from '../services/planListings.service';
 
 const managerCheck = (req: Request) => (org: { ownerId?: unknown }) => canManagePlan(req.user as IUser, req.orgRole, org);
 
@@ -44,6 +46,46 @@ const planNow = (req: Request) => getPlanView(req.orgId, managerCheck(req));
 /** GET /api/payments/plan */
 export const getPlan = asyncHandler(async (req: Request, res: Response) => {
   res.json(new ApiResponse(200, await planNow(req), 'Plan'));
+});
+
+/**
+ * GET /api/payments/plan/access : whether plan limits apply and which features
+ * this dealership's plan doesn't include (the website locks those screens).
+ * Any staff member; the server checks every request again either way.
+ */
+export const getPlanAccess = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.orgId || req.orgId === 'global') {
+    return res.json(new ApiResponse(200, { active: false, startsAt: null, tier: null, locked: [] }, 'Plan access'));
+  }
+  res.json(new ApiResponse(200, await planAccess(String(req.orgId)), 'Plan access'));
+});
+
+/**
+ * GET /api/payments/plan/listings : when the plan's listing cap hides some of
+ * the dealership's cars from Shop, how many show and which (Inventory, staff).
+ */
+export const getPlanListings = asyncHandler(async (req: Request, res: Response) => {
+  if (!req.orgId || req.orgId === 'global') return res.json(new ApiResponse(200, { capped: null }, 'Plan listings'));
+  res.json(new ApiResponse(200, { capped: await planListingsFor(String(req.orgId)) }, 'Plan listings'));
+});
+
+/** GET /api/admin/plan-limits : the day plan limits start (super admins). */
+export const getPlanLimitsForAdmin = asyncHandler(async (_req: Request, res: Response) => {
+  const startsAt = await planLimitsStart();
+  res.json(new ApiResponse(200, { startsAt: startsAt ? startsAt.toISOString() : null }, 'Plan limits'));
+});
+
+/** PUT /api/admin/plan-limits { day: "YYYY-MM-DD" | null } : set or clear the start day (super admins). */
+export const updatePlanLimitsForAdmin = asyncHandler(async (req: Request, res: Response) => {
+  const user = req.user as IUser;
+  const startsAt = await savePlanLimitsStart(req.body?.day ?? null, String(user?._id ?? ''));
+  res.json(
+    new ApiResponse(
+      200,
+      { startsAt: startsAt ? startsAt.toISOString() : null },
+      startsAt ? 'Plan limits start date saved; dealerships are being told' : 'Plan limits switched off',
+    ),
+  );
 });
 
 /** GET /api/payments/plan/preview?tier= : what an upgrade charges today. */

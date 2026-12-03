@@ -88,6 +88,10 @@ router.post('/suprah-bills/:id/check', paymentController.checkSuprahBill);
 // The dealership's plan, paid by card (2026-11-27): any staff can see it; the
 // owner and admins buy, change or cancel it (checked in the handlers).
 router.get('/plan', planCheckLimit, planBilling.getPlan);
+// Which features this dealership's plan locks (2026-11-27, Phase 2a): read by every staff page.
+router.get('/plan/access', planBilling.getPlanAccess);
+// Which cars customers see when the plan's listing cap applies (2026-11-28, Phase 2b): Inventory.
+router.get('/plan/listings', planCheckLimit, planBilling.getPlanListings);
 router.get('/plan/preview', planActionLimit, planBilling.previewPlan);
 router.post('/plan/checkout', planActionLimit, planBilling.startCheckout);
 router.get('/plan/checkout/:sessionId', planCheckLimit, planBilling.checkoutResult);
