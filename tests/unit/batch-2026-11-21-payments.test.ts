@@ -985,6 +985,32 @@ describe('batch 7: payout account safety', () => {
       expect(driver.stripeConnectAccountId).toBeUndefined();
     });
 
+    it("a driver's account in another Stripe account is removed, so they can connect again; any other Stripe problem leaves it", async () => {
+      const driver = { _id: 'drv-1', role: 'driver', stripeConnectAccountId: 'acct_old' as string | undefined, save: jest.fn(() => Promise.resolve()) };
+      (User.findById as jest.Mock).mockResolvedValue(driver);
+      const refuse = (type: string, code?: string) => stripe.accounts.retrieve.mockRejectedValueOnce(Object.assign(new Error('Stripe said no'), { type, code }));
+      const status = async () => (await call(driverPayoutController.getDriverConnectStatus, { user: { _id: 'drv-1' } })).res.body.data;
+
+      // Stripe unreachable, a wrong key, or a key without this permission.
+      for (const type of ['StripeConnectionError', 'StripeAuthenticationError', 'StripePermissionError']) {
+        refuse(type);
+        expect(await status()).toMatchObject({ connected: true, error: expect.any(String) });
+      }
+      expect(driver.save).not.toHaveBeenCalled();
+
+      // What Stripe answers for an account under another Stripe account.
+      developersComputer();
+      refuse('StripePermissionError', 'account_invalid');
+      expect(await status()).toMatchObject({ connected: true });
+      expect(driver.stripeConnectAccountId).toBe('acct_old');
+
+      delete process.env.ALLOW_PRODUCTION_DB;
+      refuse('StripePermissionError', 'account_invalid');
+      expect(await status()).toEqual({ connected: false });
+      expect(driver.stripeConnectAccountId).toBeUndefined();
+      expect(driver.save).toHaveBeenCalledTimes(1);
+    });
+
     it("the live server (the compiled build) is never taken for a developer's computer", () => {
       const env = { NODE_ENV: 'development', ALLOW_PRODUCTION_DB: 'live-database.example.net' } as NodeJS.ProcessEnv;
       expect(isLocalServerOnLiveDatabase(env)).toBe(true);
