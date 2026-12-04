@@ -415,6 +415,14 @@ describe('one chat per customer', () => {
     expect(new Set(opened).size).toBe(1);
   });
 
+  it('a customer with many visits has all of them in the chat', async () => {
+    const all = staff('jovialis@suprahai.com');
+    const ana = lead();
+    for (let day = 1; day <= 15; day++) visit(ana, { startTime: soon(day * 24) });
+    const { body } = await as(all).get(`/room/threads/${await threadOf(all, ana)}`);
+    expect(body.data.visits).toHaveLength(15);
+  });
+
   it('mentions reach only people who can enter, and neither notifications nor live updates carry the message', async () => {
     const outsider = staff('sales@dealer.com');
     const chat = await threadOf(rj, lead());

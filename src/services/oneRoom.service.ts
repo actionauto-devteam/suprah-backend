@@ -209,7 +209,7 @@ export async function threadDetails(person: OneRoomPerson, organizationId: strin
   const [appointments, deals, lead]: any[] = await Promise.all([
     leadIds.length || appointmentIds.length
       ? Appointment.find({ organizationId, $or: [{ leadId: { $in: leadIds } }, { _id: { $in: appointmentIds } }], startTime: { $gte: new Date(Date.now() - 24 * HOUR) }, status: { $ne: 'cancelled' } })
-          .select('startTime status location salesperson vehicleId vehicleIds createdBy participants customerBooking.isCustomerBooking').sort({ startTime: 1 }).limit(10).lean()
+          .select('startTime status location salesperson vehicleId vehicleIds createdBy participants customerBooking.isCustomerBooking').sort({ startTime: 1 }).limit(50).lean()
       : [],
     leadIds.length ? visibleDeals(person, organizationId, { 'customer.leadId': { $in: leadIds }, stage: { $ne: 'cancelled' } }) : [],
     leadIds.length
