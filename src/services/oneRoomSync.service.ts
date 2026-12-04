@@ -190,7 +190,7 @@ export async function markReady(person: OneRoomPerson, organizationId: string, t
   await postUpdate(organizationId, thread, `ready:${task._id}:${ready.readyAt.getTime()}`, `Ready for appointment, confirmed by ${person.name}`, prepAbout(task));
   await tellRoom(organizationId);
   const people = await readyRecipients(person, organizationId, appointment, idsIn(thread, 'lead'));
-  await notifyUsers(people, organizationId, 'one_room_ready', 'Vehicle ready for appointment', `The ${task.vehicleName} is ready for ${thread.name}'s appointment.`, { route: `/crm/one-room?thread=${thread._id}` });
+  await notifyUsers(people, organizationId, 'one_room_ready', 'Vehicle ready', `The ${task.vehicleName} is ready for ${thread.name}'s appointment.`, { route: `/crm/one-room?thread=${thread._id}` });
   return prepDTO(ready);
 }
 

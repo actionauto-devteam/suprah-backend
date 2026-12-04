@@ -306,7 +306,7 @@ function getAttachmentSpec(file: Express.Multer.File) {
   if (!spec) {
     throw new ApiError(
       400,
-      `${file.originalname || "This file"} is not a supported Dispatch Chat attachment. Allowed: JPG, PNG, GIF, WebP, PDF, TXT, CSV, DOCX, XLSX, PPTX, ZIP, MP4, MOV, and WebM.`,
+      `${file.originalname || "This file"} can't be sent here. Allowed: JPG, PNG, GIF, WebP, PDF, TXT, CSV, DOCX, XLSX, PPTX, ZIP, MP4, MOV, and WebM.`,
     );
   }
 
@@ -314,7 +314,7 @@ function getAttachmentSpec(file: Express.Multer.File) {
   if (!spec.claimedMimes.has(claimedMime)) {
     throw new ApiError(
       400,
-      `${file.originalname || "This file"} does not match an allowed Dispatch Chat file type.`,
+      `${file.originalname || "This file"} does not match an allowed file type.`,
     );
   }
 
@@ -323,6 +323,8 @@ function getAttachmentSpec(file: Express.Multer.File) {
 
 const dispatchChatUpload = multer({
   storage: multer.memoryStorage(),
+  // Browsers send file names as UTF-8.
+  defParamCharset: "utf8",
   limits: {
     files: DISPATCH_CHAT_MAX_FILES,
     fileSize: DISPATCH_CHAT_MAX_FILE_SIZE_BYTES,
@@ -347,7 +349,7 @@ export const uploadDispatchChatFiles: RequestHandler = (req, res, next) => {
           return next(
             new ApiError(
               400,
-              "Each Dispatch Chat attachment must be 25 MB or smaller",
+              "Each file must be 25 MB or smaller",
             ),
           );
         }
@@ -368,7 +370,7 @@ export const uploadDispatchChatFiles: RequestHandler = (req, res, next) => {
             ? error
             : new ApiError(
                 400,
-                error.message || "Failed to process Dispatch Chat attachment",
+                error.message || "Your files couldn't be read. Please try again.",
               ),
         );
       }

@@ -7,6 +7,7 @@
 import express, { Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import crmAuth from '../middleware/crmAuth.middleware';
+import { uploadDispatchChatFiles } from '../middleware/dispatchChatAttachment.middleware';
 import { extensionEmployeeKey } from '../middleware/rate-limit.middleware';
 import {
   customerMessages, customerThread, findThread, leadThread, listMessages, listPrep, listThreads, markRead, postMessage, subjectsOf, threadDetails,
@@ -26,16 +27,20 @@ const ok = (res: Response, data: unknown, message = 'OK') => res.json(new ApiRes
 const orgOf = (req: Request) => String(req.orgId);
 const personOf = (res: Response) => res.locals.person as OneRoomPerson;
 
+const hasFiles = (req: Request) => Boolean(req.is('multipart/form-data'));
+const limiter = (name: string, minutes: number, message: string, applies: (req: Request) => boolean = () => true) =>
+  rateLimit({
+    windowMs: minutes * 60_000,
+    max: 30,
+    skip: (req) => process.env.SKIP_RATE_LIMIT === 'true' || !applies(req),
+    keyGenerator: extensionEmployeeKey(name),
+    handler: (_req, _res, next) => next(new ApiError(429, message)),
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
 /** Each message can notify people, so this only stops runaway repeats. */
-const messageLimiter = rateLimit({
-  windowMs: 60_000,
-  max: 30,
-  skip: () => process.env.SKIP_RATE_LIMIT === 'true',
-  keyGenerator: extensionEmployeeKey('one-room-message'),
-  handler: (_req, _res, next) => next(new ApiError(429, "You're sending messages very quickly. Wait a minute, then send your message again.")),
-  standardHeaders: true,
-  legacyHeaders: false,
-});
+const messageLimiter = limiter('one-room-message', 1, "You're sending messages very quickly. Wait a minute, then send your message again.");
+const fileLimiter = limiter('one-room-file', 10, "You've sent a lot of files in the last few minutes. Wait a few minutes, then send the rest.", hasFiles);
 
 // For the sidebar: people without access get an empty list, not an error.
 router.get('/me', asyncHandler(async (req, res) => {
@@ -70,8 +75,9 @@ router.get('/threads/:id/messages', asyncHandler(async (req, res) => {
   ok(res, await listMessages(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id), req.query.before));
 }));
 
-router.post('/threads/:id/messages', messageLimiter, asyncHandler(async (req, res) => {
-  ok(res, await postMessage(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id), req.body), 'Message sent');
+// Files are checked the same way as Dispatch Chat's: their type, contents, size and number.
+router.post('/threads/:id/messages', messageLimiter, fileLimiter, uploadDispatchChatFiles, asyncHandler(async (req, res) => {
+  ok(res, await postMessage(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id), req.body, req.files as Express.Multer.File[] | undefined), 'Message sent');
 }));
 
 router.post('/threads/:id/read', asyncHandler(async (req, res) => {

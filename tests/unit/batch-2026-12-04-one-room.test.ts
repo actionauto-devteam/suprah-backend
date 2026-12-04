@@ -12,7 +12,11 @@ jest.mock('../../src/middleware/crmAuth.middleware', () => ({
 jest.mock('../../src/services/leadConversation.service', () => ({ buildLeadConversation: jest.fn(), listEarlierConversations: jest.fn() }));
 jest.mock('../../src/services/leadIntake.service', () => ({ findOpenLeadForContact: jest.fn() }));
 jest.mock('../../src/utils/safeNotification', () => ({ notifyUsers: jest.fn(), notifyOrgAdmins: jest.fn(), safeCreateNotification: jest.fn() }));
-jest.mock('../../src/utils/socketEmitter', () => ({ emitToUser: jest.fn(), emitToCrmUser: jest.fn(), getSocketIO: jest.fn(() => null), disconnectUserSockets: jest.fn() }));
+jest.mock('../../src/utils/socketEmitter', () => ({ emitToUser: jest.fn(), emitToCrmUser: jest.fn(), getSocketIO: jest.fn(() => null), disconnectUserSockets: jest.fn(), streamLogToAdmins: jest.fn() }));
+jest.mock('../../src/services/storage.service', () => ({
+  BucketType: { PRIVATE: 'private', PUBLIC: 'public' },
+  storageService: { upload: jest.fn(), delete: jest.fn(() => Promise.resolve()), getSignedUrl: jest.fn((key: string) => Promise.resolve(`https://files.test/${key}`)) },
+}));
 jest.mock('../../src/services/activity.service', () => ({ __esModule: true, default: { createActivity: jest.fn(() => Promise.resolve()) } }));
 
 import express from 'express';
@@ -24,6 +28,7 @@ import Customer from '../../src/models/Customer.model';
 import DealDeskDeal from '../../src/models/DealDeskDeal.model';
 import { DealDeskSettings } from '../../src/models/DealDeskSupport.model';
 import Lead from '../../src/models/lead.model';
+import Notification from '../../src/models/Notification.model';
 import { OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../../src/models/OneRoom.model';
 import Organization from '../../src/models/Organization.model';
 import User from '../../src/models/User.model';
@@ -33,7 +38,9 @@ import { updateMemberOneRoomAccess } from '../../src/controllers/organization.co
 import { errorHandler } from '../../src/middleware/error.middleware';
 import oneRoomRoutes from '../../src/routes/oneRoom.routes';
 import { buildLeadConversation, listEarlierConversations } from '../../src/services/leadConversation.service';
+import notificationService from '../../src/services/notification.service';
 import { markReady, syncOneRoom } from '../../src/services/oneRoomSync.service';
+import { storageService } from '../../src/services/storage.service';
 import { oneRoomPeople, oneRoomRollout } from '../../src/utils/oneRoomAccess';
 import { notifyUsers } from '../../src/utils/safeNotification';
 import { emitToUser } from '../../src/utils/socketEmitter';
@@ -160,6 +167,7 @@ const db = {
   deskSettings: inMemory(DealDeskSettings), transferSettings: inMemory(VehicleTransferSettings),
   threads: inMemory(OneRoomThread, [['organizationId', 'keys']]),
   messages: inMemory(OneRoomMessage, [['eventKey']]),
+  notifications: inMemory(Notification),
   prep: inMemory(OneRoomPrepTask, [['organizationId', 'appointmentId', 'vehicleId']]),
 };
 
@@ -412,7 +420,7 @@ describe('one chat per customer', () => {
     const chat = await threadOf(rj, lead());
     const sent = await as(rj).post(`/room/threads/${chat}/messages`).send({ body: 'Bring the second key', mentions: [jasmin.id, outsider.id, rj.id] });
     expect(sent.status).toBe(200);
-    expect(told()).toEqual([{ people: [jasmin.id], type: 'one_room_mention', title: 'You were mentioned in One Room', message: 'rj mentioned you in Ana Cruz.' }]);
+    expect(told()).toEqual([{ people: [jasmin.id], type: 'one_room_mention', title: 'You were mentioned', message: 'rj mentioned you in One Room: Ana Cruz.' }]);
     const live = (emitToUser as jest.Mock).mock.calls;
     expect(live.map(([person]) => person).sort()).toEqual([rj.id, jasmin.id].sort());
     expect(JSON.stringify(live)).not.toContain('second key');
@@ -420,6 +428,62 @@ describe('one chat per customer', () => {
     expect(db.leads.rows[0].notes).toBeUndefined();
     expect((await as(rj).post(`/room/threads/${chat}/messages`).send({ body: '   ' })).status).toBe(400);
     expect((await as(rj).post(`/room/threads/${chat}/messages`).send({ body: 'x'.repeat(4001) })).status).toBe(400);
+  });
+
+  it('pictures, videos and files are checked, kept private, and open only for people in the room', async () => {
+    const upload = storageService.upload as jest.Mock;
+    upload.mockImplementation(async (file: any, folder: string) => `${folder}/${file.originalname}`);
+    const chat = await threadOf(rj, lead());
+    const path = `/room/threads/${chat}/messages`;
+    const photo = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(32)]);
+    const video = Buffer.from('....ftypisom....isom');
+
+    const sent = await as(rj).post(path).field('body', '').field('mentions[]', jasmin.id).attach('files', photo, 'Front José.jpg').attach('files', video, 'walkaround.mp4');
+    expect(sent.status).toBe(200);
+    expect(upload).toHaveBeenCalledWith(expect.anything(), 'one-room-attachments', 'private', { allowLocalFallback: false });
+    expect(told().map((entry) => entry.people)).toEqual([[jasmin.id]]);
+    const [message] = (await as(jasmin).get(path)).body.data.messages;
+    expect(message.attachments).toEqual([
+      { url: 'https://files.test/one-room-attachments/Front José.jpg', available: true, originalName: 'Front José.jpg', mimeType: 'image/jpeg', size: photo.length },
+      expect.objectContaining({ originalName: 'walkaround.mp4', mimeType: 'video/mp4' }),
+    ]);
+    expect(sent.body.data).toEqual(message);
+
+    // Not what it says it is, too many, too big, or no access: nothing is stored.
+    upload.mockClear();
+    expect((await as(rj).post(path).attach('files', Buffer.from('<script>'), 'photo.jpg')).status).toBe(400);
+    expect((await as(rj).post(path).attach('files', Buffer.from('MZ'), 'setup.exe')).status).toBe(400);
+    expect((await as(rj).post(path).attach('files', Buffer.concat([photo, Buffer.alloc(25 * 1024 * 1024)]), 'big.jpg')).body.message).toBe('Each file must be 25 MB or smaller');
+    const many = as(rj).post(path);
+    for (let count = 0; count < 6; count += 1) many.attach('files', photo, `${count}.jpg`);
+    expect((await many).status).toBe(400);
+    expect((await as(staff('sales@dealer.com')).post(path).attach('files', photo, 'a.jpg')).status).toBe(403);
+    expect((await as(staff('charl@suprahai.com', { org: OTHER_ORG })).post(path).attach('files', photo, 'a.jpg')).status).toBe(404);
+    expect(upload).not.toHaveBeenCalled();
+
+    // One file can't be stored: the other is removed and no message is posted.
+    upload.mockResolvedValueOnce('one-room-attachments/kept.jpg').mockRejectedValueOnce(new Error('storage is down'));
+    expect((await as(rj).post(path).attach('files', photo, 'a.jpg').attach('files', photo, 'b.jpg')).status).toBe(500);
+    expect(storageService.delete).toHaveBeenCalledWith('one-room-attachments/kept.jpg', 'private');
+    expect(db.messages.rows).toHaveLength(1);
+  });
+
+  it('a message sent again after a lost connection is posted once', async () => {
+    const chat = await threadOf(rj, lead());
+    const message = { body: 'Coming at 2', mentions: [jasmin.id], sendId: 'a1b2c3d4-e5f6' };
+    const send = (person: Staff) => as(person).post(`/room/threads/${chat}/messages`).send(message);
+    const [first, again] = [await send(rj), await send(rj)];
+    expect(again.body.data).toEqual(first.body.data);
+    expect(told()).toHaveLength(1);
+    await send(jasmin);
+    expect(await bodies(rj, chat)).toEqual(['Coming at 2', 'Coming at 2']);
+  });
+
+  it("One Room notifications are in a category the bell shows for website accounts", async () => {
+    for (const type of ['one_room_mention', 'one_room_prep', 'one_room_ready']) {
+      await notificationService.createNotification({ userId: jasmin.id, organizationId: ORG, type, title: 'Title', message: 'Message' });
+    }
+    expect(db.notifications.rows.map((notice) => notice.category)).toEqual(['team', 'appointments', 'appointments']);
   });
 
   it('deal updates, deals and customer texts are only for people with that permission', async () => {

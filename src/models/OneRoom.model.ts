@@ -50,6 +50,14 @@ export interface IOneRoomAbout {
   at?: Date;
 }
 
+/** A picture, video or file. Stored privately; people get short-lived links. */
+export interface IOneRoomFile {
+  fileKey: string;
+  originalName: string;
+  mimeType: string;
+  size: number;
+}
+
 export interface IOneRoomMessage {
   _id: Types.ObjectId;
   organizationId: Types.ObjectId;
@@ -57,9 +65,10 @@ export interface IOneRoomMessage {
   /** Automatic updates have no author. */
   author?: { id?: Types.ObjectId; name?: string };
   body: string;
+  attachments: IOneRoomFile[];
   mentions: { id: Types.ObjectId; name: string }[];
   about?: IOneRoomAbout;
-  /** Automatic updates only: the same update is never posted twice. */
+  /** The same automatic update, or the same message sent again, is never posted twice. */
   eventKey?: string;
   createdAt: Date;
 }
@@ -69,7 +78,11 @@ const MessageSchema = new Schema<IOneRoomMessage>(
     organizationId: { type: Schema.Types.ObjectId, required: true },
     threadId: { type: Schema.Types.ObjectId, required: true },
     author: { type: PersonSchema },
-    body: { type: String, trim: true, required: true, maxlength: 4000 },
+    body: { type: String, trim: true, default: '', maxlength: 4000, required(this: IOneRoomMessage) { return !this.attachments?.length; } },
+    attachments: {
+      type: [new Schema({ fileKey: { type: String, required: true }, originalName: { type: String, required: true, maxlength: 255 }, mimeType: { type: String, required: true }, size: { type: Number, required: true } }, { _id: false })],
+      default: [],
+    },
     mentions: { type: [PersonSchema], default: [] },
     about: {
       type: new Schema(

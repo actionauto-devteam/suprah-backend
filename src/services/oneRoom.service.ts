@@ -1,12 +1,14 @@
 import mongoose from 'mongoose';
+import { attachmentViews, removeStoredFiles } from '../controllers/dispatchChannel.controller';
 import Appointment from '../models/Appointment.model';
 import Customer from '../models/Customer.model';
 import DealDeskDeal from '../models/DealDeskDeal.model';
 import Lead from '../models/lead.model';
 import Vehicle from '../models/Vehicle.model';
 import { VehicleTransfer } from '../models/VehicleTransfer.model';
-import { IOneRoomAbout, IOneRoomThread, OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../models/OneRoom.model';
+import { IOneRoomAbout, IOneRoomFile, IOneRoomThread, OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../models/OneRoom.model';
 import { ApiError } from '../utils/ApiError';
+import { parseClientRequestId } from '../utils/clientRequestId';
 import logger from '../utils/logger';
 import { oneRoomPeople, OneRoomPerson } from '../utils/oneRoomAccess';
 import { notifyUsers } from '../utils/safeNotification';
@@ -16,6 +18,7 @@ import { DealStage, STAGE_LABELS } from './dealDesk/constants';
 import { buildLeadConversation, listEarlierConversations } from './leadConversation.service';
 import { findOpenLeadForContact } from './leadIntake.service';
 import { searchWords } from './leadVehiclePick.service';
+import { BucketType, storageService } from './storage.service';
 import { normalizeVehicleRef } from './transfers/logic';
 
 /**
@@ -279,6 +282,16 @@ export async function tellRoom(organizationId: string) {
   for (const person of await oneRoomPeople(organizationId)) emitToUser(person.id, 'one_room:changed', {});
 }
 
+const messageDTO = async (message: any, hideAbout = false) => ({
+  id: String(message._id),
+  author: message.author?.id ? { id: String(message.author.id), name: message.author.name } : null,
+  body: message.body,
+  attachments: await attachmentViews(message.attachments),
+  mentions: (message.mentions || []).map((mention: any) => mention.name),
+  about: message.about && !hideAbout ? message.about : null,
+  at: message.createdAt,
+});
+
 export async function listMessages(person: OneRoomPerson, organizationId: string, thread: IOneRoomThread, before?: unknown) {
   if (before && !mongoose.isValidObjectId(before)) throw new ApiError(400, 'Refresh the page and try again.');
   const rows: any[] = await OneRoomMessage.find({ organizationId, threadId: { $in: threadIds(thread) }, ...(before ? { _id: { $lt: before } } : {}) }).sort({ _id: -1 }).limit(PAGE + 1).lean();
@@ -286,53 +299,79 @@ export async function listMessages(person: OneRoomPerson, organizationId: string
   const dealIds = page.filter((message) => message.about?.type === 'deal').map((message) => message.about.id);
   const deals = dealIds.length ? (await visibleDeals(person, organizationId, { _id: { $in: dealIds } })).map((deal) => String(deal._id)) : [];
   const hidden = (message: any) => message.about?.type === 'deal' && !deals.includes(message.about.id);
+  const shown = page.filter((message) => message.author?.id || !hidden(message)).reverse();
   return {
-    messages: page
-      .filter((message) => !(message.eventKey && hidden(message)))
-      .map((message) => ({
-        id: String(message._id),
-        author: message.author?.id ? { id: String(message.author.id), name: message.author.name } : null,
-        body: message.body,
-        mentions: (message.mentions || []).map((mention: any) => mention.name),
-        about: message.about && !hidden(message) ? message.about : null,
-        at: message.createdAt,
-      }))
-      .reverse(),
+    messages: await Promise.all(shown.map((message) => messageDTO(message, hidden(message)))),
     before: rows.length > PAGE ? String(page[page.length - 1]._id) : null,
   };
 }
 
-export async function postMessage(person: OneRoomPerson, organizationId: string, thread: IOneRoomThread, input: any) {
+/** Keeps all of the files, or none of them. */
+async function storeFiles(files: Express.Multer.File[]): Promise<IOneRoomFile[]> {
+  const results = await Promise.allSettled(
+    files.map(async (file) => ({
+      fileKey: await storageService.upload(file, 'one-room-attachments', BucketType.PRIVATE, { allowLocalFallback: false }),
+      originalName: file.originalname.slice(-255),
+      mimeType: file.mimetype,
+      size: file.size,
+    })),
+  );
+  const stored = results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
+  if (stored.length === files.length) return stored;
+  await removeStoredFiles(stored);
+  logger.error({ errors: results.flatMap((result) => (result.status === 'rejected' ? [String(result.reason)] : [])) }, '[OneRoom] Files could not be stored');
+  throw new ApiError(500, "Your files couldn't be sent right now. Please try again in a moment.");
+}
+
+export async function postMessage(person: OneRoomPerson, organizationId: string, thread: IOneRoomThread, input: any, files: Express.Multer.File[] = []) {
   const body = typeof input?.body === 'string' ? input.body.trim() : '';
-  if (!body) throw new ApiError(400, 'Write a message first.');
+  if (!body && !files.length) throw new ApiError(400, 'Write a message or add a file first.');
   if (body.length > MESSAGE_MAX) throw new ApiError(400, `Messages can be up to ${MESSAGE_MAX} characters.`);
 
   let about: IOneRoomAbout | undefined;
-  if (input.about) {
+  if (input?.about) {
     about = subjectsOf(await threadDetails(person, organizationId, thread)).find((subject) => subject.type === input.about.type && subject.id === input.about.id);
     if (!about) throw new ApiError(400, 'What this message is about has changed. Pick it again.');
   }
   // Only people who can enter One Room now can be mentioned.
-  const wanted = Array.isArray(input.mentions) ? input.mentions.slice(0, 50).map(String) : [];
+  const wanted = Array.isArray(input?.mentions) ? input.mentions.slice(0, 50).map(String) : [];
   const mentioned = wanted.length ? (await oneRoomPeople(organizationId)).filter((entry) => wanted.includes(entry.id)) : [];
 
-  const message = await OneRoomMessage.create({
-    organizationId,
-    threadId: thread._id,
-    author: { id: person.id, name: person.name },
-    body,
-    about,
-    mentions: mentioned.map(({ id, name }) => ({ id, name })),
-  });
-  await OneRoomThread.updateOne({ _id: thread._id }, { $max: { lastActivityAt: message.createdAt }, $set: { [`reads.${person.id}`]: message.createdAt } });
-  await tellRoom(organizationId);
-
-  const others = mentioned.filter((entry) => entry.id !== person.id).map((entry) => entry.id);
-  if (others.length) {
-    // The message itself stays in One Room: notifications can show on a locked phone.
-    await notifyUsers(others, organizationId, 'one_room_mention', 'You were mentioned in One Room', `${person.name} mentioned you in ${thread.name}.`, { route: `/crm/one-room?thread=${thread._id}` });
+  const sendId = parseClientRequestId(input?.sendId);
+  const eventKey = sendId ? `message:${person.id}:${sendId}` : undefined;
+  const attachments = await storeFiles(files);
+  let message: any;
+  try {
+    message = await OneRoomMessage.create({
+      organizationId,
+      threadId: thread._id,
+      author: { id: person.id, name: person.name },
+      body,
+      attachments,
+      about,
+      mentions: mentioned.map(({ id, name }) => ({ id, name })),
+      eventKey,
+    });
+  } catch (error) {
+    await removeStoredFiles(attachments);
+    // Sent again after a lost connection: it's already in the chat.
+    const sent = isDuplicate(error) ? await OneRoomMessage.findOne({ organizationId, eventKey }).lean() : null;
+    if (!sent) throw error;
+    return messageDTO(sent);
   }
-  return { id: String(message._id) };
+
+  // The sender doesn't wait for everyone else to be told.
+  const tellEveryone = async () => {
+    await OneRoomThread.updateOne({ _id: thread._id }, { $max: { lastActivityAt: message.createdAt }, $set: { [`reads.${person.id}`]: message.createdAt } });
+    const others = mentioned.filter((entry) => entry.id !== person.id).map((entry) => entry.id);
+    await Promise.all([
+      tellRoom(organizationId),
+      // The message itself stays in One Room: notifications can show on a locked phone.
+      others.length && notifyUsers(others, organizationId, 'one_room_mention', 'You were mentioned', `${person.name} mentioned you in One Room: ${thread.name}.`, { route: `/crm/one-room?thread=${thread._id}` }),
+    ]);
+  };
+  tellEveryone().catch((error) => logger.error({ error, threadId: String(thread._id) }, '[OneRoom] Not everyone was told about a message'));
+  return messageDTO(message.toObject());
 }
 
 /** An automatic update. Posting the same one again does nothing. */
