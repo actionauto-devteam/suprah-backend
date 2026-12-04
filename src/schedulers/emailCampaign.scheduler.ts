@@ -9,9 +9,17 @@ import { retryDbWrite } from '../utils/retryDbWrite';
 import logger from '../utils/logger';
 import { isDoNotContactError } from '../services/contactRestriction.service';
 import { stampLeadCampaign } from '../utils/leadActivity';
+import {
+  campaignDiscoveryFilter,
+  leadsStillInAudience,
+  pendingRecipientFilter,
+  releaseWaitingBatch,
+  waitForNextBatchWhenDone,
+} from '../services/campaignBatches.service';
+import { LEFT_AUDIENCE_REASON, campaignSendsPerTick } from '../constants/campaignBatches';
 
 const CRON_SCHEDULE = process.env.EMAIL_CAMPAIGN_CRON || '* * * * *';
-const BATCH_PER_TICK = parseInt(process.env.EMAIL_CAMPAIGN_BATCH_PER_TICK || '20', 10);
+const BATCH_PER_TICK = campaignSendsPerTick('email');
 const ACTIVE_CAMPAIGN_LIMIT = 5;
 const PROCESSING_TIMEOUT_MINUTES = parseInt(process.env.EMAIL_CAMPAIGN_PROCESSING_TIMEOUT_MINUTES || '10', 10);
 
@@ -78,25 +86,33 @@ async function claimCampaignForSending(campaignId: any): Promise<any | null> {
   );
   if (freshlyClaimed) return freshlyClaimed;
 
-  return EmailCampaign.findOne({ _id: campaignId, status: 'sending' });
+  const sending = await EmailCampaign.findOne({ _id: campaignId, status: 'sending' });
+  return releaseWaitingBatch(EmailCampaign, sending, now);
 }
 
 async function processCampaign(campaign: any, budget: number): Promise<number> {
   if (budget <= 0) return 0;
 
-  const claimed = await claimCampaignForSending(campaign._id);
-  if (!claimed) return 0;
+  const active = await claimCampaignForSending(campaign._id);
+  if (!active) return 0;
 
-  const recipients = await EmailCampaignRecipient.find({
-    campaignId: campaign._id,
-    status: 'pending',
-  })
+  const recipients = await EmailCampaignRecipient.find(pendingRecipientFilter(active))
     .limit(budget)
     .lean();
+  const inAudience = await leadsStillInAudience(active, recipients as any[]);
 
   let spent = 0;
 
   for (const recipient of recipients as any[]) {
+    if (inAudience && !inAudience.has(String(recipient.leadId))) {
+      const left = await EmailCampaignRecipient.updateOne(
+        { _id: recipient._id, status: 'pending' },
+        { $set: { status: 'skipped', failureReason: LEFT_AUDIENCE_REASON } },
+      );
+      if (left.modifiedCount > 0) await EmailCampaign.updateOne({ _id: campaign._id }, { $inc: { skippedCount: 1 } });
+      continue;
+    }
+
     const claimed = await EmailCampaignRecipient.findOneAndUpdate(
       { _id: recipient._id, status: 'pending' },
       { $set: { status: 'processing', processingStartedAt: new Date() }, $inc: { attemptCount: 1 } },
@@ -237,6 +253,8 @@ async function processCampaign(campaign: any, budget: number): Promise<number> {
       { _id: campaign._id, status: { $in: ['queued', 'sending'] } },
       { $set: { status: 'completed', completedAt: new Date() } },
     );
+  } else {
+    await waitForNextBatchWhenDone(EmailCampaign, EmailCampaignRecipient, active, ['pending', 'processing']);
   }
 
   return spent;
@@ -250,12 +268,7 @@ export async function runEmailCampaignSweep(): Promise<EmailCampaignSweepStats> 
   if (!isWithinSendingHours(new Date())) return stats;
 
   const now = new Date();
-  const campaigns = await EmailCampaign.find({
-    $or: [
-      { status: { $in: ['queued', 'sending'] } },
-      { status: 'scheduled', scheduledAt: { $lte: now } },
-    ],
-  })
+  const campaigns = await EmailCampaign.find(campaignDiscoveryFilter(now))
     .sort({ createdAt: 1 })
     .limit(ACTIVE_CAMPAIGN_LIMIT)
     .lean();

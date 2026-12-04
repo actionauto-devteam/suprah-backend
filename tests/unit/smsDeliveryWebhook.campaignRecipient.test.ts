@@ -176,3 +176,51 @@ describe('handleSmsStatus — SMS campaign recipient delivery-status reconciliat
     expect(mockEmitToOrg).not.toHaveBeenCalled();
   });
 });
+
+describe('handleSmsStatus — the carrier reason on a failed text', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockRecipientUpdateOne.mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+    mockMessageFindOneAndUpdate.mockResolvedValue(makeMessageDoc());
+  });
+
+  it('saves the reason Telnyx sends at payload level', async () => {
+    await handleSmsStatus({
+      id: 'telnyx-msg-20',
+      to: [{ phone_number: '+13855550100', status: 'delivery_failed', carrier: 'T-Mobile USA', line_type: 'Wireless' }],
+      errors: [{ code: '40002', title: 'Blocked as spam - Temporary', detail: 'Flagged by the carrier.', source: { pointer: '/to/0/phone_number' } }],
+    });
+    const [filter, update] = mockMessageFindOneAndUpdate.mock.calls[0];
+    expect(filter).toEqual({ providerMessageId: 'telnyx-msg-20', status: { $in: ['queued', 'sent', 'pending_reconciliation'] } });
+    expect(update.$set.status).toBe('failed');
+    expect(JSON.parse(update.$set.errorDetail)).toEqual([
+      { code: '40002', title: 'Blocked as spam - Temporary', detail: 'Flagged by the carrier.' },
+    ]);
+  });
+
+  it('still saves a reason placed on the recipient', async () => {
+    await handleSmsStatus({ id: 'telnyx-msg-21', to: [{ status: 'sending_failed', errors: [{ code: '40300', title: 'Blocked due to STOP message' }] }] });
+    const [, update] = mockMessageFindOneAndUpdate.mock.calls[0];
+    expect(JSON.parse(update.$set.errorDetail)).toEqual([{ code: '40300', title: 'Blocked due to STOP message' }]);
+  });
+
+  it('marks the text failed without a reason when Telnyx sends none', async () => {
+    await handleSmsStatus({ id: 'telnyx-msg-22', to: [{ status: 'delivery_failed' }], errors: [] });
+    const [, update] = mockMessageFindOneAndUpdate.mock.calls[0];
+    expect(update.$set).toEqual({ status: 'failed' });
+  });
+
+  it('never saves a reason on a delivered or sent text', async () => {
+    await handleSmsStatus({ id: 'telnyx-msg-23', to: [{ status: 'delivered' }], errors: [{ code: '40008', title: 'Undeliverable' }] });
+    await handleSmsStatus({ id: 'telnyx-msg-24', to: [{ status: 'sent' }], errors: [{ code: '40008', title: 'Undeliverable' }] });
+    expect(mockMessageFindOneAndUpdate).toHaveBeenCalledTimes(2);
+    for (const [, update] of mockMessageFindOneAndUpdate.mock.calls) expect(update.$set).not.toHaveProperty('errorDetail');
+  });
+
+  it('still marks the campaign recipient as failed when the reason is saved', async () => {
+    await handleSmsStatus({ id: 'telnyx-msg-25', to: [{ status: 'delivery_failed' }], errors: [{ code: '40008', title: 'Undeliverable' }] });
+    const [filter, update] = mockRecipientUpdateOne.mock.calls[0];
+    expect(filter).toEqual({ providerMessageId: 'telnyx-msg-25' });
+    expect(update.$set.deliveryStatus).toBe('delivery_failed');
+  });
+});

@@ -22,6 +22,7 @@ import User from "../models/User.model";
 import { addLeadNoteAndNotify } from "../utils/leadNote";
 import { writeAiHandoff } from "./aiHandoffRouting.service";
 import { describeSmsFailure } from "../utils/smsFailure";
+import { readableSmsErrorDetail, telnyxDeliveryErrorDetail } from "../utils/telnyxDeliveryErrors";
 import { assertSmsDestination, isSmsDestinationError, resolveSmsDestination, SmsDestinationPolicy } from "../utils/smsDestination";
 import { recordAppointmentSmsDelivery } from "../utils/appointmentSmsNotice";
 import { assertContactAllowed, auditActorFromRef, checkContactForSend, isContactRestrictedError, contactRestrictionSkipReason, resolveContactRestriction } from "./contactRestriction.service";
@@ -60,6 +61,7 @@ import { moveConversationToLead } from "../utils/conversationOwnership";
 import {
   CONFIRM_KEYWORDS,
   HELP_KEYWORDS,
+  NOT_INTERESTED_KEYWORDS,
   OPT_IN_KEYWORDS,
   OPT_OUT_KEYWORDS,
   RESCHEDULE_KEYWORDS,
@@ -68,6 +70,7 @@ import {
 } from "../utils/smsKeywords";
 
 const lifecycleIntake = () => import("./leadIntake.service");
+const appointmentTexts = () => import("./appointmentTexts.service");
 const inquiryRecords = () => import("./leadInquiry.service");
 const notifyLeadPeople = async (input: LeadNoticeInput) => (await import("./leadNoticeRouting.service")).notifyLeadPeople(input);
 import { getInboundRoutingConfig, getConfiguredInboundOrganization, routingGroupRecipients } from './callRoutingConfig.service';
@@ -79,7 +82,7 @@ import type { LeadNoticeInput } from "./leadNoticeRouting.service";
 import { loadReplyKnowledge } from "./aiKnowledgeRuntime.service";
 import { DealershipLine, findDealershipLine, leadFieldsForLine, resolveCallLocationCode, resolveOutboundNumber } from './dealershipPhoneNumber.service';
 import { closeOutboundCall, markOutboundAnswered } from './callLifecycle.service';
-import { isRequestTimeout, isTelnyxRejection } from './telnyxErrors';
+import { isRequestTimeout, isTelnyxRejection, TelnyxError } from './telnyxErrors';
 import { isDealershipNumber } from './dealershipOwnNumbers.service';
 import { inboundTextOf, isPictureOnly, mediaLabel, prepareOutgoingTextFiles, storeIncomingTextMedia, type OutgoingTextFile } from './textMedia.service';
 import { IvrInboundClaim } from '../models/CallRoutingConfig.model';
@@ -195,15 +198,6 @@ export function buildMissedCallTextBackMessage(sender: string): string {
   return `Hi, this is ${sender}. Sorry we missed your call! Reply to this text and we'll get right back to you. Reply STOP to opt out.`;
 }
 
-export function buildNoShowFollowUpMessage(
-  sender: string,
-  firstName: string,
-  title: string,
-  timeLabel: string
-): string {
-  return `Hi ${firstName}, this is ${sender}. We missed you at your appointment "${title}" on ${timeLabel}. Reply to this text and we'll get you rebooked. Reply STOP to opt out.`;
-}
-
 export class SmsDeliveryUncertainError extends Error {
   messageId: string;
   providerMessageId: string;
@@ -215,11 +209,14 @@ export class SmsDeliveryUncertainError extends Error {
   }
 }
 
+const SMS_PROVIDER_NOT_REACHED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT"]);
+
 function isDefiniteSmsRejection(err: any): boolean {
   const LocalBlock = telnyx.LocalUiAcceptanceModeBlockedError;
   if (typeof LocalBlock === "function" && err instanceof LocalBlock) return true;
+  if (SMS_PROVIDER_NOT_REACHED.has(err?.cause?.code ?? err?.code)) return true;
   const status = Number(err?.status);
-  return Number.isInteger(status) && status >= 400 && status < 500;
+  return Number.isInteger(status) && ((status >= 400 && status < 500) || status === 503);
 }
 
 export async function isSmsOptedOut(orgId: any, phone: string): Promise<boolean> {
@@ -241,6 +238,7 @@ export async function sendAutomatedSms(opts: {
   leadId?: any;
   aiWorkflow?: AiWorkflow;
   senderName?: string;
+  uncertainOnTransportError?: boolean;
 }): Promise<boolean> {
   if (await isSmsOptedOut(opts.orgId, opts.toPhone)) return false;
   const { aiWorkflow, senderName, ...rest } = opts;
@@ -426,7 +424,7 @@ const APPOINTMENT_REPLY_WINDOW_HOURS = parseInt(process.env.APPOINTMENT_REPLY_WI
 const APPOINTMENT_ASK_GRACE_MS = 5 * 60 * 1000;
 
 function appointmentAskedAt(appointment: any, afterConfirmation: boolean): number {
-  const times = [appointment?.reminderSentAt, appointment?.confirmationRequestedAt, afterConfirmation ? appointment?.confirmedReplyAt : null];
+  const times = [appointment?.reminderSentAt, appointment?.confirmationRequestedAt, appointment?.dayBeforeReminderSentAt, afterConfirmation ? appointment?.confirmedReplyAt : null];
   return Math.max(...times.map((value) => new Date(value || 0).getTime()));
 }
 
@@ -450,12 +448,32 @@ async function findAppointmentForReply(orgId: any, phone: string, conversationId
     entryType: "appointment",
     status: { $in: ["scheduled", "confirmed"] },
     startTime: { $gte: new Date(now - 24 * 60 * 60 * 1000) },
-    $and: [{ $or: contact }, { $or: [{ reminderSentAt: { $gte: askedAfter } }, { confirmationRequestedAt: { $gte: askedAfter } }, ...(afterConfirmation ? [{ confirmedReplyAt: { $gte: askedAfter } }] : [])] }],
+    $and: [{ $or: contact }, { $or: [{ reminderSentAt: { $gte: askedAfter } }, { confirmationRequestedAt: { $gte: askedAfter } }, { dayBeforeReminderSentAt: { $gte: askedAfter } }, ...(afterConfirmation ? [{ confirmedReplyAt: { $gte: askedAfter } }] : [])] }],
   })
     .sort({ confirmationRequestedAt: -1, reminderSentAt: -1 })
     .catch(() => null);
   if (!appointment) return null;
   if (await textedSince(conversationId, appointmentAskedAt(appointment, afterConfirmation))) return null;
+  return appointment;
+}
+
+async function findNoShowForReply(orgId: any, phone: string, conversationId?: any, leadId?: any): Promise<any | null> {
+  const tail = last10(phone);
+  if (tail.length < 7) return null;
+  const askedAfter = new Date(Date.now() - APPOINTMENT_REPLY_WINDOW_HOURS * 60 * 60 * 1000);
+  const contact: Record<string, unknown>[] = [{ "customerBooking.phone": { $regex: `${tail.split("").join("[^0-9]*")}$` } }];
+  if (leadId && mongoose.isValidObjectId(leadId)) contact.push({ leadId });
+  const appointment: any = await Appointment.findOne({
+    organizationId: orgId,
+    entryType: "appointment",
+    status: "no-show",
+    noShowFollowUpSentAt: { $gte: askedAfter },
+    $or: contact,
+  })
+    .sort({ noShowFollowUpSentAt: -1 })
+    .catch(() => null);
+  if (!appointment) return null;
+  if (await textedSince(conversationId, new Date(appointment.noShowFollowUpSentAt).getTime())) return null;
   return appointment;
 }
 
@@ -483,11 +501,32 @@ export function buildRescheduleNoticeMessage(sender: string, firstName: string, 
 async function handleAppointmentSmsReply(orgId: any, from: string, body: string, conversationId?: any, leadId?: any): Promise<boolean> {
   const command = normalizeSmsCommand(body);
   const isConfirm = CONFIRM_KEYWORDS.has(command);
+  const isNotInterested = NOT_INTERESTED_KEYWORDS.has(command);
   const isReschedule = RESCHEDULE_KEYWORDS.has(command);
-  if (!isConfirm && !isReschedule) return false;
+  if (!isConfirm && !isReschedule && !isNotInterested) return false;
 
-  const appointment = await findAppointmentForReply(orgId, from, conversationId, leadId, isReschedule);
-  if (!appointment) return false;
+  const appointment = await findAppointmentForReply(orgId, from, conversationId, leadId, !isConfirm);
+  if (!appointment) {
+    const asksNewTime = command === "RESCHEDULE" || command === "CHANGE";
+    if (!isNotInterested && !asksNewTime) return false;
+    const missed = await findNoShowForReply(orgId, from, conversationId, leadId);
+    if (!missed) return false;
+    try {
+      await (await appointmentTexts()).answerNoShowReply(missed, isNotInterested ? "not_interested" : "reschedule");
+    } catch (err) {
+      console.error("[comm] no-show reply handling failed:", err);
+    }
+    return true;
+  }
+
+  if (command === "CANCEL" || isNotInterested) {
+    try {
+      await (await appointmentTexts()).cancelByCustomerText(appointment, isNotInterested ? "not_interested" : "cancel");
+    } catch (err) {
+      console.error("[comm] appointment cancel by text failed:", err);
+    }
+    return true;
+  }
 
   const customerName =
     [appointment.customerBooking?.firstName, appointment.customerBooking?.lastName]
@@ -526,6 +565,9 @@ async function handleAppointmentSmsReply(orgId: any, from: string, body: string,
         toPhone: from,
         body: buildConfirmReplyMessage(timeLabel),
         leadId: appointment.leadId,
+      }).catch((err) => {
+        console.warn("[comm] appointment reply text not sent:", err?.message);
+        return false;
       });
       if (replied) await Appointment.updateOne({ _id: appointment._id }, { $set: { confirmedReplyAt: new Date() } });
 
@@ -544,16 +586,27 @@ async function handleAppointmentSmsReply(orgId: any, from: string, body: string,
         topicText: "appointment",
       });
     } else {
-      await Appointment.updateOne(
-        { _id: appointment._id },
-        { $set: { rescheduleAwaitingReplyAt: new Date() } },
-      );
+      const pickReply = await appointmentTexts()
+        .then((texts) => texts.pickNewTimeReply(appointment))
+        .catch((err) => {
+          console.warn("[comm] booking link for reschedule not made:", err?.message);
+          return null;
+        });
+      if (!pickReply) {
+        await Appointment.updateOne(
+          { _id: appointment._id },
+          { $set: { rescheduleAwaitingReplyAt: new Date() } },
+        );
+      }
 
       await sendAutomatedReplySms({
         orgId,
         toPhone: from,
-        body: RESCHEDULE_ASK_REPLY,
+        body: pickReply || RESCHEDULE_ASK_REPLY,
         leadId: appointment.leadId,
+      }).catch((err) => {
+        console.warn("[comm] appointment reply text not sent:", err?.message);
+        return false;
       });
 
       const { title, message } = notificationTemplates.appointment_reschedule_requested({
@@ -749,14 +802,13 @@ export async function sendNoShowFollowUpText(appointment: any): Promise<boolean>
   const phone = appointment.customerBooking?.phone;
   if (!phone) return false;
 
-  const firstName = appointment.customerBooking?.firstName?.trim() || "there";
   const sender = await resolveSenderIntro(appointment.organizationId);
-  const timeLabel = formatApptTimeForSms(new Date(appointment.startTime));
+  const body = await (await appointmentTexts()).noShowTextFor(appointment, sender);
 
   return sendAutomatedSms({
     orgId: appointment.organizationId,
     toPhone: phone,
-    body: buildNoShowFollowUpMessage(sender, firstName, appointment.title, timeLabel),
+    body,
     leadId: appointment.leadId,
   });
 }
@@ -1334,7 +1386,7 @@ export async function sendSmsFromUser(opts: {
       message.status = "pending_reconciliation";
       message.errorDetail = String(err?.message || err).slice(0, 500);
       await retryDbWrite(() => message.save()).catch(() => undefined);
-      await bumpConversation(conversation._id, message);
+      await bumpConversationAfterSend(conversation._id, message);
       emitToOrg(opts.orgId, "comm:message:new", { message: message.toObject() });
       throw new SmsDeliveryUncertainError(
         "We couldn't confirm whether the SMS provider accepted the message",
@@ -1342,7 +1394,7 @@ export async function sendSmsFromUser(opts: {
       );
     }
     message.status = "failed";
-    message.errorDetail = String(err?.message || err).slice(0, 500);
+    message.errorDetail = (err instanceof TelnyxError && telnyxDeliveryErrorDetail({ errors: err.detail })) || String(err?.message || err).slice(0, 500);
     await message.save();
     await bumpConversation(conversation._id, message);
     emitToOrg(opts.orgId, "comm:message:new", { message: message.toObject() });
@@ -1356,7 +1408,7 @@ export async function sendSmsFromUser(opts: {
     );
   }
 
-  await bumpConversation(conversation._id, message);
+  await bumpConversationAfterSend(conversation._id, message);
   if (leadId && (opts.answersCustomer ?? opts.destinationPolicy === "manual")) {
     await recordLeadAnswered(leadId, opts.orgId, message.sentAt);
   }
@@ -1377,6 +1429,12 @@ async function bumpConversation(conversationId: any, message: any) {
     }
   );
   if (message.leadId) await touchLeadActivity(message.leadId, message.orgId, message.createdAt);
+}
+
+async function bumpConversationAfterSend(conversationId: any, message: any) {
+  await bumpConversation(conversationId, message).catch((err: any) => {
+    console.warn("[comm] text went out but the conversation was not updated", { messageId: String(message._id), err: err?.message });
+  });
 }
 
 /** Fire-and-forget: generates and sends Alex's next SMS reply for this
@@ -1405,7 +1463,10 @@ export async function triggerSmsAiReply(
   screened = false,
   options: { isNewInquiry?: boolean } = {},
 ): Promise<void> {
-  if (!lead?._id) return;
+  if (!lead?._id) {
+    await finishAiAttentionCheck(check).catch(() => undefined);
+    return;
+  }
 
   try {
     const { agentName } = await resolveAiAgentSettings(String(orgId));
@@ -2075,8 +2136,10 @@ export async function handleSmsStatus(payload: any) {
 
   const update: any = { status };
   if (status === "delivered") update.deliveredAt = new Date();
-  if (status === "failed" && toEntry?.errors?.length)
-    update.errorDetail = JSON.stringify(toEntry.errors).slice(0, 500);
+  if (status === "failed") {
+    const errorDetail = telnyxDeliveryErrorDetail(payload);
+    if (errorDetail) update.errorDetail = errorDetail;
+  }
 
   const message = await CommunicationMessage.findOneAndUpdate(
     { providerMessageId, status: { $in: SMS_STATUS_ALLOWED_FROM[status] } },
@@ -3279,7 +3342,12 @@ export async function getThreadByPhone(orgId: any, phone: string, leadId?: strin
     if (message.status !== "failed" || !message.errorDetail) return message;
     const failure = describeSmsFailure(message.errorDetail);
     if (!failure) return message;
-    return { ...message, smsFailureMessage: failure.friendlyMessage, smsFailureCategory: failure.category };
+    return {
+      ...message,
+      errorDetail: readableSmsErrorDetail(message.errorDetail),
+      smsFailureMessage: failure.friendlyMessage,
+      smsFailureCategory: failure.category,
+    };
   });
   const annotated = leadId
     ? await annotateInquiryScope(orgId, phone, leadId, withFailureInfo)

@@ -16,6 +16,17 @@ import { sanitizeEmailHtml, htmlToPlainText } from '../utils/emailHtmlSanitizer'
 import emailService, { campaignGreetingNameFor } from '../services/email.service';
 import storageService, { BucketType } from '../services/storage.service';
 import logger from '../utils/logger';
+import {
+  CAMPAIGN_BATCH_SIZE,
+  MAX_CAMPAIGN_RECIPIENTS,
+  batchNumberFor,
+  campaignBatchCount,
+  campaignSendsPerTick,
+  emailDedupeKey,
+  overCampaignMaxMessage,
+  uniqueBy,
+} from '../constants/campaignBatches';
+import { uniqueAudienceSize } from '../services/campaignBatches.service';
 
 const MAX_RECIPIENTS = 500;
 const VALID_STATUSES = LEAD_STATUS_VALUES.filter((status) => status !== NOT_A_LEAD_STATUS);
@@ -74,6 +85,7 @@ export const getAudienceCount = asyncHandler(async (req: Request, res: Response)
     Lead.countDocuments(query),
     Lead.findOne(query).select('firstName lastName email').lean(),
   ]);
+  const recipients = await uniqueAudienceSize(query, 'email', count);
   const previewRecipient = sampleLead
     ? {
         firstName: String((sampleLead as any).firstName || '').trim(),
@@ -82,7 +94,16 @@ export const getAudienceCount = asyncHandler(async (req: Request, res: Response)
       }
     : null;
 
-  res.json(new ApiResponse(200, { count, capped: Math.min(count, MAX_RECIPIENTS), previewRecipient }, 'Audience count'));
+  res.json(new ApiResponse(200, {
+    count,
+    recipients,
+    capped: Math.min(count, MAX_CAMPAIGN_RECIPIENTS),
+    batchSize: CAMPAIGN_BATCH_SIZE,
+    batches: campaignBatchCount(recipients),
+    maxRecipients: MAX_CAMPAIGN_RECIPIENTS,
+    sendsPerMinute: campaignSendsPerTick('email'),
+    previewRecipient,
+  }, 'Audience count'));
 });
 
 export const previewCampaign = asyncHandler(async (req: Request, res: Response) => {
@@ -239,6 +260,7 @@ export const createCampaign = asyncHandler(async (req: Request, res: Response) =
   }
 
   let audienceStatuses: string[] = [];
+  let batchCount = 1;
   let totalRecipients: number;
   let recipientDocs: Record<string, unknown>[];
   let selectionSummary: Record<string, number> | undefined;
@@ -347,51 +369,61 @@ export const createCampaign = asyncHandler(async (req: Request, res: Response) =
     const statuses = parseStatuses(req.body?.statuses);
     const audienceTotal = await Lead.countDocuments(audienceQuery(orgId, statuses));
     if (audienceTotal === 0) throw new ApiError(400, 'No leads with an email address match this audience');
-    if (audienceTotal > MAX_RECIPIENTS) {
-      throw new ApiError(
-        400,
-        `This audience has ${audienceTotal} eligible leads, which is over the current ${MAX_RECIPIENTS}-recipient safe sending limit. Narrow your status filter to ${MAX_RECIPIENTS} or fewer leads before sending.`,
-      );
-    }
+    if (audienceTotal > MAX_CAMPAIGN_RECIPIENTS) throw new ApiError(400, overCampaignMaxMessage(audienceTotal));
 
-    const leads = await Lead.find(audienceQuery(orgId, statuses))
+    const found = await Lead.find(audienceQuery(orgId, statuses))
       .select('_id firstName lastName email phone')
-      .limit(MAX_RECIPIENTS)
+      .sort({ createdAt: 1, _id: 1 })
+      .limit(MAX_CAMPAIGN_RECIPIENTS)
       .lean();
+    const leads = uniqueBy(found as any[], (lead) => emailDedupeKey(lead.email));
+    if (leads.length === 0) throw new ApiError(400, 'No leads with an email address match this audience');
 
     audienceStatuses = statuses;
+    batchCount = campaignBatchCount(leads.length);
     totalRecipients = leads.length;
-    recipientDocs = leads.map((lead: any) => ({
+    recipientDocs = leads.map((lead: any, index: number) => ({
       organizationId: orgId,
       leadId: lead._id,
-      email: lead.email,
+      email: String(lead.email).trim(),
       phone: lead.phone || undefined,
       customerName: [lead.firstName, lead.lastName].filter(Boolean).join(' ').trim() || 'there',
       greetingName: campaignGreetingNameFor(lead.firstName),
       status: 'pending',
+      batchNumber: batchNumberFor(index),
     }));
   }
 
-  const campaign = await EmailCampaign.create({
-    organizationId: orgId,
-    name,
-    subject,
-    greetingText,
-    bodyText,
-    bodyHtml: bodyHtml || undefined,
-    bannerImageUrl: bannerImageUrl || undefined,
-    signOffText: signOffText || undefined,
-    audienceStatuses,
-    status: initialStatus,
-    scheduledAt,
-    totalRecipients,
-    createdBy: user._id,
-    createdByName: user.fullName || user.name || user.email || 'Staff',
-  });
-
+  const campaignId = new mongoose.Types.ObjectId();
   await EmailCampaignRecipient.insertMany(
-    recipientDocs.map((doc) => ({ ...doc, campaignId: campaign._id })),
+    recipientDocs.map((doc) => ({ ...doc, campaignId })),
   );
+
+  let campaign;
+  try {
+    campaign = await EmailCampaign.create({
+      _id: campaignId,
+      organizationId: orgId,
+      name,
+      subject,
+      greetingText,
+      bodyText,
+      bodyHtml: bodyHtml || undefined,
+      bannerImageUrl: bannerImageUrl || undefined,
+      signOffText: signOffText || undefined,
+      audienceStatuses,
+      status: initialStatus,
+      scheduledAt,
+      totalRecipients,
+      batchCount,
+      currentBatch: 1,
+      createdBy: user._id,
+      createdByName: user.fullName || user.name || user.email || 'Staff',
+    });
+  } catch (err) {
+    await EmailCampaignRecipient.deleteMany({ campaignId }).catch(() => undefined);
+    throw err;
+  }
 
   res
     .status(201)

@@ -4,6 +4,7 @@ import Lead from '../models/lead.model';
 import LeadInquiry, { ILeadInquiry } from '../models/LeadInquiry.model';
 import LeadIntakeControl from '../models/LeadIntakeControl.model';
 import LeadIntakeAudit from '../models/LeadIntakeAudit.model';
+import CrmUser from '../models/CrmUser.model';
 import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadStatus';
 import { CLOSED_LEAD_COPY_WINDOW_MS, SAME_REQUEST_WINDOW_MS, inquiryNamesUnit, inquiryNamesVehicle, isSameRequest, sameInquiryUnit } from '../utils/inquiryKeys';
 import {
@@ -16,7 +17,7 @@ import {
   finishInquirySideEffect,
   recordInquiryEvent,
 } from './leadInquiry.service';
-import { loadLeadAssociationInputs } from './leadLifecycle.service';
+import { LeadAssociationCandidate, loadLeadAssociationInputs } from './leadLifecycle.service';
 import { LeadIntakeDecision, decideLeadIntake } from './leadIntakeDecision';
 import { leadIntakeLockKeys, withLeadIntakeLock } from './leadIntakeLock.service';
 import { getLeadIntakeMode, onLeadIntakeResumed } from './leadIntakeControl.service';
@@ -29,6 +30,7 @@ import { normalizeIdentityPhone } from '../utils/contactIdentity';
 import logger from '../utils/logger';
 import { DEALERSHIP_NUMBER_REASON, isDealershipNumber } from './dealershipOwnNumbers.service';
 import { CONFIRM_KEYWORDS, RESCHEDULE_KEYWORDS, isSmsKeyword, normalizeSmsCommand } from '../utils/smsKeywords';
+import { isCourtesyReply, thanksAddressee } from '../utils/courtesyReply';
 import { leadDisplayName } from './leadMessageNotice.service';
 import { notifyLeadPeople } from './leadNoticeRouting.service';
 
@@ -102,6 +104,10 @@ const REPLY_KINDS = ['email_reply', 'sms'];
 export const SAME_REQUEST_KINDS = ['provider_inquiry', 'website_inquiry'];
 const PHONE_KINDS = ['sms', 'call'];
 const ADOPT_WINDOW_MS = 30 * 60 * 1000;
+export const CLOSED_LEAD_TEXT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const COMBINE_UNDONE_REASON = 'Combine undone';
+const COMBINE_REASON = /^(Merged|Combined) into lead /;
+const CLOSED_HISTORY_TAIL = 20;
 
 const objectIdsOf = (leadIds: unknown[]) => [...new Set(leadIds.map((id) => String(id || '')).filter((id) => mongoose.isValidObjectId(id)))]
   .map((id) => new mongoose.Types.ObjectId(id));
@@ -330,6 +336,97 @@ function asOthersInquiry(event: any) {
   return { ...plain, leadDraft: { ...(plain.leadDraft || {}), status: NOT_A_LEAD_STATUS, othersReason: DEALERSHIP_NUMBER_REASON } };
 }
 
+async function recentlyClosedLeadId(
+  organizationId: string,
+  event: any,
+  decided: LeadIntakeDecision,
+  candidates: LeadAssociationCandidate[],
+): Promise<string | null> {
+  if (event.kind !== 'sms' || event.intakePolicy === 'isolate') return null;
+  if (decided.action !== 'create' || decided.reason !== 'previous_lead_finished') return null;
+  const at = new Date(event.receivedAt).getTime();
+  if (!Number.isFinite(at)) return null;
+  const closed = candidates.filter((candidate) => decided.previousLeadIds.includes(candidate.leadId)
+    && candidate.status !== NOT_A_LEAD_STATUS
+    && candidate.terminalAt
+    && candidate.terminalMarker !== 'legacy'
+    && at >= candidate.terminalAt.getTime());
+  if (!closed.length) return null;
+  const leads: any[] = await Lead.find({
+    _id: { $in: objectIdsOf(closed.map((candidate) => candidate.leadId)) },
+    organizationId,
+    'combinedInto.leadId': { $exists: false },
+  }).select({ status: 1, statusHistory: { $slice: -CLOSED_HISTORY_TAIL } }).lean();
+  const recent = leads
+    .map((lead) => {
+      const candidate = closed.find((item) => item.leadId === String(lead._id))!;
+      return { leadId: String(lead._id), closedAt: lastClosedAt(lead, candidate.terminalAt!.getTime(), at) };
+    })
+    .filter((lead) => at >= lead.closedAt && at - lead.closedAt <= CLOSED_LEAD_TEXT_WINDOW_MS)
+    .sort((a, b) => b.closedAt - a.closedAt);
+  if (!recent.length) return null;
+  if (await isDealershipNumber(organizationId, event.contact?.phone)) return null;
+  return recent[0].leadId;
+}
+
+function lastClosedAt(lead: any, terminalAt: number, at: number): number {
+  const history: any[] = Array.isArray(lead.statusHistory) ? lead.statusHistory : [];
+  let undone = 0;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const entry = history[index];
+    const reason = typeof entry?.reason === 'string' ? entry.reason : '';
+    if (reason === COMBINE_UNDONE_REASON) {
+      undone += 1;
+      continue;
+    }
+    if (undone > 0 && COMBINE_REASON.test(reason)) {
+      undone -= 1;
+      continue;
+    }
+    const changedAt = new Date(entry?.changedAt).getTime();
+    if (!Number.isFinite(changedAt) || changedAt > at || changedAt <= terminalAt) continue;
+    if (LIFECYCLE_TERMINAL_STATUSES.includes(entry.to)) return changedAt;
+  }
+  return terminalAt;
+}
+
+export async function saveTextOnClosedLead(organizationId: string, event: any, leadId: string): Promise<void> {
+  const messageId = event.sourceIds?.communicationMessageId;
+  if (!messageId) return;
+  const { CommunicationMessage, Conversation } = await import('../models/communication.model');
+  const orgIds = { $in: [organizationId, new mongoose.Types.ObjectId(organizationId)] };
+  const unowned = { $or: [{ leadId: null }, { leadId: { $exists: false } }] };
+  const owner = new mongoose.Types.ObjectId(leadId);
+  await CommunicationMessage.updateOne({ _id: messageId, orgId: orgIds, ...unowned }, { $set: { leadId: owner } });
+  const message: any = await CommunicationMessage.findOne({ _id: messageId, orgId: orgIds }).select('conversationId').lean();
+  if (message?.conversationId) {
+    await Conversation.updateOne({ _id: message.conversationId, orgId: orgIds, ...unowned }, { $set: { leadId: owner } });
+  }
+}
+
+async function isCourtesyText(organizationId: string, event: any): Promise<boolean> {
+  const plain = isCourtesyReply(event.comments);
+  if (!plain && !thanksAddressee(event.comments)) return false;
+  const messageId = event.sourceIds?.communicationMessageId;
+  if (messageId) {
+    const { CommunicationMessage } = await import('../models/communication.model');
+    const withMedia = await CommunicationMessage.exists({
+      _id: messageId,
+      orgId: { $in: [organizationId, new mongoose.Types.ObjectId(organizationId)] },
+      'media.0': { $exists: true },
+    });
+    if (withMedia) return false;
+  }
+  if (plain) return true;
+  const staff: any[] = await CrmUser.find({
+    organizationId,
+    isActive: true,
+    isSystem: { $ne: true },
+    isOffboarded: { $ne: true },
+  }).select('fullName').lean();
+  return isCourtesyReply(event.comments, staff.map((user) => user.fullName));
+}
+
 export async function processLeadInquiry(eventId: unknown): Promise<LeadIntakeResult> {
   const owner = randomUUID();
   const event = await claimInquiryProcessing(eventId, owner, { maxAttempts: LEAD_INTAKE_MAX_ATTEMPTS });
@@ -412,11 +509,28 @@ export async function processLeadInquiry(eventId: unknown): Promise<LeadIntakeRe
         policy: event.intakePolicy === 'isolate' ? 'isolate' : 'associate',
         phoneVerified: event.contact?.assurance === 'carrier_verified',
       });
-      const decision = event.kind === 'email_reply' && decided.action === 'create'
-        ? { ...decided, action: 'review' as const, reason: 'reply_without_open_lead' }
-        : event.intentAssurance === 'unconfirmed' && decided.action === 'create' && decided.previousLeadIds.length
-          ? { ...decided, action: 'review' as const, reason: 'email_after_lead_closed' }
-          : decided;
+      const closedLeadId = await recentlyClosedLeadId(organizationId, event, decided, inputs.candidates);
+      if (closedLeadId && await isCourtesyText(organizationId, event)) {
+        await confirmHeld();
+        await saveTextOnClosedLead(organizationId, event, closedLeadId);
+        const done = await completeInquiryAssociation(event._id, owner, {
+          state: 'resolved',
+          outcome: 'dismissed',
+          reason: 'courtesy_reply_after_close',
+          candidateLeadIds: [closedLeadId],
+          contextLeadId: event.association?.contextLeadId,
+        });
+        if (!done) throw new RetryableIntakeError('The intake lease expired before the reply was saved');
+        emitToOrg(organizationId, 'lead:update', { leadId: closedLeadId });
+        return { status: 'dismissed', inquiryId, reason: 'courtesy_reply_after_close' } as LeadIntakeResult;
+      }
+      const decision = closedLeadId
+        ? { ...decided, action: 'review' as const, reason: 'sms_after_lead_closed' }
+        : event.kind === 'email_reply' && decided.action === 'create'
+          ? { ...decided, action: 'review' as const, reason: 'reply_without_open_lead' }
+          : event.intentAssurance === 'unconfirmed' && decided.action === 'create' && decided.previousLeadIds.length
+            ? { ...decided, action: 'review' as const, reason: 'email_after_lead_closed' }
+            : decided;
 
       const sameRequest = await findSameRequestInquiry(
         organizationId,

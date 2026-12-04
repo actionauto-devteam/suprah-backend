@@ -22,11 +22,23 @@ interface PriceDropSweepStats {
   errors: number;
 }
 
+let sweepRunning = false;
+
 export async function runPriceDropEmailSweep(): Promise<PriceDropSweepStats> {
   const stats: PriceDropSweepStats = { vehiclesScanned: 0, vehiclesProcessed: 0, leadsMatched: 0, errors: 0 };
   const now = new Date();
-  if (!isWithinSendingHours(now)) return stats;
+  if (sweepRunning || !isWithinSendingHours(now)) return stats;
 
+  sweepRunning = true;
+  try {
+    await sweepVehicles(now, stats);
+  } finally {
+    sweepRunning = false;
+  }
+  return stats;
+}
+
+async function sweepVehicles(now: Date, stats: PriceDropSweepStats): Promise<void> {
   const candidates = await Vehicle.find({
     isArchived: false,
     isDeleted: false,
@@ -55,8 +67,6 @@ export async function runPriceDropEmailSweep(): Promise<PriceDropSweepStats> {
       logger.error({ err, vehicleId: vehicleDoc._id }, '[PriceDropEmail] Failed to process vehicle');
     }
   }
-
-  return stats;
 }
 
 export function initPriceDropEmailScheduler(): void {

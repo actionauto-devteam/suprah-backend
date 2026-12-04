@@ -1,5 +1,7 @@
 import cron from 'node-cron';
+import { formatInTimeZone, fromZonedTime } from 'date-fns-tz';
 import Appointment from '../models/Appointment.model';
+import { CALENDAR_TZ } from '../constants/calendarTimezone';
 import emailService from '../services/email.service';
 import { sendSystemSms } from '../services/communication.service';
 import { isDemoPhone } from '../utils/demoPhone';
@@ -12,33 +14,18 @@ import {
   noticeOutcomeFromSendResult,
   startAppointmentSmsNotice,
 } from '../utils/appointmentSmsNotice';
-import { CALENDAR_TZ } from '../constants/calendarTimezone';
-import { directionsForOnlineBooking, runBookingDayBeforeSweep } from '../services/onlineBooking.service';
+import { REMINDER_LEAD_MINUTES, runDayBeforeReminderSweep, soonReminderText } from '../services/appointmentTexts.service';
 
 const CRON_SCHEDULE = process.env.APPOINTMENT_REMINDER_CRON || '*/10 * * * *';
-const LEAD_MINUTES = parseInt(process.env.APPOINTMENT_REMINDER_LEAD_MINUTES || '60', 10);
+const LEAD_MINUTES = REMINDER_LEAD_MINUTES;
+const FIRST_REMINDER_HOUR = 8;
+const WAIT_MIN_LEAD_MS = 30 * 60 * 1000;
 const BATCH_LIMIT = 100;
 
 interface ReminderStats {
   scanned: number;
   sent: number;
   errors: number;
-}
-
-function formatApptTime(date: Date): string {
-  return date.toLocaleString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZone: CALENDAR_TZ,
-  });
-}
-
-export function buildAppointmentReminderText(title: string, startTime: Date, directionsUrl?: string | null): string {
-  const directions = directionsUrl ? ` Directions: ${directionsUrl}` : '';
-  return `Reminder: your appointment "${title}" is scheduled for ${formatApptTime(startTime)}.${directions} Reply YES to confirm or CANCEL if you need to reschedule. Reply STOP to opt out.`;
 }
 
 export async function sendReminderFor(appointment: any): Promise<void> {
@@ -64,10 +51,9 @@ export async function sendReminderFor(appointment: any): Promise<void> {
       }),
     );
   } else if (phone) {
-    const directionsUrl = await directionsForOnlineBooking(appointment._id).catch(() => null);
-    const text = buildAppointmentReminderText(appointment.title, forStartTime, directionsUrl);
     sends.push(
       (async () => {
+        const text = await soonReminderText(appointment);
         const started = await startAppointmentSmsNotice(appointment._id, 'reminderSms', forStartTime, 'sending');
         if (!started) {
           logger.warn({ appointmentId: appointment._id }, '[AppointmentReminder] SMS skipped: appointment time changed before sending');
@@ -136,8 +122,12 @@ export async function sendReminderFor(appointment: any): Promise<void> {
   }
 }
 
-export async function runAppointmentReminderSweep(): Promise<ReminderStats> {
-  const now = new Date();
+function reminderMustWait(startTime: unknown, now: Date): boolean {
+  const opensAt = fromZonedTime(`${formatInTimeZone(now, CALENDAR_TZ, 'yyyy-MM-dd')}T${String(FIRST_REMINDER_HOUR).padStart(2, '0')}:00:00`, CALENDAR_TZ);
+  return now < opensAt && new Date(startTime as any).getTime() >= opensAt.getTime() + WAIT_MIN_LEAD_MS;
+}
+
+export async function runAppointmentReminderSweep(now = new Date()): Promise<ReminderStats> {
   const windowEnd = new Date(now.getTime() + LEAD_MINUTES * 60 * 1000);
 
   const candidates = await Appointment.find({
@@ -149,7 +139,7 @@ export async function runAppointmentReminderSweep(): Promise<ReminderStats> {
       { reminderTime: { $in: [null, undefined] }, startTime: { $gte: now, $lte: windowEnd } },
     ],
   })
-    .select('title startTime organizationId customerBooking guestEmails reminderTime leadId')
+    .select('title type startTime organizationId customerBooking guestEmails reminderTime leadId salesperson location vehicleId vehicleIds')
     .limit(BATCH_LIMIT)
     .lean();
 
@@ -157,6 +147,7 @@ export async function runAppointmentReminderSweep(): Promise<ReminderStats> {
   let errors = 0;
 
   for (const appointment of candidates as any[]) {
+    if (reminderMustWait(appointment.startTime, now)) continue;
     try {
       const claimed = await Appointment.updateOne(
         { _id: appointment._id, reminderSent: false, startTime: appointment.startTime },
@@ -186,9 +177,9 @@ export function initAppointmentReminderScheduler(): void {
       if (stats.sent > 0 || stats.errors > 0) {
         logger.info(stats, '[AppointmentReminder] Sweep complete');
       }
-      const dayBefore = await runBookingDayBeforeSweep();
+      const dayBefore = await runDayBeforeReminderSweep();
       if (dayBefore.sent > 0 || dayBefore.errors > 0) {
-        logger.info(dayBefore, '[AppointmentReminder] Day-before booking reminders');
+        logger.info(dayBefore, '[AppointmentReminder] Day-before reminders');
       }
     } catch (err) {
       logger.error(err, '[AppointmentReminder] Sweep failed');

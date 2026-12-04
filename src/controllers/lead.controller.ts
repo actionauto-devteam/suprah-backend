@@ -970,11 +970,14 @@ export const getAllLeads = async (req: Request, res: Response) => {
     const listFields =
       'firstName lastName email phone senderEmail senderName subject ' +
       'customerId customerLink normalizedEmail normalizedPhone identityEmailExcluded ' +
-      'parsedContent threadId messageId isRead isPending channel ' +
-      'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
-      'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
+      'threadId messageId isRead isPending channel ' +
+      'source sourceProvider status vehicle vehicleId location dealershipLine address tags opportunityValue appointment createdAt updatedAt ' +
+      'centralIngestion labels followUp assignedTo assignedAt assignmentUnseenBy aiSummaryGeneratedAt ' +
       'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt ' +
-      'firstContactBy firstContactVia campaignSentAt openedBy splitRep';
+      'firstContactBy firstContactVia campaignSentAt openedBy splitRep' +
+      (req.query.include === 'comments' ? ' comments' : '');
+    const listColumns: Record<string, 1> = Object.fromEntries(listFields.split(' ').filter(Boolean).map((field) => [field, 1]));
+    const listProjection = { ...listColumns, statusHistory: { $slice: -1 } };
 
     let leads: any[];
     if (sortBy === "waiting_longest") {
@@ -1002,7 +1005,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
         { $sort: { waitingRank: 1, waitingSince: 1, createdAt: 1, _id: 1 } },
         { $skip: skip },
         { $limit: limit },
-        { $project: Object.fromEntries(listFields.split(' ').filter(Boolean).map((field) => [field, 1])) },
+        { $project: { ...listColumns, statusHistory: { $slice: [{ $ifNull: ['$statusHistory', []] }, -1] } } },
       ]);
     } else if (sortBy === "latest_activity" || sortBy === "customer_activity") {
       const customerAt = { $ifNull: ['$followUp.lastCustomerActivityAt', '$createdAt'] };
@@ -1021,12 +1024,12 @@ export const getAllLeads = async (req: Request, res: Response) => {
         { $skip: skip },
         { $limit: limit },
       ]);
-      const rows = await Lead.find({ _id: { $in: ranked.map((row) => row._id) } }).select(listFields).lean();
+      const rows = await Lead.find({ _id: { $in: ranked.map((row) => row._id) } }).select(listProjection).lean();
       const byId = new Map(rows.map((row: any) => [String(row._id), row]));
       leads = ranked.map((row) => byId.get(String(row._id))).filter(Boolean);
     } else {
       leads = await Lead.find(query)
-        .select(listFields)
+        .select(listProjection)
         .sort(sort)
         .skip(skip)
         .limit(limit)

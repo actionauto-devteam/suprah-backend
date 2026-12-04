@@ -15,6 +15,7 @@ export interface ISmsCampaignRecipient extends Document {
   providerMessageId?: string;
   deliveryStatus?: SmsCampaignRecipientDeliveryStatus;
   deliveryStatusUpdatedAt?: Date;
+  batchNumber: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -37,6 +38,7 @@ const SmsCampaignRecipientSchema: Schema<ISmsCampaignRecipient> = new Schema(
     providerMessageId: { type: String, index: true, sparse: true },
     deliveryStatus: { type: String, enum: ['accepted', 'delivered', 'delivery_failed'] },
     deliveryStatusUpdatedAt: { type: Date },
+    batchNumber: { type: Number, default: 1, min: 1 },
   },
   { timestamps: true },
 );

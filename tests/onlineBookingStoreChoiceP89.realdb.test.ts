@@ -34,7 +34,8 @@ import Notification from '../src/models/Notification.model';
 import publicRoutes from '../src/routes/onlineBookingPublic.routes';
 import { createBookingLinkHandler } from '../src/controllers/onlineBooking.controller';
 import { computeAliasKeys } from '../src/services/crmLocation.service';
-import { directionsForOnlineBooking, mapsUrl, runBookingDayBeforeSweep } from '../src/services/onlineBooking.service';
+import { mapsUrl } from '../src/services/onlineBooking.service';
+import { runDayBeforeReminderSweep } from '../src/services/appointmentTexts.service';
 
 const orgId = new mongoose.Types.ObjectId();
 const ORG = String(orgId);
@@ -145,19 +146,18 @@ describe('Phase 89: the customer picks Orem or Lehi on the booking page', () => 
     const appointment: any = await Appointment.findById(link.appointmentId).lean();
     expect(appointment.location).toBe(`Action Auto Lehi, ${LEHI_ADDRESS}`);
     const text = String(mockSendAutomatedSms.mock.calls[0][0].body);
-    expect(text).toContain('at Action Auto Lehi.');
-    expect(text).toContain(LEHI_ADDRESS);
+    expect(text).toContain(`Address: Action Auto Lehi, ${LEHI_ADDRESS}`);
+    expect(text).toContain(`Directions: ${mapsUrl(LEHI_ADDRESS)}`);
     const notice: any = await Notification.findOne({ 'metadata.appointmentId': String(appointment._id), title: 'Booked online' }).lean();
     expect(notice.message).toContain('at Action Auto Lehi.');
-    expect(await directionsForOnlineBooking(appointment._id)).toBe(mapsUrl(LEHI_ADDRESS));
 
-    await BookingLink.updateOne({ _id: link._id }, { $set: { bookedAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) } });
+    await Appointment.collection.updateOne({ _id: appointment._id }, { $set: { createdAt: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000) } });
     mockSendAutomatedSms.mockClear();
     const today = formatInTimeZone(new Date(), tz, 'yyyy-MM-dd');
-    await runBookingDayBeforeSweep(fromZonedTime(`${today}T10:00:00`, tz));
-    const reminder = mockSendAutomatedSms.mock.calls.map((call) => String(call[0].body)).find((body) => body.includes('See you tomorrow'));
-    expect(reminder).toContain('at Action Auto Lehi.');
-    expect(reminder).toContain(LEHI_ADDRESS);
+    await runDayBeforeReminderSweep(fromZonedTime(`${today}T10:00:00`, tz));
+    const reminder = mockSendAutomatedSms.mock.calls.map((call) => String(call[0].body)).find((body) => body.includes('reminder of your'));
+    expect(reminder).toContain(`Address: Action Auto Lehi, ${LEHI_ADDRESS}`);
+    expect(reminder).toContain(`Directions: ${mapsUrl(LEHI_ADDRESS)}`);
   });
 
   test('a time open only at Orem cannot be booked at Lehi, and a store that cannot take bookings is refused', async () => {

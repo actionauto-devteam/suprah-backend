@@ -13,6 +13,7 @@ import { SAME_REQUEST_WINDOW_MS, inquiryHasText, inquiryTextAddsNothing, isSameR
 import { ApiError } from '../utils/ApiError';
 import { cacheService } from './cache.service';
 import { describeSmsFailure } from '../utils/smsFailure';
+import { readableSmsErrorDetail } from '../utils/telnyxDeliveryErrors';
 import { customerNumberOf, dealershipNumberOf, isLiveCall } from '../utils/callActivity';
 import { extractGmailText, gmailAttachmentNames, gmailHeader, stripQuotedReply } from '../utils/gmailMessageParser';
 import { isLocalUiAcceptanceMode } from '../utils/aiOutboundSafety';
@@ -88,7 +89,7 @@ export function smsDeliveryStatus(message: { direction?: string; status?: string
       const failure = message.errorDetail ? describeSmsFailure(message.errorDetail) : null;
       return deliveryStatus('failed', {
         failureMessage: failure?.friendlyMessage || 'This message could not be delivered',
-        errorDetail: message.errorDetail ? String(message.errorDetail).slice(0, 300) : undefined,
+        errorDetail: readableSmsErrorDetail(message.errorDetail)?.slice(0, 300),
       });
     }
     case 'pending_reconciliation':

@@ -62,4 +62,14 @@ describe('text delivery labels', () => {
     expect(status.failureMessage).toBeTruthy();
     expect(status.errorDetail).toBe('Number is a landline');
   });
+
+  it('shows a saved Telnyx reason as a readable line instead of raw data', () => {
+    const status = smsDeliveryStatus({
+      direction: 'outbound',
+      status: 'failed',
+      errorDetail: JSON.stringify([{ code: '40002', title: 'Blocked as spam - Temporary', detail: 'The message was flagged by a carrier spam filter.' }]),
+    });
+    expect(status.failureMessage).toBe('The carrier blocked this text as spam. Call or email the customer instead.');
+    expect(status.errorDetail).toBe('Blocked as spam - Temporary: The message was flagged by a carrier spam filter. (code 40002)');
+  });
 });
