@@ -7,12 +7,14 @@ import Lead from '../models/lead.model';
 import SmsCampaignRecipient from '../models/SmsCampaignRecipient.model';
 import EmailCampaignRecipient from '../models/EmailCampaignRecipient.model';
 import PriceDropEmailLog from '../models/PriceDropEmailLog.model';
+import PriceDropTextLog from '../models/PriceDropTextLog.model';
 import VehicleReengagementLog from '../models/VehicleReengagementLog.model';
 import SmsOptOut from '../models/SmsOptOut.model';
 import EmailOptOut from '../models/EmailOptOut.model';
 import { normalizeLeadSourceForDisplay, isGenuineDemoLead, UNMAPPED_LEAD_SOURCE_LABEL } from '../constants/leadSource';
 import { buildSalespeopleReport } from '../services/crmSalespeopleReport.service';
 import { buildRepOutreach } from '../services/crmRepOutreach.service';
+import { buildLeadStatusChanges } from '../services/crmLeadStatusChanges.service';
 import { countedLeadFilter } from '../constants/leadStatus';
 
 const MAX_SALESPEOPLE_RANGE_MS = 367 * 24 * 60 * 60 * 1000;
@@ -110,10 +112,12 @@ export const getCrmReportsOverview = asyncHandler(async (req: Request, res: Resp
     emailCampaignRows,
     smsDeliveryStatusRows,
     priceDropRows,
+    priceDropTextRows,
     reengagementRows,
     smsUnsubscribeCount,
     emailUnsubscribeCount,
     repOutreach,
+    statusChanges,
   ] = await Promise.all([
     Lead.find({ organizationId: orgObjectId, ...leadDateMatch, ...countedLeadFilter() })
       .select('status source channel phone createdAt')
@@ -134,6 +138,10 @@ export const getCrmReportsOverview = asyncHandler(async (req: Request, res: Resp
       { $match: stringOrgCreatedMatch },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]),
+    PriceDropTextLog.aggregate([
+      { $match: { ...stringOrgCreatedMatch, status: { $ne: 'sending' } } },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
+    ]),
     VehicleReengagementLog.aggregate([
       { $match: stringOrgCreatedMatch },
       { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -141,6 +149,7 @@ export const getCrmReportsOverview = asyncHandler(async (req: Request, res: Resp
     SmsOptOut.countDocuments({ organizationId: orgId, optedOut: true, changedAt: { $gte: from, $lte: to } }),
     EmailOptOut.countDocuments({ organizationId: orgId, optedOut: true, changedAt: { $gte: from, $lte: to } }),
     buildRepOutreach(orgId, from, to),
+    buildLeadStatusChanges(orgId, from, to),
   ]);
 
   const genuineLeads = (leadRows as any[]).filter((lead) => !isGenuineDemoLead(lead.source, lead.phone));
@@ -165,11 +174,13 @@ export const getCrmReportsOverview = asyncHandler(async (req: Request, res: Resp
       byStatus: leadsByStatus,
       bySource: leadsBySource,
       overTime: buildLeadsOverTime(genuineLeads, from, to),
+      statusChanges,
     },
     smsCampaigns: countByStatus(smsCampaignRows),
     smsDeliveryStatus: smsDeliveryStatusCounts,
     emailCampaigns: countByStatus(emailCampaignRows),
     priceDropEmails: countByStatus(priceDropRows),
+    priceDropTexts: countByStatus(priceDropTextRows),
     vehicleReengagement: countByStatus(reengagementRows),
     unsubscribes: {
       sms: smsUnsubscribeCount,

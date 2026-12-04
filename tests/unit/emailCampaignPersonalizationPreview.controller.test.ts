@@ -57,7 +57,12 @@ function adminReq(body: Record<string, any>, extra: Record<string, any> = {}) {
 }
 
 function leadsResult(leads: any[]) {
-  mockLeadFind.mockReturnValue({ select: jest.fn(() => ({ limit: jest.fn(() => ({ lean: jest.fn().mockResolvedValue(leads) })) })) });
+  const query: any = {};
+  query.select = jest.fn(() => query);
+  query.sort = jest.fn(() => query);
+  query.limit = jest.fn(() => query);
+  query.lean = jest.fn().mockResolvedValue(leads);
+  mockLeadFind.mockReturnValue(query);
 }
 
 describe('email campaign personalization stored at creation', () => {

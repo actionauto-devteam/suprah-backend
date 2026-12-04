@@ -93,7 +93,7 @@ function inferActivityType(pathname: string, method: string): ActivityType {
   return "other";
 }
 
-function inferTitle(pathname: string, method: string) {
+export function inferTitle(pathname: string, method: string) {
   const resource = summarizeResource(pathname);
 
   if (method === "GET") return `Viewed ${resource}`;

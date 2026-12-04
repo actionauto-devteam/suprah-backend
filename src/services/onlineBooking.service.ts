@@ -17,7 +17,6 @@ import { resolveSalesperson } from './appointmentHistory.service';
 import { feedbackPageBase } from './customerFeedback.service';
 import appointmentService from './appointment.service';
 import notificationService from './notification.service';
-import { sendAutomatedSms } from './communication.service';
 
 export const BOOKING_LINK_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -151,7 +150,7 @@ export async function saveBookingSettings(organizationId: string, actor: { id: s
   return bookingSettingsView(organizationId);
 }
 
-async function storeCodeForLead(organizationId: string, lead: any): Promise<string | null> {
+export async function storeCodeForLead(organizationId: string, lead: any): Promise<string | null> {
   const stores = await activeLeadStores(organizationId);
   const name = storeForLabel(stores, lead?.location) || storeForStock(stores, lead?.vehicle?.stock);
   if (!name) return null;
@@ -222,6 +221,43 @@ export async function createBookingLink(input: { organizationId: string; crmUser
     store: { code: store.code, name: store.name },
     message: `${hello}Pick a time that works for you to visit us at ${store.name}${choice}: ${url}`,
   };
+}
+
+export async function createAppointmentBookingLink(appointment: any, options: { attach?: boolean } = {}): Promise<string | null> {
+  const base = feedbackPageBase();
+  const leadId = String(appointment?.leadId || '');
+  if (!base || !mongoose.isValidObjectId(leadId)) return null;
+  const organizationId = String(appointment.organizationId);
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(organizationId) } })
+    .select('status location vehicle assignedTo')
+    .lean();
+  if (!lead || lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead.status)) return null;
+
+  const salesperson =
+    (await resolveSalesperson(organizationId, appointment.salesperson?.userId).catch(() => null)) ||
+    (await resolveSalesperson(organizationId, lead.assignedTo).catch(() => null));
+  if (!salesperson) return null;
+
+  const view = await bookingSettingsView(organizationId);
+  const ready = view.stores.filter((s) => s.ready);
+  if (!ready.length) return null;
+  const linked: any = await BookingLink.findOne({ appointmentId: appointment._id }).select('storeCode').lean();
+  const wanted = linked?.storeCode || (await storeCodeForLead(organizationId, lead));
+  const store = ready.find((s) => s.code === wanted) || ready[0];
+
+  const token = crypto.randomBytes(12).toString('base64url');
+  await BookingLink.create({
+    organizationId,
+    tokenHash: hashToken(token),
+    leadId: lead._id,
+    storeCode: store.code,
+    salesperson,
+    createdById: 'system',
+    createdByName: 'Appointment texts',
+    expiresAt: new Date(Date.now() + BOOKING_LINK_DAYS * DAY_MS),
+    ...(options.attach ? { appointmentId: appointment._id, bookedAt: new Date() } : {}),
+  });
+  return `${base}/book/${token}`;
 }
 
 async function loadLink(token: string): Promise<IBookingLink> {
@@ -406,17 +442,10 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
     await BookingLink.updateOne({ _id: link._id }, { $set: { appointmentId: appointment._id, bookedAt: new Date(), storeCode: store.code } });
 
     const when = whenText(start);
-    const phone = String(lead.phone || '').trim();
-    if (phone) {
-      const directions = store.address ? ` ${store.address}. Directions: ${mapsUrl(store.address)}` : '';
-      await sendAutomatedSms({
-        orgId: link.organizationId,
-        toPhone: phone,
-        leadId: lead._id,
-        customerName: [lead.firstName, lead.lastName].filter(Boolean).join(' '),
-        senderName: 'Online booking',
-        body: `You're booked for ${when} with ${firstWord(link.salesperson.name)} at ${store.name}.${directions} Reply STOP to opt out.`,
-      }).catch((err) => console.warn('[OnlineBooking] confirmation text not sent', err?.message));
+    if (String(lead.phone || '').trim()) {
+      const { sendBookedText } = await import('./appointmentTexts.service');
+      await sendBookedText(appointment._id, { senderName: 'Online booking' })
+        .catch((err) => console.warn('[OnlineBooking] confirmation text not sent', err?.message));
     }
     await notificationService.createNotification({
       userId: String(link.salesperson.crmUserId || link.salesperson.userId),
@@ -434,9 +463,6 @@ export async function bookFromLink(token: string, rawStart: unknown, now = new D
   }
 }
 
-export const DAY_BEFORE_FIRST_HOUR = 9;
-export const DAY_BEFORE_LAST_HOUR = 20;
-
 const customerNameOf = (booking: any) =>
   [booking?.firstName, booking?.lastName].map((part) => String(part || '').trim()).filter((part) => part && part !== '-').join(' ') || 'A customer';
 
@@ -444,71 +470,6 @@ const repTargetOf = (appointment: any) => String(appointment?.salesperson?.crmUs
 
 const leadMeta = (appointment: any) =>
   appointment?.leadId ? { leadId: String(appointment.leadId), route: `/crm/leads?leadId=${String(appointment.leadId)}` } : {};
-
-export async function directionsForOnlineBooking(appointmentId: unknown): Promise<string | null> {
-  if (!appointmentId || !mongoose.isValidObjectId(String(appointmentId))) return null;
-  const link: any = await BookingLink.findOne({ appointmentId }).select('organizationId storeCode').lean();
-  if (!link) return null;
-  const settings = await settingsFor(link.organizationId);
-  const address = settings.stores.find((s) => s.code === link.storeCode)?.address;
-  return address ? mapsUrl(address) : null;
-}
-
-export async function runBookingDayBeforeSweep(now = new Date()) {
-  const stats = { scanned: 0, sent: 0, errors: 0 };
-  const hour = Number(formatInTimeZone(now, CALENDAR_TZ, 'H'));
-  if (hour < DAY_BEFORE_FIRST_HOUR || hour >= DAY_BEFORE_LAST_HOUR) return stats;
-  const noon = fromZonedTime(`${formatInTimeZone(now, CALENDAR_TZ, 'yyyy-MM-dd')}T12:00:00`, CALENDAR_TZ).getTime();
-  const dayStart = (offset: number) => fromZonedTime(`${formatInTimeZone(new Date(noon + offset * DAY_MS), CALENDAR_TZ, 'yyyy-MM-dd')}T00:00:00`, CALENDAR_TZ);
-  const links: any[] = await BookingLink.find({ appointmentId: { $ne: null }, bookedAt: { $gte: new Date(now.getTime() - 90 * DAY_MS), $lt: dayStart(0) } })
-    .select('organizationId appointmentId storeCode salesperson')
-    .limit(1000)
-    .lean();
-  if (!links.length) return stats;
-  const appointments: any[] = await Appointment.find({
-    _id: { $in: links.map((l) => l.appointmentId) },
-    status: { $in: ['scheduled', 'confirmed'] },
-    startTime: { $gte: dayStart(1), $lt: dayStart(2) },
-    dayBeforeReminderSentAt: null,
-  })
-    .select('organizationId startTime customerBooking leadId salesperson')
-    .lean();
-  stats.scanned = appointments.length;
-  const views = new Map<string, Awaited<ReturnType<typeof bookingSettingsView>>>();
-  for (const appointment of appointments) {
-    try {
-      const claimed = await Appointment.updateOne(
-        { _id: appointment._id, startTime: appointment.startTime, dayBeforeReminderSentAt: null },
-        { $set: { dayBeforeReminderSentAt: now } },
-        { timestamps: false },
-      );
-      if (!claimed.modifiedCount) continue;
-      const phone = String(appointment.customerBooking?.phone || '').trim();
-      if (!phone) continue;
-      const orgId = String(appointment.organizationId);
-      if (!views.has(orgId)) views.set(orgId, await bookingSettingsView(orgId));
-      const link = links.find((l) => String(l.appointmentId) === String(appointment._id));
-      const store = views.get(orgId)!.stores.find((s) => s.code === link?.storeCode);
-      const first = firstWord(appointment.customerBooking?.firstName);
-      const hello = first && !/^unknown$/i.test(first) ? `Hi ${first}! ` : 'Hi! ';
-      const rep = firstWord(appointment.salesperson?.name || link?.salesperson?.name);
-      const directions = store?.address ? ` ${store.address}. Directions: ${mapsUrl(store.address)}` : '';
-      const sent = await sendAutomatedSms({
-        orgId,
-        toPhone: phone,
-        leadId: appointment.leadId,
-        customerName: customerNameOf(appointment.customerBooking),
-        senderName: 'Online booking',
-        body: `${hello}See you tomorrow, ${whenText(new Date(appointment.startTime))}${rep ? ` with ${rep}` : ''} at ${store?.name || 'our store'}.${directions} Need a different time? Use your booking link or reply to this text. Reply STOP to opt out.`,
-      });
-      if (sent) stats.sent++;
-    } catch (err: any) {
-      stats.errors++;
-      console.warn('[OnlineBooking] day-before reminder not sent', err?.message);
-    }
-  }
-  return stats;
-}
 
 async function upcomingBookingFor(token: string, now: Date) {
   const link = await loadLink(token);

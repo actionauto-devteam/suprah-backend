@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import { Conversation, CommunicationMessage } from '../src/models/communication.model';
-import { handleSmsStatus } from '../src/services/communication.service';
+import { getThreadByPhone, handleSmsStatus } from '../src/services/communication.service';
 
 describe('Real-DB proof: Telnyx delivery events only move an SMS status forward', () => {
   const orgId = new mongoose.Types.ObjectId();
@@ -84,5 +84,50 @@ describe('Real-DB proof: Telnyx delivery events only move an SMS status forward'
     await handleSmsStatus({ id: 'rdb-forward-6', to: [{ status: 'delivered' }] });
     const doc: any = await CommunicationMessage.findById(inbound._id).lean();
     expect(doc.status).toBe('received');
+  });
+
+  it('saves the carrier reason when Telnyx reports the text failed', async () => {
+    await makeMessage('sent', 'rdb-forward-7');
+    await handleSmsStatus({
+      id: 'rdb-forward-7',
+      to: [{ phone_number: '+13855550142', status: 'delivery_failed', carrier: 'T-Mobile USA', line_type: 'Wireless' }],
+      errors: [{ code: '40002', title: 'Blocked as spam - Temporary', detail: 'Flagged by the carrier.' }],
+    });
+    const doc: any = await CommunicationMessage.findOne({ providerMessageId: 'rdb-forward-7' }).lean();
+    expect(doc.status).toBe('failed');
+    expect(JSON.parse(doc.errorDetail)).toEqual([{ code: '40002', title: 'Blocked as spam - Temporary', detail: 'Flagged by the carrier.' }]);
+  });
+
+  it('never adds a failure reason to a delivered text when a late failure arrives', async () => {
+    await makeMessage('delivered', 'rdb-forward-8');
+    await handleSmsStatus({ id: 'rdb-forward-8', to: [{ status: 'delivery_failed' }], errors: [{ code: '40008', title: 'Undeliverable' }] });
+    const doc: any = await CommunicationMessage.findOne({ providerMessageId: 'rdb-forward-8' }).lean();
+    expect(doc.status).toBe('delivered');
+    expect(doc.errorDetail).toBeUndefined();
+  });
+
+  it('shows saved reasons as readable text in the by-phone thread', async () => {
+    const failedText = (providerMessageId: string, errorDetail: string) => CommunicationMessage.create({
+      orgId,
+      conversationId,
+      direction: 'outbound',
+      body: 'Thread reason text',
+      from: '+13855035869',
+      to: '+13855550142',
+      status: 'failed',
+      providerMessageId,
+      errorDetail,
+    });
+    const blockedLine = await failedText('rdb-forward-9', JSON.stringify([{ code: '40003', title: 'Blocked as spam - Permanent', detail: 'The originating number is permanently blocked.' }]));
+    const olderSendError = await failedText('rdb-forward-10', 'Telnyx API error 400: [{"code":"40305","title":"Invalid \'from\' address","detail":"The sending number is not on the messaging profile.","meta":{"url":"https://example.com/errors/40305"}}]');
+
+    const thread: any = await getThreadByPhone(orgId, '+13855550142');
+    const shown = (id: unknown) => thread.messages.find((message: any) => String(message._id) === String(id));
+
+    expect(shown(blockedLine._id).errorDetail).toBe('Blocked as spam - Permanent: The originating number is permanently blocked. (code 40003)');
+    expect(shown(blockedLine._id).smsFailureMessage).toMatch(/tell your admin/);
+    expect(shown(blockedLine._id).smsFailureCategory).toBe('blocked');
+    expect(shown(olderSendError._id).errorDetail).toBe("Invalid 'from' address: The sending number is not on the messaging profile. (code 40305)");
+    expect(shown(olderSendError._id).smsFailureMessage).toMatch(/Tell your admin/);
   });
 });

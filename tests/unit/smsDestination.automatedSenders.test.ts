@@ -54,6 +54,11 @@ jest.mock('../../src/services/email.service', () => ({
   __esModule: true,
   default: { sendAppointmentReminder: mockSendAppointmentReminder },
 }));
+jest.mock('../../src/services/appointmentTexts.service', () => ({
+  REMINDER_LEAD_MINUTES: 120,
+  soonReminderText: jest.fn(async () => 'See you soon, Pat!'),
+  runDayBeforeReminderSweep: jest.fn(),
+}));
 jest.mock('../../src/utils/sendingWindow', () => ({ isWithinSendingHours: jest.fn(() => true) }));
 jest.mock('../../src/utils/logger', () => ({
   __esModule: true,

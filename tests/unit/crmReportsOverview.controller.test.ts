@@ -6,6 +6,8 @@ const mockReengagementAggregate = jest.fn();
 const mockSmsOptOutCount = jest.fn();
 const mockEmailOptOutCount = jest.fn();
 const mockRepOutreach = jest.fn();
+const mockPriceDropTextAggregate = jest.fn();
+const mockStatusChanges = jest.fn();
 
 jest.mock('../../src/models/lead.model', () => ({ __esModule: true, default: { find: mockLeadFind } }));
 jest.mock('../../src/models/SmsCampaignRecipient.model', () => ({ __esModule: true, default: { aggregate: mockSmsRecipientAggregate } }));
@@ -15,6 +17,8 @@ jest.mock('../../src/models/VehicleReengagementLog.model', () => ({ __esModule: 
 jest.mock('../../src/models/SmsOptOut.model', () => ({ __esModule: true, default: { countDocuments: mockSmsOptOutCount } }));
 jest.mock('../../src/models/EmailOptOut.model', () => ({ __esModule: true, default: { countDocuments: mockEmailOptOutCount } }));
 jest.mock('../../src/services/crmRepOutreach.service', () => ({ buildRepOutreach: mockRepOutreach }));
+jest.mock('../../src/models/PriceDropTextLog.model', () => ({ __esModule: true, default: { aggregate: mockPriceDropTextAggregate } }));
+jest.mock('../../src/services/crmLeadStatusChanges.service', () => ({ buildLeadStatusChanges: mockStatusChanges }));
 
 import { getCrmReportsOverview } from '../../src/controllers/crmReports.controller';
 
@@ -33,6 +37,8 @@ describe('crmReports.controller — getCrmReportsOverview', () => {
     mockSmsOptOutCount.mockResolvedValue(0);
     mockEmailOptOutCount.mockResolvedValue(0);
     mockRepOutreach.mockResolvedValue({ texts: { leads: 0, sent: 0 }, emails: { leads: 0, sent: 0 }, calls: { leads: 0, sent: 0 } });
+    mockPriceDropTextAggregate.mockResolvedValue([]);
+    mockStatusChanges.mockResolvedValue({ leads: 0, byStatus: {} });
   });
 
   it('rejects a request missing from/to with a 400 ApiError', async () => {
@@ -127,6 +133,7 @@ describe('crmReports.controller — getCrmReportsOverview', () => {
     expect(response.data.smsCampaigns).toEqual({ sent: 5, failed: 1 });
     expect(response.data.emailCampaigns).toEqual({ sent: 3 });
     expect(response.data.priceDropEmails).toEqual({ sent: 2 });
+    expect(response.data.priceDropTexts).toEqual({});
     expect(response.data.vehicleReengagement).toEqual({ blocked: 1, sent: 4 });
     expect(response.data.unsubscribes).toEqual({ sms: 2, email: 1 });
   });
@@ -212,5 +219,42 @@ describe('crmReports.controller — getCrmReportsOverview', () => {
     expect(fromArg.toISOString()).toBe('2026-10-01T00:00:00.000Z');
     expect(toArg.toISOString()).toBe('2026-10-07T23:59:59.999Z');
     expect(json.mock.calls[0][0].data.repOutreach).toEqual(outreach);
+  });
+  it('adds price drop texts by outcome for the same org and range, leaving out texts still being sent', async () => {
+    mockPriceDropTextAggregate.mockResolvedValue([{ _id: 'sent', count: 3 }, { _id: 'skipped', count: 2 }]);
+
+    const req = { query: { from: '2026-10-01T00:00:00.000Z', to: '2026-10-07T23:59:59.999Z' }, orgId: '507f1f77bcf86cd799439011' } as any;
+    const json = jest.fn();
+    const res = { json } as any;
+    const next = jest.fn();
+
+    getCrmReportsOverview(req, res, next);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const match = mockPriceDropTextAggregate.mock.calls[0][0][0].$match;
+    expect(match.organizationId).toBe('507f1f77bcf86cd799439011');
+    expect(match.status).toEqual({ $ne: 'sending' });
+    expect(match.createdAt.$gte.toISOString()).toBe('2026-10-01T00:00:00.000Z');
+    expect(match.createdAt.$lte.toISOString()).toBe('2026-10-07T23:59:59.999Z');
+    expect(json.mock.calls[0][0].data.priceDropTexts).toEqual({ sent: 3, skipped: 2 });
+  });
+
+  it('adds the status changes for the same org and range next to the lead counts', async () => {
+    const changes = { leads: 6, byStatus: { 'Bought Elsewhere': 4, Sold: 2 } };
+    mockStatusChanges.mockResolvedValue(changes);
+
+    const req = { query: { from: '2026-10-01T00:00:00.000Z', to: '2026-10-07T23:59:59.999Z' }, orgId: '507f1f77bcf86cd799439011' } as any;
+    const json = jest.fn();
+    const res = { json } as any;
+    const next = jest.fn();
+
+    getCrmReportsOverview(req, res, next);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const [orgArg, fromArg, toArg] = mockStatusChanges.mock.calls[0];
+    expect(orgArg).toBe('507f1f77bcf86cd799439011');
+    expect(fromArg.toISOString()).toBe('2026-10-01T00:00:00.000Z');
+    expect(toArg.toISOString()).toBe('2026-10-07T23:59:59.999Z');
+    expect(json.mock.calls[0][0].data.leads.statusChanges).toEqual(changes);
   });
 });

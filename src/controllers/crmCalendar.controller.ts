@@ -11,10 +11,16 @@ import appointmentService from '../services/appointment.service';
 import { emitToOrg, emitToUser } from '../utils/socketEmitter';
 import { readCalendarStateDetails, signCalendarState } from '../utils/calendarOAuthState';
 import { appointmentSnapshot, diffAppointment, recordAppointmentHistory } from '../services/appointmentHistory.service';
+import { sendBookedText, sendStaffCancelText } from '../services/appointmentTexts.service';
+import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAccess.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
   return String(actor.fullName || actor.name || actor.email || 'Team member');
+}
+
+function textInBackground(label: string, work: () => Promise<unknown>) {
+  work().catch((error: any) => console.error(`[CrmCalendar] ${label} not sent:`, error?.message));
 }
 
 
@@ -163,6 +169,30 @@ export const crmCalendarController = {
     });
   }),
 
+  getTeamStatus: asyncHandler(async (req: Request, res: Response) => {
+    const crmUser = req.crmUser as any;
+    const orgId = String(crmUser.organizationId);
+    const role = await leaderboardRole(await leaderboardViewer(String(crmUser._id), orgId));
+    if (!role.view) throw new ApiError(403, 'Only managers and admins can see the team’s calendars.');
+    const team: any[] = await CrmUser.find({
+      organizationId: crmUser.organizationId,
+      isActive: true,
+      isSystem: { $ne: true },
+      isOffboarded: { $ne: true },
+    })
+      .select('fullName email googleCalendar.calendarConnected googleCalendar.lastSyncAt')
+      .lean();
+    const rows = team
+      .map((member) => ({
+        id: String(member._id),
+        name: String(member.fullName || member.email || 'Team member'),
+        connected: Boolean(member.googleCalendar?.calendarConnected),
+        lastSyncAt: member.googleCalendar?.calendarConnected ? member.googleCalendar?.lastSyncAt || null : null,
+      }))
+      .sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
+    res.json({ data: rows });
+  }),
+
   /**
    * 6. Get Appointments
    */
@@ -211,6 +241,7 @@ export const crmCalendarController = {
       orgId,
       req.body
     );
+    textInBackground('Booked text', () => sendBookedText(appointment._id));
 
     res.status(201).json({
       success: true,
@@ -249,6 +280,7 @@ export const crmCalendarController = {
     const crmUserId = (req.crmUser as any)._id.toString();
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
+    const before: any = await Appointment.findOne({ _id: id, organizationId: orgId }).select('status').lean();
 
     const appointment = await appointmentService.cancelAppointment(
       id,
@@ -256,6 +288,9 @@ export const crmCalendarController = {
       crmUserId,
       { staffEditor: true, actorName: crmActorName(req) }
     );
+    if (req.body?.textCustomer === true && ['scheduled', 'confirmed'].includes(String(before?.status))) {
+      textInBackground('Cancel text', () => sendStaffCancelText(appointment._id));
+    }
 
     res.json({
       success: true,

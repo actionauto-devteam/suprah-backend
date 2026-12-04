@@ -427,4 +427,18 @@ describe('Real-DB: unified lead conversation (local MongoDB only)', () => {
     expect(bodies).not.toContain('Older lead text');
     await setMode('off');
   });
+
+  it('shows a failed text’s saved carrier reason as a readable line in the timeline', async () => {
+    const phone = nextPhone();
+    const lead = await makeLead({ phone, email: nextEmail() });
+    const failed = await text(lead, phone, 'outbound', 'Reason timeline text', 5, 'failed');
+    await CommunicationMessage.collection.updateOne(
+      { _id: failed._id },
+      { $set: { errorDetail: JSON.stringify([{ code: '40002', title: 'Blocked as spam - Temporary', detail: 'Flagged by the carrier.' }]) } },
+    );
+    const timeline = await buildLeadTimeline(ORG, String(lead._id));
+    const item: any = timeline.items.find((entry: any) => entry.body === 'Reason timeline text');
+    expect(item.metadata.error).toBe('Blocked as spam - Temporary: Flagged by the carrier. (code 40002)');
+    expect(item.metadata.smsFailureMessage).toBe('The carrier blocked this text as spam. Call or email the customer instead.');
+  });
 });

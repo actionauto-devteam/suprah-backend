@@ -652,6 +652,16 @@ const updateAppointment = async (
       });
   }
 
+  const repReplaced = salespersonChange && Boolean(previousSalesperson?.userId) && Boolean(nextSalesperson?.userId)
+    && String(nextSalesperson?.userId) !== String(previousSalesperson?.userId);
+  if (repReplaced && !startTimeChanged && options.staffEditor) {
+    import('./appointmentTexts.service')
+      .then(({ sendRepChangeText }) => sendRepChangeText(appointment._id))
+      .catch((error: any) => {
+        console.error('[AppointmentService] Failed to text the customer about the new rep:', error?.message);
+      });
+  }
+
   try {
     const target = await resolveCalendarTarget(userId, orgId);
     console.log(`[AppointmentService] Syncing to Google Calendar for ${target.type} ${target.id}...`);

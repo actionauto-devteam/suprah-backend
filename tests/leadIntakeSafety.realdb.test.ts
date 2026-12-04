@@ -560,7 +560,7 @@ describe('Real-DB: lifecycle intake safety (local MongoDB only)', () => {
       await settle(1700);
     });
 
-    it.each(['off', 'active'] as const)('keeps STOP, START, HELP, YES, CANCEL and reschedule replies working with intake %s', async (mode) => {
+    it.each(['off', 'active'] as const)('keeps STOP, START, HELP, YES and RESCHEDULE replies working with intake %s', async (mode) => {
       await setMode(mode);
       const phone = nextPhone();
       const lead = await makeLead(orgId, { phone });
@@ -572,7 +572,7 @@ describe('Real-DB: lifecycle intake safety (local MongoDB only)', () => {
       });
       await sms(ORG, phone, 'YES');
       expect((await Appointment.findById(appointment._id).lean() as any).status).toBe('confirmed');
-      await sms(ORG, phone, 'CANCEL');
+      await sms(ORG, phone, 'RESCHEDULE');
       expect((await Appointment.findById(appointment._id).lean() as any).rescheduleAwaitingReplyAt).toBeTruthy();
       await sms(ORG, phone, 'Tuesday at 3pm works');
       expect((await Appointment.findById(appointment._id).lean() as any).rescheduleStatedPreference).toBe('Tuesday at 3pm works');
@@ -861,17 +861,67 @@ describe('Real-DB: lifecycle intake safety (local MongoDB only)', () => {
       expect(alexCallsFor(second.leadId)).toBe(1);
     });
 
-    it('treats CANCEL right after "You\'re confirmed" as a reschedule and keeps the next answer for staff', async () => {
+    it('treats RESCHEDULE right after "You\'re confirmed" as a reschedule and keeps the next answer for staff', async () => {
       const phone = nextPhone();
       const appointment = await booked(phone, { status: 'confirmed', reminderSent: true, reminderSentAt: at(2 * HOUR), confirmedReplyAt: at(60_000) });
       await history(phone, [['Reminder: your appointment "Test drive"... Reply YES to confirm or CANCEL.', at(2 * HOUR)], ["You're confirmed for Thu 3:00 PM! See you then.", at(60_000)]]);
-      const cancel = await reply(phone, 'CANCEL');
+      const ask = await reply(phone, 'RESCHEDULE');
       expect((await Appointment.findById(appointment._id).lean() as any).rescheduleAwaitingReplyAt).toBeTruthy();
       expect(sentBodies().some((body) => body.startsWith('Got it! What day and time works best'))).toBe(true);
-      expect(alexCallsFor(cancel.leadId)).toBe(0);
+      expect(alexCallsFor(ask.leadId)).toBe(0);
       const answer = await reply(phone, 'Tuesday at 3pm works');
       expect((await Appointment.findById(appointment._id).lean() as any).rescheduleStatedPreference).toBe('Tuesday at 3pm works');
       expect(alexCallsFor(answer.leadId)).toBe(0);
+    });
+
+    it('cancels the visit when the customer replies CANCEL to the reminder, and the AI agent stays quiet', async () => {
+      const phone = nextPhone();
+      const appointment = await booked(phone, { reminderSent: true, reminderSentAt: at(2 * HOUR) });
+      await history(phone, [['See you soon, Pat! Your test drive is on Fri, Dec 4 at 3:00 PM. Reply YES to confirm or RESCHEDULE to change.', at(2 * HOUR)]]);
+      const cancel = await reply(phone, 'cancel');
+      const saved: any = await Appointment.findById(appointment._id).lean();
+      expect(saved.status).toBe('cancelled');
+      expect(saved.rescheduleAwaitingReplyAt ?? null).toBeNull();
+      expect(saved.changeHistory.at(-1)).toMatchObject({ action: 'cancelled', byName: 'Pat Lee (by text)' });
+      expect(sentBodies().some((body) => /^Your test drive on \w{3}, \w{3} \d{1,2} at \d{1,2}:\d{2} [AP]M has been cancelled\.\nReply to this text anytime if you'd like a new time\.$/.test(body))).toBe(true);
+      expect(alexCallsFor(cancel.leadId)).toBe(0);
+    });
+
+    it('NOT INTERESTED cancels the visit with a thank-you, keeps the lead status, and the AI agent stays quiet', async () => {
+      const phone = nextPhone();
+      const appointment = await booked(phone, { reminderSent: true, reminderSentAt: at(2 * HOUR) });
+      await history(phone, [['See you soon, Pat! Your test drive is on Fri, Dec 4 at 3:00 PM. Reply YES to confirm or RESCHEDULE to change.', at(2 * HOUR)]]);
+      const before: any = await Lead.findOne({ organizationId: aiOrgId, phone }).lean();
+      const message = await reply(phone, 'I’m not interested.');
+      expect((await Appointment.findById(appointment._id).lean() as any).status).toBe('cancelled');
+      expect(sentBodies()).toContain('Thanks for letting us know, Pat. If anything changes, just text us here.');
+      expect(((await Lead.findById(before._id).lean()) as any).status).toBe(before.status);
+      expect(alexCallsFor(message.leadId)).toBe(0);
+    });
+
+    it('answers RESCHEDULE and NOT INTERESTED after the no-show text, keeps the no-show, and the AI agent stays quiet', async () => {
+      const missedText = "Hi Pat, this is Ava. We noticed you couldn't make it to your test drive today.\nReply RESCHEDULE to pick a new time, or NOT INTERESTED if you no longer want to come in.";
+      const again = nextPhone();
+      const first = await booked(again, { status: 'no-show', startTime: at(3 * HOUR), endTime: at(2 * HOUR), noShowFollowUpSentAt: at(HOUR) });
+      await history(again, [[missedText, at(HOUR)]]);
+      const rescheduled = await reply(again, 'Reschedule');
+      expect(sentBodies()).toContain("Got it! What day and time works best for you? We'll get you rebooked.");
+      expect((await Appointment.findById(first._id).lean() as any).status).toBe('no-show');
+      expect(alexCallsFor(rescheduled.leadId)).toBe(0);
+
+      const done = nextPhone();
+      const second = await booked(done, { status: 'no-show', startTime: at(3 * HOUR), endTime: at(2 * HOUR), noShowFollowUpSentAt: at(HOUR) });
+      await history(done, [[missedText, at(HOUR)]]);
+      const notInterested = await reply(done, 'NOT INTERESTED ANYMORE');
+      expect(sentBodies()).toContain('Thanks for letting us know, Pat. If anything changes, just text us here.');
+      expect((await Appointment.findById(second._id).lean() as any).status).toBe('no-show');
+      expect(alexCallsFor(notInterested.leadId)).toBe(0);
+
+      const late = nextPhone();
+      await booked(late, { status: 'no-show', startTime: at(80 * HOUR), endTime: at(79 * HOUR), noShowFollowUpSentAt: at(79 * HOUR) });
+      await history(late, [[missedText, at(79 * HOUR)]]);
+      const old = await reply(late, 'NOT INTERESTED');
+      expect(alexCallsFor(old.leadId)).toBe(1);
     });
 
     it('gives Yes to the AI agent when someone texted after the reminder', async () => {

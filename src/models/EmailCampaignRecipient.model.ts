@@ -20,6 +20,7 @@ export interface IEmailCampaignRecipient extends Document {
   providerMessageId?: string;
   deliveryStatus?: EmailCampaignRecipientDeliveryStatus;
   deliveryStatusUpdatedAt?: Date;
+  batchNumber: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -47,6 +48,7 @@ const EmailCampaignRecipientSchema: Schema<IEmailCampaignRecipient> = new Schema
     providerMessageId: { type: String, index: true, sparse: true },
     deliveryStatus: { type: String, enum: ['accepted', 'delivered', 'bounced', 'complained'] },
     deliveryStatusUpdatedAt: { type: Date },
+    batchNumber: { type: Number, default: 1, min: 1 },
   },
   { timestamps: true },
 );

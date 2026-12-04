@@ -10,6 +10,7 @@ router.use(crmAuth());
 
 router.get('/auth', crmCalendarController.connect);
 router.get('/status', crmCalendarController.getStatus);
+router.get('/team', crmCalendarController.getTeamStatus);
 router.get('/appointments', crmCalendarController.getAppointments);
 router.post('/appointments', crmCalendarController.createAppointment);
 router.put('/appointments/:id', crmCalendarController.updateAppointment);

@@ -27,6 +27,14 @@ const mockClaimAiGeneration = jest.fn().mockResolvedValue(null);
 const mockFinishAiAttentionCheck = jest.fn().mockResolvedValue(undefined);
 const mockProcessAlexTurn = jest.fn();
 const mockAiAgentLogCreate = jest.fn().mockResolvedValue({});
+const mockCancelByCustomerText = jest.fn().mockResolvedValue(undefined);
+const mockPickNewTimeReply = jest.fn().mockResolvedValue(null);
+jest.mock('../../src/services/appointmentTexts.service', () => ({
+  cancelByCustomerText: (...args: unknown[]) => mockCancelByCustomerText(...args),
+  pickNewTimeReply: (...args: unknown[]) => mockPickNewTimeReply(...args),
+  answerNoShowReply: jest.fn(),
+  noShowTextFor: jest.fn(),
+}));
 
 jest.mock('../../src/models/IntakeClaim.model', () => ({
   __esModule: true,
@@ -200,10 +208,27 @@ describe('inbound YES/CANCEL replies from a number automatic texts cannot reach'
   });
 
   it('still records the reschedule request and tells staff', async () => {
-    await handleInboundSms({ from: '+639171234567', to: '+18015550000', text: 'CANCEL', id: 'wh-intl-cancel' });
+    await handleInboundSms({ from: '+639171234567', to: '+18015550000', text: 'RESCHEDULE', id: 'wh-intl-reschedule' });
 
     expect(mockAppointmentUpdateOne).toHaveBeenCalledWith({ _id: 'appt-1' }, { $set: { rescheduleAwaitingReplyAt: expect.any(Date) } });
     expect(mockNotifyOrgAdmins).toHaveBeenCalledWith('org-1', 'appointment_reschedule_requested', 'Reschedule', 'm', { appointmentId: 'appt-1' });
+    expect(mockSendSms).not.toHaveBeenCalled();
+  });
+
+  it('does not wait for a typed new time when the reply had a booking link', async () => {
+    mockPickNewTimeReply.mockResolvedValueOnce('No problem, Pat. Pick a new time here: https://suprah.example/book/abc');
+    await handleInboundSms({ from: '+639171234567', to: '+18015550000', text: 'reschedule', id: 'wh-intl-link' });
+
+    expect(mockPickNewTimeReply).toHaveBeenCalledWith(expect.objectContaining({ _id: 'appt-1' }));
+    expect(mockAppointmentUpdateOne).not.toHaveBeenCalledWith({ _id: 'appt-1' }, { $set: { rescheduleAwaitingReplyAt: expect.any(Date) } });
+    expect(mockNotifyOrgAdmins).toHaveBeenCalledWith('org-1', 'appointment_reschedule_requested', 'Reschedule', 'm', { appointmentId: 'appt-1' });
+  });
+
+  it('cancels the appointment on CANCEL instead of asking for a new time', async () => {
+    await handleInboundSms({ from: '+639171234567', to: '+18015550000', text: 'Cancel.', id: 'wh-intl-cancel' });
+
+    expect(mockCancelByCustomerText).toHaveBeenCalledWith(expect.objectContaining({ _id: 'appt-1' }), 'cancel');
+    expect(mockAppointmentUpdateOne).not.toHaveBeenCalledWith({ _id: 'appt-1' }, { $set: { rescheduleAwaitingReplyAt: expect.any(Date) } });
     expect(mockSendSms).not.toHaveBeenCalled();
   });
 });
@@ -309,5 +334,77 @@ describe('Do Not Contact customers', () => {
       expect(mockSendSms).not.toHaveBeenCalled();
       expect(mockMessageCreate.mock.calls.every(([doc]: any[]) => doc.direction === 'inbound')).toBe(true);
     });
+  });
+});
+
+describe('inbound YES/RESCHEDULE replies when the automatic reply text fails', () => {
+  let mongooseModelSpy: jest.SpiedFunction<typeof mongoose.model>;
+  const phone = '+13855035870';
+  const savedOutbound: any[] = [];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    savedOutbound.length = 0;
+    mongooseModelSpy = jest.spyOn(mongoose, 'model').mockImplementation((name: any) => {
+      if (name === 'Lead') {
+        return {
+          updateOne: jest.fn().mockResolvedValue({}),
+          findById: jest.fn(),
+          create: jest.fn(),
+          findOne: jest.fn().mockReturnValue({ sort: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(null) }) }),
+          find: () => ({ sort: () => ({ maxTimeMS: () => ({ lean: () => ({ cursor: () => ({ async *[Symbol.asyncIterator]() {}, close: jest.fn() }) }) }) }) }),
+        } as any;
+      }
+      throw new Error(`Schema hasn't been registered for model "${name}".`);
+    });
+    process.env.COMM_ORG_ID = 'org-1';
+    mockResolveAiAgentSettings.mockResolvedValue({ enabled: false, agentName: 'Alex' });
+    mockConvFindOneAndUpdate.mockResolvedValue(conversation(phone));
+    mockMessageFindOne.mockReturnValue({ lean: jest.fn().mockResolvedValue(null), sort: () => ({ select: () => ({ lean: jest.fn().mockResolvedValue(null) }) }) });
+    mockMessageCreate.mockImplementation(async (doc: any) => {
+      const message: any = {
+        _id: doc.direction === 'outbound' ? 'msg-out' : 'msg-in',
+        createdAt: new Date(),
+        ...doc,
+        save: jest.fn(async () => { savedOutbound.push({ status: message.status, errorDetail: message.errorDetail }); }),
+        toObject() { return { ...doc, _id: message._id }; },
+      };
+      return message;
+    });
+    mockSendSms.mockRejectedValue(Object.assign(new Error('Telnyx API error 403'), { status: 403 }));
+    mockAppointmentFindOne.mockReturnValue({
+      sort: jest.fn().mockReturnValue(
+        Promise.resolve({
+          _id: 'appt-1',
+          title: 'Test drive',
+          status: 'scheduled',
+          startTime: new Date('2026-10-23T18:00:00.000Z'),
+          leadId: 'lead-1',
+          customerBooking: { firstName: 'Pat', lastName: 'Lee', phone },
+        }),
+      ),
+    });
+  });
+
+  afterEach(() => {
+    mongooseModelSpy.mockRestore();
+    delete process.env.COMM_ORG_ID;
+  });
+
+  it('still tells staff about a YES when the confirmation text could not be sent', async () => {
+    await handleInboundSms({ from: phone, to: '+18015550000', text: 'YES', id: 'wh-fail-yes' });
+
+    expect(mockSendSms).toHaveBeenCalled();
+    expect(savedOutbound.some((saved) => saved.status === 'failed')).toBe(true);
+    expect(mockAppointmentUpdateOne).not.toHaveBeenCalledWith({ _id: 'appt-1' }, { $set: { confirmedReplyAt: expect.any(Date) } });
+    expect(mockNotifyOrgAdmins).toHaveBeenCalledWith('org-1', 'appointment_confirmed_via_sms', 'Confirmed', 'm', { appointmentId: 'appt-1' });
+  });
+
+  it('still tells staff about a RESCHEDULE when the reply text could not be sent', async () => {
+    await handleInboundSms({ from: phone, to: '+18015550000', text: 'RESCHEDULE', id: 'wh-fail-reschedule' });
+
+    expect(mockSendSms).toHaveBeenCalled();
+    expect(savedOutbound.some((saved) => saved.status === 'failed')).toBe(true);
+    expect(mockNotifyOrgAdmins).toHaveBeenCalledWith('org-1', 'appointment_reschedule_requested', 'Reschedule', 'm', { appointmentId: 'appt-1' });
   });
 });

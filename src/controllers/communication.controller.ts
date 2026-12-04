@@ -17,6 +17,7 @@ import Appointment from "../models/Appointment.model";
 import WebChatMessage from "../models/WebChatMessage.model";
 import MailConversation from "../models/MailConversation.model";
 import { describeSmsFailure } from "../utils/smsFailure";
+import { readableSmsErrorDetail } from "../utils/telnyxDeliveryErrors";
 import { recordHumanTakeover } from "../utils/aiAutoPause";
 import { manualSmsPhoneProblem } from "../utils/manualSmsPhone";
 import { resolveSmsDestination } from "../utils/smsDestination";
@@ -579,7 +580,7 @@ export async function buildLeadTimeline(
     const scope = scopeOf({ leadId: message.leadId, body: message.body });
     const failureMetadata = message.errorDetail
       ? {
-          error: message.errorDetail,
+          error: readableSmsErrorDetail(message.errorDetail),
           smsFailureMessage: failure?.friendlyMessage,
           smsFailureCategory: failure?.category,
         }

@@ -66,6 +66,8 @@ import logger from "./utils/logger";
 import { correlationIdMiddleware } from "./middleware/correlationId.middleware";
 import { metricsMiddleware } from "./middleware/metrics.middleware";
 import { activityAuditMiddleware } from "./middleware/activityAudit.middleware";
+import { userActivityLogMiddleware } from "./middleware/userActivityLog.middleware";
+import { userActivityLog } from "./services/userActivityLog.service";
 import mailSyncService from './services/mailSync.service';
 import { areBackgroundJobsDisabled } from "./config/backgroundJobs";
 import "./jobs/push.worker";
@@ -172,6 +174,8 @@ const corsOptions = {
   exposedHeaders: ["Content-Range", "X-Content-Range"],
   maxAge: 86400,
 };
+
+app.use(userActivityLogMiddleware);
 
 app.use("/api/crm/extension", crmExtensionRoute);
 
@@ -320,6 +324,12 @@ if (require.main === module) {
         mailSyncService.stop();
       } catch (err) {
         logger.error({ err }, "Error stopping mail sync engine");
+      }
+
+      try {
+        await userActivityLog.shutdown();
+      } catch (err) {
+        logger.error({ err }, "Error saving the last user activity file");
       }
 
       // 2. Disconnect from DB and Cache
