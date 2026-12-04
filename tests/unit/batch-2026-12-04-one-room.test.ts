@@ -23,6 +23,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import Appointment from '../../src/models/Appointment.model';
+import CrmLocation from '../../src/models/CrmLocation.model';
 import CrmUser from '../../src/models/CrmUser.model';
 import Customer from '../../src/models/Customer.model';
 import DealDeskDeal from '../../src/models/DealDeskDeal.model';
@@ -96,6 +97,7 @@ function inMemory(model: any, unique: string[][] = []) {
       select: () => chain,
       lean: () => chain,
       sort: (by: any) => { const [[key, way]] = Object.entries(by) as [string, number][]; steps.push((rows) => [...rows].sort((a: any, b: any) => (order(read(a, key)) > order(read(b, key)) ? way : -way))); return chain; },
+      skip: (count: number) => { steps.push((rows) => rows.slice(count)); return chain; },
       limit: (count: number) => { steps.push((rows) => rows.slice(0, count)); return chain; },
       then: (done: any, failed: any) => Promise.resolve().then(() => structured(steps.reduce((rows, step) => step(rows), get()))).then(done, failed),
       catch: (failed: any) => chain.then(undefined, failed),
@@ -136,6 +138,7 @@ function inMemory(model: any, unique: string[][] = []) {
     find: (filter: any = {}) => query(() => find(filter)),
     findOne: (filter: any = {}) => first(() => find(filter)),
     findById: (value: any) => first(() => find({ _id: value })),
+    countDocuments: (filter: any) => Promise.resolve().then(() => find(filter).length),
     exists: (filter: any) => Promise.resolve().then(() => find(filter)[0] ?? null),
     distinct: (key: string, filter: any) => Promise.resolve().then(() => [...new Set(find(filter).map((row) => text(row[key])))]),
     create: async (data: any) => {
@@ -167,7 +170,7 @@ const db = {
   deskSettings: inMemory(DealDeskSettings), transferSettings: inMemory(VehicleTransferSettings),
   threads: inMemory(OneRoomThread, [['organizationId', 'keys']]),
   messages: inMemory(OneRoomMessage, [['eventKey']]),
-  notifications: inMemory(Notification),
+  notifications: inMemory(Notification), locations: inMemory(CrmLocation),
   prep: inMemory(OneRoomPrepTask, [['organizationId', 'appointmentId', 'vehicleId']]),
 };
 
@@ -229,7 +232,7 @@ describe('the pilot', () => {
     const given = staff('given@dealer.com', { access: [{ organizationId: ORG, feature: 'crm', allowed: true }] });
     for (const person of [boss, given]) {
       expect((await as(person).get('/room/me')).body.data.features).toEqual([]);
-      for (const path of ['/room/people', '/room/threads', '/room/prep', `/room/threads/${id()}`]) {
+      for (const path of ['/room/people', '/room/threads', '/room/locations', '/room/attention', '/room/prep', `/room/threads/${id()}`]) {
         expect((await as(person).get(path)).status).toBe(403);
       }
       expect((await as(person).post(`/room/prep/${id()}/ready`)).status).toBe(403);
@@ -547,6 +550,92 @@ describe('one chat per customer', () => {
     });
     const texts = (await as(manager).get(`/room/threads/${chat}/customer-messages`)).body.data.messages;
     expect(texts.map((entry: any) => entry.body)).toEqual(['See you at 2']);
+  });
+
+  it("a chat locks when the customer's lead is closed in the CRM, and unlocks when one is open again", async () => {
+    const upload = storageService.upload as jest.Mock;
+    const ana = lead({ status: 'Working' });
+    const chat = await threadOf(rj, ana);
+    const send = () => as(rj).post(`/room/threads/${chat}/messages`).send({ body: 'Hello' });
+    const closed = async () => [(await as(rj).get(`/room/threads/${chat}`)).body.data.closed, (await as(rj).get('/room/threads')).body.data.threads[0].closed];
+    const status = (value: string) => { db.leads.rows.find((row) => row._id === ana).status = value; };
+
+    // Deal Desk still needs the chat while the customer is in finance.
+    for (const open of ['Working', 'In Finance']) {
+      status(open);
+      expect(await closed()).toEqual([null, false]);
+      expect((await send()).status).toBe(200);
+    }
+    for (const ended of ['Closed', 'Sold', 'Bad Lead', 'Do Not Contact']) {
+      status(ended);
+      expect(await closed()).toEqual([ended, true]);
+      expect((await send()).status).toBe(409);
+    }
+    expect((await as(rj).post(`/room/threads/${chat}/messages`).attach('files', Buffer.from([0xff, 0xd8, 0xff, 0]), 'a.jpg')).status).toBe(409);
+    expect(upload).not.toHaveBeenCalled();
+    expect(db.messages.rows).toHaveLength(2);
+
+    // The same customer asks about another car.
+    (listEarlierConversations as jest.Mock).mockResolvedValue({ leads: [{ _id: ana }] });
+    expect(await threadOf(rj, lead({ status: 'New' }))).toBe(chat);
+    expect(await closed()).toEqual([null, false]);
+    expect((await send()).status).toBe(200);
+    const { team } = (await as(rj).get('/room/threads')).body.data;
+    expect((await as(rj).post(`/room/threads/${team.id}/messages`).send({ body: 'Hi all' })).status).toBe(200);
+  });
+
+  it('chats come 20 to a page, and can be filtered by open or closed lead and by location', async () => {
+    for (const name of ['Orem', 'Lehi']) db.locations.rows.push({ _id: id(), organizationId: ORG, name, status: 'active', aliasKeys: [] });
+    for (let count = 1; count <= 45; count += 1) {
+      const leadId = lead({ firstName: `Buyer${count}`, status: count % 3 ? 'New' : 'Sold', location: count <= 5 ? 'OREM' : undefined });
+      db.threads.rows.push({ _id: id(), organizationId: ORG, keys: [`lead:${leadId}`], name: `Buyer${count} Cruz`, oldIds: [], lastActivityAt: soon(-count), createdAt: new Date() });
+    }
+    const list = async (query = '') => {
+      const { threads, page, pages, total, perPage } = (await as(rj).get(`/room/threads?${query}`)).body.data;
+      return { names: threads.map((thread: any) => thread.name.split(' ')[0]), page, pages, total, perPage };
+    };
+    const buyers = (...numbers: number[]) => numbers.map((number) => `Buyer${number}`);
+    const from = (first: number, last: number) => buyers(...Array.from({ length: last - first + 1 }, (_, index) => first + index));
+
+    expect(await list()).toEqual({ names: from(1, 20), page: 1, pages: 3, total: 45, perPage: 20 });
+    expect(await list('page=3')).toEqual(expect.objectContaining({ names: from(41, 45), page: 3 }));
+    for (const past of ['page=99', 'page=3&status=anything']) expect(await list(past)).toEqual(expect.objectContaining({ page: 3 }));
+    for (const wrong of ['page=0', 'page=-2', 'page=x', 'page[]=2&page[]=x']) expect(await list(wrong)).toEqual(expect.objectContaining({ page: 1, total: 45 }));
+    expect(await list('status=open&page=2')).toEqual(expect.objectContaining({ names: from(31, 45).filter((_, index) => (index + 31) % 3), pages: 2, total: 30 }));
+    expect(await list('status=closed')).toEqual(expect.objectContaining({ pages: 1, total: 15 }));
+    expect(await list('location=Orem')).toEqual(expect.objectContaining({ names: from(1, 5), total: 5 }));
+    expect(await list('location=Orem&status=closed')).toEqual(expect.objectContaining({ names: buyers(3), total: 1 }));
+    expect(await list('location=Lehi')).toEqual({ names: [], page: 1, pages: 1, total: 0, perPage: 20 });
+    expect(await list('search=buyer4&status=open')).toEqual(expect.objectContaining({ names: buyers(4, 40, 41, 43, 44) }));
+    expect((await as(rj).get('/room/locations')).body.data).toEqual([{ name: 'Lehi', count: 0 }, { name: 'Orem', count: 5 }, { name: 'Unknown Location', count: 40 }]);
+  });
+
+  it('Needs attention has messages that mention you and the open customers you handle, and counts only new ones', async () => {
+    const attention = async (person: Staff) => (await as(person).get('/room/attention')).body.data;
+    const ana = await threadOf(rj, lead({ status: 'New', assignedTo: jasmin.crmId }));
+    const ben = await threadOf(rj, lead({ firstName: 'Ben', status: 'New', helperReps: [{ userId: jasmin.id }] }));
+    const cara = await threadOf(rj, lead({ firstName: 'Cara', status: 'Sold', assignedTo: jasmin.id }));
+    const dan = await threadOf(rj, lead({ firstName: 'Dan', status: 'New', assignedTo: rj.id }));
+    const say = async (chat: string, body: string, mentions: string[] = []) => (await as(rj).post(`/room/threads/${chat}/messages`).send({ body, mentions })).body.data.id;
+    const first = await say(dan, 'Can you call Dan?', [jasmin.id]);
+    await say(ana, 'Coming at 2');
+    await say(dan, 'Note to self', [rj.id]);
+
+    const before = await attention(jasmin);
+    expect(before.mentions).toEqual([expect.objectContaining({ messageId: first, threadId: dan, name: 'Dan Cruz', by: 'rj', text: 'Can you call Dan?', isNew: true })]);
+    expect(before.customers.map((entry: any) => entry.threadId).sort()).toEqual([ana, ben].sort());
+    expect(before.customers.map((entry: any) => entry.threadId)).not.toContain(cara);
+    expect((notifyUsers as jest.Mock).mock.calls[0][5]).toEqual({ route: `/crm/one-room?thread=${dan}&message=${first}` });
+
+    // Reading a chat clears it from the count, not from the list.
+    await new Promise((done) => setTimeout(done, 5));
+    for (const chat of [ana, ben]) await as(jasmin).post(`/room/threads/${chat}/read`);
+    expect(await attention(jasmin)).toEqual(expect.objectContaining({ count: 1, mentions: [expect.objectContaining({ isNew: true })] }));
+    await as(jasmin).post(`/room/threads/${dan}/read`);
+    expect(await attention(jasmin)).toEqual(expect.objectContaining({ count: 0, mentions: [expect.objectContaining({ isNew: false })] }));
+    // Your own messages don't need your attention.
+    expect((await attention(rj)).mentions).toEqual([]);
+    expect(await attention(staff('charl@suprahai.com', { org: OTHER_ORG }))).toEqual({ mentions: [], customers: [], count: 0 });
   });
 
   it("another dealership's chats, prep, people and updates are never reachable", async () => {

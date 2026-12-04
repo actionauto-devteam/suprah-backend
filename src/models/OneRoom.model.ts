@@ -100,6 +100,7 @@ const MessageSchema = new Schema<IOneRoomMessage>(
   { timestamps: true },
 );
 MessageSchema.index({ threadId: 1, _id: -1 });
+MessageSchema.index({ organizationId: 1, 'mentions.id': 1, _id: -1 });
 MessageSchema.index({ eventKey: 1 }, { unique: true, partialFilterExpression: { eventKey: { $type: 'string' } } });
 
 export interface IOneRoomPrepTask {

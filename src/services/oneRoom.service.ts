@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { attachmentViews, removeStoredFiles } from '../controllers/dispatchChannel.controller';
+import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
 import Appointment from '../models/Appointment.model';
 import Customer from '../models/Customer.model';
 import DealDeskDeal from '../models/DealDeskDeal.model';
@@ -9,6 +10,7 @@ import { VehicleTransfer } from '../models/VehicleTransfer.model';
 import { IOneRoomAbout, IOneRoomFile, IOneRoomThread, OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../models/OneRoom.model';
 import { ApiError } from '../utils/ApiError';
 import { parseClientRequestId } from '../utils/clientRequestId';
+import { activeLeadStores, LeadStore, storeForLabel } from '../utils/leadStore';
 import logger from '../utils/logger';
 import { oneRoomPeople, OneRoomPerson } from '../utils/oneRoomAccess';
 import { notifyUsers } from '../utils/safeNotification';
@@ -17,6 +19,7 @@ import { canViewDeal } from './dealDesk/access';
 import { DealStage, STAGE_LABELS } from './dealDesk/constants';
 import { buildLeadConversation, listEarlierConversations } from './leadConversation.service';
 import { findOpenLeadForContact } from './leadIntake.service';
+import { UNMAPPED_LEAD_LOCATION_LABEL } from './leadLocation.service';
 import { searchWords } from './leadVehiclePick.service';
 import { BucketType, storageService } from './storage.service';
 import { normalizeVehicleRef } from './transfers/logic';
@@ -29,6 +32,8 @@ import { normalizeVehicleRef } from './transfers/logic';
 
 const HOUR = 3_600_000;
 const PAGE = 30;
+/** Chats on each page, like the CRM's leads. */
+const CHATS = 20;
 const TEAM_KEY = 'team';
 export const ACTIVE_VISIT = ['scheduled', 'confirmed'];
 export const MESSAGE_MAX = 4000;
@@ -124,50 +129,137 @@ export async function findThread(organizationId: string, id: unknown): Promise<I
 const isUnread = (thread: any, userId: string) =>
   new Date(thread.lastActivityAt).getTime() > new Date(thread.reads?.[userId] || Math.max(new Date(thread.createdAt).getTime(), Date.now() - 72 * HOUR)).getTime();
 
+/** Closed the same way as in the CRM's leads. */
+const isClosed = (lead: any) => LIFECYCLE_TERMINAL_STATUSES.includes(lead?.status);
+
+/** Each chat's lead: the customer's newest open one, or their newest closed one when none is open. */
+async function leadsOf(organizationId: string, threads: any[]): Promise<Map<string, any>> {
+  const leads: any[] = await Lead.find({ _id: { $in: threads.flatMap((thread) => idsIn(thread, 'lead')) }, organizationId, 'combinedInto.leadId': { $exists: false } })
+    .select('status location vehicleId assignedTo splitRep.userId helperReps.userId').sort({ updatedAt: -1 }).lean();
+  // Newest first, open ones before closed ones.
+  const order = new Map([...leads.filter((lead) => !isClosed(lead)), ...leads.filter(isClosed)].map((lead, index) => [String(lead._id), { lead, index }]));
+  return new Map(threads.map((thread) => {
+    const [first] = idsIn(thread, 'lead').flatMap((id) => order.get(id) || []).sort((a, b) => a.index - b.index);
+    return [String(thread._id), first?.lead];
+  }));
+}
+
+/** The dealership's chats with their lead's state and location, newest first. Locations are named like in the CRM's leads. */
+async function chatsWithLeads(organizationId: string, filter: Record<string, unknown>, stores: LeadStore[]) {
+  const threads = await OneRoomThread.find(filter).select('keys').sort({ lastActivityAt: -1, _id: -1 }).lean();
+  const leads = await leadsOf(organizationId, threads);
+  return threads.map((thread) => {
+    const lead = leads.get(String(thread._id));
+    return { id: thread._id, closed: isClosed(lead), location: storeForLabel(stores, lead?.location) || String(lead?.location || '').trim() || UNMAPPED_LEAD_LOCATION_LABEL };
+  });
+}
+
+/** The dealership's locations and how many chats each one has. */
+export async function listLocations(organizationId: string) {
+  const stores = await activeLeadStores(organizationId);
+  const counts = new Map(stores.map((store) => [store.name, 0]));
+  for (const { location } of await chatsWithLeads(organizationId, { organizationId, keys: { $ne: TEAM_KEY } }, stores)) counts.set(location, (counts.get(location) || 0) + 1);
+  const unknown = (name: string) => Number(name === UNMAPPED_LEAD_LOCATION_LABEL);
+  return [...counts].map(([name, count]) => ({ name, count })).sort((a, b) => unknown(a.name) - unknown(b.name) || a.name.localeCompare(b.name));
+}
+
 const nameMatches = (text: unknown, fields: string[]) => {
   const words = searchWords(text).map((word) => new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
   return words.length ? { $and: words.map((word) => ({ $or: fields.map((field) => ({ [field]: word })) })) } : null;
 };
 
-export async function listThreads(person: OneRoomPerson, organizationId: string, options: { search?: unknown; before?: unknown }) {
+export async function listThreads(person: OneRoomPerson, organizationId: string, options: { search?: unknown; page?: unknown; status?: unknown; location?: unknown }) {
   const search = nameMatches(options.search, ['name']);
-  const before = options.before ? new Date(String(options.before)) : null;
-  if (before && Number.isNaN(before.getTime())) throw new ApiError(400, 'Refresh the page and try again.');
-  const [team, rows] = await Promise.all([
+  const filter = { organizationId, keys: { $ne: TEAM_KEY }, ...(search || {}) };
+  const status = ['open', 'closed'].includes(String(options.status)) ? String(options.status) : null;
+  const location = options.location ? String(options.location) : null;
+  const [team, chosen] = await Promise.all([
     teamThread(organizationId),
-    OneRoomThread.find({ organizationId, keys: { $ne: TEAM_KEY }, ...(search || {}), ...(before ? { lastActivityAt: { $lt: before } } : {}) })
-      .sort({ lastActivityAt: -1 })
-      .limit(PAGE + 1)
-      .lean(),
+    status || location
+      ? activeLeadStores(organizationId)
+          .then((stores) => chatsWithLeads(organizationId, filter, stores))
+          .then((chats) => chats.filter((chat) => (!status || chat.closed === (status === 'closed')) && (!location || chat.location === location)).map((chat) => chat.id))
+      : null,
   ]);
-  const threads: any[] = rows.slice(0, PAGE);
+  const total = chosen ? chosen.length : await OneRoomThread.countDocuments(filter);
+  const pages = Math.max(1, Math.ceil(total / CHATS));
+  const page = Math.min(Math.max(1, Math.trunc(Number(options.page)) || 1), pages);
+  const start = (page - 1) * CHATS;
+  const threads: any[] = await OneRoomThread.find(chosen ? { _id: { $in: chosen.slice(start, start + CHATS) } } : filter)
+    .sort({ lastActivityAt: -1, _id: -1 }).skip(chosen ? 0 : start).limit(CHATS).lean();
   const soon = new Date(Date.now() - 2 * HOUR);
-  const [visits, tasks, leads]: any[][] = await Promise.all([
+  const [visits, tasks, leads, leadByChat]: any[] = await Promise.all([
     Appointment.find({ organizationId, leadId: { $in: threads.flatMap((thread) => idsIn(thread, 'lead')) }, startTime: { $gte: soon }, status: { $in: ACTIVE_VISIT } })
       .select('leadId startTime').sort({ startTime: 1 }).limit(500).lean(),
     OneRoomPrepTask.find({ organizationId, threadId: { $in: threads.flatMap(threadIds) }, startTime: { $gte: soon }, status: { $ne: 'cancelled' } }).select('threadId status').lean(),
     // Customers who don't have a chat yet, for people who work with leads.
-    search && !before && person.features.includes('crm')
+    search && page === 1 && !status && !location && person.features.includes('crm')
       ? Lead.find({ organizationId, 'combinedInto.leadId': { $exists: false }, ...nameMatches(options.search, ['firstName', 'lastName']) })
           .select('firstName lastName').sort({ updatedAt: -1 }).limit(8).lean()
-      : Promise.resolve([]),
+      : [],
+    leadsOf(organizationId, threads),
   ]);
   return {
     team: { id: String(team._id), name: team.name, unread: isUnread(team, person.id) },
     threads: threads.map((thread) => {
-      const prep = tasks.filter((task) => threadIds(thread).map(String).includes(String(task.threadId)));
+      const prep = tasks.filter((task: any) => threadIds(thread).map(String).includes(String(task.threadId)));
       return {
         id: String(thread._id),
         name: thread.name,
         unread: isUnread(thread, person.id),
-        lastActivityAt: thread.lastActivityAt,
-        nextVisit: visits.find((visit) => thread.keys.includes(`lead:${visit.leadId}`))?.startTime || null,
-        prep: prep.length ? (prep.every((task) => task.status === 'ready') ? 'ready' : 'needed') : null,
+        closed: isClosed(leadByChat.get(String(thread._id))),
+        nextVisit: visits.find((visit: any) => thread.keys.includes(`lead:${visit.leadId}`))?.startTime || null,
+        prep: prep.length ? (prep.every((task: any) => task.status === 'ready') ? 'ready' : 'needed') : null,
       };
     }),
-    more: rows.length > PAGE,
-    customers: leads.filter((lead) => !threads.some((thread) => thread.keys.includes(`lead:${lead._id}`))).map((lead) => ({ leadId: String(lead._id), name: nameOf(lead) })),
+    page,
+    pages,
+    total,
+    perPage: CHATS,
+    customers: leads.filter((lead: any) => !threads.some((thread) => thread.keys.includes(`lead:${lead._id}`))).map((lead: any) => ({ leadId: String(lead._id), name: nameOf(lead) })),
   };
+}
+
+/**
+ * What needs this person in the last 30 days: messages that mention them, and
+ * the chats of customers they handle in the CRM.
+ */
+export async function listAttention(person: OneRoomPerson, organizationId: string) {
+  const since = new Date(Date.now() - 30 * 24 * HOUR);
+  const [messages, recent]: any[][] = await Promise.all([
+    OneRoomMessage.find({ organizationId, 'mentions.id': person.id, 'author.id': { $ne: person.id }, createdAt: { $gte: since } }).sort({ _id: -1 }).limit(50).lean(),
+    OneRoomThread.find({ organizationId, keys: { $ne: TEAM_KEY }, lastActivityAt: { $gte: since } }).sort({ lastActivityAt: -1 }).limit(300).lean(),
+  ]);
+  const ids = messages.map((message) => message.threadId);
+  const [threads, leads] = await Promise.all([
+    ids.length ? OneRoomThread.find({ organizationId, $or: [{ _id: { $in: ids } }, { oldIds: { $in: ids } }] }).lean() : [],
+    leadsOf(organizationId, recent),
+  ]);
+
+  const mentions = messages.flatMap((message) => {
+    const thread = threads.find((entry) => threadIds(entry).map(String).includes(String(message.threadId)));
+    if (!thread) return [];
+    const read = thread.reads?.[person.id];
+    const text = String(message.body || '');
+    return [{
+      messageId: String(message._id),
+      threadId: String(thread._id),
+      name: thread.name,
+      by: message.author?.name || null,
+      text: text.length > 200 ? `${text.slice(0, 200).replace(/\s+\S*$/, '')} (more)` : text,
+      at: message.createdAt,
+      isNew: !read || new Date(message.createdAt) > new Date(read),
+    }];
+  });
+  const mine = (lead: any) =>
+    [lead.assignedTo, lead.splitRep?.userId, ...(lead.helperReps || []).map((rep: any) => rep.userId)].some((id) => id && [person.id, person.actor.id].includes(String(id)));
+  const customers = recent
+    .filter((thread) => { const lead = leads.get(String(thread._id)); return lead && !isClosed(lead) && mine(lead); })
+    .slice(0, 50)
+    .map((thread) => ({ threadId: String(thread._id), name: thread.name, at: thread.lastActivityAt, isNew: isUnread(thread, person.id) }));
+  // A chat with a new mention counts once.
+  const fresh = [...mentions, ...customers].filter((entry) => entry.isNew).map((entry) => entry.threadId);
+  return { mentions, customers, count: distinct(fresh).length };
 }
 
 /** Cars to prepare for upcoming visits, soonest first. */
@@ -206,16 +298,15 @@ export async function threadDetails(person: OneRoomPerson, organizationId: strin
   const leadIds = idsIn(thread, 'lead');
   const appointmentIds = idsIn(thread, 'appointment');
   const isCrm = person.features.includes('crm');
-  const [appointments, deals, lead]: any[] = await Promise.all([
+  const [appointments, deals, leads]: any[] = await Promise.all([
     leadIds.length || appointmentIds.length
       ? Appointment.find({ organizationId, $or: [{ leadId: { $in: leadIds } }, { _id: { $in: appointmentIds } }], startTime: { $gte: new Date(Date.now() - 24 * HOUR) }, status: { $ne: 'cancelled' } })
           .select('startTime status location salesperson vehicleId vehicleIds createdBy participants customerBooking.isCustomerBooking').sort({ startTime: 1 }).limit(50).lean()
       : [],
     leadIds.length ? visibleDeals(person, organizationId, { 'customer.leadId': { $in: leadIds }, stage: { $ne: 'cancelled' } }) : [],
-    leadIds.length
-      ? Lead.findOne({ _id: { $in: leadIds }, organizationId, 'combinedInto.leadId': { $exists: false } }).select('vehicleId').sort({ updatedAt: -1 }).lean()
-      : null,
+    leadsOf(organizationId, [thread]),
   ]);
+  const lead = leads.get(String(thread._id));
   const wanted = isCrm && lead?.vehicleId ? String(lead.vehicleId) : null;
   const carIds = distinct([...appointments.flatMap(carsOf), ...(wanted ? [wanted] : [])]);
   const [cars, tasks]: any[][] = await Promise.all([
@@ -255,6 +346,8 @@ export async function threadDetails(person: OneRoomPerson, organizationId: strin
     team: thread.keys.includes(TEAM_KEY),
     /** For the CRM link and starting a deal. */
     leadId: lead && (isCrm || person.features.includes('dealDesk')) ? String(lead._id) : null,
+    /** The lead's status when it's closed in the CRM. The chat is then locked. */
+    closed: isClosed(lead) ? String(lead.status) : null,
     canReadCustomerMessages: isCrm && Boolean(lead),
     suggestedCar: wanted ? carDTO(wanted) : null,
     visits,
@@ -327,6 +420,9 @@ export async function postMessage(person: OneRoomPerson, organizationId: string,
   const body = typeof input?.body === 'string' ? input.body.trim() : '';
   if (!body && !files.length) throw new ApiError(400, 'Write a message or add a file first.');
   if (body.length > MESSAGE_MAX) throw new ApiError(400, `Messages can be up to ${MESSAGE_MAX} characters.`);
+  if (isClosed((await leadsOf(organizationId, [thread])).get(String(thread._id)))) {
+    throw new ApiError(409, "This customer's lead is closed, so this chat is locked. It opens again when the lead is reopened in the CRM.");
+  }
 
   let about: IOneRoomAbout | undefined;
   if (input?.about) {
@@ -367,7 +463,7 @@ export async function postMessage(person: OneRoomPerson, organizationId: string,
     await Promise.all([
       tellRoom(organizationId),
       // The message itself stays in One Room: notifications can show on a locked phone.
-      others.length && notifyUsers(others, organizationId, 'one_room_mention', 'You were mentioned', `${person.name} mentioned you in One Room: ${thread.name}.`, { route: `/crm/one-room?thread=${thread._id}` }),
+      others.length && notifyUsers(others, organizationId, 'one_room_mention', 'You were mentioned', `${person.name} mentioned you in One Room: ${thread.name}.`, { route: `/crm/one-room?thread=${thread._id}&message=${message._id}` }),
     ]);
   };
   tellEveryone().catch((error) => logger.error({ error, threadId: String(thread._id) }, '[OneRoom] Not everyone was told about a message'));

@@ -10,7 +10,7 @@ import crmAuth from '../middleware/crmAuth.middleware';
 import { uploadDispatchChatFiles } from '../middleware/dispatchChatAttachment.middleware';
 import { extensionEmployeeKey } from '../middleware/rate-limit.middleware';
 import {
-  customerMessages, customerThread, findThread, leadThread, listMessages, listPrep, listThreads, markRead, postMessage, subjectsOf, threadDetails,
+  customerMessages, customerThread, findThread, leadThread, listAttention, listLocations, listMessages, listPrep, listThreads, markRead, postMessage, subjectsOf, threadDetails,
 } from '../services/oneRoom.service';
 import { checkOneRoom, chooseCar, markReady, startOneRoomSync } from '../services/oneRoomSync.service';
 import { ApiError } from '../utils/ApiError';
@@ -72,7 +72,16 @@ router.get('/people', asyncHandler(async (req, res) => {
 
 router.get('/threads', asyncHandler(async (req, res) => {
   void checkOneRoom(orgOf(req));
-  ok(res, await listThreads(personOf(res), orgOf(req), { search: req.query.search, before: req.query.before }));
+  const { search, page, status, location } = req.query;
+  ok(res, await listThreads(personOf(res), orgOf(req), { search, page, status, location }));
+}));
+
+router.get('/locations', asyncHandler(async (req, res) => {
+  ok(res, await listLocations(orgOf(req)));
+}));
+
+router.get('/attention', asyncHandler(async (req, res) => {
+  ok(res, await listAttention(personOf(res), orgOf(req)));
 }));
 
 router.post('/threads', asyncHandler(async (req, res) => {
