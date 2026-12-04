@@ -48,6 +48,22 @@ router.get('/me', asyncHandler(async (req, res) => {
   ok(res, { id: person?.id || null, features: person?.features || [], open: oneRoomRollout.open });
 }));
 
+// One team only. These come before the check below, so access is looked up once.
+router.get('/threads/:id/customer-messages', requireOneRoom('crm'), asyncHandler(async (req, res) => {
+  const { leadId } = await threadDetails(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id));
+  if (!leadId) throw new ApiError(404, 'This customer has no texts or emails to show.');
+  ok(res, await customerMessages(orgOf(req), leadId, req.query.before ? String(req.query.before) : undefined));
+}));
+
+router.post('/prep/:id/ready', requireOneRoom('lot'), asyncHandler(async (req, res) => {
+  ok(res, await markReady(personOf(res), orgOf(req), req.params.id), 'Vehicle marked ready');
+}));
+
+router.put('/appointments/:id/vehicle', requireOneRoom('crm'), asyncHandler(async (req, res) => {
+  ok(res, await chooseCar(personOf(res), orgOf(req), req.params.id, req.body?.vehicleId), 'Vehicle saved');
+}));
+
+// Anyone in One Room.
 router.use(requireOneRoom());
 
 router.get('/people', asyncHandler(async (req, res) => {
@@ -85,22 +101,8 @@ router.post('/threads/:id/read', asyncHandler(async (req, res) => {
   ok(res, null);
 }));
 
-router.get('/threads/:id/customer-messages', requireOneRoom('crm'), asyncHandler(async (req, res) => {
-  const { leadId } = await threadDetails(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id));
-  if (!leadId) throw new ApiError(404, 'This customer has no texts or emails to show.');
-  ok(res, await customerMessages(orgOf(req), leadId, req.query.before ? String(req.query.before) : undefined));
-}));
-
 router.get('/prep', asyncHandler(async (req, res) => {
   ok(res, await listPrep(orgOf(req)));
-}));
-router.post('/prep/:id/ready', requireOneRoom('lot'), asyncHandler(async (req, res) => {
-  ok(res, await markReady(personOf(res), orgOf(req), req.params.id), 'Everyone on this visit was told');
-}));
-
-router.put('/appointments/:id/vehicle', requireOneRoom('crm'), asyncHandler(async (req, res) => {
-  await chooseCar(personOf(res), orgOf(req), req.params.id, req.body?.vehicleId);
-  ok(res, null, 'Vehicle saved');
 }));
 
 export default router;

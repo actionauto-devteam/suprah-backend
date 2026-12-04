@@ -186,11 +186,17 @@ export async function markReady(person: OneRoomPerson, organizationId: string, t
   // Someone else confirmed it a moment ago: they already told everyone.
   if (!ready) return prepDTO((await OneRoomPrepTask.findOne({ _id: task._id }).lean()) || task);
 
-  const thread = await findThread(organizationId, task.threadId);
-  await postUpdate(organizationId, thread, `ready:${task._id}:${ready.readyAt.getTime()}`, `Ready for appointment, confirmed by ${person.name}`, prepAbout(task));
-  await tellRoom(organizationId);
-  const people = await readyRecipients(person, organizationId, appointment, idsIn(thread, 'lead'));
-  await notifyUsers(people, organizationId, 'one_room_ready', 'Vehicle ready', `The ${task.vehicleName} is ready for ${thread.name}'s appointment.`, { route: `/crm/one-room?thread=${thread._id}` });
+  // The lot tech doesn't wait for everyone else to be told.
+  const tellEveryone = async () => {
+    const thread = await findThread(organizationId, task.threadId);
+    await postUpdate(organizationId, thread, `ready:${task._id}:${ready.readyAt.getTime()}`, `Ready for appointment, confirmed by ${person.name}`, prepAbout(task));
+    const notify = async () => {
+      const people = await readyRecipients(person, organizationId, appointment, idsIn(thread, 'lead'));
+      await notifyUsers(people, organizationId, 'one_room_ready', 'Vehicle ready', `The ${task.vehicleName} is ready for ${thread.name}'s appointment.`, { route: `/crm/one-room?thread=${thread._id}` });
+    };
+    await Promise.all([tellRoom(organizationId), notify()]);
+  };
+  tellEveryone().catch((error) => logger.error({ error, taskId }, '[OneRoom] Not everyone was told that a vehicle is ready'));
   return prepDTO(ready);
 }
 
@@ -232,9 +238,10 @@ export async function chooseCar(person: OneRoomPerson, organizationId: string, a
       $push: { changeHistory: { at: new Date(), byUserId: person.actor.id, byName: person.name, action: 'updated', changes: [{ field: 'vehicle', label: 'Vehicle', to: vehicleName(car) }] } },
     },
   );
-  // Asks for prep now instead of at the next check.
+  // Asks for prep now instead of at the next check, without making this person wait for it.
   lastChecked.delete(organizationId);
-  await checkOneRoom(organizationId);
+  void checkOneRoom(organizationId);
+  return { id: String(car._id), name: vehicleName(car), stock: car.stockNumber || null };
 }
 
 /* ───────────────────────── timer ───────────────────────── */

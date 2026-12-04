@@ -381,6 +381,21 @@ describe('from booking to ready', () => {
     expect(db.prep.rows.every((task) => task.status === 'cancelled')).toBe(true);
   });
 
+  it('choosing a car and confirming it reply without waiting for everyone to be told', async () => {
+    const booked = visit(lead(), { customerBooking: { isCustomerBooking: true } });
+    const f150 = car();
+    (notifyUsers as jest.Mock).mockImplementation(() => new Promise(() => undefined)); // never finishes
+    try {
+      const chosen = await as(rj).put(`/room/appointments/${booked._id}/vehicle`).send({ vehicleId: f150 });
+      expect(chosen.body.data).toEqual({ id: f150, name: '2021 Ford F-150', stock: 'A123' });
+      const confirmed = await as(rj).post(`/room/prep/${db.prep.rows[0]._id}/ready`);
+      expect(confirmed.body.data).toEqual(expect.objectContaining({ status: 'ready', readyBy: 'rj' }));
+      expect(told().map((entry) => entry.type)).toEqual(['one_room_prep', 'one_room_ready']);
+    } finally {
+      (notifyUsers as jest.Mock).mockReset();
+    }
+  });
+
   it("choosing a car follows the CRM's rule for who can edit an appointment, and only takes this dealership's cars", async () => {
     const own = visit(lead(), { createdBy: rj.crmId });
     const theirs = car({ organizationId: OTHER_ORG });
@@ -407,6 +422,16 @@ describe('one chat per customer', () => {
     expect(await bodies(jasmin, chat)).toEqual(['Coming at 2']);
     // Old links and notifications still open it.
     expect((await as(rj).get(`/room/threads/${other}`)).body.data.id).toBe(chat);
+  });
+
+  it("a customer's record opens the same chat as their lead", async () => {
+    const customer = { _id: id(), organizationId: ORG, firstName: 'Ana', lastName: 'Cruz' };
+    const theirs = { _id: id(), organizationId: OTHER_ORG, firstName: 'Ben', lastName: 'Diaz' };
+    db.customers.rows.push(customer, theirs);
+    const chat = await threadOf(rj, lead({ customerId: customer._id, customerLink: { status: 'linked' } }));
+    const open = (customerId: string) => as(rj).post('/room/threads').send({ customerId });
+    expect((await open(customer._id)).body.data.id).toBe(chat);
+    expect((await open(theirs._id)).status).toBe(404);
   });
 
   it('opening the same customer at the same moment makes one chat', async () => {
