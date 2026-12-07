@@ -1,6 +1,7 @@
 /**
  * One Room (2026-12-04): who can enter, each team's features, one chat per
- * customer, automatic prep, and "Ready for appointment". Runs the real routes
+ * customer, automatic prep, "Ready for appointment", and SuprahPay payments
+ * (2026-12-08). Runs the real routes
  * and services. The database is a stand-in kept in memory that casts and
  * checks everything with the app's own schemas, unique indexes included.
  */
@@ -32,6 +33,7 @@ import Lead from '../../src/models/lead.model';
 import Notification from '../../src/models/Notification.model';
 import { OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../../src/models/OneRoom.model';
 import Organization from '../../src/models/Organization.model';
+import Payment from '../../src/models/Payment.model';
 import User from '../../src/models/User.model';
 import Vehicle from '../../src/models/Vehicle.model';
 import { VehicleTransfer, VehicleTransferSettings } from '../../src/models/VehicleTransfer.model';
@@ -39,6 +41,7 @@ import { updateMemberOneRoomAccess } from '../../src/controllers/organization.co
 import { errorHandler } from '../../src/middleware/error.middleware';
 import oneRoomRoutes from '../../src/routes/oneRoom.routes';
 import { buildLeadConversation, listEarlierConversations } from '../../src/services/leadConversation.service';
+import { findOpenLeadForContact } from '../../src/services/leadIntake.service';
 import notificationService from '../../src/services/notification.service';
 import { markReady, syncOneRoom } from '../../src/services/oneRoomSync.service';
 import { storageService } from '../../src/services/storage.service';
@@ -172,6 +175,7 @@ const db = {
   messages: inMemory(OneRoomMessage, [['eventKey']]),
   notifications: inMemory(Notification), locations: inMemory(CrmLocation),
   prep: inMemory(OneRoomPrepTask, [['organizationId', 'appointmentId', 'vehicleId']]),
+  payments: inMemory(Payment),
 };
 
 /* ───────────────────────── people and records ───────────────────────── */
@@ -182,9 +186,13 @@ const app = express().use(express.json()).use('/room', oneRoomRoutes).use(errorH
 const told = () => (notifyUsers as jest.Mock).mock.calls.map(([people, , type, title, message]) => ({ people, type, title, message }));
 
 /** A staff member, signed in to the CRM the way the CRM does it. */
-function staff(email: string, options: { role?: string; crmRole?: string; org?: string; access?: any[] } = {}) {
+function staff(email: string, options: { role?: string; crmRole?: string; org?: string; access?: any[]; finance?: boolean } = {}) {
   const org = options.org || ORG;
-  const user = { _id: id(), name: email.split('@')[0], email, role: options.role || 'employee', organizationId: org, isActive: true, oneRoomAccess: options.access || [] };
+  const user = {
+    _id: id(), name: email.split('@')[0], email, role: options.role || 'employee', organizationId: org, isActive: true, oneRoomAccess: options.access || [],
+    // SuprahPay's Finance access, given on the Members page.
+    financeOrganizationIds: options.finance ? [org] : [],
+  };
   db.users.rows.push(user);
   const crmUser = { _id: id(), email, fullName: user.name, role: options.crmRole || 'employee', organizationId: org, isActive: true };
   db.crmUsers.rows.push(crmUser);
@@ -661,5 +669,141 @@ describe('one chat per customer', () => {
     expect((await as(outsider).get('/room/prep')).body.data).toEqual([]);
     expect((await as(outsider).get('/room/people')).body.data.map((person: any) => person.id)).toEqual([outsider.id]);
     expect((await as(outsider).get('/room/threads?search=Ana')).body.data).toEqual(expect.objectContaining({ threads: [], customers: [] }));
+  });
+});
+
+/* ───────────────────────── SuprahPay payments (2026-12-08) ───────────────────────── */
+
+describe('SuprahPay payments', () => {
+  let rj: Staff; let jasmin: Staff; let charl: Staff;
+  const pause = () => new Promise((done) => setTimeout(done, 3));
+  function payment(fields: any = {}) {
+    const row = {
+      _id: id(), organizationId: ORG, customerId: 'ana@example.com', customerName: 'Ana Cruz', customerEmail: 'ana@example.com',
+      amount: 500, subtotal: 500, taxRate: 0, taxAmount: 0, currency: 'usd', status: 'pending', purpose: 'car_deposit', invoiceNumber: 'INV-202612-0001',
+      description: 'Deposit for the 2021 Ford F-150', lineItems: [{ label: 'Deposit for the 2021 Ford F-150', kind: 'product', quantity: 1, unitPrice: 500, lineTotal: 500 }],
+      createdBy: id(), createdAt: new Date(), updatedAt: new Date(), ...fields,
+    };
+    db.payments.rows.push(row);
+    return row;
+  }
+  /** Something happens to a payment, saved the way SuprahPay saves it. */
+  const change = (row: any, fields: any) => Object.assign(row, fields, { updatedAt: new Date() });
+  const notes = async (person: Staff, chat: string) =>
+    (await as(person).get(`/room/threads/${chat}/messages`)).body.data.messages.map((message: any) => [message.body, message.about?.label ?? null]);
+  const details = async (person: Staff, chat: string) => (await as(person).get(`/room/threads/${chat}`)).body.data;
+
+  beforeEach(async () => {
+    rj = staff('rj@suprahai.com', { finance: true });
+    jasmin = staff('jasmin@suprahai.com');
+    charl = staff('charl@suprahai.com', { finance: true });
+    (findOpenLeadForContact as jest.Mock).mockImplementation(async () => null);
+    await syncOneRoom(ORG); // someone opened One Room
+    await pause();
+  });
+
+  it('a request sent from a lead shows in that chat for Finance access only, and paying it tells the Finance people handling the customer', async () => {
+    const leadId = lead({ email: 'ana@example.com', assignedTo: charl.id });
+    const deposit = payment({ leadId });
+    await syncOneRoom(ORG);
+    await syncOneRoom(ORG);
+    const chat = await threadOf(rj, leadId);
+    const label = '$500.00 · Deposit to hold a car · INV-202612-0001';
+    expect(await notes(rj, chat)).toEqual([['Payment requested', label]]);
+    expect(await notes(jasmin, chat)).toEqual([]);
+    expect(told()).toEqual([]);
+
+    expect((await as(rj).get('/room/me')).body.data.finance).toBe(true);
+    expect((await as(jasmin).get('/room/me')).body.data.finance).toBe(false);
+    expect((await details(rj, chat)).payments).toEqual([expect.objectContaining({ id: deposit._id, number: 'INV-202612-0001', label, purpose: 'Deposit to hold a car', amount: 500, status: 'pending' })]);
+    expect((await details(rj, chat)).subjects).toContainEqual({ type: 'payment', id: deposit._id, label });
+    expect((await details(jasmin, chat)).payments).toEqual([]);
+    expect((await details(jasmin, chat)).subjects.filter((subject: any) => subject.type === 'payment')).toEqual([]);
+
+    // The invoice, to look at only. No contact details are sent.
+    const invoice = (await as(rj).get(`/room/threads/${chat}/payments/${deposit._id}`)).body.data;
+    expect(invoice).toEqual(expect.objectContaining({
+      description: 'Deposit for the 2021 Ford F-150', subtotal: 500, taxRate: 0, taxAmount: 0, refundedAmount: 0, dispute: null,
+      lines: [{ label: 'Deposit for the 2021 Ford F-150', kind: 'product', quantity: 1, unitPrice: 500, lineTotal: 500 }],
+    }));
+    expect(JSON.stringify(invoice)).not.toMatch(/ana@example\.com|Ana Cruz/);
+    expect((await as(jasmin).get(`/room/threads/${chat}/payments/${deposit._id}`)).status).toBe(403);
+
+    // Payment notes don't mark the chat unread: not everyone can see them.
+    expect((await as(jasmin).get('/room/threads')).body.data.threads).toEqual([expect.objectContaining({ id: chat, unread: false })]);
+
+    change(deposit, { status: 'succeeded', paidAt: new Date() });
+    await syncOneRoom(ORG);
+    expect(told()).toEqual([{ type: 'one_room_payment', people: [charl.id], title: 'Payment received', message: 'Ana Cruz paid invoice INV-202612-0001.' }]);
+    expect((notifyUsers as jest.Mock).mock.calls[0][5]).toEqual({ route: `/crm/one-room?thread=${chat}` });
+
+    await pause();
+    change(deposit, { refundedAmount: 100, refundedAt: new Date() });
+    await syncOneRoom(ORG);
+    await pause();
+    change(deposit, { status: 'refunded', refundedAmount: 500, refundedAt: new Date() });
+    await syncOneRoom(ORG);
+    await syncOneRoom(ORG);
+    expect((await notes(rj, chat)).map(([body]: string[]) => body)).toEqual(['Payment requested', 'Paid', 'Partly refunded, $100.00 so far', 'Refunded in full']);
+    expect(told()).toHaveLength(1);
+  });
+
+  it("other payments find the customer's open lead by email or phone; dealership bills and other dealerships' payments never show", async () => {
+    const leadId = lead({ email: 'ana@example.com', assignedTo: jasmin.id });
+    (findOpenLeadForContact as jest.Mock).mockImplementation(async (_org: string, contact: any) =>
+      (contact.email === 'ana@example.com' || contact.phone === '8015550100' ? { _id: leadId } : null));
+    const paid = payment({ status: 'succeeded', paidAt: new Date(), purpose: 'down_payment', invoiceNumber: 'INV-202612-0002', amount: 1250.5 });
+    await pause();
+    const byPhone = payment({ customerEmail: 'ana.work@example.com', customerPhone: '8015550100', purpose: 'service', invoiceNumber: 'INV-202612-0003', amount: 80 });
+    const bill = payment({ billedTo: 'dealership', invoiceNumber: 'INV-202612-0004' });
+    const elsewhere = payment({ organizationId: OTHER_ORG, invoiceNumber: 'INV-202612-0005' });
+    const stranger = payment({ customerEmail: 'someone@example.com', invoiceNumber: 'INV-202612-0006' });
+    await syncOneRoom(ORG);
+    await syncOneRoom(ORG);
+    const chat = await threadOf(rj, leadId);
+    expect(await notes(rj, chat)).toEqual([
+      ['Payment requested', '$1,250.50 · Down payment · INV-202612-0002'],
+      ['Paid', '$1,250.50 · Down payment · INV-202612-0002'],
+      ['Payment requested', '$80.00 · Service and repairs · INV-202612-0003'],
+    ]);
+    // Nobody handling Ana has Finance access, so everyone in One Room who has it is told.
+    expect(told()).toEqual([expect.objectContaining({ type: 'one_room_payment', people: [rj.id, charl.id], message: 'Ana Cruz paid invoice INV-202612-0002.' })]);
+    expect((await details(rj, chat)).payments.map((entry: any) => entry.number).sort()).toEqual(['INV-202612-0002', 'INV-202612-0003']);
+    for (const other of [bill, elsewhere, stranger]) expect((await as(rj).get(`/room/threads/${chat}/payments/${other._id}`)).status).toBe(404);
+    expect((await as(rj).get(`/room/threads/${chat}/payments/not-an-id`)).status).toBe(404);
+    // A customer without an open lead is looked for again in a few minutes, not at every check.
+    expect((findOpenLeadForContact as jest.Mock).mock.calls.filter(([, contact]) => contact.email === 'someone@example.com')).toHaveLength(1);
+
+    change(paid, { disputeStatus: 'open', disputedAt: new Date(), disputedAmount: 1250.5 });
+    await syncOneRoom(ORG);
+    await pause();
+    change(paid, { disputeStatus: 'lost', disputeClosedAt: new Date() });
+    await syncOneRoom(ORG);
+    change(byPhone, { status: 'cancelled' });
+    await syncOneRoom(ORG);
+    expect((await notes(rj, chat)).slice(3).map(([body]: string[]) => body)).toEqual([
+      "Disputed with the customer's bank", 'Dispute lost: the money went back to the customer', 'Payment cancelled',
+    ]);
+    expect((await as(rj).get(`/room/threads/${chat}/payments/${paid._id}`)).body.data.dispute).toEqual(expect.objectContaining({ status: 'lost', amount: 1250.5 }));
+  });
+
+  it('only Finance access can tag a message with a payment; others see the message without it, and losing access applies straight away', async () => {
+    const leadId = lead({ email: 'ana@example.com' });
+    const deposit = payment({ leadId });
+    await syncOneRoom(ORG);
+    const chat = await threadOf(rj, leadId);
+    const about = { type: 'payment', id: deposit._id };
+    expect((await as(jasmin).post(`/room/threads/${chat}/messages`).send({ body: 'Paid yet?', about })).status).toBe(400);
+    expect((await as(rj).post(`/room/threads/${chat}/messages`).send({ body: 'Deposit is in', about })).status).toBe(200);
+    const shown = async (person: Staff) =>
+      (await as(person).get(`/room/threads/${chat}/messages`)).body.data.messages.map((message: any) => ({ body: message.body, about: message.about?.type ?? null }));
+    expect(await shown(rj)).toEqual([{ body: 'Payment requested', about: 'payment' }, { body: 'Deposit is in', about: 'payment' }]);
+    expect(await shown(jasmin)).toEqual([{ body: 'Deposit is in', about: null }]);
+
+    db.users.rows.find((user) => user._id === rj.id).financeOrganizationIds = [];
+    expect(await shown(rj)).toEqual([{ body: 'Deposit is in', about: null }]);
+    expect((await as(rj).get(`/room/threads/${chat}/payments/${deposit._id}`)).status).toBe(403);
+    // Admins always have Finance access.
+    expect((await as(staff('jeanette@suprahai.com', { role: 'admin' })).get('/room/me')).body.data.finance).toBe(true);
   });
 });

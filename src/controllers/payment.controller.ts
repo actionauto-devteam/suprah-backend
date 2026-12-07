@@ -39,6 +39,7 @@ import { invoiceLinesFrom, taxRateFrom } from '../utils/invoiceLines';
 import { paymentPurposeFrom } from '../utils/paymentPurpose';
 import { dealershipForPayments, getPlatformSettings, paymentLimitProblem } from '../services/suprahPaySettings.service';
 import Organization from '../models/Organization.model';
+import Lead from '../models/lead.model';
 import { SUPRAHPAY_PAGE_NOTE, statementSuffixFor, suprahPayPageBranding } from '../utils/paymentBranding';
 import { handlePlanEvent } from '../services/planBilling.service';
 import { cardFailureReason, refundProblemMessage, stripeErrorForLog } from '../utils/stripeErrors';
@@ -355,6 +356,13 @@ const createPayment = asyncHandler(async (req: Request, res: Response) => {
   const limitProblem = paymentLimitProblem(payload.amount as number, dealership.maxPaymentAmount);
   if (limitProblem) throw new ApiError(400, limitProblem);
 
+  // Sent from a lead (2026-12-08): One Room shows it in that customer's chat.
+  // Only a lead of this dealership can be linked.
+  const hasLead = body.leadId !== undefined && body.leadId !== null && body.leadId !== '';
+  if (hasLead && !(mongoose.isValidObjectId(body.leadId) && (await Lead.exists({ _id: body.leadId, organizationId: orgId })))) {
+    throw new ApiError(400, "That lead couldn't be found. Refresh the page and try again.");
+  }
+
   const payment = await Payment.create({
     organizationId: orgId,
     customerId: customerEmail,
@@ -368,6 +376,7 @@ const createPayment = asyncHandler(async (req: Request, res: Response) => {
     status: 'pending',
     quoteId: body.quoteId || undefined,
     shipmentId: body.shipmentId || undefined,
+    leadId: hasLead ? String(body.leadId) : undefined,
     dueDate,
     notes: notes || undefined,
     createdBy: userId,

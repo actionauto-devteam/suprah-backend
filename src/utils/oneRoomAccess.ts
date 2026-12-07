@@ -6,6 +6,7 @@ import { VehicleTransferSettings } from '../models/VehicleTransfer.model';
 import { transferRolesFor } from '../controllers/vehicleTransfer.controller';
 import { Actor, Roles, rolesFor } from '../services/dealDesk/access';
 import { ApiError } from './ApiError';
+import { hasFinanceAccess } from './financeAccess';
 import { resolveCrmStaff, staffName, staffTeamQuery } from './crmStaff';
 
 /**
@@ -38,6 +39,8 @@ export interface OneRoomPerson {
   /** Who they are in the CRM, Deal Desk and Vehicle Transfers. */
   actor: Actor;
   deskRoles: Roles;
+  /** SuprahPay's Finance access (2026-12-08): only they see payments in One Room. */
+  finance: boolean;
 }
 
 type StoredAccess = { organizationId?: unknown; feature?: string; allowed?: boolean }[] | null | undefined;
@@ -55,7 +58,7 @@ export async function oneRoomPeople(orgId: string, userId?: string | null): Prom
     ...(userId ? { _id: userId } : {}),
     ...(oneRoomRollout.open ? {} : { email: { $in: oneRoomRollout.pilotEmails } }),
   })
-    .select('name email role organizationRole oneRoomAccess')
+    .select('name email role organizationRole oneRoomAccess financeOrganizationIds')
     .lean();
   if (!users.length) return [];
 
@@ -78,7 +81,7 @@ export async function oneRoomPeople(orgId: string, userId?: string | null): Prom
       : { crm: true, lot: true, dealDesk: true };
     const access = { ...byRole, ...manualOneRoomAccess(user.oneRoomAccess, orgId) };
     const features = ONE_ROOM_FEATURES.filter((feature) => access[feature]);
-    return features.length ? [{ id: String(user._id), name: actor.name, features, actor, deskRoles }] : [];
+    return features.length ? [{ id: String(user._id), name: actor.name, features, actor, deskRoles, finance: hasFinanceAccess(user, orgId, user.organizationRole) }] : [];
   });
 }
 

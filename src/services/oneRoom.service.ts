@@ -5,11 +5,13 @@ import Appointment from '../models/Appointment.model';
 import Customer from '../models/Customer.model';
 import DealDeskDeal from '../models/DealDeskDeal.model';
 import Lead from '../models/lead.model';
+import Payment from '../models/Payment.model';
 import Vehicle from '../models/Vehicle.model';
 import { VehicleTransfer } from '../models/VehicleTransfer.model';
 import { IOneRoomAbout, IOneRoomFile, IOneRoomThread, OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../models/OneRoom.model';
 import { ApiError } from '../utils/ApiError';
 import { parseClientRequestId } from '../utils/clientRequestId';
+import { PAYMENT_PURPOSE_LABELS, PaymentPurpose } from '../utils/paymentPurpose';
 import { activeLeadStores, LeadStore, storeForLabel } from '../utils/leadStore';
 import logger from '../utils/logger';
 import { oneRoomPeople, OneRoomPerson } from '../utils/oneRoomAccess';
@@ -27,7 +29,8 @@ import { normalizeVehicleRef } from './transfers/logic';
 /**
  * One Room chats (2026-12-04). One chat per customer, plus the team chat.
  * Everyone in One Room shares the chats. What a person sees around them
- * (customer texts and emails, deals) depends on their own features and records.
+ * (customer texts and emails, deals, payments) depends on their own features
+ * and records.
  */
 
 const HOUR = 3_600_000;
@@ -133,7 +136,7 @@ const isUnread = (thread: any, userId: string) =>
 const isClosed = (lead: any) => LIFECYCLE_TERMINAL_STATUSES.includes(lead?.status);
 
 /** Each chat's lead: the customer's newest open one, or their newest closed one when none is open. */
-async function leadsOf(organizationId: string, threads: any[]): Promise<Map<string, any>> {
+export async function leadsOf(organizationId: string, threads: any[]): Promise<Map<string, any>> {
   const leads: any[] = await Lead.find({ _id: { $in: threads.flatMap((thread) => idsIn(thread, 'lead')) }, organizationId, 'combinedInto.leadId': { $exists: false } })
     .select('status location vehicleId assignedTo splitRep.userId helperReps.userId').sort({ updatedAt: -1 }).lean();
   // Newest first, open ones before closed ones.
@@ -288,6 +291,77 @@ async function visibleDeals(person: OneRoomPerson, organizationId: string, filte
   return deals.filter((deal) => canViewDeal(person.actor, person.deskRoles, deal));
 }
 
+/* ───────────────────────── payments ───────────────────────── */
+
+const FINANCE_ONLY = "Only people with Finance access can see payments. Ask one of your dealership's admins if you need it.";
+const money = (amount: unknown) => Number(amount || 0).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+/** How a payment is named in a chat, e.g. "$500.00 · Deposit to hold a car · INV-202612-0001". */
+export const paymentLabel = (payment: any) =>
+  [money(payment.amount), PAYMENT_PURPOSE_LABELS[payment.purpose as PaymentPurpose], payment.invoiceNumber].filter(Boolean).join(' · ');
+
+/** Bills Suprah sends to a dealership are never part of One Room. */
+export const CUSTOMER_PAYMENTS = { billedTo: { $ne: 'dealership' } };
+const PAYMENT_LIST = 'invoiceNumber amount status purpose refundedAmount disputeStatus createdAt paidAt';
+const PAYMENT_DETAILS = `${PAYMENT_LIST} description lineItems subtotal taxRate taxAmount refundedAt dueDate disputedAmount disputedAt disputeClosedAt`;
+
+/**
+ * The SuprahPay payments of this chat's customer (2026-12-08), for people with
+ * Finance access only: requests sent from their leads, payments made with
+ * their leads' email, and any payment already posted in this chat.
+ */
+async function chatPayments(person: OneRoomPerson, organizationId: string, thread: IOneRoomThread, fields: string, only?: string): Promise<any[]> {
+  if (!person.finance) return [];
+  const leadIds = idsIn(thread, 'lead');
+  const [leads, notes]: any[][] = await Promise.all([
+    leadIds.length ? Lead.find({ _id: { $in: leadIds }, organizationId }).select('email normalizedEmail identityEmailExcluded').lean() : [],
+    OneRoomMessage.find({ organizationId, threadId: { $in: threadIds(thread) }, 'about.type': 'payment' }).select('about').sort({ _id: -1 }).limit(200).lean(),
+  ]);
+  // An email the CRM doesn't use to tell customers apart (a shared one) isn't used here either.
+  const emails = distinct(leads.filter((lead) => !lead.identityEmailExcluded).map((lead) => String(lead.normalizedEmail || lead.email || '').trim().toLowerCase()).filter(Boolean));
+  const posted = distinct(notes.map((note) => String(note.about?.id))).filter((id) => mongoose.isValidObjectId(id));
+  const ways = [
+    ...(leadIds.length ? [{ leadId: { $in: leadIds } }] : []),
+    ...(emails.length ? [{ customerEmail: { $in: emails } }] : []),
+    ...(posted.length ? [{ _id: { $in: posted } }] : []),
+  ];
+  if (!ways.length) return [];
+  return Payment.find({ organizationId, ...CUSTOMER_PAYMENTS, $or: ways, ...(only ? { _id: only } : {}) }).select(fields).sort({ createdAt: -1 }).limit(50).lean();
+}
+
+const paymentDTO = (payment: any) => ({
+  id: String(payment._id),
+  number: payment.invoiceNumber || null,
+  label: paymentLabel(payment),
+  purpose: PAYMENT_PURPOSE_LABELS[payment.purpose as PaymentPurpose] || null,
+  amount: Number(payment.amount || 0),
+  status: String(payment.status),
+  refundedAmount: Number(payment.refundedAmount || 0),
+  disputeStatus: payment.disputeStatus || null,
+  createdAt: payment.createdAt,
+  paidAt: payment.paidAt || null,
+});
+
+/** One payment to look at in One Room. Sending, cancelling and refunding stay in SuprahPay. */
+export async function paymentDetails(person: OneRoomPerson, organizationId: string, thread: IOneRoomThread, paymentId: unknown) {
+  if (!person.finance) throw new ApiError(403, FINANCE_ONLY);
+  const [payment] = mongoose.isValidObjectId(paymentId) ? await chatPayments(person, organizationId, thread, PAYMENT_DETAILS, String(paymentId)) : [];
+  if (!payment) throw new ApiError(404, "That payment couldn't be found in this customer's chat.");
+  return {
+    ...paymentDTO(payment),
+    description: payment.description || '',
+    lines: (payment.lineItems || []).map(({ label, kind, quantity, unitPrice, lineTotal }: any) => ({ label, kind, quantity, unitPrice, lineTotal })),
+    subtotal: payment.subtotal ?? null,
+    taxRate: Number(payment.taxRate || 0),
+    taxAmount: Number(payment.taxAmount || 0),
+    refundedAt: payment.refundedAt || null,
+    dueDate: payment.dueDate || null,
+    dispute: payment.disputeStatus
+      ? { status: payment.disputeStatus, amount: Number(payment.disputedAmount ?? payment.amount), at: payment.disputedAt || null, closedAt: payment.disputeClosedAt || null }
+      : null,
+  };
+}
+
 /** The same people who can edit an appointment in the CRM: its creator and participants, and any CRM staff for a customer's booking. */
 export function canEditVisit(person: OneRoomPerson, appointment: any) {
   const people = [appointment.createdBy, ...(appointment.participants || [])].map(String);
@@ -298,13 +372,14 @@ export async function threadDetails(person: OneRoomPerson, organizationId: strin
   const leadIds = idsIn(thread, 'lead');
   const appointmentIds = idsIn(thread, 'appointment');
   const isCrm = person.features.includes('crm');
-  const [appointments, deals, leads]: any[] = await Promise.all([
+  const [appointments, deals, leads, payments]: any[] = await Promise.all([
     leadIds.length || appointmentIds.length
       ? Appointment.find({ organizationId, $or: [{ leadId: { $in: leadIds } }, { _id: { $in: appointmentIds } }], startTime: { $gte: new Date(Date.now() - 24 * HOUR) }, status: { $ne: 'cancelled' } })
           .select('startTime status location salesperson vehicleId vehicleIds createdBy participants customerBooking.isCustomerBooking').sort({ startTime: 1 }).limit(50).lean()
       : [],
     leadIds.length ? visibleDeals(person, organizationId, { 'customer.leadId': { $in: leadIds }, stage: { $ne: 'cancelled' } }) : [],
     leadsOf(organizationId, [thread]),
+    chatPayments(person, organizationId, thread, PAYMENT_LIST),
   ]);
   const lead = leads.get(String(thread._id));
   const wanted = isCrm && lead?.vehicleId ? String(lead.vehicleId) : null;
@@ -352,10 +427,12 @@ export async function threadDetails(person: OneRoomPerson, organizationId: strin
     suggestedCar: wanted ? carDTO(wanted) : null,
     visits,
     deals: deals.map((deal: any) => ({ id: String(deal._id), number: deal.dealNumber, stage: STAGE_LABELS[deal.stage as DealStage] || deal.stage })),
+    /** Empty for people without Finance access. */
+    payments: (payments as any[]).map(paymentDTO),
   };
 }
 
-/** The visits, cars, transfers and deals a message in this chat can be about. */
+/** The visits, cars, transfers, deals and payments a message in this chat can be about. */
 export function subjectsOf(details: Awaited<ReturnType<typeof threadDetails>>): IOneRoomAbout[] {
   const subjects: IOneRoomAbout[] = [
     ...details.visits.map((visit: any) => ({ type: 'appointment' as const, id: visit.id, at: visit.startTime })),
@@ -364,6 +441,7 @@ export function subjectsOf(details: Awaited<ReturnType<typeof threadDetails>>): 
       ...(car.transfer ? [{ type: 'transfer' as const, id: car.transfer.id, label: `${car.name}: ${car.transfer.text}` }] : []),
     ]),
     ...details.deals.map((deal: any) => ({ type: 'deal' as const, id: deal.id, label: `Deal #${deal.number}` })),
+    ...details.payments.map((payment) => ({ type: 'payment' as const, id: payment.id, label: payment.label })),
   ];
   return subjects.filter((subject, index) => subjects.findIndex((other) => other.type === subject.type && other.id === subject.id) === index);
 }
@@ -391,7 +469,8 @@ export async function listMessages(person: OneRoomPerson, organizationId: string
   const page = rows.slice(0, PAGE);
   const dealIds = page.filter((message) => message.about?.type === 'deal').map((message) => message.about.id);
   const deals = dealIds.length ? (await visibleDeals(person, organizationId, { _id: { $in: dealIds } })).map((deal) => String(deal._id)) : [];
-  const hidden = (message: any) => message.about?.type === 'deal' && !deals.includes(message.about.id);
+  // Deals only for people who can see that deal; payments only for people with Finance access.
+  const hidden = (message: any) => (message.about?.type === 'deal' && !deals.includes(message.about.id)) || (message.about?.type === 'payment' && !person.finance);
   const shown = page.filter((message) => message.author?.id || !hidden(message)).reverse();
   return {
     messages: await Promise.all(shown.map((message) => messageDTO(message, hidden(message)))),
@@ -474,8 +553,8 @@ export async function postMessage(person: OneRoomPerson, organizationId: string,
 export async function postUpdate(organizationId: string, thread: Pick<IOneRoomThread, '_id'>, eventKey: string, body: string, about: IOneRoomAbout): Promise<boolean> {
   try {
     const message = await OneRoomMessage.create({ organizationId, threadId: thread._id, eventKey, body, about });
-    // Deal updates don't mark a chat unread: not everyone may see them.
-    if (about.type !== 'deal') await OneRoomThread.updateOne({ $or: [{ _id: thread._id }, { oldIds: thread._id }] }, { $max: { lastActivityAt: message.createdAt } });
+    // Deal and payment updates don't mark a chat unread: not everyone may see them.
+    if (!['deal', 'payment'].includes(about.type)) await OneRoomThread.updateOne({ $or: [{ _id: thread._id }, { oldIds: thread._id }] }, { $max: { lastActivityAt: message.createdAt } });
     return true;
   } catch (error) {
     if (isDuplicate(error)) return false;

@@ -39,10 +39,10 @@ const ThreadSchema = new Schema<IOneRoomThread>(
 ThreadSchema.index({ organizationId: 1, keys: 1 }, { unique: true });
 ThreadSchema.index({ organizationId: 1, lastActivityAt: -1 });
 
-export const ONE_ROOM_SUBJECTS = ['appointment', 'vehicle', 'transfer', 'deal'] as const;
+export const ONE_ROOM_SUBJECTS = ['appointment', 'vehicle', 'transfer', 'deal', 'payment'] as const;
 export type OneRoomSubject = (typeof ONE_ROOM_SUBJECTS)[number];
 
-/** The visit, car, transfer or deal a message is about. */
+/** The visit, car, transfer, deal or SuprahPay payment (2026-12-08) a message is about. */
 export interface IOneRoomAbout {
   type: OneRoomSubject;
   id: string;

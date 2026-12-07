@@ -41,6 +41,8 @@ export interface IPayment extends Document {
   quoteId?: mongoose.Types.ObjectId;
   shipmentId?: mongoose.Types.ObjectId;
   loadId?: mongoose.Types.ObjectId;
+  /** The CRM lead a staff payment request was sent from (2026-12-08), so One Room shows it in that customer's chat. */
+  leadId?: mongoose.Types.ObjectId;
   invoiceNumber?: string;
 
   failureReason?: string;
@@ -143,6 +145,7 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     quoteId: { type: Schema.Types.ObjectId, ref: 'Quote' },
     shipmentId: { type: Schema.Types.ObjectId, ref: 'Shipment' },
     loadId: { type: Schema.Types.ObjectId, ref: 'Load' },
+    leadId: { type: Schema.Types.ObjectId, ref: 'Lead' },
     invoiceNumber: { type: String, trim: true, index: true },
 
     failureReason: { type: String, trim: true },
@@ -170,6 +173,8 @@ const PaymentSchema: Schema<IPayment> = new Schema(
 
 PaymentSchema.index({ organizationId: 1, status: 1, createdAt: -1 });
 PaymentSchema.index({ customerEmail: 1, status: 1, createdAt: -1 });
+// One Room reads each dealership's payments that changed in the last hour (2026-12-08).
+PaymentSchema.index({ organizationId: 1, updatedAt: -1 });
 PaymentSchema.index({
   customerName: 'text',
   customerEmail: 'text',
