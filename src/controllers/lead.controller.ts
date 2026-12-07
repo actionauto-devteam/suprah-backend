@@ -34,7 +34,7 @@ import { inventoryVehicleForLead, leadVehicleFieldsFrom, leadVehicleLabel } from
 import Customer from '../models/Customer.model';
 import { buildLeadSearchCondition } from '../utils/leadSearch';
 import { customerAreaFilterCondition, leadCustomerArea, postalAddressLine } from '../utils/customerArea';
-import { LEAD_STATUS_CATEGORIES, LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, UNANSWERED_LEAD_STATUSES, countedLeadFilter, isContactRestrictedStatus } from '../constants/leadStatus';
+import { LEAD_STATUS_CATEGORIES, LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, UNANSWERED_LEAD_STATUSES, countedLeadFilter, isContactRestrictedStatus, leadStatusBucketCondition } from '../constants/leadStatus';
 import {
   assertContactAllowed,
   isContactRestrictedError,
@@ -65,6 +65,7 @@ import { activeLeadStores, labelsForStore, resolveLeadStore, storeForLabel, stor
 import { stockLetterCountsFrom, stockLetterCountsStages, stockLetterFilterCondition } from '../utils/leadStockLetter';
 import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
 import { clearSplitAfterOwnerChange, isSoldStatus, setLeadSplit } from '../services/leadSplit.service';
+import { attemptedToContactEnabled, replyStatusChange } from '../services/contactAttempt.service';
 import { canMergeLeads } from '../services/leadIntakeReview.service';
 import { getCompanyDayRange } from '../utils/companyTimezone';
 import {
@@ -850,7 +851,8 @@ export const getAllLeads = async (req: Request, res: Response) => {
       req.query.sortBy === "oldest" ||
       req.query.sortBy === "waiting_longest" ||
       req.query.sortBy === "latest_activity" ||
-      req.query.sortBy === "customer_activity"
+      req.query.sortBy === "customer_activity" ||
+      req.query.sortBy === "last_attempt"
         ? req.query.sortBy
         : "newest";
 
@@ -869,6 +871,8 @@ export const getAllLeads = async (req: Request, res: Response) => {
       query.status = status;
     } else if (statusGroup && Object.prototype.hasOwnProperty.call(LEAD_STATUS_CATEGORIES, statusGroup)) {
       query.status = { $in: LEAD_STATUS_CATEGORIES[statusGroup as keyof typeof LEAD_STATUS_CATEGORIES] };
+    } else if (leadStatusBucketCondition(statusGroup)) {
+      query.status = leadStatusBucketCondition(statusGroup);
     }
     if (!query.status) query.status = { $ne: NOT_A_LEAD_STATUS };
 
@@ -1007,6 +1011,18 @@ export const getAllLeads = async (req: Request, res: Response) => {
         { $limit: limit },
         { $project: { ...listColumns, statusHistory: { $slice: [{ $ifNull: ['$statusHistory', []] }, -1] } } },
       ]);
+    } else if (sortBy === "last_attempt") {
+      const ranked: Array<{ _id: unknown }> = await Lead.aggregate([
+        { $match: Lead.find().cast(Lead, { ...query }) },
+        { $project: { createdAt: 1, attemptAt: { $ifNull: ['$followUp.lastAttemptAt', '$followUp.lastRepResponseAt'] } } },
+        { $addFields: { attemptRank: { $cond: [{ $eq: [{ $ifNull: ['$attemptAt', null] }, null] }, 1, 0] } } },
+        { $sort: { attemptRank: 1, attemptAt: 1, createdAt: 1, _id: 1 } },
+        { $skip: skip },
+        { $limit: limit },
+      ]);
+      const rows = await Lead.find({ _id: { $in: ranked.map((row) => row._id) } }).select(listProjection).lean();
+      const byId = new Map(rows.map((row: any) => [String(row._id), row]));
+      leads = ranked.map((row) => byId.get(String(row._id))).filter(Boolean);
     } else if (sortBy === "latest_activity" || sortBy === "customer_activity") {
       const customerAt = { $ifNull: ['$followUp.lastCustomerActivityAt', '$createdAt'] };
       const activityAt = sortBy === "latest_activity"
@@ -1076,8 +1092,16 @@ export const getLeadStatusCounts = async (req: Request, res: Response) => {
       });
     }
 
+    const match: Record<string, unknown> = { organizationId: new mongoose.Types.ObjectId(orgId), 'combinedInto.leadId': { $exists: false } };
+    if (req.query.mine === 'true') {
+      const viewerId = await viewerUserId(req);
+      if (!mongoose.isValidObjectId(viewerId)) return res.json(new ApiResponse(200, { counts: {} }));
+      const viewer = new mongoose.Types.ObjectId(viewerId);
+      match.$or = [{ assignedTo: viewer }, { 'splitRep.userId': viewer }];
+    }
+
     const results = await Lead.aggregate([
-      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), 'combinedInto.leadId': { $exists: false } } },
+      { $match: match },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]);
 
@@ -1183,9 +1207,9 @@ export const getAssignedNewCount = async (req: Request, res: Response) => {
     }
     const viewerId = await viewerUserId(req);
     if (!mongoose.isValidObjectId(viewerId)) {
-      return res.json(new ApiResponse(200, { count: 0, total: 0 }));
+      return res.json(new ApiResponse(200, { count: 0, total: 0, open: 0 }));
     }
-    const [count, total] = await Promise.all([
+    const [count, total, open] = await Promise.all([
       Lead.countDocuments({
         organizationId: orgId,
         assignedTo: viewerId,
@@ -1197,8 +1221,14 @@ export const getAssignedNewCount = async (req: Request, res: Response) => {
         $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
         ...countedLeadFilter(),
       }),
+      Lead.countDocuments({
+        organizationId: orgId,
+        $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
+        ...countedLeadFilter(),
+        status: leadStatusBucketCondition('open'),
+      }),
     ]);
-    res.json(new ApiResponse(200, { count, total }));
+    res.json(new ApiResponse(200, { count, total, open }));
   } catch (error) {
     console.error('[ERROR] Error counting newly assigned leads:', error);
     res.status(500).json({ message: 'Error counting newly assigned leads' });
@@ -1832,6 +1862,23 @@ export const updateLead = async (req: Request, res: Response) => {
     if (afterReply === true && status === 'Contacted' && isSoldStatus(fromStatus)) {
       return res.json(currentLead);
     }
+    if (afterReply === true && status === 'Contacted' && (await attemptedToContactEnabled(orgId))) {
+      const repliedAt = new Date();
+      const change = replyStatusChange(fromStatus, userId, repliedAt, true);
+      const answered = { isPending: false, 'followUp.lastRepResponseAt': repliedAt, 'followUp.lastAttemptAt': repliedAt };
+      const lead =
+        (await Lead.findOneAndUpdate(
+          { _id: currentLead._id, organizationId: orgId, status: fromStatus },
+          { $set: { ...change.set, ...answered }, ...(change.history ? { $push: { statusHistory: change.history } } : {}) },
+          { new: true, runValidators: true },
+        ))
+        || (await Lead.findOneAndUpdate({ _id: currentLead._id, organizationId: orgId }, { $set: answered }, { new: true }));
+      if (!lead) return res.status(404).json({ message: 'Lead not found' });
+      await recordLeadAnswered(lead._id, orgId);
+      const io = getSocketIO();
+      if (io) io.to(crmStaffRoom(String(orgId))).emit('lead:update', lead);
+      return res.json(lead);
+    }
     const isClosing = status === 'Closed' && fromStatus !== 'Closed';
     const isReopening = fromStatus === 'Closed' && status !== 'Closed';
     if (isReopening && currentLead.combinedInto?.via === 'link') {
@@ -1854,6 +1901,7 @@ export const updateLead = async (req: Request, res: Response) => {
       statusSet.isPending = false;
       statusSet['followUp.lastRepResponseAt'] = new Date();
     }
+    if (afterReply === true) statusSet['followUp.lastAttemptAt'] = new Date();
     const notALeadReason = status === NOT_A_LEAD_STATUS && !(reason && String(reason).trim()) ? 'Not a lead' : reason;
     const historyEntry = statusHistoryEntry(fromStatus, status, userId, notALeadReason);
     const lead = await Lead.findOneAndUpdate(
@@ -2599,21 +2647,20 @@ export async function sendLeadEmailReply(input: {
 
   const previousStatus = lead.status;
   const repliedAt = new Date();
-  const keepStatus = isSoldStatus(previousStatus);
-  const historyEntry = keepStatus ? null : statusHistoryEntry(previousStatus, 'Contacted', userId);
+  const change = replyStatusChange(previousStatus, userId, repliedAt, await attemptedToContactEnabled(orgId));
 
   const updatedLead =
     (await Lead.findOneAndUpdate(
       { _id: lead._id, organizationId: orgId, status: previousStatus },
       {
-        $set: { ...(keepStatus ? {} : { status: 'Contacted' }), isRead: true, isPending: false, 'followUp.lastRepResponseAt': repliedAt },
-        ...(historyEntry ? { $push: { statusHistory: historyEntry } } : {}),
+        $set: { ...change.set, isRead: true, isPending: false, 'followUp.lastRepResponseAt': repliedAt, 'followUp.lastAttemptAt': repliedAt },
+        ...(change.history ? { $push: { statusHistory: change.history } } : {}),
       },
       { new: true },
     ))
     || (await Lead.findOneAndUpdate(
       { _id: lead._id, organizationId: orgId },
-      { $set: { isRead: true, 'followUp.lastRepResponseAt': repliedAt } },
+      { $set: { isRead: true, 'followUp.lastRepResponseAt': repliedAt, 'followUp.lastAttemptAt': repliedAt } },
       { new: true },
     ))
     || lead;
@@ -2759,6 +2806,7 @@ export const bulkReplyToInquiries = async (req: Request, res: Response) => {
     const leads = await Lead.find({ _id: { $in: leadIds }, organizationId: orgId });
     const replyConfig = await OrgLeadConfig.findOne({ organizationId: orgId, isActive: true }).lean();
     const dealershipAddresses = [replyConfig?.gmailAddress, replyConfig?.leadSourceEmail];
+    const attemptMode = await attemptedToContactEnabled(orgId);
 
     const results = await Promise.allSettled(
       leads.map(async (lead) => {
@@ -2774,13 +2822,13 @@ export const bulkReplyToInquiries = async (req: Request, res: Response) => {
           phone: lead.phone,
           customerId: lead.customerId,
         }, { channel: 'email', purpose: 'bulk_reply', actor: staffAuditActor(user) });
-        const keepStatus = isSoldStatus(lead.status);
-        const historyEntry = keepStatus ? null : statusHistoryEntry(lead.status, 'Contacted', userId);
+        const repliedAt = new Date();
+        const change = replyStatusChange(lead.status, userId, repliedAt, attemptMode);
         const contactedLead = await Lead.findOneAndUpdate(
           { _id: lead._id, organizationId: orgId, status: lead.status },
           {
-            $set: { ...(keepStatus ? {} : { status: 'Contacted' }), isRead: true, isPending: false, 'followUp.lastRepResponseAt': new Date() },
-            ...(historyEntry ? { $push: { statusHistory: historyEntry } } : {}),
+            $set: { ...change.set, isRead: true, isPending: false, 'followUp.lastRepResponseAt': repliedAt, 'followUp.lastAttemptAt': repliedAt },
+            ...(change.history ? { $push: { statusHistory: change.history } } : {}),
           },
           { new: true },
         );

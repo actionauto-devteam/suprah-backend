@@ -44,6 +44,7 @@ import { loadPhoneLeads, classifyInquiryScope } from '../services/vehicleInquiry
 import { leadHandlingTimeline, recordLeadHandling } from '../services/leadHandling.service';
 import { openMessageMedia, type OutgoingTextFile } from '../services/textMedia.service';
 import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
+import { recordContactAttempt } from '../services/contactAttempt.service';
 
 function assignmentOf(lead: any) {
   return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null } : null;
@@ -330,8 +331,9 @@ export async function sendManualLeadSms(input: {
     ...(input.files?.length ? { files: input.files } : {}),
     ...(input.origin ? { origin: input.origin } : {}),
   }));
-  const textedThatLead = Boolean(leadId) && input.autoAssign !== false
-    && (claim?.kind === "proceed" || await leadUsesPhone(orgId, leadId, toPhone));
+  const textedLead = Boolean(leadId) && (claim?.kind === "proceed" || await leadUsesPhone(orgId, leadId, toPhone));
+  if (textedLead) await recordContactAttempt({ orgId, leadId, userId: user.userId });
+  const textedThatLead = textedLead && input.autoAssign !== false;
   const assignedLead = textedThatLead
     ? await claimUnassignedLeadSafely({ orgId, leadId, sender: user, channel: "sms", ipAddress: input.ipAddress })
     : null;

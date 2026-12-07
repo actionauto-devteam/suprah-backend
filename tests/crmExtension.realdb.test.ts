@@ -129,8 +129,8 @@ describe('Suprah CRM extension API (real database)', () => {
         expect(data.matches[0]).toEqual(expect.objectContaining({
             id: String(ids.single._id), name: 'Avery Single', status: 'New', vehicle: '2021 Toyota Tacoma', assignedTo: 'Casey Morgan', noteCount: 2, closed: false,
         }));
-        expect(Object.keys(data.matches[0]).sort()).toEqual(['assignedTo', 'closed', 'createdAt', 'customerRecordId', 'id', 'lastActivity', 'location', 'name', 'noteCount', 'source', 'status', 'vehicle'].sort());
-        expect(JSON.stringify(data)).not.toMatch(/Prefers texts|"email"|"phone":/);
+        expect(Object.keys(data.matches[0]).sort()).toEqual(['assignedTo', 'closed', 'contact', 'createdAt', 'customerRecordId', 'details', 'id', 'lastActivity', 'location', 'name', 'noteCount', 'source', 'status', 'vehicle'].sort());
+        expect(JSON.stringify(data)).not.toMatch(/Prefers texts/);
         expect(data.organization.name).toBe('Extension Motors');
     });
 

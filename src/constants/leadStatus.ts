@@ -93,6 +93,23 @@ export const LIFECYCLE_TERMINAL_STATUSES: string[] = [
   ...CONTACT_RESTRICTED_STATUSES,
 ];
 
+export const MY_LEADS_CLOSED_STATUSES: string[] = [
+  ...LEAD_STATUS_CATEGORIES.Sold,
+  ...LEAD_STATUS_CATEGORIES.DeadLead,
+  ...LEAD_STATUS_CATEGORIES.ClosedLegacy,
+  ...LEAD_STATUS_CATEGORIES.MissedOpportunity,
+  'Declined',
+  'No Longer Interested',
+];
+
+export type LeadStatusBucket = 'open' | 'closed';
+
+export function leadStatusBucketCondition(bucket: unknown): Record<string, unknown> | null {
+  if (bucket === 'open') return { $nin: [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS] };
+  if (bucket === 'closed') return { $in: MY_LEADS_CLOSED_STATUSES };
+  return null;
+}
+
 export function countedLeadFilter(): Record<string, unknown> {
   return { 'combinedInto.leadId': { $exists: false }, status: { $ne: NOT_A_LEAD_STATUS } };
 }

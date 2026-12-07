@@ -438,6 +438,7 @@ const getOrgSettings = asyncHandler(async (req: Request, res: Response) => {
     : 24;
   const physicalMailingAddress = metadata.physicalMailingAddress || "";
   const extensionMessagingEnabled = metadata.extensionMessagingEnabled === true;
+  const attemptedToContactEnabled = metadata.attemptedToContactEnabled === true;
   const storedModes = storedModesFromMetadata(metadata);
 
   res.json(
@@ -459,6 +460,7 @@ const getOrgSettings = asyncHandler(async (req: Request, res: Response) => {
         physicalMailingAddress,
         extensionMessagingEnabled,
         extensionMessagingServerEnabled: extensionMessagingServerEnabled(),
+        attemptedToContactEnabled,
         aiAgentModes: {
           sms: storedModes.sms,
           email: storedModes.email,
@@ -494,6 +496,7 @@ const updateOrgSettings = asyncHandler(async (req: Request, res: Response) => {
     aiFollowUpIntervalHours,
     physicalMailingAddress,
     extensionMessagingEnabled,
+    attemptedToContactEnabled,
   } = req.body;
   const org = await Organization.findById(orgId);
   if (!org) throw new ApiError(404, "Organization not found");
@@ -579,6 +582,9 @@ const updateOrgSettings = asyncHandler(async (req: Request, res: Response) => {
       .trim()
       .slice(0, 300);
   }
+  if (attemptedToContactEnabled !== undefined) {
+    metadata.attemptedToContactEnabled = attemptedToContactEnabled === true;
+  }
   if (extensionMessagingEnabled !== undefined) {
     metadata.extensionMessagingEnabled = extensionMessagingEnabled === true;
   }
@@ -602,6 +608,7 @@ const updateOrgSettings = asyncHandler(async (req: Request, res: Response) => {
         aiFollowUpIntervalHours: org.metadata.aiFollowUpIntervalHours,
         physicalMailingAddress: org.metadata.physicalMailingAddress,
         extensionMessagingEnabled: org.metadata.extensionMessagingEnabled === true,
+        attemptedToContactEnabled: org.metadata.attemptedToContactEnabled === true,
       },
       "Organization settings updated",
     ),

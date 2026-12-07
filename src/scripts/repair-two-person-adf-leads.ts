@@ -8,6 +8,7 @@ dotenv.config({ path: path.join(__dirname, '../../.env') });
 
 import Lead from '../models/lead.model';
 import { parseEmailBody } from '../utils/adfParser';
+import { CONTACT_RESTRICTED_STATUSES, isContactRestrictedStatus } from '../constants/leadStatus';
 import { normalizeIdentityEmail, normalizeIdentityPhone } from '../utils/contactIdentity';
 import logger from '../utils/logger';
 
@@ -45,17 +46,18 @@ async function main() {
     .toArray();
   for (const org of orgs) orgNames.set(String(org._id), String(org.name || org._id));
 
-  const skipped = { noAdf: 0, noContactInAdf: 0 };
+  const skipped = { noAdf: 0, noContactInAdf: 0, doNotContact: 0 };
   const plans: Array<{ lead: any; set: Record<string, string>; guard: Record<string, unknown>; coApplicants: number; matchesOtherLead: boolean }> = [];
 
   for (const lead of leads) {
+    if (isContactRestrictedStatus(lead.status)) { skipped.doNotContact++; continue; }
     const parsed = await parseEmailBody(String(lead.body || ''), String(lead.subject || ''), String(lead.senderEmail || ''));
     const adf = parsed.adfData;
     if (!adf) { skipped.noAdf++; continue; }
     if (adf.firstName === 'Unknown' && !adf.lastName && !adf.phone && !adf.email) { skipped.noContactInAdf++; continue; }
 
     const set: Record<string, string> = {};
-    const guard: Record<string, unknown> = { _id: lead._id, organizationId: lead.organizationId, firstName: 'Unknown' };
+    const guard: Record<string, unknown> = { _id: lead._id, organizationId: lead.organizationId, firstName: 'Unknown', status: { $nin: CONTACT_RESTRICTED_STATUSES } };
     if (adf.firstName && adf.firstName !== 'Unknown') set.firstName = adf.firstName;
     if (isEmpty(lead.lastName) && adf.lastName) { set.lastName = adf.lastName; guard.lastName = EMPTY; }
     if (isEmpty(lead.phone) && adf.phone) { set.phone = adf.phone; guard.phone = EMPTY; }
@@ -80,7 +82,7 @@ async function main() {
 
   console.log(`ADF leads saved as "Unknown": ${leads.length}`);
   console.log(`Can be fixed from the saved email: ${plans.length}`);
-  console.log(`Left as they are: ${skipped.noAdf} with no readable ADF in the saved email, ${skipped.noContactInAdf} where the ADF has no name, phone or email`);
+  console.log(`Left as they are: ${skipped.noAdf} with no readable ADF in the saved email, ${skipped.noContactInAdf} where the ADF has no name, phone or email, ${skipped.doNotContact} marked Do Not Contact (left for an admin)`);
 
   const tally = (pick: (plan: typeof plans[number]) => string) => {
     const counts = new Map<string, number>();
