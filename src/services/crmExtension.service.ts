@@ -13,7 +13,9 @@ import { addLeadNoteAndNotify } from '../utils/leadNote';
 import { AI_AGENT_AUTO_PAUSE_MS, recordHumanTakeover } from '../utils/aiAutoPause';
 import { extensionMessagingServerEnabled } from '../utils/extensionMessagingSwitch';
 import { COMPOSER_MESSAGES, getLeadReplyOptions, normalizeClientRequestId, type ReplyChannelOption } from './leadComposer.service';
-import { channelStateFor } from './leadConversation.service';
+import { channelStateFor, loadLeadEmails, personNameOf } from './leadConversation.service';
+import CannedReply from '../models/cannedReply.model';
+import { cannedReplyOwnerIds, visibleFilter as visibleCannedReplyFilter } from '../controllers/cannedReply.controller';
 import { resolveAiChannelModes, type AiChannel } from './aiOperatingMode.service';
 import { resolveAiAgentSettings } from './aiAgent.service';
 import { LEAD_SOURCE } from '../constants/leadSource';
@@ -36,6 +38,10 @@ const MAX_NOTE_LENGTH = 1000;
 const MAX_NEW_NOTE_LENGTH = 5000;
 const HISTORY_PAGE_SIZE = 20;
 const MAX_HISTORY_TEXT = 600;
+const MAX_EMAIL_HISTORY_TEXT = 3000;
+const EMAIL_MATCH_WINDOW_MS = 15 * 60 * 1000;
+const SAME_EMAIL_WINDOW_MS = 2 * 60 * 1000;
+const MAX_TEMPLATES = 100;
 const MAX_HISTORY_CURSOR = 300;
 const DUPLICATE_NOTE_WINDOW_MS = 15000;
 const MAX_TEXT_LENGTH = 1600;
@@ -124,10 +130,50 @@ function toMatch(lead: any) {
     noteCount: Array.isArray(lead.notes) ? lead.notes.length : 0,
     customerRecordId: lead.customerId && lead.customerLink?.status === 'linked' ? String(lead.customerId) : null,
     contact: String(lead.phone || lead.email || ''),
+    details: {
+      firstName: String(lead.firstName || ''),
+      lastName: String(lead.lastName || ''),
+      phone: String(lead.phone || ''),
+      email: String(lead.email || ''),
+      year: String(lead.vehicle?.year || ''),
+      make: String(lead.vehicle?.make || ''),
+      model: String(lead.vehicle?.model || ''),
+    },
   };
 }
 
-async function findMatches(orgId: string, filter: Record<string, unknown>) {
+const MAX_COMBINED_HOPS = 3;
+
+async function keptLeadIds(orgId: string, rawFilter: Record<string, unknown>) {
+  const organizationId = orgObjectId(orgId);
+  const rows: any[] = await Lead.find({ ...rawFilter, 'combinedInto.leadId': { $exists: true } })
+    .select('combinedInto.leadId')
+    .limit(MAX_MATCHES * 5)
+    .maxTimeMS(5000)
+    .lean();
+  const seen = new Set<string>();
+  const kept = new Set<string>();
+  let pending = Array.from(new Set(rows.map((row) => String(row.combinedInto.leadId))));
+  for (let hop = 0; hop < MAX_COMBINED_HOPS && pending.length; hop += 1) {
+    pending.forEach((id) => seen.add(id));
+    const docs: any[] = await Lead.find({ _id: { $in: pending }, organizationId }).select('combinedInto.leadId').maxTimeMS(5000).lean();
+    const next = new Set<string>();
+    for (const doc of docs) {
+      const target = doc.combinedInto?.leadId ? String(doc.combinedInto.leadId) : '';
+      if (!target) kept.add(String(doc._id));
+      else if (!seen.has(target)) next.add(target);
+    }
+    pending = Array.from(next);
+  }
+  return Array.from(kept, (id) => new mongoose.Types.ObjectId(id));
+}
+
+async function findMatches(orgId: string, rawFilter: Record<string, unknown>) {
+  const active = { 'combinedInto.leadId': { $exists: false } };
+  const keptIds = await keptLeadIds(orgId, rawFilter);
+  const filter = keptIds.length
+    ? { $or: [{ ...rawFilter, ...active }, { _id: { $in: keptIds }, organizationId: orgObjectId(orgId), ...active }] }
+    : { ...rawFilter, ...active };
   const [total, leads, organization] = await Promise.all([
     Lead.countDocuments(filter).maxTimeMS(5000),
     Lead.find(filter)
@@ -223,7 +269,7 @@ export async function lookupLeadsByName(orgId: string, rawName: unknown) {
   };
 }
 
-export function cleanHistoryText(value: unknown) {
+export function cleanHistoryText(value: unknown, max = MAX_HISTORY_TEXT) {
   if (value === null || value === undefined) return '';
   let text = String(value);
   if (/^\s*</.test(text)) {
@@ -237,7 +283,7 @@ export function cleanHistoryText(value: unknown) {
       .replace(/&amp;/gi, '&');
   }
   text = text.replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, '\n').trim();
-  return text.length > MAX_HISTORY_TEXT ? `${text.slice(0, MAX_HISTORY_TEXT - 1)}…` : text;
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
 export async function getLeadHistory(orgId: string, leadId: string, rawBefore?: unknown) {
@@ -251,22 +297,144 @@ export async function getLeadHistory(orgId: string, leadId: string, rawBefore?: 
     }
   }
   const result = await buildLeadTimeline(orgId, leadId, { limit: HISTORY_PAGE_SIZE, before });
+  const items: HistoryEntry[] = result.items.map((item) => ({
+    id: String(item.id),
+    channel: item.channel,
+    direction: item.direction || null,
+    title: String(item.title || ''),
+    subject: null,
+    body: cleanHistoryText(item.body, item.channel === 'email' ? MAX_EMAIL_HISTORY_TEXT : MAX_HISTORY_TEXT),
+    status: item.status ? String(item.status) : null,
+    actor: item.actor ? String(item.actor) : '',
+    occurredAt: item.occurredAt,
+  }));
+  const mail = await addEmailContent(orgId, leadId, items, { before, hasMore: result.hasMore });
   return {
     leadId,
-    items: result.items.map((item) => ({
-      id: String(item.id),
-      channel: item.channel,
-      direction: item.direction || null,
-      title: String(item.title || ''),
-      body: cleanHistoryText(item.body),
-      status: item.status ? String(item.status) : null,
-      actor: item.actor ? String(item.actor) : '',
-      occurredAt: item.occurredAt,
-    })),
+    items: mail.items,
     nextCursor: result.nextCursor,
     hasMore: result.hasMore,
-    partial: result.unavailableSources.length > 0,
+    partial: result.unavailableSources.length > 0 || mail.failed,
   };
+}
+
+interface HistoryEntry {
+  id: string;
+  channel: string;
+  direction: string | null;
+  title: string;
+  subject: string | null;
+  body: string;
+  status: string | null;
+  actor: string;
+  occurredAt: Date | string;
+}
+
+const timeOf = (value: Date | string) => new Date(value).getTime();
+
+function cursorTime(before?: string) {
+  if (!before) return Infinity;
+  try {
+    const parsed = JSON.parse(Buffer.from(before, 'base64url').toString('utf8'));
+    const time = new Date(parsed?.occurredAt).getTime();
+    return Number.isFinite(time) ? time : Infinity;
+  } catch {
+    return Infinity;
+  }
+}
+
+export async function addEmailContent(orgId: string, leadId: string, items: HistoryEntry[], page: { before?: string; hasMore: boolean }) {
+  let loaded: Awaited<ReturnType<typeof loadLeadEmails>>;
+  try {
+    loaded = await loadLeadEmails(orgId, leadId);
+  } catch {
+    return { items, failed: true };
+  }
+  if (!loaded.emails.length) return { items, failed: loaded.failed };
+  const upper = cursorTime(page.before);
+  const times = items.map((item) => timeOf(item.occurredAt)).filter(Number.isFinite);
+  const lower = page.hasMore && times.length ? Math.min(...times) : -Infinity;
+  const inPage = loaded.emails
+    .filter((email) => email.gmailId !== loaded.originalMessageId)
+    .filter((email) => {
+      const at = timeOf(email.occurredAt);
+      return Number.isFinite(at) && at >= lower && (upper === Infinity ? true : at < upper);
+    });
+  const fresh = inPage.filter((email) => !items.some((item) => item.channel === 'email'
+    && item.direction === email.direction
+    && !item.id.startsWith('handling-email:')
+    && Math.abs(timeOf(item.occurredAt) - timeOf(email.occurredAt)) <= SAME_EMAIL_WINDOW_MS));
+  const used = new Set<string>();
+  const enriched = items.map((item) => {
+    if (!item.id.startsWith('handling-email:') || item.body) return item;
+    const at = timeOf(item.occurredAt);
+    const match = fresh
+      .filter((email) => email.direction === 'outbound' && !used.has(email.gmailId) && Math.abs(timeOf(email.occurredAt) - at) <= EMAIL_MATCH_WINDOW_MS)
+      .sort((a, b) => Math.abs(timeOf(a.occurredAt) - at) - Math.abs(timeOf(b.occurredAt) - at))[0];
+    if (!match) return item;
+    used.add(match.gmailId);
+    return { ...item, subject: match.subject || null, body: cleanHistoryText(match.body, MAX_EMAIL_HISTORY_TEXT) };
+  });
+  const added: HistoryEntry[] = fresh
+    .filter((email) => !used.has(email.gmailId))
+    .map((email) => ({
+      id: `gmail:${email.gmailId}`,
+      channel: 'email',
+      direction: email.direction,
+      title: email.direction === 'inbound' ? 'Email received' : 'Email sent',
+      subject: email.subject || null,
+      body: cleanHistoryText(email.body, MAX_EMAIL_HISTORY_TEXT),
+      status: email.direction === 'inbound' ? 'received' : 'sent',
+      actor: email.direction === 'inbound' ? email.fromName || email.from || '' : personNameOf(email.fromName) || 'Your dealership',
+      occurredAt: email.occurredAt,
+    }));
+  const merged = [...enriched, ...added].sort((a, b) => (timeOf(b.occurredAt) - timeOf(a.occurredAt)) || b.id.localeCompare(a.id));
+  return { items: merged, failed: loaded.failed };
+}
+
+const fillTemplate = (body: string, values: Record<string, string>) =>
+  Object.entries(values).reduce((text, [key, value]) => text.split(`{{${key}}}`).join(value), body);
+
+export async function getExtensionTemplates(orgId: string, crmUser: any, leadId: string) {
+  assertOrg(orgId);
+  if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId: orgObjectId(orgId) }).select('firstName lastName vehicle').lean();
+  if (!lead) throw new ApiError(404, 'Lead not found');
+  const ownerIds = await cannedReplyOwnerIds(orgId, crmUser);
+  const replies: any[] = await CannedReply.find(visibleCannedReplyFilter(orgId, ownerIds))
+    .select('title body sharedWithTeam createdBy')
+    .sort({ sortOrder: 1, usageCount: -1, createdAt: -1 })
+    .limit(MAX_TEMPLATES)
+    .lean();
+  const values = {
+    firstName: String(lead.firstName || ''),
+    lastName: String(lead.lastName || ''),
+    vehicle: [lead.vehicle?.year, lead.vehicle?.make, lead.vehicle?.model].filter(Boolean).join(' '),
+  };
+  return {
+    leadId,
+    templates: replies.map((reply) => {
+      const mine = ownerIds.includes(String(reply.createdBy));
+      return {
+        id: String(reply._id),
+        title: String(reply.title || ''),
+        body: fillTemplate(String(reply.body || ''), values),
+        team: reply.sharedWithTeam === true,
+        mine,
+      };
+    }),
+  };
+}
+
+export async function getExtensionLeadMatch(orgId: string, leadId: string) {
+  assertOrg(orgId);
+  if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
+  const lead = await Lead.findOne({ _id: leadId, organizationId: orgObjectId(orgId) })
+    .select(MATCH_FIELDS)
+    .populate('assignedTo', 'name')
+    .lean();
+  if (!lead) throw new ApiError(404, 'Lead not found');
+  return toMatch(lead);
 }
 
 function toNote(note: any) {

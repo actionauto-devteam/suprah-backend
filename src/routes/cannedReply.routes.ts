@@ -6,6 +6,7 @@ const router = express.Router();
 
 router.use(crmAuth());
 
+router.get("/access", ctrl.getCannedReplyAccess);
 router.get("/", ctrl.getCannedReplies);
 router.post("/", ctrl.createCannedReply);
 router.patch("/:id", ctrl.updateCannedReply);

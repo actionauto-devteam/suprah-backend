@@ -7,6 +7,7 @@ export interface ICannedReply extends Document {
   category?: string;
   createdBy: mongoose.Types.ObjectId;
   isShared: boolean;
+  sharedWithTeam: boolean;
   usageCount: number;
   sortOrder?: number;
   createdAt: Date;
@@ -49,6 +50,11 @@ const CannedReplySchema: Schema<ICannedReply> = new Schema<ICannedReply>(
     isShared: {
       type: Boolean,
       default: true,
+    },
+
+    sharedWithTeam: {
+      type: Boolean,
+      default: false,
     },
 
     usageCount: {

@@ -142,7 +142,7 @@ const toIso = (value: unknown) => {
 
 const orgIdsOf = (organizationId: string) => ({ $in: [organizationId, new mongoose.Types.ObjectId(organizationId)] });
 
-interface EmailEntry {
+export interface EmailEntry {
   gmailId: string;
   direction: 'inbound' | 'outbound';
   from: string;
@@ -222,6 +222,36 @@ export async function withoutOtherLeadsEmails<T extends { id?: string; messageId
   }).select('sourceIds.gmailMessageId').lean();
   const hidden = new Set(foreign.map((entry: any) => entry.sourceIds?.gmailMessageId).filter(Boolean));
   return hidden.size ? messages.filter((message) => !hidden.has(String(message.id || message.messageId || ''))) : messages;
+}
+
+export async function loadLeadEmails(organizationId: string, leadId: string): Promise<{ emails: EmailEntry[]; originalMessageId: string; failed: boolean }> {
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId }).select('threadId previousThreadIds messageId').lean();
+  const threadIds = lead ? leadEmailThreadIds(lead) : [];
+  const originalMessageId = String(lead?.messageId || '');
+  if (!threadIds.length) return { emails: [], originalMessageId, failed: false };
+  let failed = false;
+  const [loaded, foreign] = await Promise.all([
+    Promise.all(threadIds.map((threadId) => loadEmailThread(organizationId, leadId, threadId).catch(() => {
+      failed = true;
+      return [] as EmailEntry[];
+    }))).then((threads) => threads.flat()),
+    LeadInquiry.find({
+      organizationId,
+      'sourceIds.gmailThreadId': { $in: threadIds },
+      $or: [{ 'association.leadId': { $ne: new mongoose.Types.ObjectId(leadId) } }, { 'association.state': { $in: ['received', 'pending_review'] } }],
+    }).select('sourceIds.gmailMessageId').lean().catch(() => {
+      failed = true;
+      return [] as any[];
+    }),
+  ]);
+  const hidden = new Set((foreign as any[]).map((entry) => entry.sourceIds?.gmailMessageId).filter(Boolean));
+  const seen = new Set<string>();
+  const emails = loaded.filter((email) => {
+    if (hidden.has(email.gmailId) || seen.has(email.gmailId)) return false;
+    seen.add(email.gmailId);
+    return true;
+  });
+  return { emails, originalMessageId, failed };
 }
 
 export async function clearLeadConversationEmailCache(leadId: unknown, threadId: unknown): Promise<void> {

@@ -137,6 +137,7 @@ export interface ILead extends Document {
   followUp?: {
     lastCustomerActivityAt?: Date;
     lastRepResponseAt?: Date;
+    lastAttemptAt?: Date;
     lastAnsweredAt?: Date;
     awaitingReplySince?: Date;
     lastActivityAt?: Date;
@@ -559,6 +560,10 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
       lastRepResponseAt: {
         type: Date,
         default: null,
+      },
+
+      lastAttemptAt: {
+        type: Date,
       },
 
       lastAnsweredAt: {
