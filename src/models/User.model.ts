@@ -60,6 +60,7 @@ export interface IUser extends Document {
   // and refund in these dealerships. Admins always can. Given by a dealership
   // admin on the Members page; never changeable from a profile.
   financeOrganizationIds?: mongoose.Types.ObjectId[];
+  oneRoomAccess?: { organizationId: mongoose.Types.ObjectId; feature: string; allowed: boolean }[];
 
   onlineStatus: OnlineStatus;
   customStatus?: string;
@@ -188,6 +189,13 @@ const UserSchema = new Schema(
     financeOrganizationIds: [{
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Organization',
+    }],
+    // One Room features an admin gave or removed by hand (see utils/oneRoomAccess).
+    oneRoomAccess: [{
+      _id: false,
+      organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', required: true },
+      feature: { type: String, required: true },
+      allowed: { type: Boolean, required: true },
     }],
     onboardingCompleted: {
       type: Boolean,

@@ -116,6 +116,7 @@ import suprahMeetRoute from "./suprahMeet.route";
 // ➕ DEAL DESK — AI Deal Builder, Supra New Deal channel, Deal Queue, F&I rotation
 import dealDeskRoute from "./dealDesk.routes";
 import dealDeskPublicRoute from "./dealDeskPublic.routes";
+import oneRoomRoute from "./oneRoom.routes";
 import onlineBookingRoute from "./onlineBooking.routes";
 import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 
@@ -314,6 +315,11 @@ const defaultRoutes = [
   {
     path: "/crm/deal-desk",
     route: dealDeskRoute,
+  },
+  // One Room: same rule, must stay ABOVE "/crm".
+  {
+    path: "/crm/one-room",
+    route: oneRoomRoute,
   },
   // Website Purchase Widget — PUBLIC (rate-limited, CORS per dealer site, no auth).
   {

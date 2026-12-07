@@ -66,6 +66,8 @@ const TYPE_CATEGORY_MAP: Record<string, NotificationCategory> = {
   ai_agent_handoff_needed: 'crm',
   ai_technical_failures_alert: 'crm',
   lead_note_mention: 'crm',
+  // Sent to website accounts, where the bell leaves out the 'crm' category.
+  one_room_mention: 'team', one_room_prep: 'appointments', one_room_ready: 'appointments',
   missed_call: 'crm',
   lead_message: 'crm',
   lead_rep_replied: 'crm',
@@ -315,6 +317,9 @@ const createNotification = async (params: CreateNotificationParams) => {
       ai_agent_handoff_needed: metadata?.route || '/crm/leads',
       ai_technical_failures_alert: metadata?.route || '/crm/ai-tasks',
       lead_note_mention: metadata?.route || '/crm/leads',
+      one_room_mention: metadata?.route || '/crm/one-room',
+      one_room_prep: metadata?.route || '/crm/one-room',
+      one_room_ready: metadata?.route || '/crm/one-room',
       missed_call: metadata?.route || '/crm/leads',
       lead_message: metadata?.route || '/crm/leads',
       lead_rep_replied: metadata?.route || '/crm/leads',

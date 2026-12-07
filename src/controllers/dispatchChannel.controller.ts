@@ -190,7 +190,7 @@ function messagePreview(content: string, attachments: Array<{ mimeType?: string 
 }
 
 /** Short-lived private links. The stored file key never leaves the server. */
-async function attachmentViews(attachments: unknown) {
+export async function attachmentViews(attachments: unknown) {
   const list: any[] = Array.isArray(attachments) ? attachments : [];
   return Promise.all(
     list.map(async (attachment) => {
@@ -218,7 +218,7 @@ async function attachmentViews(attachments: unknown) {
   );
 }
 
-async function removeStoredFiles(attachments: Array<{ fileKey?: string }>) {
+export async function removeStoredFiles(attachments: Array<{ fileKey?: string }>) {
   const results = await Promise.allSettled(
     attachments
       .map((attachment) => String(attachment?.fileKey ?? "").trim())

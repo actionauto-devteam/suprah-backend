@@ -9,7 +9,7 @@ import logger from '../utils/logger';
 import activityService from '../services/activity.service';
 import { invalidateUserCache } from '../utils/cache.util';
 import Load from '../models/Load.model';
-import { disconnectUserSockets, getSocketIO } from '../utils/socketEmitter';
+import { disconnectUserSockets, emitToUser, getSocketIO } from '../utils/socketEmitter';
 import { DRIVER_ACTIVE_LOAD_STATUSES } from '../services/driverReviewAccess.service';
 import { revokeTrayDevicesForEmail } from '../services/trayDevice.service';
 import { invalidateActiveOrganizations } from '../services/activeOrganizations.service';
@@ -19,6 +19,8 @@ import AuditLog from '../models/AuditLog.model';
 import { owedByDealership } from '../services/dealershipPayouts.service';
 import { refuseManualPlanOverCard } from '../services/planBilling.service';
 import { forgetOrgTier } from '../services/planLimits.service';
+import { staffTeamQuery } from '../utils/crmStaff';
+import { manualOneRoomAccess, ONE_ROOM_FEATURES, ONE_ROOM_FEATURE_NAMES, oneRoomPeople, OneRoomFeature } from '../utils/oneRoomAccess';
 
 export const listPublicOrganizations = asyncHandler(async (_req: Request, res: Response) => {
     const organizations = await Organization.find({ status: { $ne: 'suspended' } })
@@ -343,7 +345,7 @@ export const deleteOrganization = asyncHandler(async (req: Request, res: Respons
         { organizationId: id },
         {
             $unset: { organizationId: 1, organizationRole: 1 },
-            $pull: { dispatcherOrganizationIds: id, financeOrganizationIds: id },
+            $pull: { dispatcherOrganizationIds: id, financeOrganizationIds: id, oneRoomAccess: { organizationId: id } },
         }
     );
 
@@ -390,7 +392,7 @@ export const getMembers = asyncHandler(async (req: Request, res: Response) => {
 
     const [members, total] = await Promise.all([
         User.find({ organizationId: id })
-            .select('name email avatar role organizationRole dispatcherOrganizationIds financeOrganizationIds createdAt')
+            .select('name email avatar role organizationRole dispatcherOrganizationIds financeOrganizationIds oneRoomAccess createdAt')
             .sort({ [sortBy]: sortOrder })
             .skip(skip)
             .limit(limit),
@@ -420,6 +422,7 @@ export const getMembers = asyncHandler(async (req: Request, res: Response) => {
             (organizationId: any) => String(organizationId) === String(id),
         );
         delete member.financeOrganizationIds;
+        member.oneRoomAccess = manualOneRoomAccess(member.oneRoomAccess, id);
         return member;
     });
 
@@ -708,6 +711,78 @@ export const updateMemberFinanceAccess = asyncHandler(async (req: Request, res: 
         data: { userId: target._id, organizationRole: (target as any).organizationRole, hasFinanceAccess: enabled },
         message: enabled ? 'Finance access given' : 'Finance access removed',
     });
+});
+
+/**
+ * One Room access for one person (2026-12-04): give or remove a feature by
+ * hand, or go back to what their role gives them. Same rules as Finance access.
+ */
+export const updateMemberOneRoomAccess = asyncHandler(async (req: Request, res: Response) => {
+    const { id, userId } = req.params;
+    const { feature, access } = req.body || {};
+
+    if (!mongoose.isValidObjectId(id) || !mongoose.isValidObjectId(userId)) {
+        throw new ApiError(400, "That member couldn't be found.");
+    }
+    if (!ONE_ROOM_FEATURES.includes(feature) || !['role', 'allowed', 'removed'].includes(access)) {
+        throw new ApiError(400, 'Choose a One Room feature and who can use it.');
+    }
+
+    const org = await Organization.findById(id).select('name ownerId');
+    if (!org) {
+        throw new ApiError(404, 'Organization not found');
+    }
+
+    const isOwner = !!req.user?._id && !!org.ownerId && org.ownerId.toString() === req.user._id.toString();
+    const isAdmin = req.orgRole === 'admin' && req.orgId === id;
+    if (!isOwner && !isAdmin && req.user?.role !== 'super_admin') {
+        throw new ApiError(403, 'Only the owner or admins can manage One Room access');
+    }
+
+    const target = await User.findOne({ _id: userId, ...staffTeamQuery(id) }).select('name oneRoomAccess');
+    if (!target) {
+        throw new ApiError(404, "That person isn't on this dealership's staff.");
+    }
+
+    const [before] = await oneRoomPeople(id, userId);
+    await User.updateOne({ _id: userId, organizationId: id }, { $pull: { oneRoomAccess: { organizationId: id, feature } } });
+    if (access !== 'role') {
+        await User.updateOne(
+            { _id: userId, organizationId: id },
+            { $push: { oneRoomAccess: { organizationId: id, feature, allowed: access === 'allowed' } } },
+        );
+    }
+    invalidateUserCache(userId);
+    const [after] = await oneRoomPeople(id, userId);
+
+    const had = Boolean(before?.features.includes(feature));
+    const has = Boolean(after?.features.includes(feature));
+    if (had !== has) {
+        const name = ONE_ROOM_FEATURE_NAMES[feature as OneRoomFeature];
+        emitToUser(userId, 'one_room:changed', {});
+        activityService.createActivity({
+            userId: (req.user?._id as any).toString(),
+            organizationId: id,
+            type: 'settings_change',
+            title: has ? 'One Room Access Granted' : 'One Room Access Removed',
+            description: `${target.name || 'A staff member'} ${has ? 'was given' : 'no longer has'} ${name} in One Room`,
+            metadata: { targetUserId: userId, feature, access },
+        }).catch((error: unknown) => {
+            logger.error({ error, orgId: id, targetUserId: userId }, 'Non-fatal: failed to log One Room access activity');
+        });
+        await safeCreateNotification({
+            userId,
+            organizationId: id,
+            type: 'admin_broadcast',
+            title: has ? 'One Room Access Granted' : 'One Room Access Removed',
+            message: has
+                ? `You can now use ${name} in One Room for ${org.name}. Your other permissions are unchanged.`
+                : `Your access to ${name} in One Room for ${org.name} was removed. Your other permissions are unchanged.`,
+            metadata: { feature, access, ...(after ? { route: '/crm/one-room' } : {}) },
+        });
+    }
+
+    res.status(200).json({ success: true, data: { userId, feature, access }, message: 'One Room access updated' });
 });
 
 export default {
