@@ -213,10 +213,14 @@ function visit(leadId: string | null, fields: any = {}) {
 const threadOf = async (person: Staff, leadId: string) => (await as(person).post('/room/threads').send({ leadId })).body.data.id as string;
 const bodies = async (person: Staff, threadId: string) => (await as(person).get(`/room/threads/${threadId}/messages`)).body.data.messages.map((message: any) => message.body);
 
+/** The five early access accounts. Set here, so a shorter list on a tester's own computer doesn't change the results. */
+const PILOTS = ['jovialis@suprahai.com', 'charl@suprahai.com', 'rj@suprahai.com', 'jasmin@suprahai.com', 'jeanette@suprahai.com'];
+
 beforeEach(() => {
   jest.clearAllMocks();
   tables.forEach((table) => { table.rows.length = 0; });
   oneRoomRollout.open = false;
+  oneRoomRollout.pilotEmails = [...PILOTS];
   (listEarlierConversations as jest.Mock).mockResolvedValue({ leads: [] });
   db.organizations.rows.push({ _id: ORG, name: 'Action Auto Utah' });
 });
@@ -225,7 +229,7 @@ beforeEach(() => {
 
 describe('the pilot', () => {
   it('lets in only the five named accounts, whatever other roles people have', async () => {
-    for (const email of ['jovialis@suprahai.com', 'charl@suprahai.com', 'rj@suprahai.com', 'jasmin@suprahai.com', 'jeanette@suprahai.com']) {
+    for (const email of PILOTS) {
       expect((await as(staff(email)).get('/room/me')).body.data.features).toEqual(['crm', 'lot', 'dealDesk']);
     }
     const boss = staff('boss@dealer.com', { role: 'super_admin', crmRole: 'admin' });
