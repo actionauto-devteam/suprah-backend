@@ -115,33 +115,28 @@ async function linkedLeadSummaries(orgId: string, customerIds: mongoose.Types.Ob
 }
 
 async function recentCustomerPage(orgId: string, filter: Record<string, unknown>, skip: number, limit: number): Promise<any[]> {
-  const projection = Object.fromEntries(CONTACT_FIELDS.split(' ').filter(Boolean).map((field) => [field, 1]));
-  return Customer.aggregate([
+  const candidates: Array<{ _id: mongoose.Types.ObjectId; lastContactedAt?: Date | null; createdAt?: Date | null }> = await Customer.aggregate([
     { $match: filter },
-    {
-      $lookup: {
-        from: Lead.collection.name,
-        localField: '_id',
-        foreignField: 'customerId',
-        pipeline: [
-          { $match: { organizationId: orgObjectId(orgId), 'customerLink.status': LINKED } },
-          { $group: { _id: null, at: { $max: { $ifNull: ['$followUp.lastCustomerActivityAt', '$createdAt'] } } } },
-        ],
-        as: 'leadActivity',
-      },
-    },
-    {
-      $addFields: {
-        recentActivityAt: {
-          $ifNull: [{ $arrayElemAt: ['$leadActivity.at', 0] }, { $ifNull: ['$stats.lastContactedAt', '$createdAt'] }],
-        },
-      },
-    },
-    { $sort: { recentActivityAt: -1, _id: -1 } },
-    { $skip: skip },
-    { $limit: limit },
-    { $project: projection },
+    { $project: { _id: 1, lastContactedAt: '$stats.lastContactedAt', createdAt: 1 } },
   ]).option({ maxTimeMS: 5000 });
+  if (!candidates.length || skip >= candidates.length) return [];
+  const activity = new Map<string, Date | null>();
+  const rows = await Lead.aggregate([
+    { $match: { organizationId: orgObjectId(orgId), 'customerLink.status': LINKED, customerId: { $in: candidates.map((candidate) => candidate._id) } } },
+    { $group: { _id: '$customerId', at: { $max: { $ifNull: ['$followUp.lastCustomerActivityAt', '$createdAt'] } } } },
+  ]).option({ maxTimeMS: 5000 });
+  for (const row of rows) activity.set(String(row._id), row.at ?? null);
+  const time = (value: unknown) => (value instanceof Date ? value.getTime() : value == null ? Number.NEGATIVE_INFINITY : new Date(value as string).getTime());
+  const ranked = candidates.map((candidate) => ({
+    id: String(candidate._id),
+    at: time(activity.get(String(candidate._id)) ?? candidate.lastContactedAt ?? candidate.createdAt ?? null),
+  }));
+  ranked.sort((a, b) => (b.at - a.at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
+  const pageIds = ranked.slice(skip, skip + limit).map((row) => row.id);
+  if (!pageIds.length) return [];
+  const customers: any[] = await Customer.find({ _id: { $in: pageIds } }).select(CONTACT_FIELDS).maxTimeMS(5000).lean();
+  const byId = new Map(customers.map((customer) => [String(customer._id), customer]));
+  return pageIds.map((id) => byId.get(id)).filter(Boolean);
 }
 
 async function nameCustomerPage(filter: Record<string, unknown>, skip: number, limit: number): Promise<any[]> {

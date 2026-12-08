@@ -3,6 +3,7 @@ import path from 'path';
 import dotenv from 'dotenv';
 import mongoose from 'mongoose';
 import { evaluateProductionDbGuard } from '../utils/productionDbGuard.util';
+import { leadsLocationProblem } from '../services/leadsDatabaseMove.service';
 
 const OVERRIDE_KEY = 'ALLOW_PRODUCTION_DB';
 const INSTALLED = Symbol.for('suprah.productionDbGuard.installed');
@@ -60,4 +61,32 @@ export const installProductionDbGuard = (connectionPrototype: OpenUriHost | null
   marked[INSTALLED] = true;
 };
 
+const LEADS_CHECK_INSTALLED = Symbol.for('suprah.leadsLocationCheck.installed');
+const LEAD_MODEL_NAMES = ['Lead', 'LeadInquiry'];
+
+export const boundLeadsDatabase = (connection: any): string | null => {
+  const model = LEAD_MODEL_NAMES.map((name) => connection?.models?.[name]).find(Boolean);
+  if (!model) return null;
+  return model.db === connection ? '' : String(model.db?.name || '');
+};
+
+export const installLeadsLocationCheck = (connectionPrototype: OpenUriHost | null = resolveConnectionPrototype()): void => {
+  if (!connectionPrototype) return;
+  const marked = connectionPrototype as unknown as Record<symbol, unknown>;
+  if (marked[LEADS_CHECK_INSTALLED]) return;
+  const original = connectionPrototype.openUri;
+  connectionPrototype.openUri = function leadsCheckedOpenUri(this: unknown, uri: unknown, options?: any) {
+    const bound = boundLeadsDatabase(this);
+    if (bound === null || process.env.NODE_ENV === 'test' || typeof uri !== 'string' || (options && '_fireAndForget' in options)) {
+      return original.call(this, uri, options);
+    }
+    return leadsLocationProblem(uri, options?.dbName, bound).then((problem) => {
+      if (problem) throw new Error(problem);
+      return original.call(this, uri, options);
+    });
+  };
+  marked[LEADS_CHECK_INSTALLED] = true;
+};
+
+installLeadsLocationCheck();
 installProductionDbGuard();

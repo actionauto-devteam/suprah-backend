@@ -5,6 +5,7 @@ import { CustomerArea, leadCustomerArea, sameCustomerArea } from '../utils/custo
 import { CUSTOMER_IDENTITY_INDEXES, IDENTITY_SCHEMA_OPTIONS } from '../constants/customerIdentityIndexes';
 import { IActorRef, ActorRefSchema } from './communication.model';
 import { AiHumanAttention, aiHumanAttentionFields } from './aiHumanAttention';
+import { leadsModel } from '../config/leadsDb';
 
 export interface ILead extends Document {
   organizationId: mongoose.Types.ObjectId;
@@ -977,7 +978,4 @@ LeadSchema.post('findOneAndUpdate', async function (result) {
   if (syncArea) await refreshLeadCustomerArea(document);
 });
 
-export default mongoose.model<ILead>(
-  'Lead',
-  LeadSchema,
-);
+export default leadsModel<ILead>('Lead', LeadSchema);

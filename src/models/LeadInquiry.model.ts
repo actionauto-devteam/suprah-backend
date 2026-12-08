@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema, Types } from 'mongoose';
+import { leadsModel } from '../config/leadsDb';
 
 export const LEAD_INQUIRY_KINDS = [
   'provider_inquiry',
@@ -277,6 +278,6 @@ LeadInquirySchema.index({ organizationId: 1, 'association.leadId': 1, receivedAt
 LeadInquirySchema.index({ 'processing.state': 1, 'processing.nextAttemptAt': 1 }, { name: 'lead_inquiry_processing_queue' });
 LeadInquirySchema.index({ organizationId: 1, 'review.state': 1, createdAt: -1 }, { name: 'lead_inquiry_org_review_state' });
 
-const LeadInquiry = mongoose.model<ILeadInquiry>('LeadInquiry', LeadInquirySchema);
+const LeadInquiry = leadsModel<ILeadInquiry>('LeadInquiry', LeadInquirySchema);
 
 export default LeadInquiry;
