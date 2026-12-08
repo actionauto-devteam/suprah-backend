@@ -1,9 +1,14 @@
 import mongoose from 'mongoose';
 import { CUSTOMER_IDENTITY_INDEXES, IdentityCollection, IdentityIndex } from '../constants/customerIdentityIndexes';
+import { leadsDb } from '../config/leadsDb';
 
 export type IdentityCollections = Record<IdentityCollection, string>;
 export const IDENTITY_COLLECTIONS: IdentityCollections = { customers: 'customers', leads: 'leads', customeridentitylocks: 'customeridentitylocks' };
 export type StoredIdentityIndex = mongoose.mongo.IndexDescriptionInfo;
+
+export function identityDatabase(collection: IdentityCollection) {
+  return collection === 'leads' ? leadsDb() : mongoose.connection.db!;
+}
 
 function canonical(value: unknown): string {
   if (value === undefined) return 'undefined';
@@ -37,7 +42,7 @@ export async function readIdentityIndexes(collections: IdentityCollections = IDE
   const indexes = {} as Record<IdentityCollection, StoredIdentityIndex[]>;
   for (const collection of Object.keys(collections) as IdentityCollection[]) {
     try {
-      indexes[collection] = await mongoose.connection.db.collection(collections[collection]).listIndexes({ maxTimeMS: 5000 }).toArray();
+      indexes[collection] = await identityDatabase(collection).collection(collections[collection]).listIndexes({ maxTimeMS: 5000 }).toArray();
     } catch (error) {
       if ((error as { code?: number }).code !== 26) throw error;
       indexes[collection] = [];

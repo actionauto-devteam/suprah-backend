@@ -170,15 +170,19 @@ export function mentionSearchCondition(raw: unknown): Record<string, unknown> | 
   return { $and: words.map((word) => ({ $or: inAnyMentionField(patternFor(word)) })) };
 }
 
-const leadLookup = (fields: Record<string, 1>) => ({
-  $lookup: {
-    from: Lead.collection.name,
-    localField: 'leadId',
-    foreignField: '_id',
-    as: 'lead',
-    pipeline: [{ $project: fields }],
-  },
-});
+const valueAt = (row: any, path: string): unknown =>
+  path.split('.').reduce((value: any, key) => (value == null ? undefined : value[key]), row);
+
+export function matchesMentionSearch(row: any, condition: any): boolean {
+  if (!condition || typeof condition !== 'object') return true;
+  if (Array.isArray(condition.$and)) return condition.$and.every((part: any) => matchesMentionSearch(row, part));
+  if (Array.isArray(condition.$or)) return condition.$or.some((part: any) => matchesMentionSearch(row, part));
+  return Object.entries(condition).every(([field, test]: [string, any]) => {
+    const value = valueAt(row, field);
+    if (typeof value !== 'string' || typeof test?.$regex !== 'string') return false;
+    return new RegExp(test.$regex, test.$options || '').test(value);
+  });
+}
 
 export async function listLeadMentions(
   organizationId: string,
@@ -201,16 +205,16 @@ export async function listLeadMentions(
   let rows: any[] = [];
   let total = 0;
   if (search) {
-    const [result] = await LeadMention.aggregate([
-      { $match: match },
-      { $sort: { mentionedAt: -1, _id: -1 } },
-      leadLookup(MENTION_LEAD_FIELDS),
-      { $unwind: '$lead' },
-      { $match: search },
-      ...pageStages,
-    ]);
-    rows = result?.items || [];
-    total = Number(result?.total?.[0]?.n || 0);
+    const mentions: any[] = await LeadMention.find(match).sort({ mentionedAt: -1, _id: -1 }).lean();
+    const leadIds = [...new Set(mentions.map((row) => String(row.leadId)))];
+    const leads = leadIds.length ? await Lead.find({ _id: { $in: leadIds } }).select(Object.keys(MENTION_LEAD_FIELDS).join(' ')).lean() : [];
+    const byId = new Map(leads.map((lead: any) => [String(lead._id), lead]));
+    const found = mentions
+      .filter((row) => byId.has(String(row.leadId)))
+      .map((row) => ({ ...row, lead: byId.get(String(row.leadId)) }))
+      .filter((row) => matchesMentionSearch(row, search));
+    total = found.length;
+    rows = found.slice((page - 1) * limit, page * limit);
   } else {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const [result] = await LeadMention.aggregate([{ $match: match }, { $sort: { mentionedAt: -1, _id: -1 } }, ...pageStages]);

@@ -21,6 +21,7 @@ const envVarsSchema = Joi.object()
     BACKEND_URL: Joi.string().required().description('Backend URL'),
     MONGODB_URI: Joi.string().required().description('Mongo DB url'),
     MONGODB_URI_TEST: Joi.string().allow('').description('Mongo DB test url'),
+    LEADS_DB_NAME: Joi.string().allow('').pattern(/^[A-Za-z0-9_-]{1,38}$/).default('').description('Separate database for leads'),
     BCRYPT_SALT_ROUNDS: Joi.number().required().description('Bcrypt salt rounds'),
     JWT_ACCESS_SECRET: Joi.string()
       .when('NODE_ENV', { is: 'production', then: Joi.required(), otherwise: Joi.allow('') })
@@ -106,6 +107,7 @@ const config = {
   backendUrl: envVars.BACKEND_URL,
   mongoose: {
     url: envVars.NODE_ENV === 'test' && envVars.MONGODB_URI_TEST ? envVars.MONGODB_URI_TEST : envVars.MONGODB_URI,
+    leadsDbName: String(envVars.LEADS_DB_NAME || '').trim(),
     options: {
       useNewUrlParser: true,
       useUnifiedTopology: true,

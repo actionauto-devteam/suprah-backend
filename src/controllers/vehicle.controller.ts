@@ -333,6 +333,37 @@ const createVehicle = asyncHandler(async (req: Request, res: Response) => {
   await cacheService.invalidateByPrefix("veh:");
 });
 
+export async function leadCountStage(vehicleMatches: Record<string, unknown>[]) {
+  const vinRows = await Vehicle.aggregate([
+    ...vehicleMatches.map((match) => ({ $match: match })),
+    { $match: { vin: { $type: "string", $ne: "" } } },
+    { $group: { _id: "$vin" } },
+  ]);
+  const vins = vinRows.map((row: any) => row._id);
+  const counts: Array<{ _id: string; total: number }> = vins.length
+    ? await Lead.aggregate([
+        { $match: { "vehicle.vin": { $in: vins } } },
+        { $group: { _id: "$vehicle.vin", total: { $sum: 1 } } },
+      ])
+    : [];
+  return {
+    $addFields: {
+      leadCount: {
+        $let: {
+          vars: { at: { $indexOfArray: [{ $literal: counts.map((row) => row._id) }, "$vin"] } },
+          in: {
+            $cond: [
+              { $gte: ["$$at", 0] },
+              { $arrayElemAt: [{ $literal: counts.map((row) => row.total) }, "$$at"] },
+              0,
+            ],
+          },
+        },
+      },
+    },
+  };
+}
+
 const getVehicles = asyncHandler(async (req: Request, res: Response) => {
   // Duration-only diagnostics for the inventory request. No identifiers,
   // query values, credentials, or response contents are recorded.
@@ -566,22 +597,7 @@ const getVehicles = asyncHandler(async (req: Request, res: Response) => {
     highDemand === "true" ||
     lowPerforming === "true";
   if (needsDemandMetrics) {
-    pipeline.push({
-      $lookup: {
-        from: "leads",
-        let: { vVin: "$vin" },
-        pipeline: [
-          { $match: { $expr: { $eq: ["$vehicle.vin", "$$vVin"] } } },
-          { $count: "total" },
-        ],
-        as: "_leadData",
-      },
-    });
-    pipeline.push({
-      $addFields: {
-        leadCount: { $ifNull: [{ $arrayElemAt: ["$_leadData.total", 0] }, 0] },
-      },
-    });
+    pipeline.push(await leadCountStage([{ organizationId: req.orgId, isDeleted: false }, filter]));
     if (highDemand === "true") {
       pipeline.push({ $match: { leadCount: { $gte: 1 } } });
     }
@@ -663,7 +679,6 @@ const getVehicles = asyncHandler(async (req: Request, res: Response) => {
     ASSIGNED_STAFF_SUMMARY_STAGE,
     {
       $project: {
-        _leadData: 0,
         priceHistory: 0,
       },
     },
@@ -1977,24 +1992,7 @@ const getMarketplaceVehicles = asyncHandler(
 
     // "Most Popular" orders by how many inquiries each car has.
     if (sortKey === "demand") {
-      pipeline.push({
-        $lookup: {
-          from: "leads",
-          let: { vVin: "$vin" },
-          pipeline: [
-            { $match: { $expr: { $eq: ["$vehicle.vin", "$$vVin"] } } },
-            { $count: "total" },
-          ],
-          as: "_leadData",
-        },
-      });
-      pipeline.push({
-        $addFields: {
-          leadCount: {
-            $ifNull: [{ $arrayElemAt: ["$_leadData.total", 0] }, 0],
-          },
-        },
-      });
+      pipeline.push(await leadCountStage([filter]));
     }
 
     pipeline.push({ $sort: sortObj });
@@ -2005,7 +2003,7 @@ const getMarketplaceVehicles = asyncHandler(
         data: [
           { $skip: skip },
           { $limit: limitNum },
-          { $project: { priceHistory: 0, _leadData: 0, leadCount: 0 } },
+          { $project: { priceHistory: 0, leadCount: 0 } },
         ],
       },
     });
