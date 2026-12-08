@@ -45,6 +45,8 @@ import { cardFailureReason, refundProblemMessage, stripeErrorForLog } from '../u
 import { notifySuperAdmins } from '../services/dealershipPayouts.service';
 import { SUPPORT_EMAIL } from '../utils/userMessages';
 import { SUPRAH_BILLING_ORG, isSuprahBilled } from '../utils/loadBilling';
+import { CUSTOMER_APP_URL, payLinkExpired, payLinkHashFrom, payLinkReturnUrls, payLinkView } from '../utils/invoicePayLink';
+import { deliverySummary, sendInvoiceToCustomer } from '../services/invoiceDelivery.service';
 
 /** The dealership an invoice belongs to: for Suprah's own shipping invoices, the load's dealership (2026-11-25). */
 const dealershipOf = (payment: { organizationId?: unknown; forOrganizationId?: unknown }) =>
@@ -53,12 +55,6 @@ const dealershipOf = (payment: { organizationId?: unknown; forOrganizationId?: u
 const stripe = new Stripe(config.stripe.secretKey, {
   apiVersion: '2026-02-25.clover',
 });
-
-const CUSTOMER_APP_URL =
-  process.env.CUSTOMER_APP_URL ||
-  process.env.CLIENT_URL ||
-  process.env.FRONTEND_URL ||
-  'http://localhost:3000';
 
 const getUserId = (req: Request): string => {
   const userId = (req.user as IUser)?._id?.toString();
@@ -1407,6 +1403,9 @@ const handleStripeWebhook = asyncHandler(async (req: Request, res: Response) => 
 });
 
 // ─── Request Payment from Customer ───────────────────────────────────────────
+// Sends the invoice by email, and by text when it has a phone number, each with
+// a private link to pay it without a Suprah account (2026-12-09). A customer
+// with an account also gets a notice in it. Staff see which ways it went out.
 const requestPaymentFromCustomer = asyncHandler(async (req: Request, res: Response) => {
   const orgId = req.orgId as string;
   const { id } = req.params;
@@ -1419,20 +1418,114 @@ const requestPaymentFromCustomer = asyncHandler(async (req: Request, res: Respon
   // SuprahPay must be on for the dealership; the request says which dealership it's from.
   const dealership = await dealershipForPayments(orgId);
 
-  const customer = await User.findOne({ email: payment.customerEmail.toLowerCase() });
-  if (!customer) throw new ApiError(404, 'Customer has not registered an account yet. Ask them to sign up first.');
-
   const dealer = req.user as IUser;
   const dealerName = dealership.name || dealer?.name || 'the dealer';
 
-  await safeCreateNotification({
+  const delivery = await sendInvoiceToCustomer(payment._id, {
+    text: true,
+    sender: { userId: String(dealer?._id ?? ''), name: dealer?.name },
+    waitBetweenSends: true,
     // SuprahPay branding with the dealership's name (decision B8, 2026-11-23).
-    userId: customer._id as any, organizationId: orgId, type: 'payment_request', title: `SuprahPay invoice from ${dealerName}`,
-    message: `${dealerName} sent you an invoice of $${payment.amount.toFixed(2)} for "${payment.description}". Open SuprahPay to pay it.`,
-    metadata: { paymentId: payment._id.toString(), amount: payment.amount, description: payment.description, invoiceNumber: payment.invoiceNumber, route: '/customer/payments' },
+    portalNotice: {
+      title: `SuprahPay invoice from ${dealerName}`,
+      message: `${dealerName} sent you an invoice of $${payment.amount.toFixed(2)} for "${payment.description}". Open SuprahPay to pay it.`,
+    },
   });
+  signalSuprahPayChange(orgId);
 
-  res.json(new ApiResponse(200, null, 'Payment request sent to customer successfully'));
+  res.json(new ApiResponse(200, delivery, deliverySummary(delivery)));
+});
+
+// ─── Private pay links: no Suprah account needed (2026-12-09) ────────────────
+// The link's secret comes in the request body (it sits after "#" in the
+// address, so it's never in a web address the server or website logs). An
+// unknown, malformed, replaced or removed secret gets the same answer, so
+// nobody can tell which invoices exist. Only what's needed to pay is shown.
+
+const PAY_LINK_NOT_FOUND = "This payment link isn't working. It may have been replaced by a newer one: use the latest link the dealership sent you, or ask them to send the invoice again.";
+
+/** The invoice a pay link opens, with the fields paying it needs. */
+async function invoiceForPayLink(secret: unknown) {
+  const hash = payLinkHashFrom(secret);
+  if (!hash) throw new ApiError(404, PAY_LINK_NOT_FOUND);
+  const payment = await Payment.findOne({ payLinkHash: hash });
+  if (!payment || payment.billedTo === 'dealership') throw new ApiError(404, PAY_LINK_NOT_FOUND);
+  return payment;
+}
+
+async function payLinkDealershipName(payment: { organizationId?: unknown; forOrganizationId?: unknown }): Promise<string> {
+  const id = dealershipOf(payment);
+  if (!mongoose.isValidObjectId(id)) return '';
+  const org = await Organization.findById(id).select('name').lean<{ name?: string }>();
+  return String(org?.name ?? '').trim();
+}
+
+// POST /api/payments/pay-link/view  { secret, left? }
+// What the pay page shows. Back from Stripe's page: a payment Stripe confirms
+// is marked paid (once); after leaving without paying ("left"), the page is
+// closed and the invoice is due again.
+const viewPayLink = asyncHandler(async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store');
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  let payment = await invoiceForPayLink(body.secret);
+
+  if (payment.status === 'processing' && payment.stripeCheckoutSessionId) {
+    try {
+      if (body.left === true) {
+        if ((await settleEarlierCheckout(payment)) !== 'paid') {
+          await Payment.updateOne({ _id: payment._id, status: 'processing' }, { $set: { status: 'pending' } });
+        }
+      } else {
+        const session = await stripe.checkout.sessions.retrieve(payment.stripeCheckoutSessionId);
+        if (session.payment_status === 'paid') {
+          const piId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
+          const claimed = await claimPaid(
+            { _id: payment._id },
+            { stripeCheckoutSessionId: session.id, ...(piId ? { stripePaymentIntentId: piId } : {}) },
+          );
+          if (claimed) await afterPaid(claimed, 'STRIPE_CHECKOUT_RETURN');
+        }
+      }
+      payment = (await Payment.findById(payment._id)) ?? payment;
+    } catch (error) {
+      // Stripe's answer can wait: the page shows what Suprah has now.
+      logger.warn({ ...stripeErrorForLog(error), paymentId: String(payment._id) }, 'Pay link: Stripe check skipped');
+    }
+  }
+
+  const view = payLinkView(payment, await payLinkDealershipName(payment));
+  res.json(new ApiResponse(200, view, 'Invoice'));
+});
+
+// POST /api/payments/pay-link/checkout  { secret }
+// Opens Stripe's payment page for the invoice, with the same checks as the
+// customer's own Pay button: unpaid, within SuprahPay's limit, never paid
+// twice (an earlier payment page or card payment is settled first).
+const payWithPayLink = asyncHandler(async (req: Request, res: Response) => {
+  res.set('Cache-Control', 'no-store');
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const payment = await invoiceForPayLink(body.secret);
+  const dealershipName = await payLinkDealershipName(payment);
+  const dealer = dealershipName || 'the dealership';
+
+  if (payment.status === 'succeeded') throw new ApiError(409, 'This invoice is already paid. Thank you!');
+  if (!isAwaitingPayment(payment.status)) {
+    throw new ApiError(400, `This invoice can't be paid anymore. If you have questions, contact ${dealer}.`);
+  }
+  if (payLinkExpired(payment.payLinkExpiresAt)) {
+    throw new ApiError(410, `This payment link has expired. Ask ${dealer} to send the invoice again.`);
+  }
+  await refuseRefundedOrOverLimit(payment, 'customer');
+
+  // A payment page or card payment was started before: make sure it wasn't paid, and close it.
+  if ((await settleEarlierCheckout(payment)) === 'paid' || (await settleEarlierCardPayment(payment)) === 'paid') {
+    throw new ApiError(409, 'This invoice is already paid. Thank you!');
+  }
+
+  const session = await buildCheckoutSession(payment, payLinkReturnUrls());
+  if (!session.url) throw new ApiError(502, "The payment page couldn't be opened. Please try again in a moment.");
+  logger.info({ paymentId: String(payment._id) }, 'Pay link: payment page opened');
+  res.json(new ApiResponse(200, { url: session.url }, 'Payment page ready'));
 });
 
 // ─── Customer: My Payments ────────────────────────────────────────────────────
@@ -1851,4 +1944,7 @@ export default {
   leaveCheckout,
   returnFromCheckout,
   cancelMyPayment,
+  // Private pay links, no account needed (2026-12-09)
+  viewPayLink,
+  payWithPayLink,
 };

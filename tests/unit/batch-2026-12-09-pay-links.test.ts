@@ -1,0 +1,504 @@
+/**
+ * Batch 2026-12-09: SuprahPay invoices sent by email and text with a private
+ * pay link, so customers can pay without a Suprah account. Stripe, the
+ * database, email and texts are stand-ins.
+ */
+jest.mock('stripe', () => {
+  const instance = {
+    webhooks: { constructEvent: jest.fn() },
+    paymentIntents: { retrieve: jest.fn(), create: jest.fn(), cancel: jest.fn() },
+    charges: { retrieve: jest.fn() },
+    customers: { list: jest.fn(), create: jest.fn(), retrieve: jest.fn((id: string) => Promise.resolve({ id })) },
+    checkout: { sessions: { retrieve: jest.fn(), create: jest.fn(), expire: jest.fn() } },
+    accounts: { retrieve: jest.fn(), create: jest.fn() },
+    accountLinks: { create: jest.fn() },
+    v2: { core: { accounts: { create: jest.fn() }, accountLinks: { create: jest.fn() } } },
+    transfers: { create: jest.fn() },
+    refunds: { create: jest.fn() },
+  };
+  return { __esModule: true, default: jest.fn(() => instance), instance };
+});
+jest.mock('../../src/models/Payment.model', () => ({
+  __esModule: true,
+  default: {
+    create: jest.fn(), findOne: jest.fn(), findById: jest.fn(), findOneAndUpdate: jest.fn(),
+    updateOne: jest.fn(() => Promise.resolve({ modifiedCount: 1 })), find: jest.fn(), aggregate: jest.fn(),
+  },
+}));
+jest.mock('../../src/models/Organization.model', () => ({
+  __esModule: true,
+  default: { findById: jest.fn(), find: jest.fn(), findOneAndUpdate: jest.fn(), updateOne: jest.fn(() => Promise.resolve()) },
+}));
+jest.mock('../../src/models/DealershipPayout.model', () => ({
+  __esModule: true,
+  default: { aggregate: jest.fn(), create: jest.fn(), updateOne: jest.fn(() => Promise.resolve()), findById: jest.fn(), find: jest.fn() },
+}));
+jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default: { create: jest.fn(() => Promise.resolve()) } }));
+jest.mock('../../src/models/SystemConfig.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findOneAndUpdate: jest.fn() } }));
+jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findById: jest.fn() } }));
+jest.mock('../../src/models/Load.model', () => ({ __esModule: true, default: { find: jest.fn() } }));
+jest.mock('../../src/services/referral.service', () => ({ __esModule: true, default: { processPaymentReward: jest.fn() } }));
+jest.mock('../../src/services/membership.service', () => ({ __esModule: true, default: {} }));
+jest.mock('../../src/services/activity.service', () => ({
+  __esModule: true,
+  default: { createActivity: jest.fn(() => Promise.resolve()), logFinancialActivity: jest.fn() },
+}));
+jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: () => null, emitToUser: jest.fn(), emitToOrg: jest.fn(), streamLogToAdmins: jest.fn() }));
+jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
+jest.mock('../../src/utils/safeNotification', () => ({ safeCreateNotification: jest.fn(() => Promise.resolve()), notifyOrgAdmins: jest.fn(() => Promise.resolve()) }));
+jest.mock('../../src/utils/suprahPayLive', () => ({ signalSuprahPayChange: jest.fn() }));
+jest.mock('../../src/services/email.service', () => ({ __esModule: true, default: { sendEmail: jest.fn() } }));
+jest.mock('../../src/services/communication.service', () => {
+  class SmsDeliveryUncertainError extends Error {
+    providerMessageId: string;
+    constructor(message: string, providerMessageId = '') {
+      super(message);
+      this.providerMessageId = providerMessageId;
+    }
+  }
+  return { sendStaffAttributedSms: jest.fn(), sendSystemSms: jest.fn(), SmsDeliveryUncertainError };
+});
+
+import crypto from 'crypto';
+import paymentController from '../../src/controllers/payment.controller';
+import Payment from '../../src/models/Payment.model';
+import Organization from '../../src/models/Organization.model';
+import SystemConfig from '../../src/models/SystemConfig.model';
+import User from '../../src/models/User.model';
+import emailService from '../../src/services/email.service';
+import * as communication from '../../src/services/communication.service';
+import logger from '../../src/utils/logger';
+import { notifyOrgAdmins, safeCreateNotification } from '../../src/utils/safeNotification';
+import { clearPlatformSettingsCache } from '../../src/services/suprahPaySettings.service';
+import { ContactRestrictedError } from '../../src/services/contactRestriction.service';
+import { SmsDestinationError } from '../../src/utils/smsDestination';
+import {
+  PAY_LINK_DAYS,
+  invoiceEmail,
+  invoiceText,
+  newPayLink,
+  payLinkExpired,
+  payLinkHash,
+  payLinkHashFrom,
+  payLinkReturnUrls,
+  payLinkUrl,
+  payLinkView,
+} from '../../src/utils/invoicePayLink';
+import { deliverySummary, emailInvoiceInBackground, sendInvoiceToCustomer } from '../../src/services/invoiceDelivery.service';
+import { redactForLog } from '../../src/utils/logRedaction';
+
+const stripe = (jest.requireMock('stripe') as { instance: any }).instance;
+const payments = Payment as unknown as Record<string, jest.Mock>;
+const orgs = Organization as unknown as Record<string, jest.Mock>;
+const configs = SystemConfig as unknown as Record<string, jest.Mock>;
+const users = User as unknown as Record<string, jest.Mock>;
+const sendEmail = (emailService as unknown as { sendEmail: jest.Mock }).sendEmail;
+const staffText = communication.sendStaffAttributedSms as unknown as jest.Mock;
+
+const ORG_ID = '64b7f0c2a1b2c3d4e5f60718';
+const PAYMENT_ID = '64b7f0c2a1b2c3d4e5f60901';
+const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
+
+const lean = (value: unknown) => {
+  const q: any = {};
+  for (const step of ['select', 'populate', 'sort', 'limit']) q[step] = jest.fn(() => q);
+  q.lean = jest.fn(() => Promise.resolve(value));
+  return q;
+};
+/** Lets background work (the automatic email) finish. */
+const settle = async () => {
+  for (let i = 0; i < 10; i += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+function call(handler: any, req: Record<string, unknown>): Promise<{ res: any; error: any }> {
+  return new Promise((resolve) => {
+    const res: any = { statusCode: 200, headers: {} as Record<string, string> };
+    res.status = jest.fn((code: number) => { res.statusCode = code; return res; });
+    res.set = jest.fn((name: string, value: string) => { res.headers[name] = value; return res; });
+    res.json = jest.fn((body: unknown) => { res.body = body; resolve({ res, error: undefined }); return res; });
+    handler({ headers: {}, params: {}, body: {}, query: {}, ...req }, res, (error: unknown) => resolve({ res, error }));
+  });
+}
+
+/** An unpaid invoice as the database holds it, with everything that must stay private. */
+const invoice = (fields: Record<string, unknown> = {}) => ({
+  _id: PAYMENT_ID,
+  organizationId: ORG_ID,
+  customerName: 'Pat Lee',
+  customerEmail: 'pat@example.com',
+  customerPhone: '(801) 555-0100',
+  notes: 'Staff only: gave a discount',
+  createdBy: 'staff-1',
+  stripeCustomerId: 'cus_1',
+  amount: 250,
+  currency: 'usd',
+  description: 'Window tint',
+  invoiceNumber: 'INV-202612-0007',
+  lineItems: [{ label: 'Window tint', kind: 'product', quantity: 1, unitPrice: 250, lineTotal: 250 }],
+  subtotal: 250,
+  taxRate: 0,
+  taxAmount: 0,
+  status: 'pending',
+  payLinkExpiresAt: new Date(Date.now() + 5 * 24 * 60 * 60 * 1000),
+  ...fields,
+});
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  clearPlatformSettingsCache();
+  orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', subscription: { tier: 'suprah_origin' } }));
+  configs.findOne.mockReturnValue(lean(null));
+  users.findOne.mockReturnValue(lean(null));
+  sendEmail.mockResolvedValue(undefined);
+  staffText.mockResolvedValue({ message: { _id: 'm-1' } });
+});
+
+describe('pay links: the link itself', () => {
+  it('is a long random secret; only its fingerprint is kept, and it works for 30 days', () => {
+    const now = new Date('2026-12-09T15:00:00.000Z');
+    const link = newPayLink(now);
+    expect(link.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(link.hash).toBe(sha256(link.secret));
+    expect(link.hash).not.toContain(link.secret);
+    expect(link.expiresAt.getTime() - now.getTime()).toBe(PAY_LINK_DAYS * 24 * 60 * 60 * 1000);
+    expect(newPayLink(now).secret).not.toBe(link.secret);
+  });
+
+  it('only a secret Suprah could have made is looked up (nothing else reaches the database)', () => {
+    const { secret } = newPayLink();
+    expect(payLinkHashFrom(secret)).toBe(payLinkHash(secret));
+    for (const bad of [undefined, null, '', 'abc', `${secret}x`, `${secret.slice(0, 42)}.`, 42, ['x'], { $ne: '' }, { $gt: '' }]) {
+      expect(payLinkHashFrom(bad)).toBeNull();
+    }
+  });
+
+  it('the secret sits after "#" (never sent to a server), and Stripe returns customers to a page without it', () => {
+    const { secret } = newPayLink();
+    const url = payLinkUrl(secret);
+    expect(url).toMatch(new RegExp(`/pay/invoice#${secret.replace(/[-]/g, '\\-')}$`));
+    const back = payLinkReturnUrls();
+    expect(back.success).toMatch(/\/pay\/invoice\?back=paid$/);
+    expect(back.cancel).toMatch(/\/pay\/invoice\?back=left$/);
+    expect(JSON.stringify(back)).not.toContain(secret);
+  });
+
+  it('a link without an end date, or past it, has expired', () => {
+    const now = new Date('2026-12-09T15:00:00.000Z');
+    expect(payLinkExpired(new Date('2026-12-10T00:00:00.000Z'), now)).toBe(false);
+    expect(payLinkExpired(new Date('2026-12-09T15:00:00.000Z'), now)).toBe(true);
+    expect(payLinkExpired(undefined, now)).toBe(true);
+    expect(payLinkExpired('not a date', now)).toBe(true);
+  });
+
+  it('when a pay link request fails, the error log hides the secret the page sent', () => {
+    const { secret } = newPayLink();
+    const logged = JSON.stringify(redactForLog({ secret, left: true }));
+    expect(logged).not.toContain(secret);
+    expect(logged).toContain('[REDACTED]');
+  });
+});
+
+describe('pay links: what the pay page shows', () => {
+  const PRIVATE = ['customerName', 'customerEmail', 'customerPhone', 'notes', 'createdBy', 'stripeCustomerId', '_id', 'organizationId', 'payLinkHash'];
+
+  it("an unpaid invoice shows what's needed to pay it, and nothing private", () => {
+    const view = payLinkView(invoice({ customerNote: 'Thanks for your order!', dueDate: new Date('2026-12-20T00:00:00.000Z') }) as any, 'Action Auto Utah');
+    expect(view).toMatchObject({
+      state: 'due',
+      dealershipName: 'Action Auto Utah',
+      invoiceNumber: 'INV-202612-0007',
+      description: 'Window tint',
+      amount: 250,
+      customerNote: 'Thanks for your order!',
+      dueDate: '2026-12-20T00:00:00.000Z',
+      lineItems: [{ label: 'Window tint', kind: 'product', quantity: 1, unitPrice: 250, lineTotal: 250 }],
+    });
+    expect(view.linkExpiresAt).toBeDefined();
+    for (const field of PRIVATE) expect(view).not.toHaveProperty(field);
+    expect(JSON.stringify(view)).not.toMatch(/pat@example\.com|555-0100|Pat Lee|Staff only/);
+  });
+
+  it('a payment that failed or was started but not finished can still be paid', () => {
+    expect(payLinkView(invoice({ status: 'failed' }) as any, 'A').state).toBe('due');
+    expect(payLinkView(invoice({ status: 'processing' }) as any, 'A').state).toBe('due');
+  });
+
+  it('paid shows a short confirmation; cancelled, refunded and expired show only the dealership', () => {
+    const paidAt = new Date('2026-12-09T16:00:00.000Z');
+    expect(payLinkView(invoice({ status: 'succeeded', paidAt }) as any, 'Action Auto Utah')).toEqual({
+      state: 'paid', dealershipName: 'Action Auto Utah', invoiceNumber: 'INV-202612-0007', amount: 250, currency: 'usd', paidAt: paidAt.toISOString(),
+    });
+    expect(payLinkView(invoice({ status: 'cancelled' }) as any, 'Action Auto Utah')).toEqual({ state: 'cancelled', dealershipName: 'Action Auto Utah' });
+    expect(payLinkView(invoice({ status: 'refunded' }) as any, 'Action Auto Utah')).toEqual({ state: 'refunded', dealershipName: 'Action Auto Utah' });
+    expect(payLinkView(invoice({ payLinkExpiresAt: new Date(Date.now() - 1000) }) as any, 'Action Auto Utah')).toEqual({ state: 'expired', dealershipName: 'Action Auto Utah' });
+  });
+});
+
+describe('pay links: the email and the text', () => {
+  const base = {
+    customerName: 'Pat Lee',
+    dealershipName: 'Action Auto Utah',
+    amount: 1250.5,
+    description: 'Window tint <script>alert(1)</script>',
+    invoiceNumber: 'INV-202612-0007',
+    dueDate: '2026-12-20T00:00:00.000Z',
+    url: 'https://app.example.com/pay/invoice#abc',
+    expiresAt: new Date('2027-01-08T15:00:00.000Z'),
+  };
+
+  it('says who it is from, how much, what for, when it is due and how to pay, in plain words', () => {
+    const email = invoiceEmail(base);
+    expect(email.subject).toBe('SuprahPay invoice from Action Auto Utah: $1,250.50');
+    expect(email.text).toContain('Hi Pat,');
+    expect(email.text).toContain('Amount: $1,250.50');
+    expect(email.text).toContain('Invoice: INV-202612-0007');
+    // A due date is a calendar day: never shown a day early.
+    expect(email.text).toContain('Due: December 20, 2026');
+    expect(email.text).toContain('Pay it here: https://app.example.com/pay/invoice#abc');
+    expect(email.text).toContain('works until January 8, 2027');
+    expect(email.text).toContain("You don't need a Suprah account to pay.");
+    expect(email.text).toContain('SuprahPay');
+    expect(email.html).toContain('href="https://app.example.com/pay/invoice#abc"');
+    expect(email.text).not.toMatch(/undefined|null/);
+  });
+
+  it("what staff typed can't add HTML to the email or lines to its headers", () => {
+    const email = invoiceEmail({ ...base, dealershipName: 'Evil\r\nBcc: someone@example.com' });
+    expect(email.subject).not.toMatch(/[\r\n]/);
+    expect(email.html).not.toContain('<script>');
+    expect(email.html).toContain('&lt;script&gt;');
+  });
+
+  it('works without the optional details', () => {
+    const email = invoiceEmail({ ...base, customerName: '', description: '', invoiceNumber: '', dueDate: null, dealershipName: '' });
+    expect(email.text).toContain('Hi there,');
+    expect(email.subject).toBe('SuprahPay invoice from Your dealership: $1,250.50');
+    expect(email.text).not.toMatch(/Due:|Invoice:|For:/);
+  });
+
+  it('the text is short, names the dealership, has the link and says how to stop texts', () => {
+    const text = invoiceText(base);
+    expect(text).toBe('Action Auto Utah: you have a SuprahPay invoice for $1,250.50. Pay it securely here: https://app.example.com/pay/invoice#abc (works until January 8, 2027). Reply STOP to opt out.');
+  });
+});
+
+describe('pay links: sending an invoice', () => {
+  const STAFF = { userId: 'staff-1', name: 'Sam' };
+  const notice = { title: 'SuprahPay invoice from Action Auto Utah', message: 'Action Auto Utah sent you an invoice of $250.00 for "Window tint". Open SuprahPay to pay it.' };
+
+  it('sends a new link by email and text, and tells a customer with an account; nothing private is logged', async () => {
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+    users.findOne.mockReturnValueOnce(lean({ _id: 'cust-1' }));
+    const logs = [jest.spyOn(logger, 'info'), jest.spyOn(logger, 'warn')];
+
+    const result = await sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF, waitBetweenSends: true, portalNotice: notice });
+    expect(result).toMatchObject({ email: 'sent', text: 'sent', portal: true });
+
+    const [filter, update] = payments.findOneAndUpdate.mock.calls[0];
+    // Only an unpaid customer invoice, and not one sent in the last 2 minutes.
+    expect(filter).toMatchObject({ _id: PAYMENT_ID, status: { $in: ['pending', 'failed', 'processing'] }, billedTo: { $ne: 'dealership' } });
+    expect(filter.$or).toHaveLength(3);
+    const storedHash: string = update.$set.payLinkHash;
+    expect(storedHash).toMatch(/^[a-f0-9]{64}$/);
+
+    // The email went to the invoice's address, in the dealership's name, with a link that matches the fingerprint.
+    const mail = sendEmail.mock.calls[0][0];
+    expect(mail).toMatchObject({ to: 'pat@example.com', organizationId: ORG_ID, subject: 'SuprahPay invoice from Action Auto Utah: $250.00' });
+    const secret = /\/pay\/invoice#([A-Za-z0-9_-]{43})/.exec(mail.text)?.[1] as string;
+    expect(sha256(secret)).toBe(storedHash);
+    expect(JSON.stringify(update)).not.toContain(secret);
+
+    // The text came from the dealership, in the staff member's name.
+    expect(staffText).toHaveBeenCalledWith(expect.objectContaining({
+      orgId: ORG_ID, toPhone: '(801) 555-0100', actor: { userId: 'staff-1', name: 'Sam' },
+      body: expect.stringContaining(`/pay/invoice#${secret}`),
+    }));
+    expect(safeCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ userId: 'cust-1', type: 'payment_request', ...notice }));
+    expect(users.findOne).toHaveBeenCalledWith({ email: 'pat@example.com', emailVerified: true });
+
+    const logged = JSON.stringify(logs.flatMap((spy) => spy.mock.calls));
+    expect(logged).not.toMatch(/pat@example\.com|555-0100|Pat Lee/);
+    expect(logged).not.toContain(secret);
+    logs.forEach((spy) => spy.mockRestore());
+  });
+
+  it('says why a text was not sent; the email still goes', async () => {
+    const send = async (fields: Record<string, unknown> = {}) => {
+      payments.findOneAndUpdate.mockResolvedValueOnce(invoice(fields));
+      return sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF });
+    };
+    expect((await send({ customerPhone: '' })).text).toBe('no_phone');
+    expect(staffText).not.toHaveBeenCalled();
+
+    staffText.mockResolvedValueOnce(false);
+    expect((await send()).text).toBe('opted_out');
+
+    staffText.mockRejectedValueOnce(new SmsDestinationError('missing', 'automated'));
+    expect((await send()).text).toBe('bad_number');
+
+    staffText.mockRejectedValueOnce(new ContactRestrictedError({ status: 'restricted', leadIds: [], onThisLead: true }));
+    expect((await send()).text).toBe('not_allowed');
+
+    staffText.mockRejectedValueOnce(new Error('provider down'));
+    const failed = await send();
+    expect(failed).toMatchObject({ email: 'sent', text: 'failed' });
+    expect(sendEmail).toHaveBeenCalledTimes(5);
+  });
+
+  it('automatic invoices are emailed only, from the system (no text)', async () => {
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+    const result = await sendInvoiceToCustomer(PAYMENT_ID, { text: false });
+    expect(result).toMatchObject({ email: 'sent', text: 'not_asked', portal: false });
+    expect(staffText).not.toHaveBeenCalled();
+    expect(communication.sendSystemSms).not.toHaveBeenCalled();
+    // No wait between automatic sends.
+    expect(payments.findOneAndUpdate.mock.calls[0][0].$or).toBeUndefined();
+  });
+
+  it("when nothing could be sent, the new link is removed and staff are told what to check", async () => {
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ customerPhone: '' }));
+    sendEmail.mockRejectedValueOnce(new Error('smtp down'));
+    await expect(sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF })).rejects.toMatchObject({
+      statusCode: 502,
+      message: "The invoice couldn't be sent: the email didn't go through. There is no phone number on it for a text. Check the customer's email address and try again in a few minutes.",
+    });
+    const hash = payments.findOneAndUpdate.mock.calls[0][1].$set.payLinkHash;
+    expect(payments.updateOne).toHaveBeenCalledWith(
+      { _id: PAYMENT_ID, payLinkHash: hash },
+      { $unset: { payLinkHash: 1, payLinkSentAt: 1, payLinkExpiresAt: 1 } },
+    );
+  });
+
+  it('refuses paid invoices, dealership bills and a second send within 2 minutes, in plain words', async () => {
+    const refused = async (current: unknown) => {
+      payments.findOneAndUpdate.mockResolvedValueOnce(null);
+      payments.findById.mockReturnValueOnce(lean(current));
+      return sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF, waitBetweenSends: true }).catch((error) => error);
+    };
+    expect(await refused({ status: 'succeeded' })).toMatchObject({ statusCode: 400, message: "This invoice isn't waiting for payment, so it can't be sent." });
+    expect(await refused({ status: 'pending', billedTo: 'dealership' })).toMatchObject({ statusCode: 400 });
+    expect(await refused({ status: 'pending', payLinkSentAt: new Date(Date.now() - 30 * 1000) })).toMatchObject({
+      statusCode: 429, message: 'This invoice was sent less than 2 minutes ago. Please wait a moment before sending it again.',
+    });
+    expect(await refused(null)).toMatchObject({ statusCode: 404 });
+    expect(sendEmail).not.toHaveBeenCalled();
+    await expect(sendInvoiceToCustomer('not-an-id', { text: false })).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it("an automatic invoice whose email didn't go through: the dealership's admins are told", async () => {
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+    sendEmail.mockRejectedValueOnce(new Error('smtp down'));
+    payments.findById.mockReturnValueOnce(lean(invoice()));
+    emailInvoiceInBackground(PAYMENT_ID);
+    await settle();
+    expect(notifyOrgAdmins).toHaveBeenCalledWith(
+      ORG_ID,
+      'general',
+      "Invoice email didn't go through",
+      "We couldn't email Pat Lee invoice INV-202612-0007 for $250.00. Check the email address on it and let them know, or ask them to sign in to Suprah to pay it.",
+      { paymentId: PAYMENT_ID, route: '/billing/payments' },
+    );
+  });
+
+  it('a shipping invoice from Suprah is sent in the name of the load’s dealership', async () => {
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ organizationId: 'suprah', forOrganizationId: ORG_ID, billedTo: 'customer' }));
+    await sendInvoiceToCustomer(PAYMENT_ID, { text: false });
+    expect(orgs.findById).toHaveBeenCalledWith(ORG_ID);
+    expect(sendEmail.mock.calls[0][0].organizationId).toBe(ORG_ID);
+  });
+
+  it('staff see which ways it went out', () => {
+    expect(deliverySummary({ email: 'sent', text: 'sent' })).toBe('Invoice sent by email and text with a link to pay.');
+    expect(deliverySummary({ email: 'sent', text: 'opted_out' })).toBe('Invoice sent by email with a link to pay. No text was sent because the customer replied STOP to texts from your dealership.');
+    expect(deliverySummary({ email: 'failed', text: 'sent' })).toBe("Invoice sent by text with a link to pay. The email didn't go through, so check the customer's email address.");
+    expect(deliverySummary({ email: 'sent', text: 'not_asked' })).toBe('Invoice sent by email with a link to pay.');
+  });
+});
+
+describe('pay links: paying without an account', () => {
+  const view = (body: Record<string, unknown>) => call(paymentController.viewPayLink, { body });
+  const pay = (body: Record<string, unknown>) => call(paymentController.payWithPayLink, { body });
+
+  it("a missing, malformed or injected secret gets the same answer and never reaches the database", async () => {
+    for (const secret of [undefined, '', 'short', { $ne: '' }, ['x']]) {
+      const { error } = await view({ secret });
+      expect(error?.statusCode).toBe(404);
+      expect(error?.message).toMatch(/This payment link isn't working/);
+    }
+    expect(payments.findOne).not.toHaveBeenCalled();
+  });
+
+  it('an unknown or replaced link, or a dealership bill, gets that same answer', async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(null);
+    expect((await view({ secret })).error?.statusCode).toBe(404);
+    expect(payments.findOne).toHaveBeenCalledWith({ payLinkHash: sha256(secret) });
+
+    payments.findOne.mockResolvedValueOnce(invoice({ organizationId: 'suprah', billedTo: 'dealership' }));
+    expect((await view({ secret })).error?.statusCode).toBe(404);
+  });
+
+  it("shows the invoice with nothing private, and isn't kept in any cache", async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(invoice());
+    const { res, error } = await view({ secret });
+    expect(error).toBeUndefined();
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body.data).toMatchObject({ state: 'due', dealershipName: 'Action Auto Utah', amount: 250 });
+    expect(JSON.stringify(res.body)).not.toMatch(/pat@example\.com|555-0100|Pat Lee|Staff only|cus_1|64b7f0c2a1b2c3d4e5f60901/);
+  });
+
+  it('back from Stripe without paying: the payment page is closed and the invoice is due again', async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(invoice({ status: 'processing', stripeCheckoutSessionId: 'cs_1' }));
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ id: 'cs_1', status: 'expired', payment_status: 'unpaid' });
+    payments.findById.mockResolvedValueOnce(invoice({ status: 'pending', stripeCheckoutSessionId: 'cs_1' }));
+    const { res } = await view({ secret, left: true });
+    expect(payments.updateOne).toHaveBeenCalledWith({ _id: PAYMENT_ID, status: 'processing' }, { $set: { status: 'pending' } });
+    expect(res.body.data.state).toBe('due');
+  });
+
+  it('back from Stripe after paying: marked paid once, and the page says so', async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(invoice({ status: 'processing', stripeCheckoutSessionId: 'cs_1' }));
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ id: 'cs_1', status: 'complete', payment_status: 'paid', payment_intent: 'pi_1' });
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ status: 'succeeded', paidAt: new Date() }));
+    users.findOne.mockReturnValue({ select: () => Promise.resolve(null) });
+    payments.findById.mockResolvedValueOnce(invoice({ status: 'succeeded', paidAt: new Date() }));
+    const { res } = await view({ secret });
+    expect(payments.findOneAndUpdate.mock.calls[0][0]).toEqual({ _id: PAYMENT_ID, status: { $nin: ['succeeded', 'refunded'] } });
+    expect(res.body.data.state).toBe('paid');
+  });
+
+  it("opens Stripe's page for an unpaid invoice; the secret never goes to Stripe", async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(invoice());
+    stripe.checkout.sessions.create.mockResolvedValueOnce({ id: 'cs_2', url: 'https://checkout.stripe.com/c/pay/cs_2' });
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ status: 'processing', stripeCheckoutSessionId: 'cs_2' }));
+    const { res, error } = await pay({ secret });
+    expect(error).toBeUndefined();
+    expect(res.body.data).toEqual({ url: 'https://checkout.stripe.com/c/pay/cs_2' });
+    const params = stripe.checkout.sessions.create.mock.calls[0][0];
+    expect(params.success_url).toMatch(/\/pay\/invoice\?back=paid$/);
+    expect(params.cancel_url).toMatch(/\/pay\/invoice\?back=left$/);
+    expect(JSON.stringify(params)).not.toContain(secret);
+    expect(params.line_items[0].price_data.unit_amount).toBe(25000);
+  });
+
+  it("refuses an expired link, a paid or cancelled invoice, and one over SuprahPay's limit", async () => {
+    const { secret } = newPayLink();
+    const tryPay = async (fields: Record<string, unknown>, platform?: Record<string, unknown>) => {
+      if (platform) configs.findOne.mockReturnValueOnce(lean({ value: platform }));
+      payments.findOne.mockResolvedValueOnce(invoice(fields));
+      return (await pay({ secret })).error;
+    };
+    expect(await tryPay({ payLinkExpiresAt: new Date(Date.now() - 1000) })).toMatchObject({
+      statusCode: 410, message: 'This payment link has expired. Ask Action Auto Utah to send the invoice again.',
+    });
+    expect(await tryPay({ status: 'succeeded' })).toMatchObject({ statusCode: 409, message: 'This invoice is already paid. Thank you!' });
+    expect(await tryPay({ status: 'cancelled' })).toMatchObject({ statusCode: 400 });
+    clearPlatformSettingsCache();
+    expect(await tryPay({}, { feePercent: 0, maxPaymentAmount: 100 })).toMatchObject({ statusCode: 400 });
+    expect(stripe.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+});

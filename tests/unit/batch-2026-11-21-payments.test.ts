@@ -49,6 +49,11 @@ jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
 jest.mock('../../src/utils/safeNotification', () => ({ safeCreateNotification: jest.fn(), notifyOrgAdmins: jest.fn() }));
 // Deleting a dealership first checks for loads with a driver on them (2026-11-23 tests).
 jest.mock('../../src/models/Load.model', () => ({ __esModule: true, default: { find: jest.fn() } }));
+// Sending an invoice with its pay link (2026-12-09) is tested in batch-2026-12-09-pay-links.test.ts.
+jest.mock('../../src/services/invoiceDelivery.service', () => {
+  const actual = jest.requireActual('../../src/services/invoiceDelivery.service');
+  return { ...actual, sendInvoiceToCustomer: jest.fn(), emailInvoiceInBackground: jest.fn() };
+});
 
 import paymentController from '../../src/controllers/payment.controller';
 import Payment from '../../src/models/Payment.model';
@@ -60,6 +65,7 @@ import { safeCreateNotification } from '../../src/utils/safeNotification';
 import { clearPlatformSettingsCache, paymentLimitProblem } from '../../src/services/suprahPaySettings.service';
 import { paymentPurposeFrom } from '../../src/utils/paymentPurpose';
 import { statementSuffixFor } from '../../src/utils/paymentBranding';
+import { sendInvoiceToCustomer } from '../../src/services/invoiceDelivery.service';
 
 const stripe = (jest.requireMock('stripe') as { instance: any }).instance;
 const payments = Payment as unknown as Record<string, jest.Mock>;
@@ -181,17 +187,25 @@ describe('payment rules: staff payment requests', () => {
     payments.findOne.mockResolvedValueOnce({ _id: 'pay-1', status: 'cancelled', amount: 50, customerEmail: 'pat@example.com' });
     let r = await call(paymentController.requestPaymentFromCustomer, { user: STAFF, orgId: ORG_ID, params: { id: 'pay-1' } });
     expect(r.error?.statusCode).toBe(400);
+    expect(sendInvoiceToCustomer).not.toHaveBeenCalled();
 
     dealership();
     payments.findOne.mockResolvedValueOnce({ _id: 'pay-1', status: 'pending', amount: 50, description: 'Wash', customerEmail: 'pat@example.com' });
-    (User.findOne as jest.Mock).mockResolvedValueOnce({ _id: 'cust-1' });
+    (sendInvoiceToCustomer as jest.Mock).mockResolvedValueOnce({ email: 'sent', text: 'no_phone', portal: true, linkExpiresAt: '2027-01-08T00:00:00.000Z' });
     r = await call(paymentController.requestPaymentFromCustomer, { user: STAFF, orgId: ORG_ID, params: { id: 'pay-1' } });
     expect(r.error).toBeUndefined();
+    // Customers no longer need a Suprah account: email and text with a pay link (2026-12-09).
     // SuprahPay branding with the dealership's name (decision B8, 2026-11-23).
-    expect((safeCreateNotification as jest.Mock).mock.calls[0][0]).toMatchObject({
-      title: 'SuprahPay invoice from Action Auto Utah',
-      message: 'Action Auto Utah sent you an invoice of $50.00 for "Wash". Open SuprahPay to pay it.',
+    expect(sendInvoiceToCustomer).toHaveBeenCalledWith('pay-1', {
+      text: true,
+      sender: { userId: 'staff-1', name: 'Sam' },
+      waitBetweenSends: true,
+      portalNotice: {
+        title: 'SuprahPay invoice from Action Auto Utah',
+        message: 'Action Auto Utah sent you an invoice of $50.00 for "Wash". Open SuprahPay to pay it.',
+      },
     });
+    expect(r.res.body.message).toBe('Invoice sent by email with a link to pay. No text was sent because the invoice has no phone number.');
   });
 });
 

@@ -79,6 +79,17 @@ export interface IPayment extends Document {
   disputedAt?: Date;
   disputeClosedAt?: Date;
 
+  /**
+   * The invoice's private pay link (2026-12-09): only a fingerprint of the
+   * link's secret is kept, and it's never sent back by a read. Sending the
+   * invoice again replaces it, so the older link stops working.
+   */
+  payLinkHash?: string;
+  /** When the invoice was last sent to the customer with a pay link. */
+  payLinkSentAt?: Date;
+  /** When that link stops working. */
+  payLinkExpiresAt?: Date;
+
   createdBy: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -163,6 +174,9 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     disputeReason: { type: String, trim: true },
     disputedAt: { type: Date },
     disputeClosedAt: { type: Date },
+    payLinkHash: { type: String, select: false, index: { unique: true, sparse: true } },
+    payLinkSentAt: { type: Date },
+    payLinkExpiresAt: { type: Date },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true }

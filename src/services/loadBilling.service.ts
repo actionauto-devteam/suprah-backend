@@ -28,6 +28,7 @@ import {
 import { dealershipForPayments, getPlatformSettings, paymentLimitProblem, suprahPayOn } from './suprahPaySettings.service';
 import { notifySuperAdmins } from './dealershipPayouts.service';
 import { closeOpenPaymentPages } from '../controllers/payment.controller';
+import { emailInvoiceInBackground } from './invoiceDelivery.service';
 
 /** The billing fields that are left out of load reads unless named. */
 export const BILLING_PRIVATE_FIELDS = '+billing.customerName +billing.customerEmail +billing.shippingPrice +billing.vehiclePrice +billing.vehicleTaxRate';
@@ -74,6 +75,8 @@ async function announceInvoice(
     );
     return;
   }
+  // Emailed with a private link to pay it, account or not (2026-12-09).
+  emailInvoiceInBackground(invoice._id);
   const customer = await User.findOne({ email: String(invoice.customerEmail ?? '').toLowerCase(), emailVerified: true }).select('_id').lean();
   if (!customer) return; // they see it once they sign up with this email
   await safeCreateNotification({
@@ -233,6 +236,8 @@ export async function issueVehicleInvoice(loadId: unknown, actorId?: string) {
     return now?.billing?.vehicleInvoiceId ? Payment.findById(now.billing.vehicleInvoiceId) : null;
   }
 
+  // Emailed with a private link to pay it, account or not (2026-12-09).
+  emailInvoiceInBackground(invoice._id);
   const customer = await User.findOne({ email: customerEmail, emailVerified: true }).select('_id').lean();
   // Otherwise they see it once they sign up with this email.
   if (customer) {

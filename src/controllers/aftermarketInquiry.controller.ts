@@ -24,6 +24,7 @@ import {
 } from "../utils/invoiceLines";
 import { FINANCE_ACCESS_MESSAGE, crmUserHasFinanceAccess } from "../utils/financeAccess";
 import { dealershipForPayments, paymentLimitProblem } from "../services/suprahPaySettings.service";
+import { emailInvoiceInBackground } from "../services/invoiceDelivery.service";
 
 
 async function resolveCustomerOrg(req: Request): Promise<string | undefined> {
@@ -483,6 +484,8 @@ export const adminCreateInvoiceForInquiry = asyncHandler(async (req: Request, re
   } catch (err) {
     logger.warn({ err }, "[AftermarketInquiry] customer invoice notification failed");
   }
+  // Also emailed, with a private link to pay it (2026-12-09).
+  emailInvoiceInBackground(payment._id);
 
   // Real-time nudge to the customer's open app, and CRM support room.
   try {
