@@ -36,7 +36,7 @@ jest.mock('../../src/models/DealershipPayout.model', () => ({
 jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default: { create: jest.fn(() => Promise.resolve()) } }));
 jest.mock('../../src/models/SystemConfig.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findOneAndUpdate: jest.fn() } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findOne: jest.fn(), findById: jest.fn() } }));
-jest.mock('../../src/models/Load.model', () => ({ __esModule: true, default: { find: jest.fn() } }));
+jest.mock('../../src/models/Load.model', () => ({ __esModule: true, default: { find: jest.fn(), findById: jest.fn() } }));
 jest.mock('../../src/services/referral.service', () => ({ __esModule: true, default: { processPaymentReward: jest.fn() } }));
 jest.mock('../../src/services/membership.service', () => ({ __esModule: true, default: {} }));
 jest.mock('../../src/services/activity.service', () => ({
@@ -85,13 +85,18 @@ import {
   payLinkView,
 } from '../../src/utils/invoicePayLink';
 import { deliverySummary, emailInvoiceInBackground, sendInvoiceToCustomer } from '../../src/services/invoiceDelivery.service';
+import { resendLoadInvoice } from '../../src/services/loadBilling.service';
+import Load from '../../src/models/Load.model';
 import { redactForLog } from '../../src/utils/logRedaction';
+import fs from 'fs';
+import path from 'path';
 
 const stripe = (jest.requireMock('stripe') as { instance: any }).instance;
 const payments = Payment as unknown as Record<string, jest.Mock>;
 const orgs = Organization as unknown as Record<string, jest.Mock>;
 const configs = SystemConfig as unknown as Record<string, jest.Mock>;
 const users = User as unknown as Record<string, jest.Mock>;
+const loads = Load as unknown as Record<string, jest.Mock>;
 const sendEmail = (emailService as unknown as { sendEmail: jest.Mock }).sendEmail;
 const staffText = communication.sendStaffAttributedSms as unknown as jest.Mock;
 
@@ -425,6 +430,101 @@ describe('pay links: sending an invoice', () => {
     expect(deliverySummary({ email: 'sent', text: 'opted_out' })).toBe('Invoice sent by email with a link to pay. No text was sent because the customer replied STOP to texts from your dealership.');
     expect(deliverySummary({ email: 'failed', text: 'sent' })).toBe("Invoice sent by text with a link to pay. The email didn't go through, so check the customer's email address.");
     expect(deliverySummary({ email: 'sent', text: 'not_asked' })).toBe('Invoice sent by email with a link to pay.');
+  });
+});
+
+describe("pay links: sending a load's invoice again", () => {
+  const LOAD_ID = '64b7f0c2a1b2c3d4e5f60a01';
+  const CAR_INVOICE_ID = '64b7f0c2a1b2c3d4e5f60902';
+  const STAFF = { userId: 'staff-1', name: 'Sam' };
+  const load = (fields: Record<string, unknown> = {}) => ({
+    _id: LOAD_ID,
+    organizationId: ORG_ID,
+    loadNumber: 'L-1042',
+    status: 'Assigned',
+    vehicles: [{ year: 2021, make: 'Toyota', model: 'Camry' }],
+    billing: { invoiceId: PAYMENT_ID, vehicleInvoiceId: CAR_INVOICE_ID },
+    ...fields,
+  });
+  // Suprah's shipping invoice to the load's customer: no phone on it.
+  const shipping = (fields: Record<string, unknown> = {}) =>
+    invoice({ organizationId: 'suprah', forOrganizationId: ORG_ID, billedTo: 'customer', customerPhone: undefined, loadId: LOAD_ID, ...fields });
+
+  it('emails the shipping invoice with a new link, in the dealership name, and tells a customer with an account', async () => {
+    loads.findById.mockReturnValueOnce(lean(load()));
+    payments.findById.mockReturnValueOnce(lean({ _id: PAYMENT_ID, amount: 250 }));
+    payments.findOneAndUpdate.mockResolvedValueOnce(shipping());
+    users.findOne.mockReturnValueOnce(lean({ _id: 'cust-1' }));
+
+    const result = await resendLoadInvoice(LOAD_ID, ORG_ID, 'shipping', STAFF);
+    expect(result).toMatchObject({ email: 'sent', text: 'not_asked', portal: true });
+    expect(deliverySummary(result)).toBe('Invoice sent by email with a link to pay.');
+
+    // The same one-step claim as any send: unpaid, not a dealership's bill, and not sent in the last 2 minutes.
+    const [filter, update] = payments.findOneAndUpdate.mock.calls[0];
+    expect(filter).toMatchObject({ _id: PAYMENT_ID, status: { $in: ['pending', 'failed', 'processing'] }, billedTo: { $ne: 'dealership' } });
+    expect(filter.$or).toHaveLength(3);
+    expect(update.$set.payLinkHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(sendEmail).toHaveBeenCalledWith(expect.objectContaining({ to: 'pat@example.com', organizationId: ORG_ID }));
+    expect(staffText).not.toHaveBeenCalled();
+    expect(safeCreateNotification).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'cust-1',
+      title: 'SuprahPay invoice from Action Auto Utah',
+      message: 'Action Auto Utah sent you an invoice of $250.00 for shipping your vehicle (load L-1042). Open SuprahPay to pay it.',
+    }));
+  });
+
+  it("the car invoice names the car in the customer's notice", async () => {
+    loads.findById.mockReturnValueOnce(lean(load()));
+    payments.findById.mockReturnValueOnce(lean({ _id: CAR_INVOICE_ID, amount: 21650 }));
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ _id: CAR_INVOICE_ID, amount: 21650, customerPhone: undefined }));
+    users.findOne.mockReturnValueOnce(lean({ _id: 'cust-1' }));
+
+    await resendLoadInvoice(LOAD_ID, ORG_ID, 'car', STAFF);
+    expect(payments.findById).toHaveBeenCalledWith(CAR_INVOICE_ID);
+    expect(payments.findOneAndUpdate.mock.calls[0][0]).toMatchObject({ _id: CAR_INVOICE_ID });
+    expect(safeCreateNotification).toHaveBeenCalledWith(expect.objectContaining({
+      message: 'Action Auto Utah sent you an invoice of $21,650.00 for your vehicle (2021 Toyota Camry). Open SuprahPay to pay it.',
+    }));
+  });
+
+  it("refuses another dealership's load, a cancelled load, a missing invoice and an unknown choice; nothing is sent", async () => {
+    await expect(resendLoadInvoice(LOAD_ID, ORG_ID, 'everything', STAFF)).rejects.toMatchObject({ statusCode: 400, message: 'Choose which invoice to send again.' });
+
+    loads.findById.mockReturnValueOnce(lean(load({ organizationId: '64b7f0c2a1b2c3d4e5f60799' })));
+    await expect(resendLoadInvoice(LOAD_ID, ORG_ID, 'shipping', STAFF)).rejects.toMatchObject({ statusCode: 404 });
+
+    loads.findById.mockReturnValueOnce(lean(load({ status: 'Cancelled' })));
+    await expect(resendLoadInvoice(LOAD_ID, ORG_ID, 'shipping', STAFF)).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/cancelled/) });
+
+    loads.findById.mockReturnValueOnce(lean(load({ billing: {} })));
+    await expect(resendLoadInvoice(LOAD_ID, ORG_ID, 'car', STAFF)).rejects.toMatchObject({ statusCode: 400, message: 'This load has no car invoice to send.' });
+
+    loads.findById.mockReturnValueOnce(lean(load()));
+    orgs.findById.mockReturnValueOnce(lean({ _id: ORG_ID, suprahPay: { enabled: false } }));
+    await expect(resendLoadInvoice(LOAD_ID, ORG_ID, 'shipping', STAFF)).rejects.toMatchObject({ statusCode: 403 });
+
+    expect(payments.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('a paid invoice, a dealership bill or one sent moments ago is refused in plain words', async () => {
+    const refused = async (current: Record<string, unknown>) => {
+      loads.findById.mockReturnValueOnce(lean(load()));
+      payments.findById.mockReturnValueOnce(lean({ _id: PAYMENT_ID, amount: 250 }));
+      payments.findOneAndUpdate.mockResolvedValueOnce(null);
+      payments.findById.mockReturnValueOnce(lean(current));
+      return resendLoadInvoice(LOAD_ID, ORG_ID, 'shipping', STAFF).catch((error) => error);
+    };
+    expect(await refused({ status: 'succeeded', billedTo: 'customer' })).toMatchObject({ statusCode: 400, message: "This invoice isn't waiting for payment, so it can't be sent." });
+    expect(await refused({ status: 'pending', billedTo: 'dealership' })).toMatchObject({ statusCode: 400, message: expect.stringMatching(/dealership's bill/) });
+    expect(await refused({ status: 'pending', billedTo: 'customer', payLinkSentAt: new Date() })).toMatchObject({ statusCode: 429 });
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it('only staff with Finance access can reach it', () => {
+    const routes = fs.readFileSync(path.join(__dirname, '../../src/routes/load.routes.ts'), 'utf8');
+    expect(routes).toContain('router.post("/:id/billing/send-again", staffOnly, requireFinanceAccess, loadController.resendLoadInvoiceToCustomer);');
   });
 });
 

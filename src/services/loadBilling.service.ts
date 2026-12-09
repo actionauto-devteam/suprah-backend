@@ -28,7 +28,7 @@ import {
 import { dealershipForPayments, getPlatformSettings, paymentLimitProblem, suprahPayOn } from './suprahPaySettings.service';
 import { notifySuperAdmins } from './dealershipPayouts.service';
 import { closeOpenPaymentPages } from '../controllers/payment.controller';
-import { emailInvoiceInBackground } from './invoiceDelivery.service';
+import { InvoiceDelivery, InvoiceSender, emailInvoiceInBackground, sendInvoiceToCustomer } from './invoiceDelivery.service';
 
 /** The billing fields that are left out of load reads unless named. */
 export const BILLING_PRIVATE_FIELDS = '+billing.customerName +billing.customerEmail +billing.shippingPrice +billing.vehiclePrice +billing.vehicleTaxRate';
@@ -265,6 +265,54 @@ export async function sendVehicleInvoice(loadId: unknown, organizationId: string
   }
   await issueVehicleInvoice(load._id, userId);
   return Load.findById(load._id).select(BILLING_ALL_FIELDS).lean();
+}
+
+export type LoadInvoiceKind = 'shipping' | 'car';
+
+/**
+ * Sends a load's unpaid invoice to its customer again (2026-12-09): the
+ * shipping invoice, or the dealership's car invoice. By email with a new
+ * private link to pay, and the older link stops working; a load has no phone
+ * number, so there's no text. A customer with a Suprah account also gets a
+ * notice there. Refused when the invoice is paid, cancelled or a dealership's
+ * bill, or was sent less than 2 minutes ago.
+ */
+export async function resendLoadInvoice(
+  loadId: unknown,
+  organizationId: string,
+  kind: unknown,
+  sender: InvoiceSender,
+): Promise<InvoiceDelivery> {
+  if (kind !== 'shipping' && kind !== 'car') throw new ApiError(400, 'Choose which invoice to send again.');
+  const load = await Load.findById(loadId)
+    .select('organizationId loadNumber status vehicles.year vehicles.make vehicles.model billing.invoiceId billing.vehicleInvoiceId')
+    .lean();
+  if (!load || String(load.organizationId) !== String(organizationId)) throw new ApiError(404, 'That load could not be found.');
+  if (load.status === 'Cancelled') throw new ApiError(400, "This load was cancelled, so its invoices can't be sent.");
+  if (!(await loadBillingOn(organizationId))) throw new ApiError(403, "SuprahPay isn't turned on for your dealership.");
+
+  const invoiceId = kind === 'shipping' ? load.billing?.invoiceId : load.billing?.vehicleInvoiceId;
+  const invoice = invoiceId ? await Payment.findById(invoiceId).select('amount').lean() : null;
+  if (!invoice) {
+    throw new ApiError(400, kind === 'shipping' ? 'This load has no shipping invoice to send.' : 'This load has no car invoice to send.');
+  }
+
+  const dealership = await Organization.findById(load.organizationId).select('name').lean();
+  const dealershipName = String(dealership?.name ?? '').trim();
+  const from = dealershipName || 'Your dealership';
+  const amount = money(Number(invoice.amount) || 0);
+  // The same notice the customer's account got when the invoice was first sent.
+  const portalNotice = kind === 'shipping'
+    ? {
+        title: dealershipName ? `SuprahPay invoice from ${dealershipName}` : 'SuprahPay invoice for your shipment',
+        message: `${from} sent you an invoice of ${amount} for shipping your vehicle (load ${load.loadNumber}). Open SuprahPay to pay it.`,
+      }
+    : {
+        title: dealershipName ? `SuprahPay invoice from ${dealershipName}` : 'SuprahPay invoice for your vehicle',
+        message: `${from} sent you an invoice of ${amount} for your vehicle (${carsOnLoad((load as any).vehicles)}). Open SuprahPay to pay it.`,
+      };
+
+  return sendInvoiceToCustomer(invoice._id, { text: false, sender, waitBetweenSends: true, portalNotice });
 }
 
 /** Cancels an unpaid invoice (closing its open payment page first). 'paid' when it was paid a moment ago. */
