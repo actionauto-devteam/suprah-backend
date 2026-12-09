@@ -26,11 +26,14 @@ export function customerName(c: any): string {
 /**
  * The label to show for a deal's stage. A closed deal that was marked Sold or
  * Closed as declined shows that instead of the raw stage name.
+ *   stageLabelOf('cancelled', 'declined') → 'Declined'
+ *   stageLabelOf('funded', 'sold')        → 'Sold'
+ *   stageLabelOf('funded')                → 'Funded'
  */
-export function stageLabelOf(d: any): string {
-  if (d?.closedAs === 'sold') return 'Sold';
-  if (d?.closedAs === 'declined') return 'Declined';
-  return STAGE_LABELS[d?.stage as keyof typeof STAGE_LABELS] || d?.stage || '';
+export function stageLabelOf(stage: string, closedAs?: string | null): string {
+  if (closedAs === 'sold') return 'Sold';
+  if (closedAs === 'declined') return 'Declined';
+  return STAGE_LABELS[stage as keyof typeof STAGE_LABELS] || stage || '';
 }
 
 export function toDealSummary(d: any) {
@@ -42,7 +45,7 @@ export function toDealSummary(d: any) {
     dealNumber: d.dealNumber,
     source: d.source,
     stage: d.stage,
-    stageLabel: stageLabelOf(d),
+    stageLabel: stageLabelOf(d.stage, d.closedAs),
     closedAs: d.closedAs || null,
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
