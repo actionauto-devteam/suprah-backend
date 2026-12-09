@@ -4,7 +4,7 @@ import CannedReply from '../models/cannedReply.model';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
-import { canMergeLeads } from '../services/leadIntakeReview.service';
+import { canMergeLeads, isActiveCrmMember } from '../services/leadIntakeReview.service';
 import { resolveCrmStaff } from '../utils/crmStaff';
 
 const has = (body: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(body, key);
@@ -18,6 +18,13 @@ export async function cannedReplyOwnerIds(orgId: string, crmUser: any, user?: an
 }
 
 export async function canShareWithTeam(req: Request): Promise<boolean> {
+  const orgId = req.orgId;
+  const actingUser: any = req.crmUser || req.user;
+  if (!orgId || !actingUser) return false;
+  return isActiveCrmMember(actingUser, orgId);
+}
+
+export async function canManageAllReplies(req: Request): Promise<boolean> {
   const orgId = req.orgId;
   const actingUser: any = req.crmUser || req.user;
   if (!orgId || !actingUser) return false;
@@ -48,23 +55,24 @@ async function findEditable(req: Request) {
   const reply = await CannedReply.findOne({ _id: id, organizationId: orgId });
   if (!reply) throw new ApiError(404, 'Canned reply not found');
   const mine = ownerIds.includes(String(reply.createdBy));
-  const canShare = await canShareWithTeam(req);
-  if (!mine && !canShare) {
+  const [canShare, canManage] = await Promise.all([canShareWithTeam(req), canManageAllReplies(req)]);
+  if (!mine && !canManage && !(reply.sharedWithTeam === true && canShare)) {
     if (!reply.sharedWithTeam) throw new ApiError(404, 'Canned reply not found');
     throw new ApiError(403, 'Only the person who made this reply, a manager or an admin can change it');
   }
-  return { reply, canShare };
+  return { reply, canShare, canManage, mine };
 }
 
 export const getCannedReplyAccess = asyncHandler(async (req: Request, res: Response) => {
   await requireContext(req);
-  res.json(new ApiResponse(200, { canShareWithTeam: await canShareWithTeam(req) }));
+  const [canShare, canManage] = await Promise.all([canShareWithTeam(req), canManageAllReplies(req)]);
+  res.json(new ApiResponse(200, { canShareWithTeam: canShare, canSeeAllReplies: canManage }));
 });
 
 export const getCannedReplies = asyncHandler(async (req: Request, res: Response) => {
   const { orgId, ownerIds } = await requireContext(req);
-  const canShare = await canShareWithTeam(req);
-  const showAll = canShare && String(req.query.scope || '') === 'all';
+  const [canShare, canManage] = await Promise.all([canShareWithTeam(req), canManageAllReplies(req)]);
+  const showAll = canManage && String(req.query.scope || '') === 'all';
 
   const replies = await CannedReply.find(showAll ? { organizationId: orgId } : visibleFilter(orgId, ownerIds))
     .sort({ sortOrder: 1, usageCount: -1, createdAt: -1 })
@@ -76,7 +84,7 @@ export const getCannedReplies = asyncHandler(async (req: Request, res: Response)
       ...reply,
       sharedWithTeam: reply.sharedWithTeam === true,
       mine,
-      canEdit: mine || canShare,
+      canEdit: mine || canManage || (reply.sharedWithTeam === true && canShare),
     };
   });
 
@@ -97,7 +105,7 @@ export const createCannedReply = asyncHandler(async (req: Request, res: Response
 
   const shared = sharedWithTeam === true;
   if (shared && !(await canShareWithTeam(req))) {
-    throw new ApiError(403, 'Only a manager or an admin can share a reply with the team');
+    throw new ApiError(403, 'You need an active CRM account to share a reply with the team');
   }
 
   const reply = await CannedReply.create({
@@ -114,7 +122,7 @@ export const createCannedReply = asyncHandler(async (req: Request, res: Response
 });
 
 export const updateCannedReply = asyncHandler(async (req: Request, res: Response) => {
-  const { reply, canShare } = await findEditable(req);
+  const { reply, canShare, canManage, mine } = await findEditable(req);
 
   const body = req.body || {};
 
@@ -134,7 +142,10 @@ export const updateCannedReply = asyncHandler(async (req: Request, res: Response
   if (has(body, 'sharedWithTeam')) {
     const shared = body.sharedWithTeam === true;
     if (shared !== reply.sharedWithTeam && !canShare) {
-      throw new ApiError(403, 'Only a manager or an admin can share a reply with the team');
+      throw new ApiError(403, 'You need an active CRM account to share a reply with the team');
+    }
+    if (!shared && reply.sharedWithTeam === true && !mine && !canManage) {
+      throw new ApiError(403, 'Only the person who made this reply, a manager or an admin can make it private');
     }
     reply.sharedWithTeam = shared;
     reply.isShared = shared;

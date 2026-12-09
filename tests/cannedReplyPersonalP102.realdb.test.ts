@@ -95,35 +95,44 @@ describe('Real-DB: quick replies are personal unless shared with the team (local
     expect(mine[0]).toMatchObject({ mine: true, canEdit: true, sharedWithTeam: false });
   });
 
-  it('tells reps they cannot share and managers or admins they can', async () => {
-    expect((await call(getCannedReplyAccess, 'repA')).body).toEqual({ canShareWithTeam: false });
-    expect((await call(getCannedReplyAccess, 'manager')).body).toEqual({ canShareWithTeam: true });
-    expect((await call(getCannedReplyAccess, 'admin')).body).toEqual({ canShareWithTeam: true });
-    expect((await call(getCannedReplyAccess, 'synthetic')).body).toEqual({ canShareWithTeam: true });
+  it('tells everyone they can share with the team, and only managers or admins that they can see all replies', async () => {
+    expect((await call(getCannedReplyAccess, 'repA')).body).toEqual({ canShareWithTeam: true, canSeeAllReplies: false });
+    expect((await call(getCannedReplyAccess, 'manager')).body).toEqual({ canShareWithTeam: true, canSeeAllReplies: true });
+    expect((await call(getCannedReplyAccess, 'admin')).body).toEqual({ canShareWithTeam: true, canSeeAllReplies: true });
+    expect((await call(getCannedReplyAccess, 'synthetic')).body).toEqual({ canShareWithTeam: true, canSeeAllReplies: true });
   });
 
-  it('lets a rep make a personal reply but not a team one', async () => {
-    const blocked = await call(createCannedReply, 'repB', { body: { title: 'B team', body: 'Hello', sharedWithTeam: true } });
-    expect(blocked.code).toBe(403);
+  it('lets a rep make a personal reply and a team one, and another rep remove the team one', async () => {
     const made = await call(createCannedReply, 'repB', { body: { title: 'B personal', body: 'Hello there' } });
     expect(made.code).toBe(201);
     expect(made.body.sharedWithTeam).toBe(false);
+    const team = await call(createCannedReply, 'repB', { body: { title: 'B team', body: 'Hello', sharedWithTeam: true } });
+    expect(team.code).toBe(201);
+    expect(team.body.sharedWithTeam).toBe(true);
+    expect(await titles('repA')).toEqual(['B team', 'Old A reply']);
+    const forA = ((await call(getCannedReplies, 'repA')).body as any[]).find((reply) => reply.title === 'B team');
+    expect(forA).toMatchObject({ mine: false, canEdit: true, sharedWithTeam: true });
+    expect((await call(deleteCannedReply, 'repA', { params: { id: String(team.body._id) } })).code).toBe(200);
     expect(await titles('repB')).toEqual(['B personal']);
     expect(await titles('repA')).toEqual(['Old A reply']);
   });
 
-  it('shows a manager team reply to everyone, read-only for reps', async () => {
+  it('shows a manager team reply to everyone, and any rep can edit it', async () => {
     const made = await call(createCannedReply, 'manager', { body: { title: 'test', body: 'Team greeting', sharedWithTeam: true } });
     expect(made.code).toBe(201);
     expect(await titles('repA')).toEqual(['Old A reply', 'test']);
     expect(await titles('repB')).toEqual(['B personal', 'test']);
     const forA = ((await call(getCannedReplies, 'repA')).body as any[]).find((reply) => reply.title === 'test');
-    expect(forA).toMatchObject({ mine: false, canEdit: false, sharedWithTeam: true });
+    expect(forA).toMatchObject({ mine: false, canEdit: true, sharedWithTeam: true });
 
     const teamId = String(made.body._id);
-    expect((await call(updateCannedReply, 'repA', { params: { id: teamId }, body: { title: 'hacked' } })).code).toBe(403);
-    expect((await call(deleteCannedReply, 'repA', { params: { id: teamId } })).code).toBe(403);
-    expect(await CannedReply.countDocuments({ _id: teamId, title: 'test' })).toBe(1);
+    const edited = await call(updateCannedReply, 'repA', { params: { id: teamId }, body: { body: 'Team greeting, updated' } });
+    expect(edited.code).toBe(200);
+    expect(await CannedReply.countDocuments({ _id: teamId, title: 'test', body: 'Team greeting, updated' })).toBe(1);
+    const unshare = await call(updateCannedReply, 'repA', { params: { id: teamId }, body: { sharedWithTeam: false } });
+    expect(unshare.code).toBe(403);
+    expect(unshare.message).toBe('Only the person who made this reply, a manager or an admin can make it private');
+    expect(await CannedReply.countDocuments({ _id: teamId, sharedWithTeam: true })).toBe(1);
   });
 
   it('hides one rep reply from another rep for edit, delete and use', async () => {
@@ -137,11 +146,12 @@ describe('Real-DB: quick replies are personal unless shared with the team (local
     expect((await CannedReply.findById(id).lean() as any).usageCount).toBe(1);
   });
 
-  it('lets the owner edit their own reply but not share it', async () => {
+  it('lets the owner edit and share their own reply', async () => {
     const edited = await call(updateCannedReply, 'repA', { params: { id: oldReplyId }, body: { title: 'Old A reply', body: 'Updated text' } });
     expect(edited.code).toBe(200);
     expect(edited.body.body).toBe('Updated text');
-    expect((await call(updateCannedReply, 'repA', { params: { id: oldReplyId }, body: { sharedWithTeam: true } })).code).toBe(403);
+    expect((await call(updateCannedReply, 'repA', { params: { id: oldReplyId }, body: { sharedWithTeam: true } })).code).toBe(200);
+    expect(await titles('repB')).toEqual(['B personal', 'Old A reply', 'test']);
     expect((await call(updateCannedReply, 'repA', { params: { id: oldReplyId }, body: { sharedWithTeam: false } })).code).toBe(200);
   });
 

@@ -483,6 +483,7 @@ describe('Phase 91: replies and the no-show text', () => {
     expect(link.appointmentId ?? null).toBeNull();
     const notice: any = await Notification.findOne({ 'metadata.appointmentId': String(appointment._id), title: 'Cancelled by text' }).lean();
     expect(notice?.message).toBe(`Pat Lee cancelled their test drive for ${whenText(appointment.startTime)} by text.`);
+    expect(notice?.metadata?.route).toBe(`/crm/leads?leadId=${lead._id}`);
     expect(((await Lead.findById(lead._id).lean()) as any).status).toBe(statusBefore);
   });
 
@@ -527,6 +528,8 @@ describe('Phase 91: replies and the no-show text', () => {
     const link: any = await BookingLink.findOne({ leadId: missed.lead._id, createdByName: 'Appointment texts' }).lean();
     expect(link.appointmentId ?? null).toBeNull();
     expect(await Notification.exists({ 'metadata.appointmentId': String(missed.appointment._id), type: 'appointment_reschedule_requested' })).toBeTruthy();
+    const rescheduleNotice: any = await Notification.findOne({ 'metadata.appointmentId': String(missed.appointment._id), type: 'appointment_reschedule_requested' }).lean();
+    expect(rescheduleNotice?.metadata?.route).toBe(`/crm/leads?leadId=${missed.lead._id}`);
 
     const gone = await staffBook(at(dayPlus(9), '12:00'));
     await Appointment.updateOne({ _id: gone.appointment._id }, { $set: { status: 'no-show' } });

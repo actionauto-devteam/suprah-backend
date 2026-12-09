@@ -4,6 +4,8 @@ import Lead from '../models/lead.model';
 import Appointment from '../models/Appointment.model';
 import AiAgentTask from '../models/AiAgentTask.model';
 import { Conversation } from '../models/communication.model';
+import WebChatSession from '../models/WebChatSession.model';
+import LeadInquiry from '../models/LeadInquiry.model';
 import LeadCombineRun from '../models/LeadCombineRun.model';
 import LeadCombineRecord from '../models/LeadCombineRecord.model';
 import LeadIntakeAudit from '../models/LeadIntakeAudit.model';
@@ -17,7 +19,7 @@ import { emitToOrg } from '../utils/socketEmitter';
 import { moveLeadAwaitingReply } from '../utils/leadActivity';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
-import { clearSplitAfterOwnerChange } from './leadSplit.service';
+import { clearSplitAfterOwnerChange, isSoldStatus } from './leadSplit.service';
 
 export const MAX_COMBINE_GROUP_SIZE = 10;
 const MAX_SCANNED_LEADS = 50_000;
@@ -153,8 +155,8 @@ async function combineWithinLock(
     runId: options.runId || null,
     mainLeadId: main._id,
     combinedLeads: duplicates.map((doc) => ({ leadId: doc._id, previousStatus: doc.status })),
-    moved: { appointments: [], aiTasks: [], conversations: [] },
-    mainBefore: { assignedTo: main.assignedTo || null, inquiryCount: main.inquiryCount ?? null },
+    moved: { appointments: [], aiTasks: [], conversations: [], webChatSessions: [] },
+    mainBefore: { assignedTo: main.assignedTo || null, inquiryCount: main.inquiryCount ?? null, intakeIdentity: main.intakeIdentity || null },
     mainAfter: {},
     state: 'applying',
   });
@@ -178,7 +180,7 @@ async function combineWithinLock(
 
   const combinedIds = combined.map((doc) => doc._id);
   const orgIds = { $in: [organizationId, new mongoose.Types.ObjectId(organizationId)] };
-  const [appointments, aiTasks, conversations] = await Promise.all([
+  const [appointments, aiTasks, conversations, webChatSessions] = await Promise.all([
     moveRecords(Appointment, {
       organizationId: String(organizationId),
       leadId: { $in: combinedIds },
@@ -187,6 +189,7 @@ async function combineWithinLock(
     }, main._id),
     moveRecords(AiAgentTask, { organizationId: String(organizationId), leadId: { $in: combinedIds }, status: 'pending' }, main._id),
     moveRecords(Conversation, { orgId: orgIds, leadId: { $in: combinedIds } }, main._id),
+    moveRecords(WebChatSession, { organizationId: String(organizationId), leadId: { $in: combinedIds } }, main._id),
   ]);
 
   const inquiryCount = [main, ...combined].reduce((total, doc) => total + (doc.inquiryCount || 1), 0);
@@ -202,10 +205,13 @@ async function combineWithinLock(
     ? combined.find((doc) => effectiveContact(doc).normalizedEmail)
     : null;
   const filledContact = { phone: phoneDonor ? String(phoneDonor.phone) : null, email: emailDonor ? String(emailDonor.email) : null };
+  const confirmsChat = Boolean(staff) && main.intakeIdentity === 'unverified';
   await Lead.findOneAndUpdate(
     { _id: main._id, organizationId },
     {
+      ...(confirmsChat ? { $unset: { intakeIdentity: 1 } } : {}),
       $set: {
+        ...(confirmsChat ? { 'customerLink.status': 'pending', 'customerLink.nextRetryAt': now } : {}),
         inquiryCount,
         ...(lastInquiryAt ? { lastInquiryAt: new Date(lastInquiryAt) } : {}),
         ...(newAssignee ? { assignedTo: newAssignee, assignedAt: now } : {}),
@@ -223,12 +229,13 @@ async function combineWithinLock(
       $set: {
         state: 'applied',
         combinedLeads: combined.map((doc) => ({ leadId: doc._id, previousStatus: doc.status })),
-        moved: { appointments, aiTasks, conversations },
+        moved: { appointments, aiTasks, conversations, webChatSessions },
         mainAfter: { assignedTo: newAssignee || main.assignedTo || null, inquiryCount },
         filledContact,
       },
     },
   );
+  if (staff) await settleChatReviews(organizationId, main, combined, staff, now);
   await LeadIntakeAudit.create({
     organizationId,
     event: 'duplicates_combined',
@@ -244,6 +251,48 @@ async function combineWithinLock(
     emitToOrg(organizationId, 'lead:update', { _id: String(id), leadId: String(id) });
   }
   return { mainLeadId: String(main._id), combinedLeadIds: combinedIds.map(String) };
+}
+
+async function settleChatReviews(organizationId: string, main: any, combined: any[], staff: StaffActor, now: Date) {
+  const combinedIds = new Set(combined.map((doc) => String(doc._id)));
+  for (const doc of [main, ...combined]) {
+    if (doc.intakeIdentity !== 'unverified' || !doc.sourceInquiryId) continue;
+    const isMain = String(doc._id) === String(main._id);
+    const inquiry: any = await LeadInquiry.findOne({
+      _id: doc.sourceInquiryId,
+      organizationId,
+      'review.state': 'pending',
+      'review.kind': 'possible_match',
+    })
+      .select('review.candidateLeadIds')
+      .lean();
+    if (!inquiry) continue;
+    if (isMain && !(inquiry.review?.candidateLeadIds || []).some((id: unknown) => combinedIds.has(String(id)))) continue;
+    const settled = await LeadInquiry.updateOne(
+      { _id: inquiry._id, organizationId, 'review.state': 'pending' },
+      {
+        $set: {
+          'review.state': 'resolved',
+          'review.resolution': 'associated',
+          'review.resolvedBy': { userId: staff.userId || undefined, name: staff.name || undefined },
+          'review.resolvedAt': now,
+          'review.note': `Combined with lead ${isMain ? [...combinedIds].join(', ') : String(main._id)}`,
+        },
+        $inc: { version: 1 },
+      },
+    );
+    if (settled.modifiedCount !== 1) continue;
+    await LeadIntakeAudit.create({
+      organizationId,
+      event: 'review_resolved',
+      actor: { kind: 'staff', userId: staff.userId || null, name: staff.name || null },
+      inquiryId: inquiry._id,
+      leadId: main._id,
+      resolution: 'associated',
+      reason: 'Settled by combining the leads',
+    }).catch((err) => logger.warn({ err, inquiryId: String(inquiry._id) }, '[LeadCombine] Review audit was not saved'));
+    emitToOrg(organizationId, 'lead:review', { inquiryId: String(inquiry._id), resolved: true });
+  }
 }
 
 export async function combineLeadGroup(
@@ -281,23 +330,25 @@ export async function combineLeadsManually(input: {
   mergeLeadId: string;
   actor: StaffActor;
   note?: string | null;
+  allowSold?: boolean;
 }): Promise<CombineResult> {
   const { organizationId } = input;
+  const allowSold = input.allowSold !== false;
   const keepLeadId = String(input.keepLeadId || '');
   const mergeLeadId = String(input.mergeLeadId || '');
   if (!mongoose.isValidObjectId(keepLeadId) || !mongoose.isValidObjectId(mergeLeadId)) throw new ApiError(400, 'Pick the lead to merge.');
   if (keepLeadId === mergeLeadId) throw new ApiError(400, 'Pick a different lead.');
   const note = input.note ? String(input.note).replace(/\s+/g, ' ').trim().slice(0, 500) || null : null;
   const load = async () => Lead.find({ _id: { $in: [keepLeadId, mergeLeadId] }, organizationId })
-    .select(`${COMBINE_FIELDS} intakeIdentity combinedInto`)
+    .select(`${COMBINE_FIELDS} intakeIdentity sourceInquiryId combinedInto`)
     .lean();
   const ensureMergeable = (docs: any[]) => {
     if (docs.length !== 2) throw new ApiError(404, 'That lead was not found.');
     if (docs.some((doc) => doc.combinedInto?.leadId)) {
       throw new ApiError(409, 'One of these leads was already merged into another lead. Open that lead instead.');
     }
-    if (docs.some((doc) => doc.intakeIdentity === 'unverified')) {
-      throw new ApiError(409, 'This is an unverified chat. Use Link to a lead instead.');
+    if (!allowSold && docs.some((doc) => isSoldStatus(doc.status))) {
+      throw new ApiError(403, 'One of these leads is sold, so only a manager or an admin can combine it.');
     }
   };
   const first = await load();
@@ -310,9 +361,18 @@ export async function combineLeadsManually(input: {
     return result;
   };
   const keys = lockKeysFor(first);
-  return keys.length
-    ? withLeadIntakeLock(organizationId, keys, ({ confirmHeld }) => run(confirmHeld))
-    : run(async () => undefined);
+  const result = keys.length
+    ? await withLeadIntakeLock(organizationId, keys, ({ confirmHeld }) => run(confirmHeld))
+    : await run(async () => undefined);
+  if (first.some((doc: any) => String(doc._id) === keepLeadId && doc.intakeIdentity === 'unverified')) {
+    try {
+      const { syncLeadCustomerSafely } = await import('./customerIdentity.service');
+      await syncLeadCustomerSafely(organizationId, keepLeadId);
+    } catch (err) {
+      logger.warn({ err, leadId: keepLeadId }, '[LeadCombine] Customer record link will be retried');
+    }
+  }
+  return result;
 }
 
 async function claimRun(organizationId: string, owner: string) {
@@ -443,22 +503,40 @@ export async function combineInfoForLead(organizationId: string, lead: any) {
   return record ? { combined: { count: record.combinedLeads.length, at: record.createdAt } } : null;
 }
 
+const latestAppliedRecord = (organizationId: string, leadId: string) => LeadCombineRecord.findOne({
+  organizationId,
+  state: 'applied',
+  $or: [{ mainLeadId: leadId }, { 'combinedLeads.leadId': leadId }],
+})
+  .sort({ createdAt: -1 })
+  .lean();
+
+const soldInCombine = (record: any, docs: any[]) =>
+  record.combinedLeads.some((entry: any) => isSoldStatus(entry.previousStatus)) || docs.some((doc) => isSoldStatus(doc.status));
+
+export async function undoNeedsManager(organizationId: string, leadId: string): Promise<boolean> {
+  if (!mongoose.isValidObjectId(leadId)) return false;
+  const record: any = await latestAppliedRecord(organizationId, leadId);
+  if (!record) return false;
+  const leadIds = [record.mainLeadId, ...record.combinedLeads.map((entry: any) => entry.leadId)];
+  const docs = await Lead.find({ _id: { $in: leadIds }, organizationId }).select('status').lean();
+  return soldInCombine(record, docs);
+}
+
 export async function undoLeadCombine(
   organizationId: string,
   leadId: string,
   actor: { userId?: string | null; name?: string | null },
+  options: { allowSold?: boolean } = {},
 ) {
   if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
-  const record: any = await LeadCombineRecord.findOne({
-    organizationId,
-    state: 'applied',
-    $or: [{ mainLeadId: leadId }, { 'combinedLeads.leadId': leadId }],
-  })
-    .sort({ createdAt: -1 })
-    .lean();
+  const record: any = await latestAppliedRecord(organizationId, leadId);
   if (!record) throw new ApiError(404, 'There is no combined lead to undo here.');
   const leadIds = [record.mainLeadId, ...record.combinedLeads.map((entry: any) => entry.leadId)];
-  const docs = await Lead.find({ _id: { $in: leadIds }, organizationId }).select(GROUP_FIELDS).lean();
+  const docs = await Lead.find({ _id: { $in: leadIds }, organizationId }).select(`${GROUP_FIELDS} status`).lean();
+  if (options.allowSold === false && soldInCombine(record, docs)) {
+    throw new ApiError(403, 'One of these leads is sold, so only a manager or an admin can undo this.');
+  }
   const keys = lockKeysFor(docs);
   const run = async () => {
     const now = new Date();
@@ -489,6 +567,7 @@ export async function undoLeadCombine(
     await moveBack(Appointment, record.moved?.appointments || []);
     await moveBack(AiAgentTask, record.moved?.aiTasks || []);
     await moveBack(Conversation, record.moved?.conversations || []);
+    await moveBack(WebChatSession, record.moved?.webChatSessions || []);
 
     const main: any = await Lead.findOne({ _id: record.mainLeadId, organizationId }).select('inquiryCount assignedTo phone email').lean();
     if (main) {
@@ -511,6 +590,7 @@ export async function undoLeadCombine(
         unset.email = 1;
         unset.normalizedEmail = 1;
       }
+      if (record.mainBefore?.intakeIdentity === 'unverified') set.intakeIdentity = 'unverified';
       if (Object.keys(set).length || Object.keys(unset).length) {
         await Lead.findOneAndUpdate(
           { _id: record.mainLeadId, organizationId },

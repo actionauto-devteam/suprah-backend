@@ -51,6 +51,12 @@ export async function canResolveLeadReviews(user: any, organizationId: string): 
   }
 }
 
+export async function isActiveCrmMember(user: any, organizationId: string): Promise<boolean> {
+  if (!user || user.isActive === false || !isObjectId(organizationId)) return false;
+  if (String(user.organizationId || '') === String(organizationId)) return true;
+  return isOrganizationAdmin(user, organizationId).catch(() => false);
+}
+
 export async function canMergeLeads(user: any, organizationId: string): Promise<boolean> {
   if (await canResolveLeadReviews(user, organizationId)) return true;
   const userId = String(user?._id || user?.id || '');

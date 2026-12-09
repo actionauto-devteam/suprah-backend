@@ -14,8 +14,9 @@ export interface ILeadCombineRecord extends Document {
     appointments: LeadCombineMove[];
     aiTasks: LeadCombineMove[];
     conversations: LeadCombineMove[];
+    webChatSessions?: LeadCombineMove[];
   };
-  mainBefore: { assignedTo?: Types.ObjectId | null; inquiryCount?: number | null };
+  mainBefore: { assignedTo?: Types.ObjectId | null; inquiryCount?: number | null; intakeIdentity?: string | null };
   mainAfter: { assignedTo?: Types.ObjectId | null; inquiryCount?: number | null };
   filledContact: { phone?: string | null; email?: string | null };
   state: 'applying' | 'applied' | 'undone';
@@ -51,10 +52,12 @@ const LeadCombineRecordSchema = new Schema<ILeadCombineRecord>(
       appointments: { type: [MoveSchema], default: [] },
       aiTasks: { type: [MoveSchema], default: [] },
       conversations: { type: [MoveSchema], default: [] },
+      webChatSessions: { type: [MoveSchema], default: [] },
     },
     mainBefore: {
       assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null },
       inquiryCount: { type: Number, default: null },
+      intakeIdentity: { type: String, default: null },
     },
     mainAfter: {
       assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null },

@@ -143,15 +143,37 @@ describe('Real-DB: extension templates, edit, combine and email content (local t
     expect(nameOnly.code).toBe(200);
   });
 
-  it('tells the panel who can combine and blocks reps from combining', async () => {
+  it('lets every user combine, but only a manager or an admin when one lead is sold', async () => {
     const repLookup = await call(lookupHandler, 'rep', { body: { phone: '(801) 555-0190' } });
     expect(repLookup.code).toBe(200);
-    expect(repLookup.body.canCombine).toBe(false);
+    expect(repLookup.body.canCombine).toBe(true);
     expect(repLookup.body.total).toBe(2);
     const managerLookup = await call(lookupHandler, 'manager', { body: { phone: '(801) 555-0190' } });
     expect(managerLookup.body.canCombine).toBe(true);
-    const blocked = await call(combineLeadHandler, 'rep', { params: { id: String(leads.main) }, body: { mergeLeadId: String(leads.duplicate) } });
+
+    const base = { organizationId: orgId, source: 'Manual Entry', channel: 'sms', isRead: true, createdBy: ids.admin, createdAt: new Date('2026-11-03T17:00:00Z'), updatedAt: new Date('2026-11-03T17:00:00Z') };
+    const soldPair = await Lead.collection.insertMany([
+      { ...base, firstName: 'Sam', lastName: 'Sold', phone: '(801) 555-0195', normalizedPhone: '+18015550195', status: 'Sold', assignedTo: ids.otherRep },
+      { ...base, firstName: 'Sam', lastName: 'Again', phone: '(801) 555-0195', normalizedPhone: '+18015550195', status: 'New', assignedTo: ids.rep },
+    ] as any[]);
+    const sold = String(soldPair.insertedIds[0]);
+    const again = String(soldPair.insertedIds[1]);
+    const blocked = await call(combineLeadHandler, 'rep', { params: { id: again }, body: { mergeLeadId: sold } });
     expect(blocked.code).toBe(403);
+    expect(blocked.message).toBe('One of these leads is sold, so only a manager or an admin can combine it.');
+    expect(((await Lead.findById(sold).lean()) as any).combinedInto).toBeUndefined();
+    expect((await call(combineLeadHandler, 'manager', { params: { id: sold }, body: { mergeLeadId: again } })).code).toBe(200);
+
+    const repPair = await Lead.collection.insertMany([
+      { ...base, firstName: 'Rae', lastName: 'Keep', phone: '(801) 555-0196', normalizedPhone: '+18015550196', status: 'Contacted', assignedTo: ids.rep },
+      { ...base, firstName: 'Rae', lastName: 'Copy', phone: '(801) 555-0196', normalizedPhone: '+18015550196', status: 'New', assignedTo: ids.otherRep },
+    ] as any[]);
+    const keep = String(repPair.insertedIds[0]);
+    const copy = String(repPair.insertedIds[1]);
+    const repOut = await call(combineLeadHandler, 'rep', { params: { id: keep }, body: { mergeLeadId: copy } });
+    expect(repOut.code).toBe(200);
+    expect(repOut.body).toMatchObject({ mainLeadId: keep, combinedLeadIds: [copy] });
+    expect(String(((await Lead.findById(copy).lean()) as any).combinedInto?.leadId)).toBe(keep);
   });
 
   it('lets a manager combine the duplicate, which then drops out of the lookup', async () => {

@@ -22,6 +22,7 @@ import LeadCombineRecord from '../src/models/LeadCombineRecord.model';
 import { generateCrmToken } from '../src/middleware/crmAuth.middleware';
 import leadIntakeRoutes from '../src/routes/leadIntake.routes';
 import { buildLeadConversation, getEarlierConversation } from '../src/services/leadConversation.service';
+import { getLeadConversation } from '../src/controllers/leadConversation.controller';
 
 const app = express();
 app.use(express.json());
@@ -43,6 +44,14 @@ let serial = 0;
 const phone = () => `+1801555${String(4000 + (++serial)).slice(-4)}`;
 const email = () => `merge${++serial}@example.com`;
 const daysAgo = (days: number) => new Date(Date.now() - days * 86400000);
+
+async function canUndoFor(leadId: unknown, who: keyof typeof people) {
+  const crmUser = await CrmUser.findById(people[who]).lean();
+  return new Promise<any>((resolve, reject) => {
+    const res: any = { status: () => res, json: (body: any) => resolve(body?.data?.combine?.canUndo) };
+    getLeadConversation({ orgId: ORG, crmUser, params: { id: String(leadId) }, query: {} } as any, res, reject);
+  });
+}
 
 async function makeLead(extra: Record<string, unknown>, org = orgId) {
   return Lead.create({
@@ -121,31 +130,47 @@ describe('Real-DB: merging two lead cards by hand (local MongoDB only)', () => {
     expect(String((await Lead.findById(newer._id).lean() as any).combinedInto.leadId)).toBe(String(keep._id));
   });
 
-  it('lets any manager merge, but not a rep', async () => {
+  it('lets every user merge, but only a manager or an admin when one card is sold', async () => {
+    const repKeep = await makeLead({ email: email() });
+    const repOther = await makeLead({ email: email() });
+    expect((await merge(repKeep._id, { mergeLeadId: String(repOther._id) }, 'rep')).status).toBe(200);
+    expect(String((await Lead.findById(repOther._id).lean() as any).combinedInto.leadId)).toBe(String(repKeep._id));
+    const repAudit: any = await LeadIntakeAudit.findOne({ organizationId: orgId, leadId: repKeep._id, event: 'duplicates_combined' }).lean();
+    expect(repAudit.actor).toMatchObject({ kind: 'staff', userId: String(people.rep), name: 'Remy Rep' });
+
+    const open = await makeLead({ email: email() });
+    const sold = await makeLead({ email: email(), status: 'Sold' });
+    const blocked = await merge(open._id, { mergeLeadId: String(sold._id) }, 'rep');
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.message).toBe('One of these leads is sold, so only a manager or an admin can combine it.');
+    const soldKeep = await makeLead({ email: email(), status: 'In Finance' });
+    const plain = await makeLead({ email: email() });
+    expect((await merge(soldKeep._id, { mergeLeadId: String(plain._id) }, 'rep')).status).toBe(403);
+    const untouched: any[] = await Lead.find({ _id: { $in: [open._id, sold._id, soldKeep._id, plain._id] } }).lean();
+    expect(untouched.every((lead) => !lead.combinedInto)).toBe(true);
+    expect((await merge(open._id, { mergeLeadId: String(sold._id) }, 'managerNoAccess')).status).toBe(200);
+
     const keep = await makeLead({ email: email() });
     const other = await makeLead({ email: email() });
-    expect((await merge(keep._id, { mergeLeadId: String(other._id) }, 'rep')).status).toBe(403);
-    expect((await Lead.findById(other._id).lean() as any).status).toBe('Contacted');
     const plainManager = await makeLead({ email: email() });
     const plainOther = await makeLead({ email: email() });
     expect((await merge(plainManager._id, { mergeLeadId: String(plainOther._id) }, 'managerNoAccess')).status).toBe(200);
     const managerView = await request(app).get('/api/crm/lead-intake/reviews/count').set(as('managerNoAccess'));
-    expect(managerView.body.data).toMatchObject({ canMerge: true, canResolve: false });
+    expect(managerView.body.data).toMatchObject({ canMerge: true, canCombine: true, canResolve: false });
     const repView = await request(app).get('/api/crm/lead-intake/reviews/count').set(as('rep'));
-    expect(repView.body.data).toMatchObject({ canMerge: false, canResolve: false });
+    expect(repView.body.data).toMatchObject({ canMerge: false, canCombine: true, canResolve: false });
     const res = await merge(keep._id, { mergeLeadId: String(other._id) }, 'manager');
     expect(res.status).toBe(200);
     const audit: any = await LeadIntakeAudit.findOne({ organizationId: orgId, leadId: keep._id, event: 'duplicates_combined' }).lean();
     expect(audit.actor).toMatchObject({ kind: 'staff', name: 'Max Manager' });
   });
 
-  it('refuses the same card, a card from another dealership, a card already merged, an unverified chat or a bad id', async () => {
+  it('refuses the same card, a card from another dealership, a card already merged or a bad id', async () => {
     const keep = await makeLead({ email: email() });
     const foreign = await makeLead({ email: email() }, otherOrgId);
     const already = await makeLead({ email: email() });
     const target = await makeLead({ email: email() });
     expect((await merge(target._id, { mergeLeadId: String(already._id) })).status).toBe(200);
-    const chat = await makeLead({ email: email(), channel: 'webchat', intakeIdentity: 'unverified' });
 
     const same = await merge(keep._id, { mergeLeadId: String(keep._id) });
     expect(same.status).toBe(400);
@@ -154,23 +179,44 @@ describe('Real-DB: merging two lead cards by hand (local MongoDB only)', () => {
     const merged = await merge(keep._id, { mergeLeadId: String(already._id) });
     expect(merged.status).toBe(409);
     expect(merged.body.message).toBe('One of these leads was already merged into another lead. Open that lead instead.');
-    const unverified = await merge(keep._id, { mergeLeadId: String(chat._id) });
-    expect(unverified.status).toBe(409);
-    expect(unverified.body.message).toBe('This is an unverified chat. Use Link to a lead instead.');
     expect((await merge(keep._id, { mergeLeadId: 'nope' })).status).toBe(400);
     expect((await merge(keep._id, {})).status).toBe(400);
 
-    const untouched: any = await Lead.find({ _id: { $in: [keep._id, foreign._id, chat._id] } }).lean();
+    const untouched: any = await Lead.find({ _id: { $in: [keep._id, foreign._id] } }).lean();
     expect(untouched.every((lead: any) => !lead.combinedInto && lead.status === 'Contacted')).toBe(true);
   });
 
-  it('an admin can undo a merge made by hand, and both cards come back as they were', async () => {
+  it('needs a manager or an admin to undo a combine that has a sold card in it', async () => {
+    const keep = await makeLead({ email: email() });
+    const sold = await makeLead({ email: email(), status: 'Sold' });
+    expect((await merge(keep._id, { mergeLeadId: String(sold._id) }, 'managerNoAccess')).status).toBe(200);
+    expect(await canUndoFor(keep._id, 'rep')).toBe(false);
+    expect(await canUndoFor(keep._id, 'managerNoAccess')).toBe(true);
+    const repUndo = await request(app).post(`/api/crm/lead-intake/leads/${keep._id}/undo-combine`).set(as('rep'));
+    expect(repUndo.status).toBe(403);
+    expect(repUndo.body.message).toBe('One of these leads is sold, so only a manager or an admin can undo this.');
+    expect(String((await Lead.findById(sold._id).lean() as any).combinedInto.leadId)).toBe(String(keep._id));
+
+    const soldMain = await makeLead({ email: email(), status: 'Online Financing' });
+    const extra = await makeLead({ email: email() });
+    expect((await merge(soldMain._id, { mergeLeadId: String(extra._id) }, 'manager')).status).toBe(200);
+    expect((await request(app).post(`/api/crm/lead-intake/leads/${extra._id}/undo-combine`).set(as('rep'))).status).toBe(403);
+
+    expect((await request(app).post(`/api/crm/lead-intake/leads/${keep._id}/undo-combine`).set(as('managerNoAccess'))).status).toBe(200);
+    const back: any = await Lead.findById(sold._id).lean();
+    expect(back.status).toBe('Sold');
+    expect(back.combinedInto).toBeUndefined();
+  });
+
+  it('anyone on the team can undo a merge made by hand, and both cards come back as they were', async () => {
     const keep = await makeLead({ email: email(), phone: phone() });
     const other = await makeLead({ email: email(), phone: phone(), status: 'Pending' });
     expect((await merge(keep._id, { mergeLeadId: String(other._id) }, 'manager')).status).toBe(200);
-    expect((await request(app).post(`/api/crm/lead-intake/leads/${keep._id}/undo-combine`).set(as('manager'))).status).toBe(403);
-    const undo = await request(app).post(`/api/crm/lead-intake/leads/${keep._id}/undo-combine`).set(as('admin'));
+    expect(await canUndoFor(keep._id, 'rep')).toBe(true);
+    const undo = await request(app).post(`/api/crm/lead-intake/leads/${keep._id}/undo-combine`).set(as('rep'));
     expect(undo.status).toBe(200);
+    const undoAudit: any = await LeadIntakeAudit.findOne({ organizationId: orgId, event: 'duplicates_uncombined' }).lean();
+    expect(undoAudit.actor).toMatchObject({ kind: 'staff', userId: String(people.rep) });
     expect(undo.body.data.restoredLeadIds).toEqual([String(other._id)]);
     const restored: any = await Lead.findById(other._id).lean();
     expect(restored.status).toBe('Pending');
