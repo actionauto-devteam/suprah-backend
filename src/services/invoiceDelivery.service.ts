@@ -90,6 +90,17 @@ async function refusalFor(paymentId: unknown, now: Date): Promise<ApiError> {
   return new ApiError(409, 'This invoice changed a moment ago. Refresh and try again.');
 }
 
+/**
+ * An email or texting error, safe for the server log: an email provider's
+ * error can repeat the address it refused, and a texting error the number.
+ * Short codes that say why (like "550 5.1.1") are kept.
+ */
+const errorForLog = (error: unknown) =>
+  String((error as Error)?.message ?? '')
+    .replace(/[^\s<>"'(),;:]+@[^\s<>"'(),;:]+/g, '[email]')
+    .replace(/\+?\d[\d\s().-]{5,}\d/g, (run) => (run.replace(/\D/g, '').length >= 7 ? '[number]' : run))
+    .slice(0, 300);
+
 /** Texts the link; never throws. */
 async function textInvoice(
   dealershipId: string,
@@ -120,7 +131,7 @@ async function textInvoice(
     if (isSmsDestinationError(error)) return 'bad_number';
     // The texting service took it, but its record couldn't be confirmed.
     if (error instanceof SmsDeliveryUncertainError && error.providerMessageId) return 'sent';
-    logger.warn({ err: (error as Error)?.message }, 'SuprahPay invoice text not sent');
+    logger.warn({ err: errorForLog(error) }, 'SuprahPay invoice text not sent');
     return 'failed';
   }
 }
@@ -132,7 +143,7 @@ async function emailInvoice(dealershipId: string, to: string, content: { subject
     await emailService.sendEmail({ to, ...content, ...(mongoose.isValidObjectId(dealershipId) ? { organizationId: dealershipId } : {}) });
     return 'sent';
   } catch (error) {
-    logger.warn({ err: (error as Error)?.message }, 'SuprahPay invoice email not sent');
+    logger.warn({ err: errorForLog(error) }, 'SuprahPay invoice email not sent');
     return 'failed';
   }
 }
@@ -278,7 +289,7 @@ export function emailInvoiceInBackground(paymentId: unknown): void {
       await sendInvoiceToCustomer(paymentId, { text: false });
     } catch (error) {
       if (!(error instanceof ApiError) || error.statusCode !== 502) {
-        logger.warn({ paymentId: String(paymentId), err: (error as Error)?.message }, 'Automatic SuprahPay invoice email skipped');
+        logger.warn({ paymentId: String(paymentId), err: errorForLog(error) }, 'Automatic SuprahPay invoice email skipped');
         return;
       }
       try {

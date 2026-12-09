@@ -369,6 +369,19 @@ describe('pay links: sending an invoice', () => {
     );
   });
 
+  it("when the email or text fails, the server log says why but hides the customer's address and number", async () => {
+    const warn = jest.spyOn(logger, 'warn');
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+    sendEmail.mockRejectedValueOnce(new Error('550 5.1.1 <pat@example.com>: Recipient address rejected'));
+    staffText.mockRejectedValueOnce(new Error('Carrier rejected the message to +1 (801) 555-0100'));
+    await expect(sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF })).rejects.toMatchObject({ statusCode: 502 });
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain('550 5.1.1 <[email]>: Recipient address rejected');
+    expect(logged).toContain('Carrier rejected the message to [number]');
+    expect(logged).not.toMatch(/pat@example\.com|555-0100|801/);
+    warn.mockRestore();
+  });
+
   it('refuses paid invoices, dealership bills and a second send within 2 minutes, in plain words', async () => {
     const refused = async (current: unknown) => {
       payments.findOneAndUpdate.mockResolvedValueOnce(null);
