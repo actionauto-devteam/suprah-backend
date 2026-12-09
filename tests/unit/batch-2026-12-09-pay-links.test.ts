@@ -48,6 +48,9 @@ jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
 jest.mock('../../src/utils/safeNotification', () => ({ safeCreateNotification: jest.fn(() => Promise.resolve()), notifyOrgAdmins: jest.fn(() => Promise.resolve()) }));
 jest.mock('../../src/utils/suprahPayLive', () => ({ signalSuprahPayChange: jest.fn() }));
 jest.mock('../../src/services/email.service', () => ({ __esModule: true, default: { sendEmail: jest.fn() } }));
+// The real email service is loaded once below; its mail server is a stand-in, so nothing is ever sent.
+const mockSendMail = jest.fn();
+jest.mock('nodemailer', () => ({ __esModule: true, default: { createTransport: jest.fn(() => ({ sendMail: mockSendMail })) } }));
 jest.mock('../../src/services/communication.service', () => {
   class SmsDeliveryUncertainError extends Error {
     providerMessageId: string;
@@ -430,6 +433,38 @@ describe('pay links: sending an invoice', () => {
     expect(deliverySummary({ email: 'sent', text: 'opted_out' })).toBe('Invoice sent by email with a link to pay. No text was sent because the customer replied STOP to texts from your dealership.');
     expect(deliverySummary({ email: 'failed', text: 'sent' })).toBe("Invoice sent by text with a link to pay. The email didn't go through, so check the customer's email address.");
     expect(deliverySummary({ email: 'sent', text: 'not_asked' })).toBe('Invoice sent by email with a link to pay.');
+  });
+});
+
+describe('the email service keeps email addresses out of the server log', () => {
+  // The real email service (this file uses a stand-in elsewhere), with a stand-in mail server.
+  const realEmail = (jest.requireActual('../../src/services/email.service') as { default: any }).default;
+
+  it('logs only the part after "@", for sent emails and for mail server errors that repeat the address', async () => {
+    const refused = Object.assign(
+      new Error("Can't send mail - all recipients were rejected: 550 5.1.1 <pat@example.com>: Recipient address rejected"),
+      { code: 'EENVELOPE', responseCode: 550, command: 'RCPT TO', response: '550 5.1.1 <pat@example.com>: Recipient address rejected', rejected: ['pat@example.com'] },
+    );
+    mockSendMail.mockResolvedValueOnce({ messageId: 'm-1' }).mockRejectedValueOnce(refused);
+    const logs = [jest.spyOn(logger, 'info'), jest.spyOn(logger, 'warn'), jest.spyOn(logger, 'error')];
+    try {
+      await realEmail.sendEmail({ to: 'pat@example.com', subject: 'Hi', text: 'Hello' });
+      await expect(realEmail.sendEmail({ to: 'Pat Lee <pat@example.com>, sam@dealer.test', subject: 'Hi', text: 'Hello' }))
+        .rejects.toMatchObject({ statusCode: 500 });
+      // The email itself still goes to the full address.
+      expect(mockSendMail).toHaveBeenCalledTimes(2);
+      expect(mockSendMail.mock.calls[0][0].to).toBe('pat@example.com');
+
+      const logged = JSON.stringify(logs.flatMap((spy) => spy.mock.calls));
+      expect(logged).not.toMatch(/pat@|sam@|Pat Lee/);
+      expect(logged).toContain('"to":"[email]@example.com"');
+      expect(logged).toContain('[email]@example.com, [email]@dealer.test');
+      // Why it failed is still there.
+      expect(logged).toContain('550 5.1.1 <[email]@example.com>: Recipient address rejected');
+      expect(logged).toContain('EENVELOPE');
+    } finally {
+      logs.forEach((spy) => spy.mockRestore());
+    }
   });
 });
 

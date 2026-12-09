@@ -125,6 +125,37 @@ export async function isEmailOptedOut(orgId: any, email: string): Promise<boolea
     return Boolean(record?.optedOut);
 }
 
+/**
+ * Email addresses stay out of the server log (2026-12-09): only the part after
+ * "@" is kept, so a problem with one email provider can still be seen.
+ */
+const hideAddresses = (text: string): string => text.replace(/[^\s<>"'(),;:]+@(?=[^\s<>"'(),;:]+)/g, '[email]@');
+
+/** Who an email went to, for the log: "[email]@gmail.com" for each address. */
+function recipientsForLog(to: unknown): string {
+    return String(to ?? '')
+        .split(',')
+        .filter((one) => one.trim())
+        .map((one) => {
+            const domain = /@([^\s<>"'(),;:]+)/.exec(one)?.[1];
+            return domain ? `[email]@${domain}` : '[email]';
+        })
+        .join(', ');
+}
+
+/** A sending error for the log. A mail server's error repeats the address it refused, so addresses are hidden. */
+function sendErrorForLog(error: any) {
+    return {
+        name: error?.name,
+        message: hideAddresses(String(error?.message ?? '')),
+        code: error?.code,
+        responseCode: error?.responseCode,
+        command: error?.command,
+        ...(typeof error?.response === 'string' ? { response: hideAddresses(error.response) } : {}),
+        stack: hideAddresses(String(error?.stack ?? '')),
+    };
+}
+
 class EmailService {
     private transporter: nodemailer.Transporter;
 
@@ -223,12 +254,12 @@ class EmailService {
             try {
                 const oauth2Client = await this.getOrgOAuth2Client(options.organizationId);
                 if (oauth2Client) {
-                    logger.info({ organizationId: options.organizationId, to: options.to }, '[EmailService] Sending via Gmail API');
+                    logger.info({ organizationId: options.organizationId, to: recipientsForLog(options.to) }, '[EmailService] Sending via Gmail API');
                     await this.sendEmailViaGmailApi(oauth2Client, options);
                     return;
                 }
             } catch (apiError: any) {
-                logger.warn({ err: apiError, organizationId: options.organizationId, to: options.to }, '[EmailService] Gmail API send failed, falling back to SMTP');
+                logger.warn({ err: sendErrorForLog(apiError), organizationId: options.organizationId, to: recipientsForLog(options.to) }, '[EmailService] Gmail API send failed, falling back to SMTP');
             }
         }
 
@@ -262,9 +293,9 @@ class EmailService {
 
         try {
             const info = await this.transporter.sendMail(mailOptions);
-            logger.info({ messageId: info.messageId, to: options.to }, '[EmailService] Message sent via SMTP');
+            logger.info({ messageId: info.messageId, to: recipientsForLog(options.to) }, '[EmailService] Message sent via SMTP');
         } catch (error) {
-            logger.error({ err: error, to: options.to }, '[EmailService] Error sending email via SMTP');
+            logger.error({ err: sendErrorForLog(error), to: recipientsForLog(options.to) }, '[EmailService] Error sending email via SMTP');
             throw new ApiError(500, 'There was an error sending the email.');
         }
     }
