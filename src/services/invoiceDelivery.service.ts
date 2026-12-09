@@ -7,6 +7,7 @@ import logger from '../utils/logger';
 import { notifyOrgAdmins, safeCreateNotification } from '../utils/safeNotification';
 import { AWAITING_PAYMENT_STATUSES } from '../utils/customerPayments';
 import { isSuprahBilled } from '../utils/loadBilling';
+import { invoiceTextsOn } from './suprahPaySettings.service';
 import {
   PAY_LINK_RESEND_WAIT_MS,
   invoiceEmail,
@@ -19,7 +20,8 @@ import {
  * Sends a SuprahPay invoice to the customer with its private pay link
  * (2026-12-09): by email always, by text when asked and the invoice has a
  * phone number, and as a notice in their Suprah account when they have one.
- * Customers don't need an account to pay.
+ * Customers don't need an account to pay. Texts go only once a super admin
+ * has turned invoice texts on (2026-12-10); until then, email only.
  *
  * - Staff "Send to customer": email and text (the text comes from the
  *   dealership's texting number, in the staff member's name).
@@ -32,7 +34,8 @@ import {
  */
 
 export type EmailOutcome = 'sent' | 'failed';
-export type TextOutcome = 'sent' | 'not_asked' | 'no_phone' | 'opted_out' | 'not_allowed' | 'bad_number' | 'failed';
+/** texts_off: invoice texts aren't turned on yet (a super admin's switch, 2026-12-10), so it went by email only. */
+export type TextOutcome = 'sent' | 'not_asked' | 'texts_off' | 'no_phone' | 'opted_out' | 'not_allowed' | 'bad_number' | 'failed';
 
 export interface InvoiceDelivery {
   email: EmailOutcome;
@@ -205,9 +208,12 @@ export async function sendInvoiceToCustomer(paymentId: unknown, options: SendInv
 
   let text: TextOutcome = 'not_asked';
   if (options.text) {
-    text = phone
-      ? await textInvoice(dealershipId, phone, invoiceText({ dealershipName, amount: payment.amount, url, expiresAt: link.expiresAt }), customerName, options.sender)
-      : 'no_phone';
+    if (!(await invoiceTextsOn())) text = 'texts_off';
+    else {
+      text = phone
+        ? await textInvoice(dealershipId, phone, invoiceText({ dealershipName, amount: payment.amount, url, expiresAt: link.expiresAt }), customerName, options.sender)
+        : 'no_phone';
+    }
   }
 
   let portal = false;

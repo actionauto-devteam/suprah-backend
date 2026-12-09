@@ -72,7 +72,14 @@ import emailService from '../../src/services/email.service';
 import * as communication from '../../src/services/communication.service';
 import logger from '../../src/utils/logger';
 import { notifyOrgAdmins, safeCreateNotification } from '../../src/utils/safeNotification';
-import { clearPlatformSettingsCache } from '../../src/services/suprahPaySettings.service';
+import {
+  clearInvoiceTextsCache,
+  clearPlatformSettingsCache,
+  invoiceTextsOn,
+  savedInvoiceTextsOn,
+} from '../../src/services/suprahPaySettings.service';
+import { getInvoiceTextsForAdmin, updateInvoiceTextsForAdmin } from '../../src/controllers/suprahPaySettings.controller';
+import AuditLog from '../../src/models/AuditLog.model';
 import { ContactRestrictedError } from '../../src/services/contactRestriction.service';
 import { SmsDestinationError } from '../../src/utils/smsDestination';
 import {
@@ -151,11 +158,21 @@ const invoice = (fields: Record<string, unknown> = {}) => ({
   ...fields,
 });
 
+/**
+ * The saved invoice texts switch (2026-12-10): on, off, or never saved (null).
+ * Other settings read as not saved.
+ */
+const textsSwitch = (on: boolean | null) =>
+  configs.findOne.mockImplementation((query: { key?: string }) =>
+    lean(query?.key === 'invoice_texts' && on !== null ? { value: { on, setAt: '2026-12-10T00:00:00.000Z' } } : null));
+
 beforeEach(() => {
   jest.clearAllMocks();
   clearPlatformSettingsCache();
+  clearInvoiceTextsCache();
   orgs.findById.mockReturnValue(lean({ _id: ORG_ID, name: 'Action Auto Utah', subscription: { tier: 'suprah_origin' } }));
-  configs.findOne.mockReturnValue(lean(null));
+  // Invoice texts are on in these tests unless one says otherwise (live, they're off until a super admin turns them on).
+  textsSwitch(true);
   users.findOne.mockReturnValue(lean(null));
   sendEmail.mockResolvedValue(undefined);
   staffText.mockResolvedValue({ message: { _id: 'm-1' } });
@@ -433,6 +450,106 @@ describe('pay links: sending an invoice', () => {
     expect(deliverySummary({ email: 'sent', text: 'opted_out' })).toBe('Invoice sent by email with a link to pay. No text was sent because the customer replied STOP to texts from your dealership.');
     expect(deliverySummary({ email: 'failed', text: 'sent' })).toBe("Invoice sent by text with a link to pay. The email didn't go through, so check the customer's email address.");
     expect(deliverySummary({ email: 'sent', text: 'not_asked' })).toBe('Invoice sent by email with a link to pay.');
+  });
+});
+
+describe('invoice texts: off until a super admin turns them on (2026-12-10)', () => {
+  const STAFF = { userId: 'staff-1', name: 'Sam' };
+  const SUPER = { _id: '64b7f0c2a1b2c3d4e5f60799', role: 'super_admin' };
+  const savedEnv = { NODE_ENV: process.env.NODE_ENV, INVOICE_TEXTS_TEST_ON: process.env.INVOICE_TEXTS_TEST_ON };
+  afterEach(() => {
+    process.env.NODE_ENV = savedEnv.NODE_ENV;
+    if (savedEnv.INVOICE_TEXTS_TEST_ON === undefined) delete process.env.INVOICE_TEXTS_TEST_ON;
+    else process.env.INVOICE_TEXTS_TEST_ON = savedEnv.INVOICE_TEXTS_TEST_ON;
+  });
+
+  it('with nothing saved, or the switch off, an invoice goes by email only and staff are told just that', async () => {
+    for (const saved of [null, false]) {
+      textsSwitch(saved);
+      clearInvoiceTextsCache();
+      payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+      const result = await sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF, waitBetweenSends: true });
+      expect(result).toMatchObject({ email: 'sent', text: 'texts_off' });
+      expect(deliverySummary(result)).toBe('Invoice sent by email with a link to pay.');
+    }
+    expect(configs.findOne).toHaveBeenCalledWith({ key: 'invoice_texts' });
+    expect(staffText).not.toHaveBeenCalled();
+    expect(communication.sendSystemSms).not.toHaveBeenCalled();
+    expect(sendEmail).toHaveBeenCalledTimes(2);
+  });
+
+  it('when the email fails too, staff are told to check the email address, with nothing about texts', async () => {
+    textsSwitch(null);
+    sendEmail.mockRejectedValueOnce(new Error('mailbox unavailable'));
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+    await expect(sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF })).rejects.toMatchObject({
+      statusCode: 502,
+      message: "The invoice couldn't be sent: the email didn't go through. Check the customer's email address and try again in a few minutes.",
+    });
+    expect(staffText).not.toHaveBeenCalled();
+  });
+
+  it('only a saved "on" turns them on, and the switch is read once and kept briefly', async () => {
+    for (const value of [{ on: 'true' }, { on: 1 }, {}, 'on']) {
+      configs.findOne.mockReturnValueOnce(lean({ value }));
+      clearInvoiceTextsCache();
+      expect(await savedInvoiceTextsOn()).toBe(false);
+    }
+    configs.findOne.mockReturnValueOnce(lean({ value: { on: true } }));
+    clearInvoiceTextsCache();
+    expect(await savedInvoiceTextsOn()).toBe(true);
+    const reads = configs.findOne.mock.calls.length;
+    expect(await invoiceTextsOn()).toBe(true);
+    expect(configs.findOne.mock.calls.length).toBe(reads);
+  });
+
+  it('the computer-only test switch turns texts on without saving anything, and never works in production', async () => {
+    textsSwitch(null);
+    process.env.INVOICE_TEXTS_TEST_ON = 'true';
+    process.env.NODE_ENV = 'development';
+    expect(await invoiceTextsOn()).toBe(true);
+    // Admin still shows the saved switch: off.
+    expect(await savedInvoiceTextsOn()).toBe(false);
+    process.env.NODE_ENV = 'production';
+    expect(await invoiceTextsOn()).toBe(false);
+    expect(configs.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('a super admin turns them on or off, each change is kept in the audit history, and anything else is refused', async () => {
+    textsSwitch(null);
+    const refused = await call(updateInvoiceTextsForAdmin, { user: SUPER, body: { on: 'yes' } });
+    expect(refused.error).toMatchObject({ statusCode: 400, message: 'Choose whether invoice texts are on or off.' });
+    expect(configs.findOneAndUpdate).not.toHaveBeenCalled();
+
+    configs.findOneAndUpdate.mockResolvedValueOnce({});
+    const turnedOn = await call(updateInvoiceTextsForAdmin, { user: SUPER, body: { on: true } });
+    expect(turnedOn.error).toBeUndefined();
+    expect(turnedOn.res.body).toMatchObject({ data: { on: true }, message: 'Invoice texts are on' });
+    expect(configs.findOneAndUpdate).toHaveBeenCalledWith(
+      { key: 'invoice_texts' },
+      { $set: expect.objectContaining({ value: expect.objectContaining({ on: true }) }) },
+      { upsert: true, new: true },
+    );
+    expect(AuditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      entityId: 'invoice_texts', reason: 'Invoice texts turned on', performedBy: SUPER._id, changes: { before: false, after: true },
+    }));
+
+    // Invoices staff send now also go by text.
+    payments.findOneAndUpdate.mockResolvedValueOnce(invoice());
+    expect((await sendInvoiceToCustomer(PAYMENT_ID, { text: true, sender: STAFF })).text).toBe('sent');
+    expect(staffText).toHaveBeenCalledTimes(1);
+
+    // Admin reads the saved switch fresh.
+    textsSwitch(true);
+    const read = await call(getInvoiceTextsForAdmin, { user: SUPER });
+    expect(read.res.body.data).toEqual({ on: true });
+  });
+
+  it('only super admins reach the switch', () => {
+    const routes = fs.readFileSync(path.join(__dirname, '../../src/routes/admin.routes.ts'), 'utf8');
+    expect(routes).toMatch(
+      /router\.use\(requireSuperAdmin\);[\s\S]*router\.get\("\/suprahpay\/invoice-texts", getInvoiceTextsForAdmin\);\s*router\.put\("\/suprahpay\/invoice-texts", updateInvoiceTextsForAdmin\);/,
+    );
   });
 });
 

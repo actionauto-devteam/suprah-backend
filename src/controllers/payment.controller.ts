@@ -1403,8 +1403,9 @@ const handleStripeWebhook = asyncHandler(async (req: Request, res: Response) => 
 });
 
 // ─── Request Payment from Customer ───────────────────────────────────────────
-// Sends the invoice by email, and by text when it has a phone number, each with
-// a private link to pay it without a Suprah account (2026-12-09). A customer
+// Sends the invoice by email, and by text when it has a phone number (once a
+// super admin has turned invoice texts on, 2026-12-10), each with a private
+// link to pay it without a Suprah account (2026-12-09). A customer
 // with an account also gets a notice in it. Staff see which ways it went out.
 const requestPaymentFromCustomer = asyncHandler(async (req: Request, res: Response) => {
   const orgId = req.orgId as string;

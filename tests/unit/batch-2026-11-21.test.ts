@@ -180,7 +180,8 @@ describe('SuprahPay settings: dealerships', () => {
     configs.findOne.mockReturnValue(leanResult(null));
     users.findOne.mockReturnValue(doc({ role: 'employee' }));
     const { res } = await call(settingsController.getDealershipSettings, { user: STAFF, orgId: ORG_ID, orgRole: 'member' });
-    expect(res.body.data).toEqual({ enabled: true, defaultTaxRate: 7.25, maxPaymentAmount: 999_999.99, feePercent: 0, canEdit: false, canManagePayments: false });
+    // Invoice texts are off until a super admin turns them on (2026-12-10).
+    expect(res.body.data).toEqual({ enabled: true, defaultTaxRate: 7.25, maxPaymentAmount: 999_999.99, feePercent: 0, canEdit: false, canManagePayments: false, invoiceTexts: false });
     // Finance access is read fresh for staff (2026-11-23).
     expect(users.findOne).toHaveBeenCalledWith({ _id: 'staff-1', organizationId: ORG_ID });
 

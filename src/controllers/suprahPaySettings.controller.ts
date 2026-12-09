@@ -10,11 +10,16 @@ import { notifyOrgAdmins } from '../utils/safeNotification';
 import logger from '../utils/logger';
 import { financeAccessNow } from '../utils/financeAccess';
 import {
+  INVOICE_TEXTS_CONFIG_KEY,
   STRIPE_MAX_PAYMENT,
+  clearInvoiceTextsCache,
   dealershipTaxRate,
   getPlatformSettings,
+  invoiceTextsOn,
   platformSettingsChange,
+  saveInvoiceTexts,
   savePlatformSettings,
+  savedInvoiceTextsOn,
   suprahPayOn,
   taxRateSetting,
 } from '../services/suprahPaySettings.service';
@@ -68,6 +73,32 @@ export const updatePlatformSettingsForAdmin = asyncHandler(async (req: Request, 
   });
   logger.info({ change: checked.change }, 'SuprahPay settings changed');
   res.json(new ApiResponse(200, { ...after, stripeMaxPayment: STRIPE_MAX_PAYMENT }, 'SuprahPay settings saved'));
+});
+
+/** GET /api/admin/suprahpay/invoice-texts : the saved switch, read fresh (2026-12-10). */
+export const getInvoiceTextsForAdmin = asyncHandler(async (_req: Request, res: Response) => {
+  clearInvoiceTextsCache();
+  res.json(new ApiResponse(200, { on: await savedInvoiceTextsOn() }, 'Invoice texts'));
+});
+
+/** PUT /api/admin/suprahpay/invoice-texts  { on: true | false } : turn invoice texts on or off. */
+export const updateInvoiceTextsForAdmin = asyncHandler(async (req: Request, res: Response) => {
+  const on = req.body?.on;
+  if (typeof on !== 'boolean') throw new ApiError(400, 'Choose whether invoice texts are on or off.');
+
+  const before = await saveInvoiceTexts(on);
+  if (before !== on) {
+    await audit({
+      entityType: 'System',
+      entityId: INVOICE_TEXTS_CONFIG_KEY,
+      action: 'UPDATE',
+      reason: on ? 'Invoice texts turned on' : 'Invoice texts turned off',
+      performedBy: userIdOf(req),
+      changes: { before, after: on },
+    });
+    logger.info({ on }, 'SuprahPay invoice texts switch changed');
+  }
+  res.json(new ApiResponse(200, { on }, on ? 'Invoice texts are on' : 'Invoice texts are off'));
 });
 
 /** GET /api/admin/suprahpay/dealerships: every active dealership and whether SuprahPay is on. */
@@ -146,10 +177,11 @@ export const getDealershipSettings = asyncHandler(async (req: Request, res: Resp
   const orgId = req.orgId;
   if (!orgId || !mongoose.isValidObjectId(orgId)) throw new ApiError(400, 'Choose a dealership first.');
 
-  const [org, platform, canManagePayments] = await Promise.all([
+  const [org, platform, canManagePayments, invoiceTexts] = await Promise.all([
     Organization.findById(orgId).select('subscription.tier suprahPay.enabled suprahPay.defaultTaxRate').lean(),
     getPlatformSettings(),
     financeAccessNow(req),
+    invoiceTextsOn(),
   ]);
   if (!org) throw new ApiError(404, "Your dealership couldn't be found.");
 
@@ -161,6 +193,8 @@ export const getDealershipSettings = asyncHandler(async (req: Request, res: Resp
     canEdit: isDealershipAdmin(req),
     /** Can send payment requests and invoices, cancel and refund (Finance access). */
     canManagePayments,
+    /** Invoices staff send are also texted to the customer (2026-12-10). */
+    invoiceTexts,
   }, 'SuprahPay settings'));
 });
 
@@ -197,7 +231,7 @@ export const updateDealershipSettings = asyncHandler(async (req: Request, res: R
     })
     .catch(() => undefined);
 
-  const platform = await getPlatformSettings();
+  const [platform, invoiceTexts] = await Promise.all([getPlatformSettings(), invoiceTextsOn()]);
   res.json(new ApiResponse(200, {
     enabled: suprahPayOn(org),
     defaultTaxRate: dealershipTaxRate(org),
@@ -205,5 +239,6 @@ export const updateDealershipSettings = asyncHandler(async (req: Request, res: R
     feePercent: platform.feePercent,
     canEdit: true,
     canManagePayments: true,
+    invoiceTexts,
   }, 'SuprahPay settings saved'));
 });
