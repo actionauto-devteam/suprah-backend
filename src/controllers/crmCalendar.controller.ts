@@ -13,6 +13,7 @@ import { readCalendarStateDetails, signCalendarState } from '../utils/calendarOA
 import { appointmentSnapshot, diffAppointment, recordAppointmentHistory } from '../services/appointmentHistory.service';
 import { sendBookedText, sendStaffCancelText } from '../services/appointmentTexts.service';
 import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAccess.service';
+import { bookedToday } from '../services/appointmentBookedToday.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -191,6 +192,14 @@ export const crmCalendarController = {
       }))
       .sort((a, b) => Number(b.connected) - Number(a.connected) || a.name.localeCompare(b.name));
     res.json({ data: rows });
+  }),
+
+  getBookedToday: asyncHandler(async (req: Request, res: Response) => {
+    const crmUser = req.crmUser as any;
+    const orgId = String(crmUser.organizationId);
+    const role = await leaderboardRole(await leaderboardViewer(String(crmUser._id), orgId));
+    if (!role.view) throw new ApiError(403, 'Only managers and admins can see appointments booked today.');
+    res.json({ data: await bookedToday(orgId) });
   }),
 
   /**

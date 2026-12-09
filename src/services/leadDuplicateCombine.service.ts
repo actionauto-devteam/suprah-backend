@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import Lead from '../models/lead.model';
 import Appointment from '../models/Appointment.model';
 import AiAgentTask from '../models/AiAgentTask.model';
+import LeadFollowUpTask from '../models/LeadFollowUpTask.model';
 import { Conversation } from '../models/communication.model';
 import WebChatSession from '../models/WebChatSession.model';
 import LeadInquiry from '../models/LeadInquiry.model';
@@ -155,7 +156,7 @@ async function combineWithinLock(
     runId: options.runId || null,
     mainLeadId: main._id,
     combinedLeads: duplicates.map((doc) => ({ leadId: doc._id, previousStatus: doc.status })),
-    moved: { appointments: [], aiTasks: [], conversations: [], webChatSessions: [] },
+    moved: { appointments: [], aiTasks: [], conversations: [], webChatSessions: [], followUps: [] },
     mainBefore: { assignedTo: main.assignedTo || null, inquiryCount: main.inquiryCount ?? null, intakeIdentity: main.intakeIdentity || null },
     mainAfter: {},
     state: 'applying',
@@ -180,7 +181,7 @@ async function combineWithinLock(
 
   const combinedIds = combined.map((doc) => doc._id);
   const orgIds = { $in: [organizationId, new mongoose.Types.ObjectId(organizationId)] };
-  const [appointments, aiTasks, conversations, webChatSessions] = await Promise.all([
+  const [appointments, aiTasks, conversations, webChatSessions, followUps] = await Promise.all([
     moveRecords(Appointment, {
       organizationId: String(organizationId),
       leadId: { $in: combinedIds },
@@ -190,6 +191,7 @@ async function combineWithinLock(
     moveRecords(AiAgentTask, { organizationId: String(organizationId), leadId: { $in: combinedIds }, status: 'pending' }, main._id),
     moveRecords(Conversation, { orgId: orgIds, leadId: { $in: combinedIds } }, main._id),
     moveRecords(WebChatSession, { organizationId: String(organizationId), leadId: { $in: combinedIds } }, main._id),
+    moveRecords(LeadFollowUpTask, { organizationId, leadId: { $in: combinedIds }, status: 'open' }, main._id),
   ]);
 
   const inquiryCount = [main, ...combined].reduce((total, doc) => total + (doc.inquiryCount || 1), 0);
@@ -229,7 +231,7 @@ async function combineWithinLock(
       $set: {
         state: 'applied',
         combinedLeads: combined.map((doc) => ({ leadId: doc._id, previousStatus: doc.status })),
-        moved: { appointments, aiTasks, conversations, webChatSessions },
+        moved: { appointments, aiTasks, conversations, webChatSessions, followUps },
         mainAfter: { assignedTo: newAssignee || main.assignedTo || null, inquiryCount },
         filledContact,
       },
@@ -568,6 +570,7 @@ export async function undoLeadCombine(
     await moveBack(AiAgentTask, record.moved?.aiTasks || []);
     await moveBack(Conversation, record.moved?.conversations || []);
     await moveBack(WebChatSession, record.moved?.webChatSessions || []);
+    await moveBack(LeadFollowUpTask, record.moved?.followUps || []);
 
     const main: any = await Lead.findOne({ _id: record.mainLeadId, organizationId }).select('inquiryCount assignedTo phone email').lean();
     if (main) {

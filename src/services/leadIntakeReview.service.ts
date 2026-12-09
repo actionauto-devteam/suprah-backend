@@ -5,6 +5,7 @@ import LeadIntakeAudit from '../models/LeadIntakeAudit.model';
 import WebChatSession from '../models/WebChatSession.model';
 import WebChatMessage from '../models/WebChatMessage.model';
 import Appointment from '../models/Appointment.model';
+import LeadFollowUpTask from '../models/LeadFollowUpTask.model';
 import { CallLog, CommunicationMessage, Conversation } from '../models/communication.model';
 import { moveConversationToLead } from '../utils/conversationOwnership';
 import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS } from '../constants/leadStatus';
@@ -249,6 +250,7 @@ async function moveLeadRecords(organizationId: string, fromLeadId: unknown, toLe
   }
   const { default: AiAgentTask } = await import('../models/AiAgentTask.model');
   await AiAgentTask.updateMany({ organizationId: String(organizationId), leadId: fromLeadId, status: 'pending' }, { $set: { leadId: toLeadId } });
+  await LeadFollowUpTask.updateMany({ organizationId, leadId: fromLeadId, status: 'open' }, { $set: { leadId: toLeadId } });
   await moveLeadAwaitingReply([fromLeadId], toLeadId, organizationId);
 }
 

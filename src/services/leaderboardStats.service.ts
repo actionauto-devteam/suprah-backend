@@ -116,7 +116,7 @@ export interface Person {
   active: boolean;
 }
 
-interface PeopleIndex {
+export interface PeopleIndex {
   people: Map<string, Person>;
   idToKey: Map<string, string>;
 }
@@ -290,7 +290,7 @@ export function companyWallTimeUtc(dateStr: string, hour: number): Date {
   return new Date(guess);
 }
 
-async function loadPeople(orgId: string): Promise<PeopleIndex> {
+export async function loadPeople(orgId: string): Promise<PeopleIndex> {
   const orgObjectId = new mongoose.Types.ObjectId(orgId);
   const [users, crmUsers] = await Promise.all([
     User.find({ organizationId: orgObjectId, role: { $in: STAFF_ROLES } })
@@ -354,7 +354,7 @@ async function loadPeople(orgId: string): Promise<PeopleIndex> {
   return { people, idToKey };
 }
 
-function keyOf(index: PeopleIndex, id: unknown, email?: unknown): string | null {
+export function keyOf(index: PeopleIndex, id: unknown, email?: unknown): string | null {
   const byId = index.idToKey.get(String(id || ''));
   if (byId) return byId;
   const byEmail = emailKey(email);
