@@ -29,10 +29,14 @@ export function customerName(c: any): string {
  *   stageLabelOf('cancelled', 'declined') → 'Declined'
  *   stageLabelOf('funded', 'sold')        → 'Sold'
  *   stageLabelOf('funded')                → 'Funded'
+ *   stageLabelOf('cancelled', 'sold')     → 'Cancelled'
+ *   stageLabelOf('in_fi', 'declined')     → 'In F&I'
  */
 export function stageLabelOf(stage: string, closedAs?: string | null): string {
-  if (closedAs === 'sold') return 'Sold';
-  if (closedAs === 'declined') return 'Declined';
+  // The marker only counts on the matching closed stage: a declined deal is cancelled,
+  // a sold deal is signed/funded. Anywhere else the real stage wins.
+  if (closedAs === 'declined' && stage === 'cancelled') return 'Declined';
+  if (closedAs === 'sold' && (stage === 'funded' || stage === 'signed')) return 'Sold';
   return STAGE_LABELS[stage as keyof typeof STAGE_LABELS] || stage || '';
 }
 
