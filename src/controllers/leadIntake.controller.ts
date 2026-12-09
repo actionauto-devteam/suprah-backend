@@ -8,6 +8,7 @@ import { combineLeadsManually, getDuplicateCombineStatus, undoLeadCombine } from
 import {
   canResolveLeadReviews,
   canMergeLeads,
+  isActiveCrmMember,
   countPendingLeadReviews,
   findActiveLeadForClosedLead,
   linkUnverifiedLead,
@@ -71,13 +72,14 @@ export const getLeadReviews = asyncHandler(async (req: Request, res: Response) =
 export const getLeadReviewCount = asyncHandler(async (req: Request, res: Response) => {
   const { user } = staffOf(req);
   const orgId = String((req as any).orgId || '');
-  const [pending, canResolve, canMerge, control] = await Promise.all([
+  const [pending, canResolve, canMerge, canCombine, control] = await Promise.all([
     countPendingLeadReviews(orgId),
     canResolveLeadReviews(user, orgId),
     canMergeLeads(user, orgId),
+    isActiveCrmMember(user, orgId),
     getLeadIntakeControl(orgId),
   ]);
-  res.json(new ApiResponse(200, { pending, canResolve, canMerge, intakeMode: control.mode }, 'Leads that need review'));
+  res.json(new ApiResponse(200, { pending, canResolve, canMerge, canCombine, intakeMode: control.mode }, 'Leads that need review'));
 });
 
 export const resolveReview = asyncHandler(async (req: Request, res: Response) => {
@@ -108,13 +110,14 @@ export const linkLead = asyncHandler(async (req: Request, res: Response) => {
 export const mergeLeads = asyncHandler(async (req: Request, res: Response) => {
   const { user, actor } = staffOf(req);
   const orgId = String((req as any).orgId || '');
-  if (!(await canMergeLeads(user, orgId))) throw new ApiError(403, 'Only an organization admin or a manager can merge cards.');
+  if (!(await isActiveCrmMember(user, orgId))) throw new ApiError(403, 'You need an active CRM account to merge cards.');
   const result = await combineLeadsManually({
     organizationId: orgId,
     keepLeadId: String(req.params.leadId),
     mergeLeadId: String(req.body?.mergeLeadId || ''),
     note: req.body?.note ? String(req.body.note) : null,
     actor,
+    allowSold: await canMergeLeads(user, orgId),
   });
   res.json(new ApiResponse(200, result, 'Leads merged'));
 });
@@ -140,8 +143,10 @@ export const getDuplicateLeads = asyncHandler(async (req: Request, res: Response
 });
 
 export const undoCombine = asyncHandler(async (req: Request, res: Response) => {
-  const { orgId, actor } = await requireAdmin(req);
-  const result = await undoLeadCombine(orgId, String(req.params.leadId), actor);
+  const { user, actor } = staffOf(req);
+  const orgId = String((req as any).orgId || '');
+  if (!(await isActiveCrmMember(user, orgId))) throw new ApiError(403, 'You need an active CRM account to undo this.');
+  const result = await undoLeadCombine(orgId, String(req.params.leadId), actor, { allowSold: await canMergeLeads(user, orgId) });
   res.json(new ApiResponse(200, result, 'Combine undone'));
 });
 

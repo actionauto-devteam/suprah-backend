@@ -243,7 +243,12 @@ export async function pickNewTimeReply(appointment: any): Promise<string | null>
 }
 
 function noticeMeta(appointment: any) {
-  return { appointmentId: String(appointment._id), ...(appointment.leadId ? { leadId: String(appointment.leadId) } : {}) };
+  const leadId = appointment.leadId ? String(appointment.leadId) : '';
+  return {
+    appointmentId: String(appointment._id),
+    ...(leadId ? { leadId } : {}),
+    ...(/^[a-f0-9]{24}$/i.test(leadId) ? { route: `/crm/leads?leadId=${leadId}` } : {}),
+  };
 }
 
 export async function cancelByCustomerText(input: any, reason: 'cancel' | 'not_interested'): Promise<void> {

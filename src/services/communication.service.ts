@@ -498,6 +498,14 @@ export function buildRescheduleNoticeMessage(sender: string, firstName: string, 
   return `Hi ${firstName}, this is ${sender}. Your appointment has been moved to ${timeLabel}. Reply STOP to opt out.`;
 }
 
+function appointmentTextNoticeMeta(appointment: any) {
+  const leadId = appointment.leadId ? String(appointment.leadId) : "";
+  return {
+    appointmentId: appointment._id.toString(),
+    ...(/^[a-f0-9]{24}$/i.test(leadId) ? { leadId, route: `/crm/leads?leadId=${leadId}` } : {}),
+  };
+}
+
 async function handleAppointmentSmsReply(orgId: any, from: string, body: string, conversationId?: any, leadId?: any): Promise<boolean> {
   const command = normalizeSmsCommand(body);
   const isConfirm = CONFIRM_KEYWORDS.has(command);
@@ -582,7 +590,7 @@ async function handleAppointmentSmsReply(orgId: any, from: string, body: string,
         type: "appointment_confirmed_via_sms",
         title,
         message,
-        metadata: { appointmentId: appointment._id.toString() },
+        metadata: appointmentTextNoticeMeta(appointment),
         topicText: "appointment",
       });
     } else {
@@ -620,7 +628,7 @@ async function handleAppointmentSmsReply(orgId: any, from: string, body: string,
         type: "appointment_reschedule_requested",
         title,
         message,
-        metadata: { appointmentId: appointment._id.toString() },
+        metadata: appointmentTextNoticeMeta(appointment),
         topicText: "appointment",
       });
     }
@@ -698,7 +706,7 @@ async function captureRescheduleReply(orgId: any, from: string, body: string, co
       type: "appointment_reschedule_preference_received",
       title,
       message,
-      metadata: { appointmentId: appointment._id.toString() },
+      metadata: appointmentTextNoticeMeta(appointment),
       topicText: "appointment",
     });
   } catch (err) {

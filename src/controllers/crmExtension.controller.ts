@@ -26,7 +26,7 @@ import {
 } from '../services/crmExtension.service';
 import { actor, pauseSmsAi, resumeSmsAi } from './communication.controller';
 import { pauseEmailAi, resumeEmailAi, updateLeadDetails } from './lead.controller';
-import { canMergeLeads } from '../services/leadIntakeReview.service';
+import { canMergeLeads, isActiveCrmMember } from '../services/leadIntakeReview.service';
 import { combineLeadsManually } from '../services/leadDuplicateCombine.service';
 import { pauseWebchatAi, resumeWebchatAi } from './webchat.controller';
 
@@ -104,7 +104,7 @@ export const lookupHandler = asyncHandler(async (req: Request, res: Response) =>
   if (Number(hasPhone) + Number(hasEmail) + Number(hasName) > 1) throw new ApiError(400, 'Look up one phone number, email address or name at a time');
   const orgId = String(req.orgId || '');
   const found = hasName ? await lookupLeadsByName(orgId, name) : hasEmail ? await lookupLeadsByEmail(orgId, email) : await lookupLeadsByPhone(orgId, phone);
-  const result = { ...found, canCombine: await canMergeLeads(req.crmUser, orgId) };
+  const result = { ...found, canCombine: await isActiveCrmMember(req.crmUser, orgId) };
   logger.info({ crmUserId: String(req.crmUser?._id || ''), organizationId: req.orgId, matches: result.total }, hasName ? '[CrmExtension] Name lookup' : hasEmail ? '[CrmExtension] Email lookup' : '[CrmExtension] Phone lookup');
   res.json(new ApiResponse(200, result, 'Lookup complete'));
 });
@@ -248,13 +248,14 @@ export const combineLeadHandler = asyncHandler(async (req: Request, res: Respons
   const user: any = req.crmUser;
   const mergeLeadId = String(req.body?.mergeLeadId || '');
   req.body = {};
-  if (!(await canMergeLeads(user, orgId))) throw new ApiError(403, 'Only an organization admin or a manager can combine leads.');
+  if (!(await isActiveCrmMember(user, orgId))) throw new ApiError(403, 'You need an active CRM account to combine leads.');
   const result = await combineLeadsManually({
     organizationId: orgId,
     keepLeadId: String(req.params.id || ''),
     mergeLeadId,
     note: 'Combined from the Suprah CRM extension',
     actor: { userId: user?._id ? String(user._id) : null, name: user?.fullName || user?.username || null },
+    allowSold: await canMergeLeads(user, orgId),
   });
   logger.info({ crmUserId: String(user?._id || ''), organizationId: orgId, keepLeadId: result.mainLeadId, combined: result.combinedLeadIds.length }, '[CrmExtension] Leads combined');
   res.json(new ApiResponse(200, result, 'Leads combined'));

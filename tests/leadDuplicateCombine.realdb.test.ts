@@ -339,7 +339,7 @@ describe('Real-DB: combining existing duplicate leads (local MongoDB only)', () 
     expect(result).toMatchObject({ status: 'associated', created: false, leadId: String(main._id), reason: 'single_active_lead' });
   });
 
-  it('lets only admins see the duplicate status and undo a combine', async () => {
+  it('lets only admins see the duplicate status, and anyone on the team undo a combine', async () => {
     const { orgId, ORG } = await newOrg();
     await CrmUser.collection.insertMany([
       { _id: ids.crmAdmin, organizationId: orgId, fullName: 'Ada Admin', username: `combine-${ids.crmAdmin}`, email: `combine-admin-${orgId}@example.com`, role: 'admin', isActive: true, password: 'x' },
@@ -361,12 +361,11 @@ describe('Real-DB: combining existing duplicate leads (local MongoDB only)', () 
     const after = await request(app).get('/api/crm/lead-intake/duplicates').set(auth('admin'));
     expect(after.body.data).toMatchObject({ run: { state: 'done', customers: 1, leadsCombined: 1 }, preview: null });
 
-    expect((await request(app).post(`/api/crm/lead-intake/leads/${main._id}/undo-combine`).set(auth('employee'))).status).toBe(403);
-    const undo = await request(app).post(`/api/crm/lead-intake/leads/${main._id}/undo-combine`).set(auth('admin'));
+    const undo = await request(app).post(`/api/crm/lead-intake/leads/${main._id}/undo-combine`).set(auth('employee'));
     expect(undo.status).toBe(200);
     expect(undo.body.data.restoredLeadIds).toHaveLength(1);
     const audit: any = await LeadIntakeAudit.findOne({ organizationId: orgId, event: 'duplicates_uncombined' }).lean();
-    expect(audit.actor).toMatchObject({ kind: 'staff', userId: String(ids.crmAdmin) });
+    expect(audit.actor).toMatchObject({ kind: 'staff', userId: String(ids.crmEmployee) });
     expect((await request(app).post(`/api/crm/lead-intake/leads/${main._id}/undo-combine`).set(auth('admin'))).status).toBe(404);
     await CrmUser.collection.deleteMany({ _id: { $in: [ids.crmAdmin, ids.crmEmployee] } });
   });

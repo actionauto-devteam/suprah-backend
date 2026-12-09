@@ -192,11 +192,45 @@ function resolveMetadataRoute(type: string, metadata?: any): string | undefined 
   return route;
 }
 
+const LEAD_LINK_TYPES = new Set([
+  'new_lead', 'lead_assigned', 'lead_status_changed', 'lead_new_inquiry', 'lead_message', 'lead_rep_replied',
+  'lead_note_mention', 'missed_call', 'sms_opt_out', 'ai_agent_handoff_needed', 'lead_split_deal',
+  'crm_task_due', 'crm_task_assigned', 'reminder',
+]);
+
+const GENERIC_LEAD_ROUTES = new Set(['/crm', '/crm/', '/crm/dashboard', '/crm/dashboard/', '/crm/leads', '/crm/leads/']);
+
+function leadIdOf(metadata?: any): string {
+  const id = metadata?.leadId ? String(metadata.leadId) : '';
+  return /^[a-f0-9]{24}$/i.test(id) ? id : '';
+}
+
+function withLeadLink(type: string, metadata?: any): any {
+  if (!LEAD_LINK_TYPES.has(type)) return metadata;
+  const leadId = leadIdOf(metadata);
+  if (!leadId) return metadata;
+  const route = typeof metadata.route === 'string' ? metadata.route.trim() : '';
+  if (route && !GENERIC_LEAD_ROUTES.has(route)) return metadata;
+  return { ...metadata, route: `/crm/leads?leadId=${leadId}` };
+}
+
+function opensLead(route: unknown, leadId: string): boolean {
+  const parsed = typeof route === 'string' ? parseInternalRoute(route.trim()) : null;
+  return parsed?.pathname === '/crm/leads' && parsed.searchParams.get('leadId') === leadId;
+}
+
+function leadPushTag(metadata?: any): string {
+  const leadId = leadIdOf(metadata);
+  if (!leadId) return '';
+  return opensLead(metadata?.route, leadId) ? `lead-${leadId}` : '';
+}
+
 const createNotification = async (params: CreateNotificationParams) => {
   const {
-    userId, organizationId, type, title, message, metadata, dedupeKey,
+    userId, organizationId, type, title, message, dedupeKey,
     groupWindowMinutes, idempotencyKey, ensurePushDelivery = false,
   } = params;
+  const metadata = withLeadLink(type, params.metadata);
 
   if (!userId || !type || !title || !message) {
     throw new ApiError(400, 'Missing required notification fields');
@@ -320,9 +354,9 @@ const createNotification = async (params: CreateNotificationParams) => {
       lead_rep_replied: metadata?.route || '/crm/leads',
       lead_split_deal: metadata?.route || '/crm/leads',
       automation_alert: metadata?.route || '/crm/settings/ai-agent?tab=automation',
-      new_lead: metadata?.route || '/crm/dashboard',
-      lead_assigned: '/crm/dashboard',
-      lead_status_changed: '/crm/dashboard',
+      new_lead: metadata?.route || '/crm/leads',
+      lead_assigned: '/crm/leads',
+      lead_status_changed: '/crm/leads',
       lead_new_inquiry: metadata?.route || '/crm/leads',
       lead_inquiry_review: metadata?.route || '/crm/leads?review=1',
       crm_message: metadata?.route || '/crm/supra-space',
@@ -405,13 +439,14 @@ const createNotification = async (params: CreateNotificationParams) => {
     const pushPayload: any = {
       title: notification.title,
       body: notification.message,
-      tag: metadata?.pushTag || dedupeKey || category,
+      tag: metadata?.pushTag || leadPushTag(metadata) || dedupeKey || category,
       topic: metadata?.pushTopic || dedupeKey,
       source: metadata?.pushPresentation === 'conversation' ? undefined : (metadata?.pushSource || CATEGORY_PUSH_LABELS[category]),
       data: {
         url: targetUrl,
         notificationId: notification._id,
-        conversationId: metadata?.conversationId,
+        leadId: leadIdOf(metadata) || undefined,
+        conversationId: LEAD_LINK_TYPES.has(type) ? undefined : metadata?.conversationId,
         messageId: metadata?.messageId,
         threadId: metadata?.threadId,
         driverId: metadata?.driverId,
@@ -595,6 +630,13 @@ const markAsRead = async (notificationId: string, _orgId: string, userId: string
   UnifiedPushService.dismiss(userId, category).catch(err =>
     logger.error(err, '[NotificationService] Sync dismiss failed')
   );
+  const leadTag = leadPushTag(notification.metadata);
+  const shownTag = leadTag ? (notification.metadata?.pushTag || leadTag) : '';
+  if (shownTag && shownTag !== category) {
+    UnifiedPushService.dismiss(userId, shownTag).catch(err =>
+      logger.error(err, '[NotificationService] Sync dismiss failed')
+    );
+  }
 
   emitToUser(userId, 'notification:read', { notificationId });
   return notification;
@@ -656,7 +698,8 @@ const broadcastNotification = async (params: {
   message: string;
   metadata?: any;
 }) => {
-  const { organizationId, roleTargets, type, title, message, metadata } = params;
+  const { organizationId, roleTargets, type, title, message } = params;
+  const metadata = withLeadLink(type, params.metadata);
 
   const users = await User.find({ organizationId, $or: roleTargets.map(role => ({ role })) })
     .select('_id notificationPreferences');
@@ -697,7 +740,7 @@ const broadcastNotification = async (params: {
       driver_request: '/driver-tracker',
       admin_broadcast: '/notifications',
     };
-    const broadcastPayload = { title, body: message, tag: category, source: CATEGORY_PUSH_LABELS[category], data: { url: metadata?.route || urlMap[type] || '/notifications' } };
+    const broadcastPayload = { title, body: message, tag: leadPushTag(metadata) || category, source: CATEGORY_PUSH_LABELS[category], data: { url: metadata?.route || urlMap[type] || '/notifications' } };
     const userIds = eligibleUsers.map(u => u._id.toString());
     UnifiedPushService.broadcastToUsers(userIds, broadcastPayload).catch(err =>
       logger.error(err, '[UnifiedPushService] Broadcast failed')
