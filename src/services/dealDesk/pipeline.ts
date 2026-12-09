@@ -20,6 +20,8 @@ import { vehicleLabel } from './serialize';
 import { emitToUser } from './realtime';
 
 const running = new Set<string>();
+/** True while this server process is running the Deal Builder for the deal. */
+export const isAnalysisRunning = (dealId: string) => running.has(dealId);
 
 function setPath(obj: any, path: string, value: unknown) {
   const keys = path.split('.');
@@ -41,7 +43,7 @@ export async function startAnalysis(dealId: string, actor: Actor) {
 
   const processing = await transition(deal, 'processing', actor, {
     action: 'analysis_started',
-    systemMessage: `🤖 ${actor.name} started the Deal Builder.`,
+    systemMessage: `${actor.name} started the Deal Builder.`,
   });
 
   running.add(dealId);
@@ -54,7 +56,7 @@ export async function startAnalysis(dealId: string, actor: Actor) {
           await transition(fresh, 'picked_up', null, {
             action: 'analysis_failed',
             meta: { error: String(err?.message || err).slice(0, 300) },
-            systemMessage: `❌ The Deal Builder hit an error and stopped. The deal is back in review. (${String(err?.message || err).slice(0, 120)})`,
+            systemMessage: `The Deal Builder hit an error and stopped. The deal is back in review. (${String(err?.message || err).slice(0, 120)})`,
             quietConflict: true,
           });
         }
@@ -89,13 +91,13 @@ async function runPipeline(dealId: string, actor: Actor) {
         for (const [path, value] of Object.entries(merged.set)) setPath(working, path, value);
         await postSystemMessage(
           deal,
-          `📄 Read ${res.documentsRead} document${res.documentsRead === 1 ? '' : 's'}. Filled ${merged.filled.length} empty field${merged.filled.length === 1 ? '' : 's'}${conflicts.length ? `, found ${conflicts.length} mismatch${conflicts.length === 1 ? '' : 'es'}` : ''}.`,
+          `Read ${res.documentsRead} document${res.documentsRead === 1 ? '' : 's'}. Filled ${merged.filled.length} empty field${merged.filled.length === 1 ? '' : 's'}${conflicts.length ? `, found ${conflicts.length} mismatch${conflicts.length === 1 ? '' : 'es'}` : ''}.`,
           'ai',
         );
       }
     } catch (err) {
       console.error('[deal-desk] extraction failed — continuing with entered data', err);
-      await postSystemMessage(deal, '⚠️ Could not read the documents automatically. Continuing with the entered data.', 'ai');
+      await postSystemMessage(deal, 'Could not read the documents automatically. Continuing with the entered data.', 'ai');
     }
   }
 
@@ -140,7 +142,7 @@ async function runPipeline(dealId: string, actor: Actor) {
     },
     action: 'analysis_completed',
     meta: { readiness: result.readiness, ltv: result.ltv, dti: result.dti, pti: result.pti, provider: summary.provider },
-    systemMessage: `✅ Deal structured — readiness ${result.readiness}/100${result.lenderMatches.find((m) => m.fit !== 'fail') ? `, best fit ${result.lenderMatches.find((m) => m.fit !== 'fail')!.name}` : ''}.`,
+    systemMessage: `Deal structured — readiness ${result.readiness}/100${result.lenderMatches.find((m) => m.fit !== 'fail') ? `, best fit ${result.lenderMatches.find((m) => m.fit !== 'fail')!.name}` : ''}.`,
   });
   progress('done');
 }

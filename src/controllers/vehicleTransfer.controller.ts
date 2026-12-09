@@ -32,18 +32,31 @@ const ok = (res: Response, data: unknown, message = 'OK', status = 200) => res.s
 
 /* ───────────────────────── context ───────────────────────── */
 
-const settingsCache = new Map<string, { at: number; value: IVehicleTransferSettings }>();
+const settingsCache = new Map<string, { at: number; value: IVehicleTransferSettings; techEmails: Set<string> }>();
 
 async function getTransferSettings(orgId: string): Promise<IVehicleTransferSettings> {
+  return (await loadTransferSettings(orgId)).value;
+}
+
+/**
+ * Settings plus the lot techs' emails. People can reach Suprah with more than one
+ * account (a CRM login, or the main app / iPhone app login that is linked by email),
+ * so a tech is recognised by account id OR email — otherwise someone picked as a lot
+ * tech never saw "Up next" / "Take it".
+ */
+async function loadTransferSettings(orgId: string) {
   const hit = settingsCache.get(orgId);
-  if (hit && Date.now() - hit.at < 10_000) return hit.value;
+  if (hit && Date.now() - hit.at < 10_000) return hit;
   const value = (await VehicleTransferSettings.findOneAndUpdate(
     { organizationId: new Types.ObjectId(orgId) },
     { $setOnInsert: { organizationId: new Types.ObjectId(orgId) } },
     { upsert: true, new: true, setDefaultsOnInsert: true },
   )) as IVehicleTransferSettings;
-  settingsCache.set(orgId, { at: Date.now(), value });
-  return value;
+  const ids = (value.techIds || []).map(String).filter((id) => mongoose.isValidObjectId(id));
+  const techs: any[] = ids.length ? await CrmUser.find({ _id: { $in: ids }, organizationId: orgId }).select('email').lean() : [];
+  const entry = { at: Date.now(), value, techEmails: new Set(techs.map((t) => String(t.email || '').toLowerCase()).filter(Boolean)) };
+  settingsCache.set(orgId, entry);
+  return entry;
 }
 
 const inList = (list: unknown[] | undefined, id: string) => !!list?.some((x) => String(x) === id);
@@ -54,16 +67,18 @@ export interface TransferRoles {
   isAdmin: boolean;
 }
 
-export function transferRolesFor(actor: Actor, settings: IVehicleTransferSettings, deskManager: boolean): TransferRoles {
+export function transferRolesFor(actor: Actor, settings: IVehicleTransferSettings, deskManager: boolean, techEmails?: Set<string>): TransferRoles {
   const isAdmin = actor.role === 'admin';
   const isManager = isAdmin || deskManager || inList(settings.managerIds, actor.id);
-  return { isTech: inList(settings.techIds, actor.id), isManager, isAdmin };
+  const email = String(actor.email || '').toLowerCase();
+  const isTech = inList(settings.techIds, actor.id) || (!!email && !!techEmails?.has(email));
+  return { isTech, isManager, isAdmin };
 }
 
 async function context(req: Request) {
   const actor = actorFromRequest(req);
-  const [settings, desk] = await Promise.all([getTransferSettings(actor.orgId), getDeskSettings(actor.orgId)]);
-  const roles = transferRolesFor(actor, settings, rolesFor(actor, desk).isManager);
+  const [{ value: settings, techEmails }, desk] = await Promise.all([loadTransferSettings(actor.orgId), getDeskSettings(actor.orgId)]);
+  const roles = transferRolesFor(actor, settings, rolesFor(actor, desk).isManager, techEmails);
   return { actor, settings, roles };
 }
 

@@ -7,17 +7,6 @@ import { maskSsn } from './pii';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
-const CLOSED_AS_LABELS: Record<string, { stage: string; label: string }> = {
-  declined: { stage: 'cancelled', label: 'Declined' },
-  sold: { stage: 'funded', label: 'Sold' },
-};
-
-export function stageLabelOf(stage: string, closedAs?: string | null): string {
-  const closed = closedAs ? CLOSED_AS_LABELS[closedAs] : undefined;
-  if (closed && closed.stage === stage) return closed.label;
-  return STAGE_LABELS[stage as keyof typeof STAGE_LABELS] || stage;
-}
-
 export function personDTO(p: any) {
   if (!p || (!p.id && !p.name)) return null;
   return { id: idOf(p.id), name: p.name || '' };
@@ -34,15 +23,26 @@ export function customerName(c: any): string {
 }
 
 /** Compact shape for queue lists, boards and socket broadcasts. */
+/**
+ * The label to show for a deal's stage. A closed deal that was marked Sold or
+ * Closed as declined shows that instead of the raw stage name.
+ */
+export function stageLabelOf(d: any): string {
+  if (d?.closedAs === 'sold') return 'Sold';
+  if (d?.closedAs === 'declined') return 'Declined';
+  return STAGE_LABELS[d?.stage as keyof typeof STAGE_LABELS] || d?.stage || '';
+}
+
 export function toDealSummary(d: any) {
   const best = (d.lenderMatches || []).find((m: any) => m.fit !== 'fail');
+  const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
   return {
     id: String(d._id),
     dealNumber: d.dealNumber,
     source: d.source,
     stage: d.stage,
-    stageLabel: stageLabelOf(d.stage, d.closedAs),
+    stageLabel: stageLabelOf(d),
     closedAs: d.closedAs || null,
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
@@ -59,13 +59,14 @@ export function toDealSummary(d: any) {
       : null,
     rotations: (d.offerAttempts || []).filter((a: any) => a.outcome !== 'accepted').length,
     escalated: !!d.escalatedAt,
+    // cash deals have no loan: amountFinanced is the balance due, and no ratios, payment or lender
     amountFinanced: d.analysis?.amountFinanced,
-    ltv: d.analysis?.ltv,
-    dti: d.analysis?.dti,
-    pti: d.analysis?.pti,
+    ltv: cash ? undefined : d.analysis?.ltv,
+    dti: cash ? undefined : d.analysis?.dti,
+    pti: cash ? undefined : d.analysis?.pti,
     readiness: d.analysis?.readiness,
-    estPayment: d.analysis?.estPayment,
-    bestLender: best ? { name: best.name, fit: best.fit, rate: best.rate } : null,
+    estPayment: cash ? undefined : d.analysis?.estPayment,
+    bestLender: best && !cash ? { name: best.name, fit: best.fit, rate: best.rate } : null,
     selectedLender: d.selectedLender ? { name: d.selectedLender.name, rate: d.selectedLender.rate, term: d.selectedLender.term, payment: d.selectedLender.payment } : null,
     blockingFlags: flags.filter((f: any) => f.level === 'block').length,
     warningFlags: flags.filter((f: any) => f.level === 'warn').length,
@@ -117,7 +118,7 @@ export function toDealDetail(d: any) {
       : null,
     stageHistory: (plain.stageHistory || []).map((h: any) => ({
       stage: h.stage,
-      label: stageLabelOf(h.stage, plain.closedAs),
+      label: STAGE_LABELS[h.stage as keyof typeof STAGE_LABELS] || h.stage,
       enteredAt: h.enteredAt,
       exitedAt: h.exitedAt,
       durationMs: h.durationMs,
@@ -127,7 +128,7 @@ export function toDealDetail(d: any) {
     timestamps: plain.timestamps || {},
     needsInfoNote: plain.needsInfoNote,
     cancelReason: plain.cancelReason,
-    declineReason: plain.declineReason,
+    declineReason: plain.declineReason || undefined,
     depositRequested: !!plain.depositRequested,
   };
 }

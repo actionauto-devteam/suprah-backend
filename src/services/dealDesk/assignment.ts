@@ -56,7 +56,7 @@ export async function offerNext(dealId: string | Types.ObjectId): Promise<'offer
     if (round > (settings.maxRoundsBeforeEscalation || 1) && !deal.escalatedAt) {
       await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { escalatedAt: new Date() } });
       deal.escalatedAt = new Date();
-      await postSystemMessage(deal, `⚠️ No Finance Manager accepted after a full rotation. Escalated to managers.`);
+      await postSystemMessage(deal, `No Finance Manager accepted after a full rotation. Escalated to managers.`);
       await logEvent(deal, null, 'escalated', { round });
       emitToStaff(orgId, 'deal:escalated', toDealSummary(deal));
     }
@@ -111,7 +111,7 @@ export async function acceptOffer(dealId: string, actor: Actor) {
     },
     action: 'offer_accepted',
     meta: { acceptSeconds: deal.offer?.offeredAt ? Math.round((now.getTime() - deal.offer.offeredAt.getTime()) / 1000) : undefined },
-    systemMessage: `✅ ${actor.name} accepted the deal.`,
+    systemMessage: `${actor.name} accepted the deal.`,
   });
 
   await DealDeskFmPresence.updateOne(
@@ -140,9 +140,9 @@ async function moveOn(dealId: string, fmId: string, outcome: 'declined' | 'expir
     action: `offer_${outcome}`,
     systemMessage:
       outcome === 'expired'
-        ? `⏱ ${name} didn't accept in time. Moving to the next Finance Manager.`
+        ? `${name} didn't accept in time. Moving to the next Finance Manager.`
         : outcome === 'declined'
-          ? `↪ ${name} passed. Moving to the next Finance Manager.`
+          ? `${name} passed. Moving to the next Finance Manager.`
           : undefined,
     quietConflict: outcome === 'expired',
   });
@@ -171,7 +171,7 @@ export async function releaseDeal(dealId: string, actor: Actor, reason?: string)
     set: { offer: { round: 1 }, escalatedAt: null },
     action: 'released',
     meta: { reason },
-    systemMessage: `↩ ${actor.name} released the deal back to the F&I queue${reason ? `: ${reason}` : '.'}`,
+    systemMessage: `${actor.name} released the deal back to the F&I queue${reason ? `: ${reason}` : '.'}`,
   });
   if (fmId) await decrementFm(String(deal.organizationId), fmId);
   if (updated) {
@@ -302,7 +302,7 @@ export async function assignDeal(
         action: 'assigned_fm',
         meta: { fmId: target.id, fmName: target.name, from: stage, note: opts.note },
         force: stage === 'structured',
-        systemMessage: `🤝 ${by} the deal${forWho} as Finance Manager${note}.`,
+        systemMessage: `${by} the deal${forWho} as Finance Manager${note}.`,
       });
       await bumpFm(orgId, target, now);
       if (prevOffer) emitToUser(prevOffer, 'offer:cleared', { dealId, reason: prevOffer === target.id ? 'accepted' : 'withdrawn' });
@@ -320,7 +320,7 @@ export async function assignDeal(
         await bumpFm(orgId, target, now);
       }
       await logEvent(updated, actor, 'reassigned_fm', { from: prev || undefined, fromName: deal.financeManager?.name, to: target.id, toName: target.name, note: opts.note });
-      await postSystemMessage(updated, `🔁 ${actor.name} moved the deal from ${deal.financeManager?.name || 'no one'} to ${target.name}${note}.`);
+      await postSystemMessage(updated, `${actor.name} moved the deal from ${deal.financeManager?.name || 'no one'} to ${target.name}${note}.`);
       emitDealChanged(updated, 'reassigned');
       if (prev && prev !== actor.id) emitToUser(prev, 'deal:unassigned', { deal: toDealSummary(updated), role });
     } else {
@@ -334,7 +334,7 @@ export async function assignDeal(
         set: { reviewer: person },
         action: 'assigned_reviewer',
         meta: { reviewerId: target.id, reviewerName: target.name, note: opts.note },
-        systemMessage: `👋 ${by} the deal${forWho}${note}.`,
+        systemMessage: `${by} the deal${forWho}${note}.`,
       });
     } else {
       const prev = String(deal.reviewer?.id || '');
@@ -342,7 +342,7 @@ export async function assignDeal(
       updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id, stage }, { $set: { reviewer: person, lastActivityAt: now } }, { new: true });
       if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
       await logEvent(updated, actor, 'reassigned_reviewer', { from: prev || undefined, fromName: deal.reviewer?.name, to: target.id, toName: target.name, note: opts.note });
-      await postSystemMessage(updated, `🔁 ${actor.name} handed the desk work to ${target.name}${note}.`);
+      await postSystemMessage(updated, `${actor.name} handed the desk work to ${target.name}${note}.`);
       emitDealChanged(updated, 'reassigned');
       if (prev && prev !== actor.id) emitToUser(prev, 'deal:unassigned', { deal: toDealSummary(updated), role });
     }
@@ -352,7 +352,7 @@ export async function assignDeal(
     if (prev === target.id) throw new ApiError(400, `${target.name} is already the salesperson.`);
     updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { salesperson: person, lastActivityAt: now } }, { new: true });
     await logEvent(updated, actor, 'reassigned_salesperson', { from: prev || undefined, fromName: deal.salesperson?.name, to: target.id, toName: target.name, note: opts.note });
-    await postSystemMessage(updated, `🔁 ${actor.name} set the salesperson to ${target.name}${note}.`);
+    await postSystemMessage(updated, `${actor.name} set the salesperson to ${target.name}${note}.`);
     emitDealChanged(updated, 'reassigned');
   }
 

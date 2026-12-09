@@ -3,6 +3,7 @@
  *   every 3s   expire Finance Manager offers past their 5-minute window
  *   every 15s  place deals waiting in ready_for_fi with an available FM
  *   every 30s  SLA breach alerts (a deal turning red in its stage)
+ *   every 60s  rescue deals stuck in "AI processing" (server restarted mid-run, AI hung)
  *
  * Safe with several API instances: every write is an atomic conditional
  * update, so two instances can never expire or offer the same deal twice.
@@ -12,12 +13,16 @@ import DealDeskDeal from '../../models/DealDeskDeal.model';
 import { OPEN_STAGES, STAGE_LABELS, DealStage } from './constants';
 import { expireOffer, offerNext } from './assignment';
 import { getSettings, slaFor } from './access';
-import { slaStatus, postSystemMessage } from './queue';
+import { slaStatus, postSystemMessage, transition } from './queue';
 import { emitToStaff, emitToUser } from './realtime';
 import { toDealSummary } from './serialize';
+import { isAnalysisRunning } from './pipeline';
 
 let started = false;
-const busy = { expire: false, waiting: false, sla: false };
+const busy = { expire: false, waiting: false, sla: false, stuck: false };
+
+/** The Deal Builder normally finishes in well under a minute. */
+export const STUCK_PROCESSING_MS = 6 * 60_000;
 
 async function guarded(key: keyof typeof busy, fn: () => Promise<void>) {
   if (busy[key]) return;
@@ -53,6 +58,24 @@ async function waitingTick() {
   }
 }
 
+/**
+ * A deal is stuck in "processing" when the server restarted (deploy, crash) while the
+ * Deal Builder was running, or the AI never answered. Nobody could act on it and it
+ * dropped out of everyone's "Needs me". Put it back in review so the desk sees it.
+ */
+export async function stuckProcessingTick() {
+  const cutoff = new Date(Date.now() - STUCK_PROCESSING_MS);
+  const stuck = await DealDeskDeal.find({ stage: 'processing', stageEnteredAt: { $lte: cutoff } }).limit(50);
+  for (const deal of stuck) {
+    if (isAnalysisRunning(String(deal._id))) continue;
+    await transition(deal, 'picked_up', null, {
+      action: 'analysis_timed_out',
+      systemMessage: 'The Deal Builder didn’t finish (the server may have restarted). The deal is back in review — run it again when ready.',
+      quietConflict: true,
+    }).catch(() => {});
+  }
+}
+
 async function slaTick() {
   const open = await DealDeskDeal.find({ stage: { $in: OPEN_STAGES.filter((s) => s !== 'offered') } })
     .select('_id organizationId stage stageEnteredAt slaNotifiedStage dealNumber customer vehicle salesperson reviewer financeManager offer analysis offerAttempts escalatedAt documents timestamps createdAt updatedAt lastActivityAt source')
@@ -73,7 +96,7 @@ async function slaTick() {
     emitToStaff(String(d.organizationId), 'deal:sla', { deal: summary, minutes: mins });
     const owner = d.stage === 'needs_info' ? d.salesperson?.id : d.stage === 'in_fi' ? d.financeManager?.id : d.reviewer?.id;
     if (owner) emitToUser(String(owner), 'deal:sla', { deal: summary, minutes: mins });
-    await postSystemMessage(d, `🔴 Over target: ${mins} min in "${STAGE_LABELS[d.stage as DealStage]}".`);
+    await postSystemMessage(d, `Over target: ${mins} min in "${STAGE_LABELS[d.stage as DealStage]}".`);
   }
 }
 
@@ -84,6 +107,7 @@ export function startDealDeskScheduler() {
     setInterval(() => guarded('expire', expireTick), 3000),
     setInterval(() => guarded('waiting', waitingTick), 15000),
     setInterval(() => guarded('sla', slaTick), 30000),
+    setInterval(() => guarded('stuck', stuckProcessingTick), 60000),
   ];
   timers.forEach((t) => (t as any).unref?.());
 }
