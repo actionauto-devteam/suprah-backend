@@ -28,6 +28,7 @@ import { initScreenshotRetentionScheduler } from "./schedulers/screenshotRetenti
 import { initTimeproofArchiveRetentionScheduler } from "./schedulers/timeproofArchiveRetention.scheduler";
 import { initIdleRecordingRetentionScheduler } from "./schedulers/idleRecordingRetention.scheduler";
 import { initLeadInactivityReminderScheduler } from "./schedulers/leadInactivityReminder.scheduler";
+import { initLeadFollowUpScheduler } from "./schedulers/leadFollowUp.scheduler";
 import { initAppointmentReminderScheduler } from "./schedulers/appointmentReminder.scheduler";
 import { initNoShowFollowUpScheduler } from "./schedulers/appointmentNoShowFollowUp.scheduler";
 import { initLeadNurtureScheduler } from "./schedulers/leadNurture.scheduler";
@@ -243,6 +244,7 @@ if (require.main === module) {
       initTimeproofArchiveRetentionScheduler();
       initIdleRecordingRetentionScheduler();
       initLeadInactivityReminderScheduler();
+      initLeadFollowUpScheduler();
       initAppointmentReminderScheduler();
       initNoShowFollowUpScheduler();
       initLeadNurtureScheduler();

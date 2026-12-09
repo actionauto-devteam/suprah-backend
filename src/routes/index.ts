@@ -86,6 +86,7 @@ import yapLineRoute from "./yapline.route";
 import communicationRoute from "./communication.routes";
 import publicFilesRoute from "./publicFiles.route";
 import cannedReplyRoute from "./cannedReply.routes";
+import leadFollowUpRoute from "./leadFollowUp.routes";
 import webchatRoute from "./webchat.route";
 import crmWebchatRoute from "./crmWebchat.routes";
 import crmDemoRoute from "./crmDemo.routes";
@@ -256,6 +257,10 @@ const defaultRoutes = [
   {
     path: "/crm/canned-replies",
     route: cannedReplyRoute,
+  },
+  {
+    path: "/crm/follow-ups",
+    route: leadFollowUpRoute,
   },
   {
     path: "/crm/webchat",
