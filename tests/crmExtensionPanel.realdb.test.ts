@@ -155,7 +155,7 @@ describe('Suprah CRM extension side panel: history, notes, email lookup and AI s
         expect(page1.hasMore).toBe(true);
         expect(typeof page1.nextCursor).toBe('string');
         expect(page1.items[0]).toEqual(expect.objectContaining({ channel: 'sms', direction: 'outbound', title: 'Text sent', body: 'Team reply 23', status: 'failed', actor: 'Casey Morgan' }));
-        expect(Object.keys(page1.items[0]).sort()).toEqual(['actor', 'body', 'channel', 'direction', 'id', 'occurredAt', 'status', 'title'].sort());
+        expect(Object.keys(page1.items[0]).sort()).toEqual(['actor', 'body', 'channel', 'direction', 'id', 'occurredAt', 'status', 'subject', 'title'].sort());
         const times = page1.items.map((item: any) => new Date(item.occurredAt).getTime());
         expect([...times].sort((a, b) => b - a)).toEqual(times);
 

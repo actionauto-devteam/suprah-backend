@@ -201,7 +201,8 @@ describe('Booking links', () => {
     expect(mockSendAutomatedSms).toHaveBeenCalledTimes(1);
     const sms = mockSendAutomatedSms.mock.calls[0][0];
     expect(sms).toMatchObject({ orgId: ORG, senderName: 'Online booking' });
-    expect(sms.body).toMatch(/^You're booked for \w{3}, \w{3} \d{1,2} at 2:00 PM with Beth at Action Auto Orem\. 1 Main St, Orem, UT 84057\. Directions: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=1%20Main%20St/);
+    expect(sms.body).toMatch(/^You're booked, Pat!\nAppointment: \w{3}, \w{3} \d{1,2} at 2:00 PM\nVehicle: 2022 Toyota Tacoma\nAddress: Action Auto Orem, 1 Main St, Orem, UT 84057\nDirections: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=1%20Main%20St[^\n]*\nRep: Beth\nReply RESCHEDULE or CANCEL to make changes\. Reply STOP to opt out\.$/);
+    expect(sms.body).not.toContain("driver's license");
     const notice: any = await Notification.findOne({ userId: ids.repCrm, title: 'Booked online' }).lean();
     expect(notice?.metadata?.route).toBe(`/crm/leads?leadId=${orem.leadId}`);
   });
@@ -348,7 +349,7 @@ describe('Part 2: reminders with directions, change and cancel from the link', (
     tokenOf((await as('rep').post('/api/crm/booking/links').send({ leadId: String(leadId) })).body.data.url);
   const book = async (token: string, start: Date) => request(app).post(`/api/booking/${token}`).send({ start: start.toISOString() });
 
-  test('the 1-hour reminder of an online booking has directions, other appointments do not', async () => {
+  test('the 2-hour reminder of an online booking has directions and the bring list, other appointments have no directions', async () => {
     const { sendReminderFor } = await import('../src/schedulers/appointmentReminder.scheduler');
     mockSendSystemSms.mockResolvedValue({ status: 'queued' });
     const lead = await makeLead({ location: 'Action Auto - Orem' });
@@ -356,7 +357,7 @@ describe('Part 2: reminders with directions, change and cancel from the link', (
     expect((await book(await linkFor(lead._id), start)).status).toBe(200);
     const online: any = await Appointment.findOne({ leadId: lead._id }).lean();
     await sendReminderFor(online);
-    expect(mockSendSystemSms.mock.calls.at(-1)[0].body).toMatch(/is scheduled for .+\. Directions: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=1%20Main%20St.* Reply YES to confirm/);
+    expect(mockSendSystemSms.mock.calls.at(-1)[0].body).toMatch(/^See you soon, Pat! Your appointment is on \w{3}, \w{3} \d{1,2} at 3:00 PM\.\nAddress: Action Auto Orem, 1 Main St, Orem, UT 84057\nDirections: https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=1%20Main%20St[^\n]*\nPlease bring your driver's license and proof of insurance\. Trading in\? Bring the title and keys\.\nReply YES to confirm or RESCHEDULE to change\. Reply STOP to opt out\.$/);
     const other: any = await Appointment.create({
       organizationId: ORG, title: 'Walk-in', startTime: at(dayPlus(2), '16:00'), endTime: at(dayPlus(2), '16:30'), type: 'in-person', entryType: 'appointment', status: 'scheduled',
       createdBy: ids.repCrm, createdByModel: 'CrmUser', participants: [ids.repCrm], participantModel: 'CrmUser',
@@ -364,6 +365,7 @@ describe('Part 2: reminders with directions, change and cancel from the link', (
     });
     await sendReminderFor(other.toObject());
     expect(mockSendSystemSms.mock.calls.at(-1)[0].body).not.toContain('Directions');
+    expect(mockSendSystemSms.mock.calls.at(-1)[0].body).toMatch(/^See you soon, Walk! Your appointment is on .+\nPlease bring your driver's license/);
   });
 
   test('the day-before reminder goes out once after 9 AM Utah time, with directions, and not for same-day bookings', async () => {
@@ -372,20 +374,20 @@ describe('Part 2: reminders with directions, change and cancel from the link', (
     expect((await book(token, at(dayPlus(3), '13:00'))).status).toBe(200);
     const appointment: any = await Appointment.findOne({ leadId: lead._id }).lean();
     mockSendAutomatedSms.mockClear();
-    const { runBookingDayBeforeSweep } = await import('../src/services/onlineBooking.service');
-    expect((await runBookingDayBeforeSweep(at(dayPlus(2), '08:30'))).sent).toBe(0);
-    const sweep = await runBookingDayBeforeSweep(at(dayPlus(2), '09:30'));
+    const { runDayBeforeReminderSweep } = await import('../src/services/appointmentTexts.service');
+    expect((await runDayBeforeReminderSweep(at(dayPlus(2), '08:30'))).sent).toBe(0);
+    const sweep = await runDayBeforeReminderSweep(at(dayPlus(2), '09:30'));
     expect(sweep.sent).toBeGreaterThanOrEqual(1);
     const text = mockSendAutomatedSms.mock.calls.map((c) => c[0]).find((c) => String(c.leadId) === String(lead._id));
-    expect(text.body).toMatch(/^Hi Pat! See you tomorrow, \w{3}, \w{3} \d{1,2} at 1:00 PM with Beth at Action Auto Orem\. 1 Main St, Orem, UT 84057\. Directions: https:\/\/www\.google\.com\/maps\/search\/.+ Need a different time\? Use your booking link or reply to this text\. Reply STOP to opt out\.$/);
+    expect(text.body).toMatch(/^Hi Pat, reminder of your appointment tomorrow at 1:00 PM with Beth for the 2022 Toyota Tacoma\.\nAddress: Action Auto Orem, 1 Main St, Orem, UT 84057\nDirections: https:\/\/www\.google\.com\/maps\/search\/[^\n]+\nReply YES to confirm or RESCHEDULE to change\. Reply STOP to opt out\.$/);
     expect(((await Appointment.findById(appointment._id).lean()) as any).dayBeforeReminderSentAt).toBeTruthy();
     mockSendAutomatedSms.mockClear();
-    await runBookingDayBeforeSweep(at(dayPlus(2), '10:00'));
+    await runDayBeforeReminderSweep(at(dayPlus(2), '10:00'));
     expect(mockSendAutomatedSms.mock.calls.some((c) => String(c[0].leadId) === String(lead._id))).toBe(false);
     const today = await makeLead({ location: 'Action Auto - Orem' });
     expect((await book(await linkFor(today._id), at(dayPlus(1), '19:30'))).status).toBe(200);
     mockSendAutomatedSms.mockClear();
-    await runBookingDayBeforeSweep(at(dayPlus(0), '19:00'));
+    await runDayBeforeReminderSweep(at(dayPlus(0), '19:00'));
     expect(mockSendAutomatedSms.mock.calls.some((c) => String(c[0].leadId) === String(today._id))).toBe(false);
   });
 

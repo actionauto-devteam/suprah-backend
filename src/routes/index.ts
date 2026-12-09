@@ -41,6 +41,7 @@ import loadRoute from "./load.routes";
 import analyticsRoute from "./analytics.routes";
 import suprahRadarRoute from "./suprahRadar.routes";
 import activityRoute from "./activity.routes";
+import userActivityLogRoute from "./userActivityLog.route";
 import customerRoute from "./customer.route";
 import customerLeadRoute from "./customerLead.route";
 import dayPulseRoute from "./dayPulse.routes";
@@ -493,6 +494,10 @@ const defaultRoutes = [
   {
     path: "/activity",
     route: activityRoute,
+  },
+  {
+    path: "/user-activity",
+    route: userActivityLogRoute,
   },
   {
     path: "/customers",

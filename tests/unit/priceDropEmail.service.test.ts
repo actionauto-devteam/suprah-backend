@@ -9,6 +9,7 @@ process.env.GEMINI_API_KEY = 'test-key';
 const mockLeadFind = jest.fn();
 const mockLogCreate = jest.fn();
 const mockSendPriceDropEmail = jest.fn();
+const mockSendPriceDropTexts = jest.fn();
 
 jest.mock('../../src/models/lead.model', () => ({
   __esModule: true,
@@ -23,6 +24,10 @@ jest.mock('../../src/models/PriceDropEmailLog.model', () => ({
 jest.mock('../../src/services/email.service', () => ({
   __esModule: true,
   default: { sendPriceDropEmail: mockSendPriceDropEmail },
+}));
+
+jest.mock('../../src/services/priceDropText.service', () => ({
+  sendPriceDropTexts: mockSendPriceDropTexts,
 }));
 
 jest.mock('../../src/utils/logger', () => ({
@@ -94,6 +99,7 @@ describe('processVehicleForPriceDrop', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockLogCreate.mockResolvedValue({});
+    mockSendPriceDropTexts.mockResolvedValue({ sent: 0, skipped: 0, failed: 0 });
   });
 
   it('skips vehicles with no price history', async () => {
@@ -168,5 +174,34 @@ describe('processVehicleForPriceDrop', () => {
     mockLogCreate.mockRejectedValueOnce(dupError);
 
     await expect(processVehicleForPriceDrop(baseVehicle() as any)).resolves.toEqual({ matched: 1 });
+  });
+  it('hands the same matched leads and price change to the text sender after the emails go out', async () => {
+    const changedAt = new Date('2026-09-29');
+    seedLeads([{ _id: 'lead-1', email: 'a@test.com', phone: '+18015550123', vehicle: { vin: 'VIN123' } }]);
+    mockSendPriceDropEmail.mockResolvedValue(true);
+
+    await processVehicleForPriceDrop(baseVehicle({ priceHistory: [{ previousPrice: 25000, newPrice: 24000, changedAt }] }) as any);
+
+    expect(mockSendPriceDropTexts).toHaveBeenCalledTimes(1);
+    const input = mockSendPriceDropTexts.mock.calls[0][0];
+    expect(input).toMatchObject({ vehicleLabel: '2022 Toyota Camry SE', previousPrice: 25000, newPrice: 24000, priceChangedAt: changedAt });
+    expect(input.matches).toEqual([expect.objectContaining({ matchMethod: 'vin', lead: expect.objectContaining({ _id: 'lead-1' }) })]);
+    expect(mockSendPriceDropEmail.mock.invocationCallOrder[0]).toBeLessThan(mockSendPriceDropTexts.mock.invocationCallOrder[0]);
+  });
+
+  it('still reports the emails when the text sender fails', async () => {
+    seedLeads([{ _id: 'lead-1', email: 'a@test.com', vehicle: { vin: 'VIN123' } }]);
+    mockSendPriceDropEmail.mockResolvedValue(true);
+    mockSendPriceDropTexts.mockRejectedValue(new Error('texts down'));
+
+    await expect(processVehicleForPriceDrop(baseVehicle() as any)).resolves.toEqual({ matched: 1 });
+    expect(mockLogCreate).toHaveBeenCalledWith(expect.objectContaining({ status: 'sent', leadId: 'lead-1' }));
+  });
+
+  it('does not call the text sender when the price did not drop enough', async () => {
+    await processVehicleForPriceDrop(
+      baseVehicle({ priceHistory: [{ previousPrice: 25000, newPrice: 24900, changedAt: new Date() }] }) as any,
+    );
+    expect(mockSendPriceDropTexts).not.toHaveBeenCalled();
   });
 });

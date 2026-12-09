@@ -9,7 +9,7 @@ import { getTraccarConfig } from '../config/traccar';
 import { isTrustedTraccarForward } from '../services/traccarForwardGuard';
 
 export const authLimiter = rateLimit({
-    windowMs: 15 * 60 * 1000,
+    windowMs: 2 * 60 * 1000,
     max: 5,
     skip: () => process.env.SKIP_RATE_LIMIT === 'true',
     keyGenerator: (req: any) => {
@@ -17,7 +17,7 @@ export const authLimiter = rateLimit({
     },
     message: {
         success: false,
-        message: 'We noticed multiple login attempts. To keep your account secure, please wait 15 minutes before trying again.',
+        message: 'We noticed multiple login attempts. To keep your account secure, please wait 2 minutes before trying again.',
     },
     handler: (req, res, next, options) => {
         next(new ApiError(429, options.message.message));

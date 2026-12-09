@@ -56,7 +56,7 @@ describe('mandatory safety before Alex', () => {
     expect(check.message).toContain('there is no upcoming appointment, so the AI Agent replies');
   });
 
-  it.each(['YES', 'ok', 'Cancel.'])('SMS "%s" answers an upcoming appointment that was asked about', (message) => {
+  it.each(['YES', 'ok', 'Cancel.', 'Not interested.'])('SMS "%s" answers an upcoming appointment that was asked about', (message) => {
     const result = evaluateScenario({ rule: rule(), scenario: scenario({ message, flags: { hasUpcomingAppointment: true, previouslyOptedOut: false } }) });
     expect(result.predictedPath).toBe('safety_stop_certain');
     const check = byId(result, 'safety.sms_appointment_keyword');

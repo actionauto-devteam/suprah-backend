@@ -22,6 +22,7 @@ import {
   createLeadForInquiry,
   fillEmptyLeadAddress,
   runInquirySideEffects,
+  saveTextOnClosedLead,
   submitLeadInquiry,
 } from './leadIntake.service';
 
@@ -48,6 +49,12 @@ export async function canResolveLeadReviews(user: any, organizationId: string): 
     logger.warn({ err, organizationId }, '[LeadReview] Permission check failed; treating the user as view-only');
     return false;
   }
+}
+
+export async function isActiveCrmMember(user: any, organizationId: string): Promise<boolean> {
+  if (!user || user.isActive === false || !isObjectId(organizationId)) return false;
+  if (String(user.organizationId || '') === String(organizationId)) return true;
+  return isOrganizationAdmin(user, organizationId).catch(() => false);
 }
 
 export async function canMergeLeads(user: any, organizationId: string): Promise<boolean> {
@@ -146,6 +153,22 @@ async function requireOpenLead(organizationId: string, leadId: unknown, label = 
   if (LIFECYCLE_TERMINAL_STATUSES.includes(lead.status)) throw new ApiError(409, `${label} is closed. Pick an open lead.`);
   if (lead.intakeIdentity === 'unverified') throw new ApiError(409, `${label} is an unverified chat. Pick a verified open lead.`);
   return lead;
+}
+
+const KEEP_ON_CLOSED_LEAD_REASONS = new Set(['sms_after_lead_closed']);
+
+async function canKeepOnClosedLead(organizationId: string, current: any, leadId: unknown): Promise<boolean> {
+  const reason = current.review?.reason || current.association?.reason;
+  if (!KEEP_ON_CLOSED_LEAD_REASONS.has(reason) || !isObjectId(leadId)) return false;
+  const candidates = [...(current.review?.candidateLeadIds || []), ...(current.association?.candidateLeadIds || [])].map(String);
+  if (!candidates.includes(String(leadId))) return false;
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId, 'combinedInto.leadId': { $exists: false } })
+    .select('status intakeIdentity')
+    .lean();
+  return Boolean(lead
+    && lead.intakeIdentity !== 'unverified'
+    && lead.status !== NOT_A_LEAD_STATUS
+    && LIFECYCLE_TERMINAL_STATUSES.includes(lead.status));
 }
 
 async function writeAudit(entry: {
@@ -276,8 +299,10 @@ export async function resolveLeadReview(input: {
   if (!possibleMatch && input.resolution === 'keep_separate') {
     throw new ApiError(400, 'Choose to add this to a lead, create a new lead, or mark it as not a lead.');
   }
+  const keepOnClosedLead = input.resolution === 'associate' && !possibleMatch
+    && await canKeepOnClosedLead(organizationId, current, input.leadId);
   if (input.resolution === 'associate') {
-    await requireOpenLead(organizationId, input.leadId);
+    if (!keepOnClosedLead) await requireOpenLead(organizationId, input.leadId);
     if (possibleMatch && String(input.leadId) === String(current.association.leadId)) {
       throw new ApiError(400, 'Pick a different lead than the one this chat already has.');
     }
@@ -339,6 +364,25 @@ export async function resolveLeadReview(input: {
       } else if (input.resolution === 'not_customer_inquiry') {
         await closeMergedLead(organizationId, createdLeadId, NOT_A_LEAD_STATUS, `Marked as not a lead${note ? `: ${note}` : ''}`, actor);
       }
+    } else if (keepOnClosedLead) {
+      await saveTextOnClosedLead(organizationId, claimed, String(input.leadId));
+      await LeadInquiry.updateOne(
+        { _id: current._id },
+        {
+          $set: {
+            'association.state': 'associated',
+            'association.leadId': input.leadId,
+            'association.outcome': 'appended',
+            'association.reason': 'staff_review',
+            'association.decidedAt': now,
+            'sideEffects.conversationRecord.state': 'done',
+            'sideEffects.conversationRecord.doneAt': now,
+            'sideEffects.conversationRecord.claimOwner': null,
+            'sideEffects.conversationRecord.claimExpiresAt': null,
+          },
+        },
+      );
+      finalLeadId = String(input.leadId);
     } else if (input.resolution === 'associate') {
       const appended = await appendInquiryToLead(organizationId, String(input.leadId), claimed as ILeadInquiry, { fillAddress: false });
       if (!appended) throw new ApiError(409, 'The lead you picked just closed. Pick an open lead.');

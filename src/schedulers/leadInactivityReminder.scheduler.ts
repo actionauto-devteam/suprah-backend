@@ -74,7 +74,7 @@ async function runLeadInactivityCheck(): Promise<ReminderStats> {
           leadId: lead._id,
           customerName,
           customerEmail: lead.email,
-          route: '/crm',
+          route: `/crm/leads?leadId=${lead._id}`,
         },
       });
 

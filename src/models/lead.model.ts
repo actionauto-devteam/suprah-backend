@@ -5,6 +5,7 @@ import { CustomerArea, leadCustomerArea, sameCustomerArea } from '../utils/custo
 import { CUSTOMER_IDENTITY_INDEXES, IDENTITY_SCHEMA_OPTIONS } from '../constants/customerIdentityIndexes';
 import { IActorRef, ActorRefSchema } from './communication.model';
 import { AiHumanAttention, aiHumanAttentionFields } from './aiHumanAttention';
+import { leadsModel } from '../config/leadsDb';
 
 export interface ILead extends Document {
   organizationId: mongoose.Types.ObjectId;
@@ -137,6 +138,7 @@ export interface ILead extends Document {
   followUp?: {
     lastCustomerActivityAt?: Date;
     lastRepResponseAt?: Date;
+    lastAttemptAt?: Date;
     lastAnsweredAt?: Date;
     awaitingReplySince?: Date;
     lastActivityAt?: Date;
@@ -561,6 +563,10 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
         default: null,
       },
 
+      lastAttemptAt: {
+        type: Date,
+      },
+
       lastAnsweredAt: {
         type: Date,
         default: null,
@@ -972,7 +978,4 @@ LeadSchema.post('findOneAndUpdate', async function (result) {
   if (syncArea) await refreshLeadCustomerArea(document);
 });
 
-export default mongoose.model<ILead>(
-  'Lead',
-  LeadSchema,
-);
+export default leadsModel<ILead>('Lead', LeadSchema);

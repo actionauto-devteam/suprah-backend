@@ -334,7 +334,7 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
     const confirmation: any = await CrmAutomationRun.findOne({ automationId: noShow._id }).lean();
     expect(confirmation.status).toBe('completed');
     expect(confirmation.log[0]).toMatchObject({ type: 'send_appointment_confirmation', status: 'sent' });
-    expect(mockSendSms.mock.calls[0][1]).toMatch(/^Hi Ana, this is Maya from Engine Motors\. Confirming your appointment "Test drive" on .+\. Reply YES to confirm or CANCEL to change it\. Reply STOP to opt out\.$/);
+    expect(mockSendSms.mock.calls[0][1]).toMatch(/^Hi Ana, this is Maya from Engine Motors\. Confirming your appointment "Test drive" on .+\. Reply YES to confirm, RESCHEDULE to change it, or CANCEL to cancel\. Reply STOP to opt out\.$/);
   });
 
   it('8. turning an automation off stops its waiting runs, and things that happened before it was turned on are ignored', async () => {

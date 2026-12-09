@@ -6,6 +6,7 @@ import { createTrainingLabLimiter } from '../../src/middleware/trainingLabRateLi
 import { fictionalDataIssues, parseScenarioInput } from '../../src/services/aiTrainingLab.service';
 import {
   LAB_CONFIRM_KEYWORDS,
+  LAB_NOT_INTERESTED_KEYWORDS,
   LAB_OPT_IN_KEYWORDS,
   LAB_OPT_OUT_KEYWORDS,
   LAB_RESCHEDULE_KEYWORDS,
@@ -105,6 +106,7 @@ describe('STOP/START and appointment keyword drift detection', () => {
   it.each([
     ['CONFIRM_KEYWORDS', LAB_CONFIRM_KEYWORDS],
     ['RESCHEDULE_KEYWORDS', LAB_RESCHEDULE_KEYWORDS],
+    ['NOT_INTERESTED_KEYWORDS', LAB_NOT_INTERESTED_KEYWORDS],
     ['OPT_OUT_KEYWORDS', LAB_OPT_OUT_KEYWORDS],
     ['OPT_IN_KEYWORDS', LAB_OPT_IN_KEYWORDS],
   ])('the lab copy of %s matches the live SMS code exactly', (name, copy) => {
@@ -119,13 +121,15 @@ describe('STOP/START and appointment keyword drift detection', () => {
   it('the lab normalizer matches the live normalizer exactly', () => {
     const match = live.match(/function normalizeSmsCommand\(body: string\): string \{\n\s*(return [^\n]+)\n\}/);
     expect(match).not.toBeNull();
-    expect(match![1]).toBe('return (body || "").trim().toUpperCase().replace(/[.!?]+$/, "");');
+    expect(match![1]).toBe('return (body || "").trim().toUpperCase().replace(/\\s+/g, " ").replace(/’/g, "\'").replace(/[.!?]+$/, "");');
     expect(read('utils/trainingLabKeywords.ts')).toContain(match![1]);
     expect(normalizeLabSmsCommand('  stop!! ')).toBe('STOP');
+    expect(normalizeLabSmsCommand(' I’m  not interested. ')).toBe("I'M NOT INTERESTED");
   });
 
   it('the live SMS flow only takes appointment keywords when an appointment was asked about, otherwise Alex gets them', () => {
-    expect(smsFlow).toMatch(/const appointment = await findAppointmentForReply\(orgId, from, conversationId, leadId, isReschedule\);\n\s*if \(!appointment\) return false;/);
+    expect(smsFlow).toMatch(/const appointment = await findAppointmentForReply\(orgId, from, conversationId, leadId, !isConfirm\);\n\s*if \(!appointment\) \{\n\s*const asksNewTime = command === "RESCHEDULE" \|\| command === "CHANGE";\n\s*if \(!isNotInterested && !asksNewTime\) return false;\n\s*const missed = await findNoShowForReply\(orgId, from, conversationId, leadId\);\n\s*if \(!missed\) return false;/);
+    expect(smsFlow).toMatch(/status: "no-show",\n\s*noShowFollowUpSentAt: \{ \$gte: askedAfter \},/);
     expect(smsFlow).toMatch(/reminderSentAt: \{ \$gte: askedAfter \} \}, \{ confirmationRequestedAt: \{ \$gte: askedAfter \} \}/);
   });
 });

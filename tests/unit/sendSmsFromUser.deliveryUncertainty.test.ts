@@ -104,6 +104,7 @@ jest.mock('../../src/services/ivr.service', () => ({
 import { sendSmsFromUser, sendStaffAttributedSms, SmsDeliveryUncertainError, handleSmsStatus } from '../../src/services/communication.service';
 import { describeSmsFailure } from '../../src/utils/smsFailure';
 import { ApiError } from '../../src/utils/ApiError';
+import { TelnyxError } from '../../src/services/telnyxErrors';
 
 describe('sendSmsFromUser — delivery outcome vs. local recording failure', () => {
   const actor = { userId: 'ai-agent', name: 'Alex' };
@@ -157,6 +158,37 @@ describe('sendSmsFromUser — delivery outcome vs. local recording failure', () 
     expect(err).toBeInstanceOf(ApiError);
     expect(err).toMatchObject({ statusCode: 502, message: "This number couldn't be reached — it may be invalid." });
     expect(jest.mocked(describeSmsFailure)).toHaveBeenCalledWith(expect.stringContaining('Telnyx rejected'));
+  });
+
+  it('saves a send-time Telnyx rejection in the same short form as a delivery failure', async () => {
+    const doc = makeMessageDoc();
+    mockMessageCreate.mockResolvedValue(doc);
+    const detail = "The 'from' address should be string containing a valid phone number or alphanumeric sender ID associated with the sending messaging profile.";
+    mockSendSms.mockRejectedValue(new TelnyxError(400, [{
+      code: '40305',
+      title: "Invalid 'from' address",
+      detail,
+      source: { pointer: '/from' },
+      meta: { url: 'https://example.com/errors/40305' },
+    }]));
+
+    const err = await sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello' }).catch((e) => e);
+
+    expect(err).toMatchObject({ statusCode: 502 });
+    expect(doc.status).toBe('failed');
+    expect(JSON.parse(doc.errorDetail)).toEqual([{ code: '40305', title: "Invalid 'from' address", detail }]);
+    expect(jest.mocked(describeSmsFailure)).toHaveBeenCalledWith(doc.errorDetail);
+  });
+
+  it('keeps the error text when a Telnyx rejection has no error list', async () => {
+    const doc = makeMessageDoc();
+    mockMessageCreate.mockResolvedValue(doc);
+    mockSendSms.mockRejectedValue(new TelnyxError(503, { raw: '<html>Service Unavailable</html>' }));
+
+    await sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello' }).catch(() => undefined);
+
+    expect(doc.status).toBe('failed');
+    expect(doc.errorDetail).toBe('Telnyx API error 503: {"raw":"<html>Service Unavailable</html>"}');
   });
 
   it('on an ambiguous outcome (provider accepts, local save throws), throws SmsDeliveryUncertainError with the real provider id instead of marking the message failed', async () => {
@@ -259,5 +291,80 @@ describe('sendSmsFromUser — delivery outcome vs. local recording failure', () 
     await expect(
       sendStaffAttributedSms({ orgId: 'org-1', toPhone: '+18015550123', body: 'hello', actor }),
     ).rejects.toBeInstanceOf(SmsDeliveryUncertainError);
+  });
+
+  const failSummaryUpdate = () => mockConvUpdateOne.mockImplementation(async (_filter: any, update: any) => {
+    if (update?.$inc?.messageCount) throw new Error('db blip');
+    return {};
+  });
+
+  it('still reports a sent text as sent when only the conversation summary update fails afterwards', async () => {
+    failSummaryUpdate();
+    mockMessageCreate.mockResolvedValue(makeMessageDoc());
+    mockSendSms.mockResolvedValue({ id: 'telnyx-msg-5', to: [{ phone_number: '+18015550123' }] });
+
+    const result = await sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello' });
+
+    expect(result.message.status).toBe('sent');
+    expect(result.message.providerMessageId).toBe('telnyx-msg-5');
+    expect(mockConvUpdateOne).toHaveBeenCalledWith({ _id: 'conv-1' }, expect.objectContaining({ $inc: { messageCount: 1 } }));
+  });
+
+  it('keeps the "could not confirm" answer for the composer when the conversation summary update also fails', async () => {
+    failSummaryUpdate();
+    const doc = makeMessageDoc();
+    mockMessageCreate.mockResolvedValue(doc);
+    mockSendSms.mockRejectedValue(new Error('socket hang up'));
+
+    await expect(
+      sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello', uncertainOnTransportError: true }),
+    ).rejects.toBeInstanceOf(SmsDeliveryUncertainError);
+    expect(doc.status).toBe('pending_reconciliation');
+  });
+
+  const networkFailure = (code: string) =>
+    Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(`connect ${code} api.telnyx.com`), { code }) });
+
+  it.each(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT'])(
+    'marks the text failed, not "could not confirm", when the texting service could not be reached at all (%s)',
+    async (code) => {
+      const doc = makeMessageDoc();
+      mockMessageCreate.mockResolvedValue(doc);
+      mockSendSms.mockRejectedValue(networkFailure(code));
+
+      const err = await sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello', uncertainOnTransportError: true }).catch((e) => e);
+
+      expect(err).toBeInstanceOf(ApiError);
+      expect(err).not.toBeInstanceOf(SmsDeliveryUncertainError);
+      expect(err).toMatchObject({ statusCode: 502 });
+      expect(doc.status).toBe('failed');
+    },
+  );
+
+  it('marks the text failed when the texting service answers 503 (it did not take the text)', async () => {
+    const doc = makeMessageDoc();
+    mockMessageCreate.mockResolvedValue(doc);
+    mockSendSms.mockRejectedValue(Object.assign(new Error('Telnyx API error 503'), { status: 503 }));
+
+    const err = await sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello', uncertainOnTransportError: true }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect(doc.status).toBe('failed');
+  });
+
+  it.each([
+    ['a timeout', Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })],
+    ['a reset after the request went out', networkFailure('ECONNRESET')],
+    ['a 500 answer', Object.assign(new Error('Telnyx API error 500'), { status: 500 })],
+    ['a 504 answer', Object.assign(new Error('Telnyx API error 504'), { status: 504 })],
+  ])('still says "could not confirm" after %s, because the text may have gone out', async (_label, failure) => {
+    const doc = makeMessageDoc();
+    mockMessageCreate.mockResolvedValue(doc);
+    mockSendSms.mockRejectedValue(failure);
+
+    await expect(
+      sendSmsFromUser({ orgId: 'org-1', user: actor, toPhone: '+18015550123', body: 'hello', uncertainOnTransportError: true }),
+    ).rejects.toBeInstanceOf(SmsDeliveryUncertainError);
+    expect(doc.status).toBe('pending_reconciliation');
   });
 });

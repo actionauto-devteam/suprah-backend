@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'crypto';
 import { CUSTOMER_IDENTITY_INDEXES } from '../constants/customerIdentityIndexes';
-import { IDENTITY_COLLECTIONS, IdentityCollections, matchesIdentityIndex, readIdentityIndexes, verifyCustomerIdentityIndexes } from './customerIdentityIndexes.service';
+import { IDENTITY_COLLECTIONS, IdentityCollections, identityDatabase, matchesIdentityIndex, readIdentityIndexes, verifyCustomerIdentityIndexes } from './customerIdentityIndexes.service';
 
 export function assertLocalIdentityDatabase() {
   const connection = mongoose.connection;
@@ -53,8 +53,8 @@ async function inspectIdentityData(collections: IdentityCollections) {
     { $project: { _id: 1, organizationId: 1 } }, { $limit: 20 },
   ], { maxTimeMS: 5000 }).toArray();
   if (invalidLocks.length) conflicts.push({ collection: collections.customeridentitylocks, kind: 'invalid_lock_organization', samples: invalidLocks });
-  for (const name of Object.values(collections)) {
-    const collection = await db.listCollections({ name }, { nameOnly: false }).next();
+  for (const [key, name] of Object.entries(collections) as Array<[keyof IdentityCollections, string]>) {
+    const collection = await identityDatabase(key).listCollections({ name }, { nameOnly: false }).next();
     if (collection?.options?.collation && collection.options.collation.locale !== 'simple') conflicts.push({ collection: name, kind: 'unsupported_collection_collation', samples: [collection.options.collation] });
   }
   return { conflicts, warnings };
@@ -94,7 +94,7 @@ export async function prepareLocalCustomerIdentityIndexes(apply = false, options
       const existing = await readIdentityIndexes(collections);
       const match = existing[expected.collection].find(index => matchesIdentityIndex(index, expected));
       if (match) return { action: 'already-present', name: match.name };
-      const collection = mongoose.connection.db!.collection(collections[expected.collection]);
+      const collection = identityDatabase(expected.collection).collection(collections[expected.collection]);
       await collection.createIndex(expected.key, {
         name: expected.name, ...(expected.unique ? { unique: true } : {}),
         ...(expected.partialFilterExpression ? { partialFilterExpression: expected.partialFilterExpression } : {}),

@@ -17,9 +17,11 @@ import {
   aiPauseHandler,
   aiResumeHandler,
   aiStatusHandler,
+  combineLeadHandler,
   createLeadHandler,
   createSessionHandler,
   deleteSessionHandler,
+  editLeadHandler,
   exchangeSignInCodeHandler,
   getSessionHandler,
   historyHandler,
@@ -28,6 +30,7 @@ import {
   replyOptionsHandler,
   sendEmailHandler,
   sendTextHandler,
+  templatesHandler,
 } from '../controllers/crmExtension.controller';
 
 const EXTENSION_ORIGIN = /^chrome-extension:\/\/([a-p]{32})$/;
@@ -82,5 +85,8 @@ router.post('/leads/:id/ai-resume', crmExtensionAuth(), crmExtensionNotesLimiter
 router.get('/leads/:id/reply-options', crmExtensionAuth(), crmExtensionNotesLimiter, replyOptionsHandler);
 router.post('/leads/:id/sms', crmExtensionAuth(), crmExtensionSendLimiter, sendTextHandler);
 router.post('/leads/:id/email', crmExtensionAuth(), crmExtensionSendLimiter, sendEmailHandler);
+router.get('/leads/:id/templates', crmExtensionAuth(), crmExtensionNotesLimiter, templatesHandler);
+router.post('/leads/:id/details', crmExtensionAuth(), crmExtensionNoteWriteLimiter, editLeadHandler);
+router.post('/leads/:id/combine', crmExtensionAuth(), crmExtensionNoteWriteLimiter, combineLeadHandler);
 
 export default router;

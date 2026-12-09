@@ -45,7 +45,7 @@ import { findOpenLeadForContact } from '../../src/services/leadIntake.service';
 import notificationService from '../../src/services/notification.service';
 import { markReady, syncOneRoom } from '../../src/services/oneRoomSync.service';
 import { storageService } from '../../src/services/storage.service';
-import { oneRoomPeople, oneRoomRollout } from '../../src/utils/oneRoomAccess';
+import { ONE_ROOM_FEATURES, oneRoomPeople, oneRoomRollout } from '../../src/utils/oneRoomAccess';
 import { notifyUsers } from '../../src/utils/safeNotification';
 import { emitToUser } from '../../src/utils/socketEmitter';
 
@@ -223,11 +223,15 @@ const bodies = async (person: Staff, threadId: string) => (await as(person).get(
 
 /** The five early access accounts. Set here, so a shorter list on a tester's own computer doesn't change the results. */
 const PILOTS = ['jovialis@suprahai.com', 'charl@suprahai.com', 'rj@suprahai.com', 'jasmin@suprahai.com', 'jeanette@suprahai.com'];
+/** Whether One Room is open to everyone, as it is released. */
+const SHIPPED_OPEN = oneRoomRollout.open;
+/** What an admin sets on the Members page to keep someone out of One Room. */
+const allRemoved = (org = ORG) => ONE_ROOM_FEATURES.map((feature) => ({ organizationId: org, feature, allowed: false }));
 
 beforeEach(() => {
   jest.clearAllMocks();
   tables.forEach((table) => { table.rows.length = 0; });
-  oneRoomRollout.open = false;
+  oneRoomRollout.open = SHIPPED_OPEN;
   oneRoomRollout.pilotEmails = [...PILOTS];
   (listEarlierConversations as jest.Mock).mockResolvedValue({ leads: [] });
   db.organizations.rows.push({ _id: ORG, name: 'Action Auto Utah' });
@@ -235,7 +239,9 @@ beforeEach(() => {
 
 /* ───────────────────────── who can enter ───────────────────────── */
 
-describe('the pilot', () => {
+describe('if it is ever closed to early access again', () => {
+  beforeEach(() => { oneRoomRollout.open = false; });
+
   it('lets in only the five named accounts, whatever other roles people have', async () => {
     for (const email of PILOTS) {
       expect((await as(staff(email)).get('/room/me')).body.data.features).toEqual(['crm', 'lot', 'dealDesk']);
@@ -261,24 +267,29 @@ describe('the pilot', () => {
   });
 });
 
-describe('after it opens', () => {
-  beforeEach(() => { oneRoomRollout.open = true; });
-
-  it("gives each team's approved roles their own feature", async () => {
+describe('open to everyone (2026-12-08)', () => {
+  it('every staff member has every feature, and alerts for a whole team follow their role', async () => {
+    expect(SHIPPED_OPEN).toBe(true);
     const people = {
       salesperson: staff('sales@dealer.com'), crmManager: staff('manager@dealer.com', { crmRole: 'manager' }),
       tech: staff('tech@dealer.com'), reviewer: staff('reviewer@dealer.com'), finance: staff('finance@dealer.com'), both: staff('both@dealer.com'),
     };
     db.transferSettings.rows.push({ _id: id(), organizationId: ORG, techIds: [people.tech.crmId, people.both.crmId], managerIds: [] });
     db.deskSettings.rows.push({ _id: id(), organizationId: ORG, reviewerIds: [people.reviewer.crmId], financeManagerIds: [people.finance.crmId, people.both.crmId], managerIds: [] });
-    const features = async (person: Staff) => (await as(person).get('/room/me')).body.data.features;
-    expect(await features(people.salesperson)).toEqual([]);
-    expect(await features(people.tech)).toEqual(['lot']);
-    expect(await features(people.reviewer)).toEqual(['dealDesk']);
-    expect(await features(people.finance)).toEqual(['dealDesk']);
-    expect(await features(people.both)).toEqual(['lot', 'dealDesk']);
+    for (const person of Object.values(people)) {
+      expect((await as(person).get('/room/me')).body.data).toEqual(expect.objectContaining({ features: ['crm', 'lot', 'dealDesk'], open: true }));
+    }
+    const roleFeatures = async (person: Staff) => (await oneRoomPeople(ORG, person.id))[0].roleFeatures;
+    expect(await roleFeatures(people.salesperson)).toEqual([]);
+    expect(await roleFeatures(people.tech)).toEqual(['lot']);
+    expect(await roleFeatures(people.reviewer)).toEqual(['dealDesk']);
+    expect(await roleFeatures(people.finance)).toEqual(['dealDesk']);
+    expect(await roleFeatures(people.both)).toEqual(['lot', 'dealDesk']);
     // CRM managers are also managers in Deal Desk and Vehicle Transfers today.
-    expect(await features(people.crmManager)).toEqual(['crm', 'lot', 'dealDesk']);
+    expect(await roleFeatures(people.crmManager)).toEqual(['crm', 'lot', 'dealDesk']);
+    // A feature an admin removed is gone for alerts too.
+    db.users.rows.find((user) => user._id === people.both.id).oneRoomAccess = [{ organizationId: ORG, feature: 'lot', allowed: false }];
+    expect(await roleFeatures(people.both)).toEqual(['dealDesk']);
   });
 
   it('an admin gives and removes one feature by hand, and it applies to the very next request', async () => {
@@ -295,11 +306,18 @@ describe('after it opens', () => {
     const asAdmin = { orgRole: 'admin', user: { _id: admin.id, role: 'admin' } };
     const features = async (person: Staff) => (await as(person).get('/room/me')).body.data.features;
 
+    expect(await set(asAdmin, sales, 'crm', 'removed')).toBe(200);
+    expect(await features(sales)).toEqual(['lot', 'dealDesk']);
+    expect((await as(sales).get(`/room/threads/${id()}/customer-messages`)).status).toBe(403);
+    expect(await set(asAdmin, sales, 'lot', 'removed')).toBe(200);
+    expect(await set(asAdmin, sales, 'dealDesk', 'removed')).toBe(200);
+    expect((await as(sales).get('/room/threads')).status).toBe(403);
     expect(await set(asAdmin, sales, 'crm', 'allowed')).toBe(200);
     expect(await features(sales)).toEqual(['crm']);
     expect((await as(sales).get('/room/threads')).status).toBe(200);
-    expect(await set(asAdmin, sales, 'crm', 'removed')).toBe(200);
-    expect((await as(sales).get('/room/threads')).status).toBe(403);
+    // Back to the default, which is allowed.
+    expect(await set(asAdmin, sales, 'lot', 'role')).toBe(200);
+    expect(await features(sales)).toEqual(['crm', 'lot']);
 
     expect(await set(asAdmin, manager, 'dealDesk', 'removed')).toBe(200);
     expect(await features(manager)).toEqual(['crm', 'lot']);
@@ -313,9 +331,9 @@ describe('after it opens', () => {
     expect(await set(asAdmin, sales, 'payroll', 'allowed')).toBe(400);
   });
 
-  it("access given in one dealership doesn't count in another", async () => {
-    const person = staff('sales@dealer.com', { access: [{ organizationId: OTHER_ORG, feature: 'crm', allowed: true }] });
-    expect((await as(person).get('/room/me')).body.data.features).toEqual([]);
+  it("access removed in one dealership doesn't count in another", async () => {
+    const person = staff('sales@dealer.com', { access: allRemoved(OTHER_ORG) });
+    expect((await as(person).get('/room/me')).body.data.features).toEqual(['crm', 'lot', 'dealDesk']);
   });
 });
 
@@ -329,6 +347,9 @@ describe('from booking to ready', () => {
   });
 
   it('a booked car gets one prep task, the lot techs are told, and one confirmation tells the CRM and Deal Desk people on the visit', async () => {
+    // Everyone can confirm, but only lot techs, managers and admins are alerted.
+    const manager = staff('manager@dealer.com', { crmRole: 'manager' });
+    db.transferSettings.rows.push({ _id: id(), organizationId: ORG, techIds: [rj.crmId], managerIds: [] });
     const leadId = lead({ assignedTo: charl.id });
     const f150 = car();
     visit(leadId, { vehicleIds: [f150] });
@@ -337,7 +358,7 @@ describe('from booking to ready', () => {
 
     expect(db.prep.rows).toHaveLength(1);
     expect(db.transfers.rows).toHaveLength(0); // prep never orders a transfer
-    expect(told()).toEqual([expect.objectContaining({ type: 'one_room_prep', people: [rj.id, jasmin.id, charl.id], message: "Get the 2021 Ford F-150 ready for Ana Cruz's appointment." })]);
+    expect(told()).toEqual([expect.objectContaining({ type: 'one_room_prep', people: [rj.id, manager.id], message: "Get the 2021 Ford F-150 ready for Ana Cruz's appointment." })]);
     const threadId = await threadOf(rj, leadId);
     expect(await bodies(rj, threadId)).toEqual(['Appointment booked', 'Prep needed']);
 
@@ -359,6 +380,18 @@ describe('from booking to ready', () => {
     expect((await as(rj).post(`/room/prep/${task.id}/ready`)).body.data.status).toBe('ready');
     expect(told()).toEqual([expect.objectContaining({ type: 'one_room_ready', people: [charl.id, jasmin.id], message: "The 2021 Ford F-150 is ready for Ana Cruz's appointment." })]);
     expect((await bodies(rj, threadId)).filter((body: string) => body.startsWith('Ready for appointment'))).toEqual(['Ready for appointment, confirmed by rj']);
+  });
+
+  it("when nobody on the visit can be told it's ready, the people whose role covers it are, not every staff member", async () => {
+    const manager = staff('manager@dealer.com', { crmRole: 'manager' });
+    const removed = staff('removed@dealer.com', { access: allRemoved() });
+    visit(lead({ assignedTo: removed.id }), { vehicleIds: [car()] });
+    await syncOneRoom(ORG);
+    (notifyUsers as jest.Mock).mockClear();
+    const [presser] = await oneRoomPeople(ORG, rj.id);
+    await markReady(presser, ORG, String(db.prep.rows[0]._id));
+    for (let wait = 0; wait < 50 && !told().length; wait += 1) await new Promise((done) => setTimeout(done, 1));
+    expect(told()).toEqual([expect.objectContaining({ type: 'one_room_ready', people: [manager.id] })]);
   });
 
   it('only people with the Lot Techs feature can confirm', async () => {
@@ -464,7 +497,7 @@ describe('one chat per customer', () => {
   });
 
   it('mentions reach only people who can enter, and neither notifications nor live updates carry the message', async () => {
-    const outsider = staff('sales@dealer.com');
+    const outsider = staff('sales@dealer.com', { access: allRemoved() });
     const chat = await threadOf(rj, lead());
     const sent = await as(rj).post(`/room/threads/${chat}/messages`).send({ body: 'Bring the second key', mentions: [jasmin.id, outsider.id, rj.id] });
     expect(sent.status).toBe(200);
@@ -505,7 +538,7 @@ describe('one chat per customer', () => {
     const many = as(rj).post(path);
     for (let count = 0; count < 6; count += 1) many.attach('files', photo, `${count}.jpg`);
     expect((await many).status).toBe(400);
-    expect((await as(staff('sales@dealer.com')).post(path).attach('files', photo, 'a.jpg')).status).toBe(403);
+    expect((await as(staff('sales@dealer.com', { access: allRemoved() })).post(path).attach('files', photo, 'a.jpg')).status).toBe(403);
     expect((await as(staff('charl@suprahai.com', { org: OTHER_ORG })).post(path).attach('files', photo, 'a.jpg')).status).toBe(404);
     expect(upload).not.toHaveBeenCalled();
 
@@ -535,10 +568,9 @@ describe('one chat per customer', () => {
   });
 
   it('deal updates, deals and customer texts are only for people with that permission', async () => {
-    oneRoomRollout.open = true;
     const manager = staff('manager@dealer.com', { crmRole: 'manager' });
-    const tech = staff('tech@dealer.com', { access: [{ organizationId: ORG, feature: 'lot', allowed: true }] });
-    const rep = staff('rep@dealer.com', { access: [{ organizationId: ORG, feature: 'dealDesk', allowed: true }] });
+    const tech = staff('tech@dealer.com', { access: allRemoved().filter((entry) => entry.feature !== 'lot') });
+    const rep = staff('rep@dealer.com', { access: allRemoved().filter((entry) => entry.feature !== 'dealDesk') });
     const leadId = lead();
     await syncOneRoom(ORG);
     db.deals.rows.push({ _id: id(), organizationId: ORG, dealNumber: 7, stage: 'in_fi', stageEnteredAt: soon(0.01), customer: { leadId }, createdAt: new Date() });

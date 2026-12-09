@@ -10,10 +10,11 @@ import { hasFinanceAccess } from './financeAccess';
 import { resolveCrmStaff, staffName, staffTeamQuery } from './crmStaff';
 
 /**
- * One Room access (2026-12-04). Each team's approved roles get that team's
- * feature, using the roles the CRM, Deal Desk and Vehicle Transfers already
- * have. A dealership admin can also give or remove a feature for one person on
- * the Members page, like Finance and Dispatch Access.
+ * One Room access (2026-12-04). Since 2026-12-08 every staff member has every
+ * feature unless a dealership admin removes one for them on the Members page,
+ * like Finance and Dispatch Access. Alerts meant for a whole team still go only
+ * to the people whose CRM, Deal Desk or Vehicle Transfers role covers that
+ * feature (`roleFeatures`), so a booking doesn't alert every staff member.
  *
  * Read fresh on every request, so a change applies straight away.
  */
@@ -23,11 +24,11 @@ export type OneRoomFeature = (typeof ONE_ROOM_FEATURES)[number];
 export const ONE_ROOM_FEATURE_NAMES: Record<OneRoomFeature, string> = { crm: 'Leads & Appointments', lot: 'Lot Techs', dealDesk: 'Deal Desk' };
 
 /**
- * The pilot: until `open` is true, only these five accounts can enter, with
- * every feature an admin hasn't removed from them.
+ * Open to every dealership's staff since 2026-12-08. If `open` is set back to
+ * false, only these early access accounts can enter again.
  */
 export const oneRoomRollout = {
-  open: false,
+  open: true,
   pilotEmails: ['jovialis@suprahai.com', 'charl@suprahai.com', 'rj@suprahai.com', 'jasmin@suprahai.com', 'jeanette@suprahai.com'],
 };
 
@@ -36,6 +37,8 @@ export interface OneRoomPerson {
   id: string;
   name: string;
   features: OneRoomFeature[];
+  /** The features they have that their role covers. Alerts meant for a whole team go only to them. */
+  roleFeatures: OneRoomFeature[];
   /** Who they are in the CRM, Deal Desk and Vehicle Transfers. */
   actor: Actor;
   deskRoles: Roles;
@@ -45,7 +48,7 @@ export interface OneRoomPerson {
 
 type StoredAccess = { organizationId?: unknown; feature?: string; allowed?: boolean }[] | null | undefined;
 
-/** What an admin set for this person in this dealership. Anything not listed follows their role. */
+/** What an admin set for this person in this dealership. Anything not listed is allowed. */
 export function manualOneRoomAccess(stored: StoredAccess, orgId: string): Partial<Record<OneRoomFeature, boolean>> {
   const entries = (Array.isArray(stored) ? stored : []).filter((entry) => String(entry?.organizationId) === String(orgId));
   return Object.fromEntries(entries.map((entry) => [entry.feature, entry.allowed === true]));
@@ -76,12 +79,13 @@ export async function oneRoomPeople(orgId: string, userId?: string | null): Prom
     const actor: Actor = { id: String(crmUser?._id || user._id), name: staffName(user), email: user.email, role: crmUser?.role || websiteRole, orgId };
     const deskRoles = rolesFor(actor, desk || {});
     const transferRoles = transferRolesFor(actor, transfers || {}, deskRoles.isManager);
-    const byRole: Record<OneRoomFeature, boolean> = oneRoomRollout.open
-      ? { crm: actor.role !== 'employee', lot: transferRoles.isTech || transferRoles.isManager, dealDesk: deskRoles.isStaff }
-      : { crm: true, lot: true, dealDesk: true };
-    const access = { ...byRole, ...manualOneRoomAccess(user.oneRoomAccess, orgId) };
-    const features = ONE_ROOM_FEATURES.filter((feature) => access[feature]);
-    return features.length ? [{ id: String(user._id), name: actor.name, features, actor, deskRoles, finance: hasFinanceAccess(user, orgId, user.organizationRole) }] : [];
+    const manual = manualOneRoomAccess(user.oneRoomAccess, orgId);
+    const features = ONE_ROOM_FEATURES.filter((feature) => manual[feature] !== false);
+    const byRole: Record<OneRoomFeature, boolean> = { crm: actor.role !== 'employee', lot: transferRoles.isTech || transferRoles.isManager, dealDesk: deskRoles.isStaff };
+    const roleFeatures = features.filter((feature) => byRole[feature]);
+    return features.length
+      ? [{ id: String(user._id), name: actor.name, features, roleFeatures, actor, deskRoles, finance: hasFinanceAccess(user, orgId, user.organizationRole) }]
+      : [];
   });
 }
 

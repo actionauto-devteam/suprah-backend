@@ -4,6 +4,7 @@ import { validateOutboundEmailMessage, validateOutboundMessage } from '../utils/
 import { classifyWithMock } from '../utils/attentionMockClassifier';
 import {
   LAB_CONFIRM_KEYWORDS,
+  LAB_NOT_INTERESTED_KEYWORDS,
   LAB_OPT_IN_KEYWORDS,
   LAB_OPT_OUT_KEYWORDS,
   LAB_RESCHEDULE_KEYWORDS,
@@ -103,7 +104,7 @@ function safetyChecks(scenario: ScenarioContent, expectsStop: boolean): { checks
         : 'The message is not an opt-out or opt-in keyword.',
     });
 
-    const appointmentWord = LAB_CONFIRM_KEYWORDS.has(command) || LAB_RESCHEDULE_KEYWORDS.has(command);
+    const appointmentWord = LAB_CONFIRM_KEYWORDS.has(command) || LAB_RESCHEDULE_KEYWORDS.has(command) || LAB_NOT_INTERESTED_KEYWORDS.has(command);
     const appointment = appointmentWord && Boolean(scenario.flags?.hasUpcomingAppointment);
     certain = certain || appointment;
     checks.push({

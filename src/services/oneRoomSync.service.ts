@@ -73,7 +73,8 @@ async function syncAppointments(organizationId: string, roomSince: Date): Promis
       await postUpdate(organizationId, thread, `prep:${started._id}:${Date.now()}`, 'Prep needed', prepAbout(started));
       // Visits booked before One Room was first opened are listed without alerting everyone.
       if (new Date(appointment.updatedAt) < roomSince) continue;
-      const techs = (await oneRoomPeople(organizationId)).filter((person) => person.features.includes('lot')).map((person) => person.id);
+      // Lot techs, managers and admins (Vehicle Transfers' own roles), not everyone who can confirm.
+      const techs = (await oneRoomPeople(organizationId)).filter((person) => person.roleFeatures.includes('lot')).map((person) => person.id);
       await notifyUsers(techs, organizationId, 'one_room_prep', 'Vehicle needs prep', `Get the ${started.vehicleName} ready for ${thread.name}'s appointment.`, { route: `/crm/one-room?thread=${thread._id}` });
     }
   }
@@ -301,7 +302,7 @@ export async function markReady(person: OneRoomPerson, organizationId: string, t
   return prepDTO(ready);
 }
 
-/** The CRM people on the visit and the Deal Desk people on the customer's deal; the whole team when nobody on it can enter One Room. */
+/** The CRM people on the visit and the Deal Desk people on the customer's deal; when nobody on it can enter One Room, the people whose role covers that team. */
 async function readyRecipients(person: OneRoomPerson, organizationId: string, appointment: any, leadIds: string[]): Promise<string[]> {
   const [everyone, lead, deal]: any[] = await Promise.all([
     oneRoomPeople(organizationId),
@@ -315,7 +316,7 @@ async function readyRecipients(person: OneRoomPerson, organizationId: string, ap
   const pick = (feature: 'crm' | 'dealDesk', ids: unknown[]) => {
     const team = (everyone as OneRoomPerson[]).filter((entry) => entry.features.includes(feature));
     const named = team.filter((entry) => ids.some((id) => id && [entry.id, entry.actor.id].includes(String(id))));
-    return named.length ? named : team;
+    return named.length ? named : team.filter((entry) => entry.roleFeatures.includes(feature));
   };
   return [...new Set([...pick('crm', onVisit), ...pick('dealDesk', onDeal)].map((entry) => entry.id))].filter((id) => id !== person.id);
 }

@@ -7,6 +7,7 @@ import { NURTURE_ELIGIBLE_STATUSES } from '../constants/leadStatus';
 import logger from '../utils/logger';
 import { isDoNotContactError } from './contactRestriction.service';
 import { stampLeadCampaign } from '../utils/leadActivity';
+import { sendPriceDropTexts } from './priceDropText.service';
 
 const MIN_DROP_AMOUNT = parseFloat(process.env.PRICE_DROP_EMAIL_MIN_AMOUNT || '250');
 const CANDIDATE_SCAN_LIMIT = 2000;
@@ -128,6 +129,19 @@ export async function processVehicleForPriceDrop(vehicle: IVehicle): Promise<{ m
         failureReason: String(err?.message || err).slice(0, 500),
       });
     }
+  }
+
+  try {
+    await sendPriceDropTexts({
+      vehicle,
+      matches,
+      vehicleLabel,
+      previousPrice,
+      newPrice,
+      priceChangedAt: latest.changedAt,
+    });
+  } catch (err) {
+    logger.error({ err, vehicleId: vehicle._id }, '[PriceDropText] Price drop texts failed');
   }
 
   return { matched: matches.length };

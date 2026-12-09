@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import mongoose from 'mongoose';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
@@ -6,8 +7,18 @@ import Lead from '../models/lead.model';
 import SmsCampaign from '../models/SmsCampaign.model';
 import SmsCampaignRecipient from '../models/SmsCampaignRecipient.model';
 import { LEAD_STATUS_VALUES, NOT_A_LEAD_STATUS, countedLeadFilter } from '../constants/leadStatus';
+import {
+  CAMPAIGN_BATCH_SIZE,
+  MAX_CAMPAIGN_RECIPIENTS,
+  batchNumberFor,
+  campaignBatchCount,
+  campaignSendsPerTick,
+  overCampaignMaxMessage,
+  phoneDedupeKey,
+  uniqueBy,
+} from '../constants/campaignBatches';
+import { uniqueAudienceSize } from '../services/campaignBatches.service';
 
-const MAX_RECIPIENTS = 500;
 const VALID_STATUSES = LEAD_STATUS_VALUES.filter((status) => status !== NOT_A_LEAD_STATUS);
 const OPT_OUT_REMINDER = 'reply stop';
 
@@ -44,9 +55,19 @@ function resolveScheduling(rawScheduledAt: unknown): { status: 'queued' | 'sched
 export const getAudienceCount = asyncHandler(async (req: Request, res: Response) => {
   const orgId = String((req as any).orgId);
   const statuses = parseStatuses(req.query.statuses);
-  const count = await Lead.countDocuments(audienceQuery(orgId, statuses));
+  const query = audienceQuery(orgId, statuses);
+  const count = await Lead.countDocuments(query);
+  const recipients = await uniqueAudienceSize(query, 'phone', count);
 
-  res.json(new ApiResponse(200, { count, capped: Math.min(count, MAX_RECIPIENTS) }, 'Audience count'));
+  res.json(new ApiResponse(200, {
+    count,
+    recipients,
+    capped: Math.min(count, MAX_CAMPAIGN_RECIPIENTS),
+    batchSize: CAMPAIGN_BATCH_SIZE,
+    batches: campaignBatchCount(recipients),
+    maxRecipients: MAX_CAMPAIGN_RECIPIENTS,
+    sendsPerMinute: campaignSendsPerTick('sms'),
+  }, 'Audience count'));
 });
 
 export const listCampaigns = asyncHandler(async (req: Request, res: Response) => {
@@ -112,40 +133,52 @@ export const createCampaign = asyncHandler(async (req: Request, res: Response) =
 
   const audienceTotal = await Lead.countDocuments(audienceQuery(orgId, statuses));
   if (audienceTotal === 0) throw new ApiError(400, 'No leads with a phone number match this audience');
-  if (audienceTotal > MAX_RECIPIENTS) {
-    throw new ApiError(
-      400,
-      `This audience has ${audienceTotal} eligible leads, which is over the current ${MAX_RECIPIENTS}-recipient safe sending limit. Narrow your status filter to ${MAX_RECIPIENTS} or fewer leads before sending.`,
-    );
-  }
+  if (audienceTotal > MAX_CAMPAIGN_RECIPIENTS) throw new ApiError(400, overCampaignMaxMessage(audienceTotal));
 
-  const leads = await Lead.find(audienceQuery(orgId, statuses))
+  const found = await Lead.find(audienceQuery(orgId, statuses))
     .select('_id firstName lastName phone')
-    .limit(MAX_RECIPIENTS)
+    .sort({ createdAt: 1, _id: 1 })
+    .limit(MAX_CAMPAIGN_RECIPIENTS)
     .lean();
+  const leads = uniqueBy(
+    (found as any[]).filter((lead) => String(lead.phone || '').trim()),
+    (lead) => phoneDedupeKey(lead.phone),
+  );
+  if (leads.length === 0) throw new ApiError(400, 'No leads with a phone number match this audience');
 
-  const campaign = await SmsCampaign.create({
-    organizationId: orgId,
-    name,
-    message,
-    audienceStatuses: statuses,
-    status: initialStatus,
-    scheduledAt,
-    totalRecipients: leads.length,
-    createdBy: user._id,
-    createdByName: user.fullName || user.name || user.email || 'Staff',
-  });
-
+  const campaignId = new mongoose.Types.ObjectId();
   await SmsCampaignRecipient.insertMany(
-    leads.map((lead: any) => ({
-      campaignId: campaign._id,
+    leads.map((lead: any, index: number) => ({
+      campaignId,
       organizationId: orgId,
       leadId: lead._id,
-      phone: lead.phone,
+      phone: String(lead.phone).trim(),
       customerName: [lead.firstName, lead.lastName].filter(Boolean).join(' ').trim() || 'there',
       status: 'pending',
+      batchNumber: batchNumberFor(index),
     })),
   );
+
+  let campaign;
+  try {
+    campaign = await SmsCampaign.create({
+      _id: campaignId,
+      organizationId: orgId,
+      name,
+      message,
+      audienceStatuses: statuses,
+      status: initialStatus,
+      scheduledAt,
+      totalRecipients: leads.length,
+      batchCount: campaignBatchCount(leads.length),
+      currentBatch: 1,
+      createdBy: user._id,
+      createdByName: user.fullName || user.name || user.email || 'Staff',
+    });
+  } catch (err) {
+    await SmsCampaignRecipient.deleteMany({ campaignId }).catch(() => undefined);
+    throw err;
+  }
 
   res
     .status(201)
