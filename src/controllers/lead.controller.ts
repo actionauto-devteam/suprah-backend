@@ -2008,7 +2008,7 @@ export const updateLead = async (req: Request, res: Response) => {
 
 export const createInquiry = async (req: Request, res: Response) => {
   try {
-    const { firstName, lastName, email, phone, address, vehicle, comments, source, channel, location } = req.body;
+    const { firstName, lastName, email, phone, address, vehicle, comments, source, channel, location, note } = req.body;
     const user = req.user || req.crmUser;
     if (!user) throw new ApiError(401, 'Please authenticate');
     const userId = user._id;
@@ -2019,6 +2019,12 @@ export const createInquiry = async (req: Request, res: Response) => {
         received: { firstName, email, phone },
       });
     }
+
+    const teamNote = typeof note === 'string' ? note.trim() : '';
+    if (teamNote.length > 5000) {
+      return res.status(400).json({ message: 'Note cannot exceed 5000 characters' });
+    }
+    const createdAt = new Date();
 
     const detectedChannel = channel || detectChannel('', comments || '', '', source || '');
     const vehicleContext = vehicle
@@ -2047,10 +2053,22 @@ export const createInquiry = async (req: Request, res: Response) => {
       channel: detectedChannel,
       status: 'New',
       followUp: {
-        lastCustomerActivityAt: new Date(),
+        lastCustomerActivityAt: createdAt,
         reminderCount: 0,
         reminderHistory: [],
       },
+      ...(teamNote
+        ? {
+            notes: [{
+              text: teamNote,
+              createdAt,
+              createdBy: userId,
+              authorType: 'user',
+              authorName: (user as any).fullName || (user as any).name || 'Team member',
+              mentionedUserIds: [],
+            }],
+          }
+        : {}),
     });
 
     const savedLead = await newLead.save();
