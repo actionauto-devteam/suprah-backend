@@ -2,11 +2,14 @@ import { Request, Response } from 'express';
 import mongoose from 'mongoose';
 import CannedReply from '../models/cannedReply.model';
 import CannedReplyPreference from '../models/cannedReplyPreference.model';
+import CrmUser from '../models/CrmUser.model';
+import User from '../models/User.model';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { canMergeLeads, isActiveCrmMember } from '../services/leadIntakeReview.service';
 import { resolveCrmStaff } from '../utils/crmStaff';
+import { crmUserHasFinanceAccess } from '../utils/financeAccess';
 
 const has = (body: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(body, key);
 
@@ -15,6 +18,8 @@ export const MAX_PINNED_TEMPLATES = 5;
 export const TEMPLATE_TITLE_MAX = 120;
 export const TEMPLATE_BODY_MAX = 5000;
 const NOT_FOUND = 'Template not found';
+const CHANGE_DENIED = 'Only the person who made this template, a manager or an admin can change it';
+const DELETE_DENIED = 'Only the person who made this template, a manager, an admin or staff with Finance access can delete it';
 
 function checkLength(title: string | null, body: string | null) {
   if (title !== null && title.length > TEMPLATE_TITLE_MAX) {
@@ -118,6 +123,42 @@ export async function canManageAllReplies(req: Request): Promise<boolean> {
   return canMergeLeads(actingUser, orgId);
 }
 
+/**
+ * Staff with Finance access can delete team templates other people made
+ * (2026-12-11), so ones nobody needs are easy to clear out. Changing them is
+ * still only for the person who made them, a manager or an admin.
+ */
+export async function canDeleteTeamTemplates(req: Request): Promise<boolean> {
+  const crmUser: any = req.crmUser;
+  if (!crmUser || crmUser.isActive === false) return false;
+  return crmUserHasFinanceAccess(crmUser).catch(() => false);
+}
+
+/**
+ * The names of the people who added these templates (2026-12-11), so the
+ * list can show who added each one. CRM accounts first, then website
+ * accounts; two reads however many templates there are.
+ */
+export async function templateMakerNames(orgId: string, makerIds: unknown[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const ids = Array.from(new Set(makerIds.map((id) => String(id ?? '')))).filter((id) => mongoose.isValidObjectId(id));
+  if (!ids.length) return names;
+  const crmUsers: any[] = await CrmUser.find({ _id: { $in: ids }, organizationId: orgId }).select('fullName').lean();
+  for (const person of crmUsers) {
+    const name = String(person.fullName || '').trim();
+    if (name) names.set(String(person._id), name);
+  }
+  const missing = ids.filter((id) => !names.has(id));
+  if (missing.length) {
+    const users: any[] = await User.find({ _id: { $in: missing } }).select('name').lean();
+    for (const person of users) {
+      const name = String(person.name || '').trim();
+      if (name) names.set(String(person._id), name);
+    }
+  }
+  return names;
+}
+
 export function visibleFilter(orgId: string, ownerIds: string[]) {
   return {
     organizationId: orgId,
@@ -132,7 +173,7 @@ async function requireContext(req: Request) {
   return { orgId, ownerIds: await cannedReplyOwnerIds(orgId, req.crmUser, req.user) };
 }
 
-async function findEditable(req: Request) {
+async function findEditable(req: Request, action: 'change' | 'delete' = 'change') {
   const { orgId, ownerIds } = await requireContext(req);
   const { id } = req.params;
   if (!mongoose.isValidObjectId(id)) throw new ApiError(404, NOT_FOUND);
@@ -140,10 +181,12 @@ async function findEditable(req: Request) {
   if (!reply) throw new ApiError(404, NOT_FOUND);
   const mine = ownerIds.includes(String(reply.createdBy));
   const [canShare, canManage] = await Promise.all([canShareWithTeam(req), canManageAllReplies(req)]);
-  // Everyone can use a team template; only the person who made it, a manager or an admin can change or delete it.
+  // Everyone can use a team template; only the person who made it, a manager or an admin can change it.
+  // Staff with Finance access can also delete it (2026-12-11).
   if (!mine && !canManage) {
     if (!reply.sharedWithTeam) throw new ApiError(404, NOT_FOUND);
-    throw new ApiError(403, 'Only the person who made this template, a manager or an admin can change it');
+    if (action === 'delete' && (await canDeleteTeamTemplates(req))) return { reply, canShare, canManage, mine };
+    throw new ApiError(403, action === 'delete' ? DELETE_DENIED : CHANGE_DENIED);
   }
   return { reply, canShare, canManage, mine };
 }
@@ -162,7 +205,11 @@ export const getCannedReplies = asyncHandler(async (req: Request, res: Response)
   const replies = await CannedReply.find(showAll ? { organizationId: orgId } : visibleFilter(orgId, ownerIds))
     .sort({ sortOrder: 1, usageCount: -1, createdAt: -1 })
     .lean();
-  const settings = await personalSettings(orgId, ownerIds, replies.map((reply: any) => reply._id));
+  const [settings, makerNames, financeDelete] = await Promise.all([
+    personalSettings(orgId, ownerIds, replies.map((reply: any) => reply._id)),
+    templateMakerNames(orgId, replies.map((reply: any) => reply.createdBy)),
+    canManage ? Promise.resolve(false) : canDeleteTeamTemplates(req),
+  ]);
 
   const data = orderByPersonalUse(replies as any[], settings).map((reply: any) => {
     const mine = ownerIds.includes(String(reply.createdBy));
@@ -173,6 +220,9 @@ export const getCannedReplies = asyncHandler(async (req: Request, res: Response)
       sharedWithTeam: reply.sharedWithTeam === true,
       mine,
       canEdit: mine || canManage,
+      canDelete: mine || canManage || (financeDelete && reply.sharedWithTeam === true),
+      /** Who added it (2026-12-11); null when that account is gone. */
+      createdByName: makerNames.get(String(reply.createdBy)) || null,
       pinned: personal?.pinned === true,
       pinnedAt: personal?.pinned && personal.pinnedAt ? personal.pinnedAt.toISOString() : null,
       myUsageCount: personal?.uses || 0,
@@ -254,7 +304,7 @@ export const updateCannedReply = asyncHandler(async (req: Request, res: Response
 });
 
 export const deleteCannedReply = asyncHandler(async (req: Request, res: Response) => {
-  const { reply } = await findEditable(req);
+  const { reply } = await findEditable(req, 'delete');
   await CannedReply.deleteOne({ _id: reply._id, organizationId: reply.organizationId });
   await CannedReplyPreference.deleteMany({ replyId: reply._id });
   res.json(new ApiResponse(200, null, 'Canned reply deleted'));

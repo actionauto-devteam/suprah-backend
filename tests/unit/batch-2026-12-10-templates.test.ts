@@ -3,7 +3,9 @@
  * Each person pins up to 5 templates above the lead message box, their own
  * most-used templates come first, team templates can only be changed by the
  * person who made them (or a manager or admin), missing names read "there",
- * and over-long templates get a clear message. The database is a stand-in.
+ * and over-long templates get a clear message. Later the same batch
+ * (2026-12-11): staff with Finance access can delete team templates others
+ * made, and the list says who added each template. The database is a stand-in.
  */
 jest.mock('../../src/models/cannedReply.model', () => ({
   __esModule: true,
@@ -18,10 +20,14 @@ jest.mock('../../src/services/leadIntakeReview.service', () => ({
   isActiveCrmMember: jest.fn(() => Promise.resolve(true)),
 }));
 jest.mock('../../src/utils/crmStaff', () => ({ resolveCrmStaff: jest.fn(() => Promise.resolve({ userId: null })) }));
+jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { find: jest.fn() } }));
+jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { find: jest.fn(), findOne: jest.fn() } }));
 
 import mongoose from 'mongoose';
 import CannedReply from '../../src/models/cannedReply.model';
 import CannedReplyPreference from '../../src/models/cannedReplyPreference.model';
+import CrmUser from '../../src/models/CrmUser.model';
+import User from '../../src/models/User.model';
 import {
   MAX_PINNED_TEMPLATES,
   createCannedReply,
@@ -36,6 +42,8 @@ import { fillTemplateText } from '../../src/utils/templateText';
 
 const replies = CannedReply as unknown as Record<string, jest.Mock>;
 const prefs = CannedReplyPreference as unknown as Record<string, jest.Mock>;
+const crmUsers = CrmUser as unknown as Record<string, jest.Mock>;
+const users = User as unknown as Record<string, jest.Mock>;
 
 const ORG = String(new mongoose.Types.ObjectId());
 const rep = { _id: new mongoose.Types.ObjectId(), role: 'employee', isActive: true };
@@ -90,6 +98,9 @@ beforeEach(() => {
   replies.countDocuments.mockResolvedValue(0);
   replies.updateOne.mockResolvedValue({ matchedCount: 1 });
   replies.deleteOne.mockResolvedValue({ deletedCount: 1 });
+  crmUsers.find.mockReturnValue(query([]));
+  users.find.mockReturnValue(query([]));
+  users.findOne.mockReturnValue(query(null));
 });
 
 describe('template text: missing names read naturally', () => {
@@ -260,5 +271,81 @@ describe('counting your own template use', () => {
     replies.updateOne.mockResolvedValue({ matchedCount: 0 });
     await call(useCannedReply, rep, { params: { id } });
     expect(prefs.updateOne).not.toHaveBeenCalled();
+  });
+});
+
+describe('who added each template (2026-12-11)', () => {
+  it("names the person who added each template, from their CRM or website account, in two reads", async () => {
+    const byRep = template('Hello');
+    const byManager = template('Store hours', { createdBy: manager._id, sharedWithTeam: true });
+    const byWebsiteAdmin = template('Trade-ins', { createdBy: otherRep._id, sharedWithTeam: true });
+    const byGone = template('Old one', { createdBy: new mongoose.Types.ObjectId(), sharedWithTeam: true });
+    replies.find.mockReturnValue(query([byRep, byManager, byWebsiteAdmin, byGone]));
+    crmUsers.find.mockReturnValue(query([{ _id: rep._id, fullName: ' Casey Rep ' }, { _id: manager._id, fullName: 'Morgan Lee' }]));
+    users.find.mockReturnValue(query([{ _id: otherRep._id, name: 'Jordan Admin' }]));
+
+    const out = await call(getCannedReplies, rep);
+    const byTitle = Object.fromEntries(out.body.map((t: any) => [t.title, t.createdByName]));
+    expect(byTitle).toEqual({ Hello: 'Casey Rep', 'Store hours': 'Morgan Lee', 'Trade-ins': 'Jordan Admin', 'Old one': null });
+    expect(crmUsers.find).toHaveBeenCalledTimes(1);
+    expect(crmUsers.find.mock.calls[0][0]).toMatchObject({ organizationId: ORG });
+    expect(users.find).toHaveBeenCalledTimes(1);
+    // Website accounts are only looked up for names the CRM didn't have.
+    expect(users.find.mock.calls[0][0]._id.$in).not.toContain(REP);
+  });
+});
+
+describe('staff with Finance access can delete team templates others made (2026-12-11)', () => {
+  const finance = { _id: new mongoose.Types.ObjectId(), role: 'employee', isActive: true, email: 'fin@dealer.com', organizationId: ORG };
+  const withFinanceAccess = () => users.findOne.mockReturnValue(query({ role: 'employee', financeOrganizationIds: [ORG] }));
+
+  it('lets them delete a team template, but not change it', async () => {
+    withFinanceAccess();
+    const team = { ...template('Team'), createdBy: otherRep._id, sharedWithTeam: true, save: jest.fn() };
+    replies.findOne.mockReturnValue(query(team));
+    const edit = await call(updateCannedReply, finance, { params: { id: String(team._id) }, body: { body: 'changed' } });
+    expect(edit).toMatchObject({ code: 403, message: 'Only the person who made this template, a manager or an admin can change it' });
+    expect(team.save).not.toHaveBeenCalled();
+
+    const remove = await call(deleteCannedReply, finance, { params: { id: String(team._id) } });
+    expect(remove.code).toBe(200);
+    expect(replies.deleteOne).toHaveBeenCalledWith({ _id: team._id, organizationId: ORG });
+    expect(prefs.deleteMany).toHaveBeenCalledWith({ replyId: team._id });
+    expect(users.findOne).toHaveBeenCalledWith({ email: 'fin@dealer.com', organizationId: ORG });
+  });
+
+  it("still can't see or delete a template someone kept private", async () => {
+    withFinanceAccess();
+    replies.findOne.mockReturnValue(query({ ...template('Private'), createdBy: otherRep._id }));
+    const out = await call(deleteCannedReply, finance, { params: { id: String(new mongoose.Types.ObjectId()) } });
+    expect(out).toMatchObject({ code: 404, message: 'Template not found' });
+    expect(replies.deleteOne).not.toHaveBeenCalled();
+  });
+
+  it('staff without Finance access are told who can delete it', async () => {
+    replies.findOne.mockReturnValue(query({ ...template('Team'), createdBy: otherRep._id, sharedWithTeam: true }));
+    const out = await call(deleteCannedReply, rep, { params: { id: String(new mongoose.Types.ObjectId()) } });
+    expect(out).toMatchObject({ code: 403, message: 'Only the person who made this template, a manager, an admin or staff with Finance access can delete it' });
+    expect(replies.deleteOne).not.toHaveBeenCalled();
+  });
+
+  it('CRM admins can delete any template, even one someone kept private', async () => {
+    const admin = { _id: new mongoose.Types.ObjectId(), role: 'admin', isActive: true };
+    replies.findOne.mockReturnValue(query({ ...template('Private'), createdBy: otherRep._id }));
+    expect((await call(deleteCannedReply, admin, { params: { id: String(new mongoose.Types.ObjectId()) } })).code).toBe(200);
+  });
+
+  it('the list shows the delete button only where they can use it', async () => {
+    withFinanceAccess();
+    const mine = template('Mine', { createdBy: finance._id });
+    const team = template('Team', { createdBy: otherRep._id, sharedWithTeam: true });
+    replies.find.mockReturnValue(query([mine, team]));
+    const out = await call(getCannedReplies, finance);
+    const rows = Object.fromEntries(out.body.map((t: any) => [t.title, { canEdit: t.canEdit, canDelete: t.canDelete }]));
+    expect(rows).toEqual({ Mine: { canEdit: true, canDelete: true }, Team: { canEdit: false, canDelete: true } });
+
+    users.findOne.mockReturnValue(query({ role: 'employee', financeOrganizationIds: [] }));
+    const plain = await call(getCannedReplies, { ...finance, email: 'rep@dealer.com' });
+    expect(plain.body.find((t: any) => t.title === 'Team')).toMatchObject({ canEdit: false, canDelete: false });
   });
 });
