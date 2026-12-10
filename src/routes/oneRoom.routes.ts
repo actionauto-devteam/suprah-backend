@@ -10,7 +10,7 @@ import crmAuth from '../middleware/crmAuth.middleware';
 import { uploadDispatchChatFiles } from '../middleware/dispatchChatAttachment.middleware';
 import { extensionEmployeeKey } from '../middleware/rate-limit.middleware';
 import {
-  customerMessages, customerThread, findThread, leadThread, listAttention, listLocations, listMessages, listPrep, listThreads, markRead, postMessage, subjectsOf, threadDetails,
+  customerMessages, customerThread, findThread, leadThread, listAttention, listLocations, listMessages, listPrep, listThreads, markRead, paymentDetails, postMessage, subjectsOf, threadDetails,
 } from '../services/oneRoom.service';
 import { checkOneRoom, chooseCar, markReady, startOneRoomSync } from '../services/oneRoomSync.service';
 import { ApiError } from '../utils/ApiError';
@@ -45,7 +45,7 @@ const fileLimiter = limiter('one-room-file', 10, "You've sent a lot of files in 
 // For the sidebar: people without access get an empty list, not an error.
 router.get('/me', asyncHandler(async (req, res) => {
   const person = await oneRoomPersonFor(req);
-  ok(res, { id: person?.id || null, features: person?.features || [], open: oneRoomRollout.open });
+  ok(res, { id: person?.id || null, features: person?.features || [], finance: Boolean(person?.finance), open: oneRoomRollout.open });
 }));
 
 // One team only. These come before the check below, so access is looked up once.
@@ -103,6 +103,11 @@ router.get('/threads/:id/messages', asyncHandler(async (req, res) => {
 // Files are checked the same way as Dispatch Chat's: their type, contents, size and number.
 router.post('/threads/:id/messages', messageLimiter, fileLimiter, uploadDispatchChatFiles, asyncHandler(async (req, res) => {
   ok(res, await postMessage(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id), req.body, req.files as Express.Multer.File[] | undefined), 'Message sent');
+}));
+
+// To look at only, for people with Finance access (checked in paymentDetails).
+router.get('/threads/:id/payments/:paymentId', asyncHandler(async (req, res) => {
+  ok(res, await paymentDetails(personOf(res), orgOf(req), await findThread(orgOf(req), req.params.id), req.params.paymentId));
 }));
 
 router.post('/threads/:id/read', asyncHandler(async (req, res) => {

@@ -58,6 +58,7 @@ jest.mock('../../src/services/invoiceDelivery.service', () => {
 import paymentController from '../../src/controllers/payment.controller';
 import Payment from '../../src/models/Payment.model';
 import Organization from '../../src/models/Organization.model';
+import Lead from '../../src/models/lead.model';
 import SystemConfig from '../../src/models/SystemConfig.model';
 import User from '../../src/models/User.model';
 import logger from '../../src/utils/logger';
@@ -181,6 +182,33 @@ describe('payment rules: staff payment requests', () => {
     expect(logged).not.toMatch(/pat@example\.com/i);
     expect(logged).not.toMatch(/Pat Lee/);
     info.mockRestore();
+  });
+
+  it('remembers the lead a request was sent from, only a lead of this dealership (2026-12-08, for One Room)', async () => {
+    dealership();
+    const exists = jest.spyOn(Lead, 'exists');
+    const LEAD_ID = '64b7f0c2a1b2c3d4e5f60799';
+    exists.mockResolvedValueOnce({ _id: LEAD_ID } as any);
+    expect((await request({ ...valid, leadId: LEAD_ID })).error).toBeUndefined();
+    expect(exists).toHaveBeenCalledWith({ _id: LEAD_ID, organizationId: ORG_ID });
+    expect(payments.create).toHaveBeenLastCalledWith(expect.objectContaining({ leadId: LEAD_ID }));
+
+    // Another dealership's lead, or something that isn't a lead: nothing is saved.
+    payments.create.mockClear();
+    exists.mockResolvedValueOnce(null);
+    for (const leadId of [LEAD_ID, { $ne: null }, 'not-a-lead']) {
+      const { error } = await request({ ...valid, leadId });
+      expect(error?.statusCode).toBe(400);
+      expect(error?.message).toBe("That lead couldn't be found. Refresh the page and try again.");
+    }
+    expect(exists).toHaveBeenCalledTimes(2);
+    expect(payments.create).not.toHaveBeenCalled();
+
+    // Requests from elsewhere don't need a lead.
+    expect((await request(valid)).error).toBeUndefined();
+    expect(payments.create).toHaveBeenLastCalledWith(expect.objectContaining({ leadId: undefined }));
+    expect(exists).toHaveBeenCalledTimes(2);
+    exists.mockRestore();
   });
 
   it('sending a request again needs an unpaid invoice, and says which dealership it is from', async () => {

@@ -2,22 +2,26 @@ import mongoose from 'mongoose';
 import Appointment from '../models/Appointment.model';
 import DealDeskDeal from '../models/DealDeskDeal.model';
 import Lead from '../models/lead.model';
+import Payment from '../models/Payment.model';
 import Vehicle from '../models/Vehicle.model';
 import { VehicleTransfer } from '../models/VehicleTransfer.model';
-import { IOneRoomPrepTask, OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../models/OneRoom.model';
+import { IOneRoomPrepTask, IOneRoomThread, OneRoomMessage, OneRoomPrepTask, OneRoomThread } from '../models/OneRoom.model';
 import { areBackgroundJobsDisabled } from '../config/backgroundJobs';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { oneRoomPeople, OneRoomPerson } from '../utils/oneRoomAccess';
 import { notifyUsers } from '../utils/safeNotification';
 import { DEAL_STAGES, DealStage, STAGE_LABELS } from './dealDesk/constants';
-import { ACTIVE_VISIT, appointmentThread, canEditVisit, carsOf, findThread, idsIn, leadThread, postUpdate, prepDTO, teamThread, tellRoom, transferText, vehicleName, vehicleRefs } from './oneRoom.service';
+import {
+  ACTIVE_VISIT, appointmentThread, canEditVisit, carsOf, CUSTOMER_PAYMENTS, findThread, idsIn, leadsOf, leadThread, paymentLabel, postUpdate, prepDTO, teamThread, tellRoom, transferText, vehicleName, vehicleRefs,
+} from './oneRoom.service';
+import { findOpenLeadForContact } from './leadIntake.service';
 import { inventoryVehicleForLead } from './leadVehiclePick.service';
 
 /**
  * One Room updates (2026-12-04). Every few seconds this reads appointments,
- * transfers and deals, and posts what's new in the right customer's chat. It
- * never changes them.
+ * transfers, deals and SuprahPay payments (2026-12-08), and posts what's new in
+ * the right customer's chat. It never changes them.
  *
  * Booking an appointment with a vehicle (or adding the vehicle later) makes one
  * prep task. It never orders a transfer, and a finished transfer never marks a
@@ -151,12 +155,109 @@ async function syncDeals(organizationId: string, roomSince: Date): Promise<boole
   return changed;
 }
 
+/* ───────────────────────── payments ───────────────────────── */
+
+const PAYMENT_FIELDS = 'invoiceNumber amount status purpose source inquiryId leadId customerEmail customerPhone createdAt updatedAt paidAt refundedAmount refundedAt disputeStatus disputedAt disputeClosedAt';
+const money = (amount: unknown) => Number(amount || 0).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+
+/** What happened to a payment since `since`, in order. Each one is posted once. */
+export function paymentEvents(payment: any, since: Date): { key: string; body: string; paid?: true }[] {
+  const id = `payment:${payment._id}`;
+  const after = (at: unknown) => Boolean(at) && new Date(at as Date).getTime() >= since.getTime();
+  const events: { key: string; body: string; paid?: true }[] = [];
+  // A customer buying an aftermarket product online starts the checkout themselves.
+  if (after(payment.createdAt)) events.push({ key: `${id}:requested`, body: payment.source === 'aftermarket' && !payment.inquiryId ? 'Checkout started' : 'Payment requested' });
+  if (['succeeded', 'refunded'].includes(payment.status) && after(payment.paidAt)) events.push({ key: `${id}:paid`, body: 'Paid', paid: true });
+  // Failed and cancelled payments have no time of their own: the search only finds payments changed lately.
+  if (payment.status === 'failed') events.push({ key: `${id}:failed`, body: 'Payment failed' });
+  if (payment.status === 'cancelled') events.push({ key: `${id}:cancelled`, body: 'Payment cancelled' });
+  if (Number(payment.refundedAmount) > 0 && after(payment.refundedAt)) {
+    const body = payment.status === 'refunded' ? 'Refunded in full' : `Partly refunded, ${money(payment.refundedAmount)} so far`;
+    events.push({ key: `${id}:refund:${new Date(payment.refundedAt).getTime()}`, body });
+  }
+  if (payment.disputeStatus && after(payment.disputedAt)) events.push({ key: `${id}:dispute`, body: "Disputed with the customer's bank" });
+  if (payment.disputeStatus === 'won' && after(payment.disputeClosedAt)) events.push({ key: `${id}:dispute-won`, body: 'Dispute won: the payment stays' });
+  if (payment.disputeStatus === 'lost' && after(payment.disputeClosedAt)) events.push({ key: `${id}:dispute-lost`, body: 'Dispute lost: the money went back to the customer' });
+  return events;
+}
+
+/** The payment's customer: the lead it was sent from, or their open lead with the same email or phone, like online bookings. */
+async function paymentThread(organizationId: string, payment: any): Promise<IOneRoomThread | null> {
+  const sentFrom = payment.leadId ? await leadThread(organizationId, payment.leadId) : null;
+  if (sentFrom) return sentFrom;
+  const lead = await findOpenLeadForContact(organizationId, { email: payment.customerEmail, phone: payment.customerPhone }).catch(() => null);
+  return lead ? leadThread(organizationId, lead._id) : null;
+}
+
+/**
+ * A customer paid. The people with Finance access among those handling them
+ * (the lead's salespeople, the deal's Deal Desk people) are told; when none of
+ * them has it, everyone in One Room with Finance access is. The bell never
+ * shows the amount: it can show on a locked phone.
+ */
+async function tellPaid(organizationId: string, thread: IOneRoomThread, payment: any) {
+  const finance = (await oneRoomPeople(organizationId)).filter((person) => person.finance);
+  if (!finance.length) return;
+  const leadIds = idsIn(thread, 'lead');
+  const [current, sentFrom, deal]: any[] = await Promise.all([
+    leadsOf(organizationId, [thread]).then((leads) => leads.get(String(thread._id))),
+    payment.leadId ? Lead.findOne({ _id: payment.leadId, organizationId }).select('assignedTo splitRep.userId helperReps.userId').lean() : null,
+    leadIds.length
+      ? DealDeskDeal.findOne({ organizationId, 'customer.leadId': { $in: leadIds }, stage: { $ne: 'cancelled' } }).select('salesperson reviewer financeManager createdBy').sort({ createdAt: -1 }).lean()
+      : null,
+  ]);
+  const handling = [
+    ...[current, sentFrom].flatMap((lead) => (lead ? [lead.assignedTo, lead.splitRep?.userId, ...(lead.helperReps || []).map((rep: any) => rep.userId)] : [])),
+    deal?.salesperson?.id, deal?.reviewer?.id, deal?.financeManager?.id, deal?.createdBy?.id,
+  ];
+  const named = finance.filter((person) => handling.some((id) => id && [person.id, person.actor.id].includes(String(id))));
+  const invoice = payment.invoiceNumber ? `invoice ${payment.invoiceNumber}` : 'an invoice';
+  await notifyUsers((named.length ? named : finance).map((person) => person.id), organizationId, 'one_room_payment', 'Payment received', `${thread.name} paid ${invoice}.`, { route: `/crm/one-room?thread=${thread._id}` });
+}
+
+/** Payments whose customer has no lead yet are looked for again after a few minutes, not at every check. */
+const unmatched = new Map<string, number>();
+
+async function syncPayments(organizationId: string, roomSince: Date): Promise<boolean> {
+  let changed = false;
+  const since = new Date(Math.max(Date.now() - HOUR, roomSince.getTime()));
+  const payments: any[] = await Payment.find({ organizationId, ...CUSTOMER_PAYMENTS, updatedAt: { $gte: since } }).select(PAYMENT_FIELDS).sort({ updatedAt: 1 }).limit(200).lean();
+  const events = new Map(payments.map((payment) => [String(payment._id), paymentEvents(payment, since)]));
+  const keys = [...events.values()].flat().map((event) => event.key);
+  const known = new Set(keys.length ? (await OneRoomMessage.find({ eventKey: { $in: keys } }).select('eventKey').lean()).map((message) => message.eventKey) : []);
+  for (const [key, at] of unmatched) if (Date.now() - at > HOUR) unmatched.delete(key);
+
+  let lookups = 0;
+  for (const payment of payments) {
+    const fresh = (events.get(String(payment._id)) || []).filter((event) => !known.has(event.key));
+    const tried = `${payment._id}:${new Date(payment.updatedAt).getTime()}`;
+    if (!fresh.length || Date.now() - (unmatched.get(tried) || 0) < 5 * 60_000) continue;
+    if ((lookups += 1) > PER_CHECK) break;
+    const thread = await paymentThread(organizationId, payment);
+    if (!thread) {
+      unmatched.set(tried, Date.now());
+      continue;
+    }
+    for (const event of fresh) {
+      if (!(await postUpdate(organizationId, thread, event.key, event.body, { type: 'payment', id: String(payment._id), label: paymentLabel(payment) }))) continue;
+      changed = true;
+      if (event.paid) await tellPaid(organizationId, thread, payment).catch((error) => logger.error({ error, paymentId: String(payment._id) }, '[OneRoom] Not everyone was told about a payment'));
+    }
+  }
+  return changed;
+}
+
 /** Posts what's new for one dealership. */
 export async function syncOneRoom(organizationId: string) {
   // The database must be able to refuse duplicates before anything is added.
   await Promise.all([OneRoomThread.init(), OneRoomMessage.init(), OneRoomPrepTask.init()]);
   const roomSince = new Date((await teamThread(organizationId)).createdAt);
-  const changes = [await syncAppointments(organizationId, roomSince), await syncTransfers(organizationId), await syncDeals(organizationId, roomSince)];
+  const changes = [
+    await syncAppointments(organizationId, roomSince),
+    await syncTransfers(organizationId),
+    await syncDeals(organizationId, roomSince),
+    await syncPayments(organizationId, roomSince),
+  ];
   if (changes.includes(true)) await tellRoom(organizationId);
 }
 
