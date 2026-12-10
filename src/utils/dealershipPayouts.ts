@@ -4,8 +4,10 @@ import { keptAmount } from './paymentDispute';
  * What Suprah owes each dealership (2026-11-21, decisions A4, A5, A6, B6).
  *
  * For each customer payment, the dealership's share is what the payment kept
- * (after refunds and a lost dispute) less Suprah's fee at the rate recorded on
- * the invoice. Stripe's own fees are Suprah's cost and never come off. A
+ * (after refunds and a lost dispute) less Suprah's fee recorded on the invoice:
+ * its percentage plus its fixed amount (2026-12-11), never more than the
+ * payment kept, so a fully refunded payment has no fee. Stripe's own fees are
+ * Suprah's cost and never come off; Suprah's fee can be set to cover them. A
  * payment under an open dispute is held until the bank decides. What a
  * dealership is owed is each share minus what earlier payouts already sent for
  * that payment, so a refund after a payout comes off the next one.
@@ -213,6 +215,8 @@ export interface PayoutPayment {
   disputeStatus?: string | null;
   disputedAmount?: number | null;
   suprahFeePercent?: number | null;
+  /** Missing on invoices made before the fixed fee (2026-12-11): $0. */
+  suprahFeeFixed?: number | null;
 }
 
 export interface PaymentShare {
@@ -228,7 +232,12 @@ export function dealershipShare(payment: PayoutPayment, currentFeePercent: numbe
   const rate = typeof payment.suprahFeePercent === 'number' && Number.isFinite(payment.suprahFeePercent)
     ? payment.suprahFeePercent
     : currentFeePercent;
-  const fee = cents((kept * Math.min(100, Math.max(0, rate))) / 100);
+  const percentPart = cents((kept * Math.min(100, Math.max(0, rate))) / 100);
+  const fixed = typeof payment.suprahFeeFixed === 'number' && Number.isFinite(payment.suprahFeeFixed)
+    ? Math.max(0, payment.suprahFeeFixed)
+    : 0;
+  // The fixed part only applies to money the payment kept: never more than that.
+  const fee = cents(Math.min(kept, percentPart + fixed));
   return { kept, fee, share: cents(kept - fee) };
 }
 

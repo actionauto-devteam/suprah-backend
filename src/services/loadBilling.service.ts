@@ -25,7 +25,7 @@ import {
   invoiceTermsFor,
   vehicleInvoiceTerms,
 } from '../utils/loadBilling';
-import { dealershipForPayments, getPlatformSettings, paymentLimitProblem, suprahPayOn } from './suprahPaySettings.service';
+import { dealershipForPayments, getPlatformSettings, invoiceFeeFields, paymentLimitProblem, suprahPayOn } from './suprahPaySettings.service';
 import { notifySuperAdmins } from './dealershipPayouts.service';
 import { closeOpenPaymentPages } from '../controllers/payment.controller';
 import { InvoiceDelivery, InvoiceSender, emailInvoiceInBackground, sendInvoiceToCustomer } from './invoiceDelivery.service';
@@ -144,6 +144,7 @@ export async function issueLoadInvoice(loadId: unknown, actorId?: string) {
     currency: 'usd',
     taxRate: 0,
     suprahFeePercent: 0,
+    suprahFeeFixed: 0,
     purpose: 'shipping',
     description: `Shipping for load ${load.loadNumber}${dealershipName ? ` (${dealershipName})` : ''}`,
     status: 'pending',
@@ -214,7 +215,7 @@ export async function issueVehicleInvoice(loadId: unknown, actorId?: string) {
     currency: 'usd',
     description: `${cars} (load ${load.loadNumber})`,
     purpose: 'vehicle',
-    suprahFeePercent: dealership.feePercent,
+    ...invoiceFeeFields(dealership),
     lineItems: [{ label: cars, kind: 'product', quantity: 1, unitPrice: terms.subtotal, lineTotal: terms.subtotal }],
     subtotal: terms.subtotal,
     taxRate: terms.taxRate,

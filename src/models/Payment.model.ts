@@ -53,6 +53,8 @@ export interface IPayment extends Document {
   purpose?: string;
   /** Suprah's fee rate (percent) when the invoice was created, for the dealership's payout. */
   suprahFeePercent?: number;
+  /** Suprah's fixed fee (dollars) when the invoice was created (2026-12-11); missing on older invoices = $0. */
+  suprahFeeFixed?: number;
   paidAt?: Date;
   dueDate?: Date;
 
@@ -164,6 +166,7 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     customerNote: { type: String, trim: true, maxlength: 1000 },
     purpose: { type: String, enum: ['shipping', 'car_deposit', 'aftermarket', 'service', 'down_payment', 'vehicle', 'other'] },
     suprahFeePercent: { type: Number, min: 0, max: 100 },
+    suprahFeeFixed: { type: Number, min: 0, max: 100 },
     paidAt: { type: Date },
     dueDate: { type: Date },
     refundedAmount: { type: Number, min: 0 },

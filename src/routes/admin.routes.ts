@@ -43,7 +43,7 @@ router.use(requireSuperAdmin);
 
 router.get("/organizations", adminController.getAllOrganizations);
 
-// SuprahPay (2026-11-21): Suprah's fee, the largest payment, and the switch per dealership.
+// SuprahPay (2026-11-21): Suprah's fee (percentage and fixed amount), the largest payment, and the switch per dealership.
 router.get("/suprahpay/settings", getPlatformSettingsForAdmin);
 // The day plan limits start (2026-11-27, Phase 2a); unset = limits off.
 router.get("/plan-limits", getPlanLimitsForAdmin);

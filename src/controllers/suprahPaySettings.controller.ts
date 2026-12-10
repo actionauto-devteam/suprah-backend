@@ -55,7 +55,7 @@ export const getPlatformSettingsForAdmin = asyncHandler(async (_req: Request, re
   res.json(new ApiResponse(200, { ...settings, stripeMaxPayment: STRIPE_MAX_PAYMENT }, 'SuprahPay settings'));
 });
 
-/** PUT /api/admin/suprahpay/settings  { feePercent?, maxPaymentAmount? } */
+/** PUT /api/admin/suprahpay/settings  { feePercent?, feeFixed?, maxPaymentAmount? } */
 export const updatePlatformSettingsForAdmin = asyncHandler(async (req: Request, res: Response) => {
   const checked = platformSettingsChange(req.body);
   if (!checked.ok) throw new ApiError(400, checked.message);
@@ -190,6 +190,8 @@ export const getDealershipSettings = asyncHandler(async (req: Request, res: Resp
     defaultTaxRate: dealershipTaxRate(org),
     maxPaymentAmount: platform.maxPaymentAmount,
     feePercent: platform.feePercent,
+    /** Suprah's fixed fee per card payment, in dollars, on top of the percentage (2026-12-11). */
+    feeFixed: platform.feeFixed,
     canEdit: isDealershipAdmin(req),
     /** Can send payment requests and invoices, cancel and refund (Finance access). */
     canManagePayments,
@@ -237,6 +239,7 @@ export const updateDealershipSettings = asyncHandler(async (req: Request, res: R
     defaultTaxRate: dealershipTaxRate(org),
     maxPaymentAmount: platform.maxPaymentAmount,
     feePercent: platform.feePercent,
+    feeFixed: platform.feeFixed,
     canEdit: true,
     canManagePayments: true,
     invoiceTexts,

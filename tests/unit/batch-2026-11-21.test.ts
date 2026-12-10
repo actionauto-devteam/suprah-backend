@@ -103,17 +103,17 @@ describe('SuprahPay settings: checks before anything is saved', () => {
     for (const bad of [0, -5, 1_000_000, 10.005, { $ne: 1 }]) {
       expect(platformSettingsChange({ maxPaymentAmount: bad }).ok).toBe(false);
     }
-    // Only the two known settings are read.
+    // Only the known settings are read.
     expect(platformSettingsChange({ isAdmin: true })).toEqual({ ok: false, message: 'Nothing to change.' });
     expect(platformSettingsChange('feePercent=5').ok).toBe(false);
   });
 
   it('stored settings that are missing or broken fall back to the defaults (0% fee, Stripe’s limit)', () => {
-    expect(platformSettingsFrom(undefined)).toEqual({ feePercent: 0, maxPaymentAmount: STRIPE_MAX_PAYMENT });
+    expect(platformSettingsFrom(undefined)).toEqual({ feePercent: 0, feeFixed: 0, maxPaymentAmount: STRIPE_MAX_PAYMENT });
     expect(platformSettingsFrom({ feePercent: 'lots', maxPaymentAmount: -1 })).toEqual({
-      feePercent: 0, maxPaymentAmount: STRIPE_MAX_PAYMENT,
+      feePercent: 0, feeFixed: 0, maxPaymentAmount: STRIPE_MAX_PAYMENT,
     });
-    expect(platformSettingsFrom({ feePercent: 3, maxPaymentAmount: 5000 })).toEqual({ feePercent: 3, maxPaymentAmount: 5000 });
+    expect(platformSettingsFrom({ feePercent: 3, maxPaymentAmount: 5000 })).toEqual({ feePercent: 3, feeFixed: 0, maxPaymentAmount: 5000 });
   });
 
   it('SuprahPay is on when a super admin turns it on, or by default for Suprah Origin dealerships (the pilot)', () => {
@@ -140,7 +140,7 @@ describe('SuprahPay settings: super admins', () => {
     expect(error).toBeUndefined();
     expect(configs.findOneAndUpdate).toHaveBeenCalledWith(
       { key: 'suprahpay' },
-      { $set: expect.objectContaining({ value: { feePercent: 2.5, maxPaymentAmount: 999_999.99 } }) },
+      { $set: expect.objectContaining({ value: { feePercent: 2.5, feeFixed: 0, maxPaymentAmount: 999_999.99 } }) },
       { upsert: true, new: true },
     );
     expect(res.body.data.feePercent).toBe(2.5);
@@ -181,7 +181,7 @@ describe('SuprahPay settings: dealerships', () => {
     users.findOne.mockReturnValue(doc({ role: 'employee' }));
     const { res } = await call(settingsController.getDealershipSettings, { user: STAFF, orgId: ORG_ID, orgRole: 'member' });
     // Invoice texts are off until a super admin turns them on (2026-12-10).
-    expect(res.body.data).toEqual({ enabled: true, defaultTaxRate: 7.25, maxPaymentAmount: 999_999.99, feePercent: 0, canEdit: false, canManagePayments: false, invoiceTexts: false });
+    expect(res.body.data).toEqual({ enabled: true, defaultTaxRate: 7.25, maxPaymentAmount: 999_999.99, feePercent: 0, feeFixed: 0, canEdit: false, canManagePayments: false, invoiceTexts: false });
     // Finance access is read fresh for staff (2026-11-23).
     expect(users.findOne).toHaveBeenCalledWith({ _id: 'staff-1', organizationId: ORG_ID });
 
