@@ -75,6 +75,8 @@ router
 router.put("/:id/billing", staffOnly, requireFinanceAccess, loadController.updateLoadBilling);
 // The car's SuprahPay invoice, sent again (a car sold to the receiver, 2026-11-26).
 router.post("/:id/billing/car-invoice", staffOnly, requireFinanceAccess, loadController.sendLoadCarInvoice);
+// An unpaid shipping or car invoice, emailed to the customer again with a new link to pay (2026-12-09).
+router.post("/:id/billing/send-again", staffOnly, requireFinanceAccess, loadController.resendLoadInvoiceToCustomer);
 
 router.post("/:id/notes", staffOnly, loadController.addNote);
 

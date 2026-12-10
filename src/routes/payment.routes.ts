@@ -31,7 +31,30 @@ function planLimiter(max: number) {
 const planActionLimit = planLimiter(20);
 const planCheckLimit = planLimiter(120);
 
+/**
+ * How often one device can use private pay links (2026-12-09). The links
+ * can't be guessed (each is a long random secret), so this protects against
+ * floods and keeps Stripe calls in check; people paying normally never reach it.
+ */
+function payLinkLimiter(name: string, max: number) {
+  return rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max,
+    skip: () => process.env.SKIP_RATE_LIMIT === 'true',
+    keyGenerator: (req: any) => `pay-link-${name}:${ipKeyGenerator(String(req.ip || ''))}`,
+    handler: (_req, _res, next) => next(new ApiError(429, 'Too many tries. Please wait a few minutes and try again.')),
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { default: false },
+  });
+}
+
 router.post('/webhook', paymentController.handleStripeWebhook);
+
+// Paying an invoice from its email or text, without a Suprah account. The
+// link's secret is checked on every request; nothing else is reachable here.
+router.post('/pay-link/view', payLinkLimiter('view', 60), paymentController.viewPayLink);
+router.post('/pay-link/checkout', payLinkLimiter('checkout', 15), paymentController.payWithPayLink);
 
 router.use(auth());
 

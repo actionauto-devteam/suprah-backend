@@ -12,6 +12,9 @@ import { ApiError } from '../utils/ApiError';
  *
  * Per dealership: whether SuprahPay is on (Action Auto Utah pilots it first)
  * and the dealership's default sales tax rate.
+ *
+ * Also Suprah-wide (2026-12-10): whether invoices are texted, off until a
+ * super admin turns it on.
  */
 
 export const SUPRAHPAY_CONFIG_KEY = 'suprahpay';
@@ -114,6 +117,67 @@ export async function savePlatformSettings(
   );
   cached = { value: next, at: Date.now() };
   return next;
+}
+
+/* ─────────────────────── Invoice texts (2026-12-10) ─────────────────────── */
+
+/**
+ * Whether invoices staff send are also texted to the customer with the link
+ * to pay. Off until a super admin turns it on in Admin, SuprahPay (nothing
+ * saved, or anything but "on", is off), so no billing text goes out before
+ * the texting registration with the phone carriers covers billing texts.
+ * While it's off, invoices go by email only.
+ */
+export const INVOICE_TEXTS_CONFIG_KEY = 'invoice_texts';
+
+let textsCache: { on: boolean; at: number } | null = null;
+
+export function clearInvoiceTextsCache() {
+  textsCache = null;
+}
+
+/**
+ * Testing on a developer's computer only (never in production): invoice texts
+ * on without saving the switch, because local testing uses the live database.
+ * INVOICE_TEXTS_TEST_ON = "true".
+ */
+function testTextsOn(): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  return (process.env.INVOICE_TEXTS_TEST_ON ?? '').trim().toLowerCase() === 'true';
+}
+
+/** Whether invoices are texted right now. */
+export async function invoiceTextsOn(): Promise<boolean> {
+  if (testTextsOn()) return true;
+  return savedInvoiceTextsOn();
+}
+
+/** The super admins' saved switch (what Admin shows), without the computer-only test switch. */
+export async function savedInvoiceTextsOn(): Promise<boolean> {
+  if (textsCache && Date.now() - textsCache.at < CACHE_MS) return textsCache.on;
+  const doc = await SystemConfig.findOne({ key: INVOICE_TEXTS_CONFIG_KEY }).select('value').lean();
+  const value = (doc as { value?: unknown } | null)?.value;
+  const on = !!value && typeof value === 'object' && (value as { on?: unknown }).on === true;
+  textsCache = { on, at: Date.now() };
+  return on;
+}
+
+/** Saves the super admins' switch; returns whether it was on before. */
+export async function saveInvoiceTexts(on: boolean): Promise<boolean> {
+  clearInvoiceTextsCache();
+  const before = await savedInvoiceTextsOn();
+  await SystemConfig.findOneAndUpdate(
+    { key: INVOICE_TEXTS_CONFIG_KEY },
+    {
+      $set: {
+        value: { on, setAt: new Date().toISOString() },
+        description: 'SuprahPay: whether invoices staff send are also texted to the customer (super admins)',
+      },
+    },
+    { upsert: true, new: true },
+  );
+  textsCache = { on, at: Date.now() };
+  return before;
 }
 
 /* ─────────────────────────── Per dealership ─────────────────────────────── */

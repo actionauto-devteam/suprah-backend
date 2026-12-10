@@ -12,9 +12,11 @@ import {
 } from "../controllers/dealershipInquiry.controller";
 import { adminAdjustPoints } from "../controllers/membership.controller";
 import {
+  getInvoiceTextsForAdmin,
   getPlatformSettingsForAdmin,
   listDealershipsForAdmin,
   setDealershipSuprahPayForAdmin,
+  updateInvoiceTextsForAdmin,
   updatePlatformSettingsForAdmin,
 } from "../controllers/suprahPaySettings.controller";
 import {
@@ -49,6 +51,9 @@ router.put("/plan-limits", updatePlanLimitsForAdmin);
 router.put("/suprahpay/settings", updatePlatformSettingsForAdmin);
 router.get("/suprahpay/dealerships", listDealershipsForAdmin);
 router.put("/suprahpay/dealerships/:id", setDealershipSuprahPayForAdmin);
+// Invoice texts (2026-12-10): off until a super admin turns them on.
+router.get("/suprahpay/invoice-texts", getInvoiceTextsForAdmin);
+router.put("/suprahpay/invoice-texts", updateInvoiceTextsForAdmin);
 // Payouts to dealerships: review the list, then Send per dealership on its payout day.
 router.get("/suprahpay/payouts", listPayoutsForAdmin);
 router.post("/suprahpay/payouts/:orgId/send", sendPayoutForAdmin);

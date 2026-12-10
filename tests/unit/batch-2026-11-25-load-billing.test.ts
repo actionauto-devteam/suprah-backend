@@ -41,8 +41,15 @@ jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: () => null, emi
 jest.mock('../../src/socket/supraspace.socket', () => ({ getIO: () => null }));
 jest.mock('../../src/utils/safeNotification', () => ({ safeCreateNotification: jest.fn(() => Promise.resolve()), notifyOrgAdmins: jest.fn(() => Promise.resolve()) }));
 jest.mock('../../src/utils/signedUrlCache', () => ({ getSignedProofUrl: jest.fn(() => Promise.resolve(null)) }));
+// The invoice email with its pay link (2026-12-09) is tested in batch-2026-12-09-pay-links.test.ts.
+jest.mock('../../src/services/invoiceDelivery.service', () => ({
+  emailInvoiceInBackground: jest.fn(),
+  sendInvoiceToCustomer: jest.fn(),
+  deliverySummary: jest.fn(() => ''),
+}));
 
 import Payment from '../../src/models/Payment.model';
+import { emailInvoiceInBackground } from '../../src/services/invoiceDelivery.service';
 import Load from '../../src/models/Load.model';
 import Organization from '../../src/models/Organization.model';
 import User from '../../src/models/User.model';
@@ -204,6 +211,8 @@ describe('batch 8: the automatic SuprahPay shipping invoice', () => {
       userId: 'cust-1', type: 'payment_request', title: 'SuprahPay invoice from Action Auto Utah',
       message: 'Action Auto Utah sent you an invoice of $650.00 for shipping your vehicle (load L-100). Open SuprahPay to pay it.',
     }));
+    // Also emailed with a private link to pay it, account or not (2026-12-09).
+    expect(emailInvoiceInBackground).toHaveBeenCalledWith('inv-1');
   });
 
   it("the dealership is billed its driver's pay and its admins are told where to pay it", async () => {
@@ -216,6 +225,8 @@ describe('batch 8: the automatic SuprahPay shipping invoice', () => {
     await issueLoadInvoice(LOAD_ID);
     expect(payments.create).toHaveBeenCalledWith(expect.objectContaining({ billedTo: 'dealership', amount: 500, customerName: 'Action Auto Utah', customerEmail: 'staff@dealer.com' }));
     expect(notifyOrgAdmins).toHaveBeenCalledWith(ORG_ID, 'payment_pending', 'Shipping bill from Suprah', expect.stringContaining('$500.00'), expect.objectContaining({ route: '/billing' }));
+    // A dealership's bill is paid on its SuprahPay page: no customer email or pay link.
+    expect(emailInvoiceInBackground).not.toHaveBeenCalled();
   });
 
   it('nothing is sent over SuprahPay’s payment limit', async () => {
@@ -709,6 +720,7 @@ describe('a car sold to the person receiving it (2026-11-26)', () => {
       userId: 'cust-1', type: 'payment_request', title: 'SuprahPay invoice from Action Auto Utah',
       message: 'Action Auto Utah sent you an invoice of $19,841.25 for your vehicle (2021 Toyota Camry). Open SuprahPay to pay it.',
     }));
+    expect(emailInvoiceInBackground).toHaveBeenCalledWith('car-1');
   });
 
   it("is sent once; one staff cancelled can be sent again; nothing goes out over SuprahPay's limit", async () => {

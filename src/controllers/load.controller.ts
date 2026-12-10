@@ -55,8 +55,11 @@
       loadBillingOn,
       loadBillingSummary,
       pricingEditProblem,
+      resendLoadInvoice,
       setLoadBilling,
     } from "../services/loadBilling.service";
+    import { deliverySummary } from "../services/invoiceDelivery.service";
+    import { signalSuprahPayChange } from "../utils/suprahPayLive";
     import { billingFromInput, carrierPayOf, invoiceTermsFor, vehicleInvoiceTerms } from "../utils/loadBilling";
     import { dealershipForPayments, paymentLimitProblem } from "../services/suprahPaySettings.service";
     import {
@@ -1049,6 +1052,20 @@
       const _io = getSocketIO();
       if (_io) _io.to(`org:${organizationId}`).emit("load:change", { action: "updated", loadId: req.params.id });
       return res.json(new ApiResponse(200, summary, "Car invoice sent"));
+    });
+
+    /**
+     * Send a load's unpaid invoice to its customer again, by email with a new link to pay (2026-12-09)
+     * POST /api/loads/:id/billing/send-again  { invoice: "shipping" | "car" }  (staff with Finance access)
+     */
+    const resendLoadInvoiceToCustomer = asyncHandler(async (req: Request, res: Response) => {
+      const user = getUser(req);
+      const organizationId = req.orgId as string;
+      if (!mongoose.Types.ObjectId.isValid(req.params.id)) throw new ApiError(404, LOAD_NOT_FOUND);
+      const kind = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>).invoice : undefined;
+      const delivery = await resendLoadInvoice(req.params.id, organizationId, kind, { userId: user._id.toString(), name: user.name });
+      signalSuprahPayChange(organizationId);
+      return res.json(new ApiResponse(200, delivery, deliverySummary(delivery)));
     });
 
     /**
@@ -2278,4 +2295,4 @@
       res.json(new ApiResponse(200, { sentTo: email }, "Load details email sent successfully"));
     });
 
-    export default { lookupVin, getInventoryVehicles, calculateLoadRate, createLoad, getLoads, getLoadStats, getLoadById, getVehicleShipping, addToGarage, updateLoad, updateLoadBilling, sendLoadCarInvoice, deleteLoad, submitProofOfPickup, submitProofOfDelivery, streamProofImage, confirmDelivery, addNote, sendDetailsEmail, uploadInspectionPhoto };
+    export default { lookupVin, getInventoryVehicles, calculateLoadRate, createLoad, getLoads, getLoadStats, getLoadById, getVehicleShipping, addToGarage, updateLoad, updateLoadBilling, sendLoadCarInvoice, resendLoadInvoiceToCustomer, deleteLoad, submitProofOfPickup, submitProofOfDelivery, streamProofImage, confirmDelivery, addNote, sendDetailsEmail, uploadInspectionPhoto };
