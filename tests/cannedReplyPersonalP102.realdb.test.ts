@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import CannedReply from '../src/models/cannedReply.model';
+import CannedReplyPreference from '../src/models/cannedReplyPreference.model';
 import CrmUser from '../src/models/CrmUser.model';
 import User from '../src/models/User.model';
 import {
@@ -56,6 +57,7 @@ let oldReplyId = '';
 async function cleanup() {
   await Promise.all([
     CannedReply.collection.deleteMany({ organizationId: orgId }),
+    CannedReplyPreference.collection.deleteMany({ organizationId: orgId }),
     CrmUser.collection.deleteMany({ organizationId: orgId }),
     User.collection.deleteMany({ _id: linkedMain }),
   ]);
@@ -102,7 +104,9 @@ describe('Real-DB: quick replies are personal unless shared with the team (local
     expect((await call(getCannedReplyAccess, 'synthetic')).body).toEqual({ canShareWithTeam: true, canSeeAllReplies: true });
   });
 
-  it('lets a rep make a personal reply and a team one, and another rep remove the team one', async () => {
+  // 2026-12-10: a team template can be used by everyone, but only the person who made it,
+  // a manager or an admin can change or delete it (one stray tap no longer removes it for the team).
+  it('lets a rep make a personal reply and a team one; another rep cannot remove the team one, the maker can', async () => {
     const made = await call(createCannedReply, 'repB', { body: { title: 'B personal', body: 'Hello there' } });
     expect(made.code).toBe(201);
     expect(made.body.sharedWithTeam).toBe(false);
@@ -111,27 +115,31 @@ describe('Real-DB: quick replies are personal unless shared with the team (local
     expect(team.body.sharedWithTeam).toBe(true);
     expect(await titles('repA')).toEqual(['B team', 'Old A reply']);
     const forA = ((await call(getCannedReplies, 'repA')).body as any[]).find((reply) => reply.title === 'B team');
-    expect(forA).toMatchObject({ mine: false, canEdit: true, sharedWithTeam: true });
-    expect((await call(deleteCannedReply, 'repA', { params: { id: String(team.body._id) } })).code).toBe(200);
+    expect(forA).toMatchObject({ mine: false, canEdit: false, sharedWithTeam: true });
+    const byOther = await call(deleteCannedReply, 'repA', { params: { id: String(team.body._id) } });
+    expect(byOther.code).toBe(403);
+    expect(byOther.message).toBe('Only the person who made this template, a manager or an admin can change it');
+    expect(await titles('repA')).toEqual(['B team', 'Old A reply']);
+    expect((await call(deleteCannedReply, 'repB', { params: { id: String(team.body._id) } })).code).toBe(200);
     expect(await titles('repB')).toEqual(['B personal']);
     expect(await titles('repA')).toEqual(['Old A reply']);
   });
 
-  it('shows a manager team reply to everyone, and any rep can edit it', async () => {
+  it('shows a manager team reply to everyone, and other reps can use it but not edit it', async () => {
     const made = await call(createCannedReply, 'manager', { body: { title: 'test', body: 'Team greeting', sharedWithTeam: true } });
     expect(made.code).toBe(201);
     expect(await titles('repA')).toEqual(['Old A reply', 'test']);
     expect(await titles('repB')).toEqual(['B personal', 'test']);
     const forA = ((await call(getCannedReplies, 'repA')).body as any[]).find((reply) => reply.title === 'test');
-    expect(forA).toMatchObject({ mine: false, canEdit: true, sharedWithTeam: true });
+    expect(forA).toMatchObject({ mine: false, canEdit: false, sharedWithTeam: true });
 
     const teamId = String(made.body._id);
     const edited = await call(updateCannedReply, 'repA', { params: { id: teamId }, body: { body: 'Team greeting, updated' } });
-    expect(edited.code).toBe(200);
-    expect(await CannedReply.countDocuments({ _id: teamId, title: 'test', body: 'Team greeting, updated' })).toBe(1);
+    expect(edited.code).toBe(403);
+    expect(edited.message).toBe('Only the person who made this template, a manager or an admin can change it');
+    expect(await CannedReply.countDocuments({ _id: teamId, title: 'test', body: 'Team greeting' })).toBe(1);
     const unshare = await call(updateCannedReply, 'repA', { params: { id: teamId }, body: { sharedWithTeam: false } });
     expect(unshare.code).toBe(403);
-    expect(unshare.message).toBe('Only the person who made this reply, a manager or an admin can make it private');
     expect(await CannedReply.countDocuments({ _id: teamId, sharedWithTeam: true })).toBe(1);
   });
 
