@@ -81,16 +81,29 @@ export function rolesFor(actor: Actor, settings: IDealDeskSettings): Roles {
 }
 
 type PersonLike = { id?: unknown } | undefined;
-export function canViewDeal(actor: Actor, roles: Roles, deal: { stage?: string; salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
-  // Everyone in the dealership can open any submitted deal (deals are already scoped to the org).
-  // Editing is still limited — see permissionsFor() in the controller.
-  if (roles.isStaff || deal.stage !== 'draft') return true;
-  // someone else's unfinished draft stays private to the people on it
+/**
+ * Shared rule — who may see a deal's details ANYWHERE in the CRM (customer chats,
+ * notifications, other features). Deal Desk staff, or someone on the deal.
+ * Other features rely on this staying strict; don't loosen it for the Deal Desk.
+ */
+export function canViewDeal(actor: Actor, roles: Roles, deal: { salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
+  if (roles.isStaff) return true;
+  // Anyone the deal is assigned to can see it, even if they aren't in a Deal Desk role list.
   return [deal.salesperson?.id, deal.createdBy?.id, deal.reviewer?.id, deal.financeManager?.id].some((id) => String(id || '') === actor.id);
 }
 
+/**
+ * Deal Desk only — on the Deal Desk pages everyone can open any deal (the member filter
+ * and "All open" need it), except someone else's unfinished draft. Editing is still limited
+ * by permissionsFor() in the controller.
+ */
+export function canOpenOnDealDesk(actor: Actor, roles: Roles, deal: { stage?: string; salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
+  if (deal.stage !== 'draft') return true;
+  return canViewDeal(actor, roles, deal);
+}
+
 export function assertCanView(actor: Actor, roles: Roles, deal: any) {
-  if (!canViewDeal(actor, roles, deal)) throw new ApiError(404, 'Deal not found');
+  if (!canOpenOnDealDesk(actor, roles, deal)) throw new ApiError(404, 'Deal not found');
 }
 
 export function assertReviewer(roles: Roles) {
