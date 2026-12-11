@@ -12,5 +12,6 @@ router.post("/", ctrl.createCannedReply);
 router.patch("/:id", ctrl.updateCannedReply);
 router.delete("/:id", ctrl.deleteCannedReply);
 router.post("/:id/use", ctrl.useCannedReply);
+router.put("/:id/pin", ctrl.pinCannedReply);
 
 export default router;

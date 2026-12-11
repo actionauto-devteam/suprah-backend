@@ -10,6 +10,8 @@ export interface ICannedReply extends Document {
   sharedWithTeam: boolean;
   usageCount: number;
   sortOrder?: number;
+  lastEditedBy?: mongoose.Types.ObjectId;
+  lastEditedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -65,6 +67,16 @@ const CannedReplySchema: Schema<ICannedReply> = new Schema<ICannedReply>(
     sortOrder: {
       type: Number,
       default: 0,
+    },
+
+    /** Who last changed the title, text or sharing, and when (2026-12-11). */
+    lastEditedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+
+    lastEditedAt: {
+      type: Date,
     },
   },
   {

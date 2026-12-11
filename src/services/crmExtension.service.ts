@@ -15,7 +15,13 @@ import { extensionMessagingServerEnabled } from '../utils/extensionMessagingSwit
 import { COMPOSER_MESSAGES, getLeadReplyOptions, normalizeClientRequestId, type ReplyChannelOption } from './leadComposer.service';
 import { channelStateFor, loadLeadEmails, personNameOf } from './leadConversation.service';
 import CannedReply from '../models/cannedReply.model';
-import { cannedReplyOwnerIds, visibleFilter as visibleCannedReplyFilter } from '../controllers/cannedReply.controller';
+import {
+  cannedReplyOwnerIds,
+  orderByPersonalUse,
+  personalSettings,
+  visibleFilter as visibleCannedReplyFilter,
+} from '../controllers/cannedReply.controller';
+import { fillTemplateText } from '../utils/templateText';
 import { resolveAiChannelModes, type AiChannel } from './aiOperatingMode.service';
 import { resolveAiAgentSettings } from './aiAgent.service';
 import { LEAD_SOURCE } from '../constants/leadSource';
@@ -392,9 +398,6 @@ export async function addEmailContent(orgId: string, leadId: string, items: Hist
   return { items: merged, failed: loaded.failed };
 }
 
-const fillTemplate = (body: string, values: Record<string, string>) =>
-  Object.entries(values).reduce((text, [key, value]) => text.split(`{{${key}}}`).join(value), body);
-
 export async function getExtensionTemplates(orgId: string, crmUser: any, leadId: string) {
   assertOrg(orgId);
   if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
@@ -402,10 +405,11 @@ export async function getExtensionTemplates(orgId: string, crmUser: any, leadId:
   if (!lead) throw new ApiError(404, 'Lead not found');
   const ownerIds = await cannedReplyOwnerIds(orgId, crmUser);
   const replies: any[] = await CannedReply.find(visibleCannedReplyFilter(orgId, ownerIds))
-    .select('title body sharedWithTeam createdBy')
+    .select('title body sharedWithTeam createdBy sortOrder')
     .sort({ sortOrder: 1, usageCount: -1, createdAt: -1 })
     .limit(MAX_TEMPLATES)
     .lean();
+  const ordered = orderByPersonalUse(replies, await personalSettings(orgId, ownerIds, replies.map((reply) => reply._id)));
   const values = {
     firstName: String(lead.firstName || ''),
     lastName: String(lead.lastName || ''),
@@ -413,12 +417,12 @@ export async function getExtensionTemplates(orgId: string, crmUser: any, leadId:
   };
   return {
     leadId,
-    templates: replies.map((reply) => {
+    templates: ordered.map((reply) => {
       const mine = ownerIds.includes(String(reply.createdBy));
       return {
         id: String(reply._id),
         title: String(reply.title || ''),
-        body: fillTemplate(String(reply.body || ''), values),
+        body: fillTemplateText(String(reply.body || ''), values),
         team: reply.sharedWithTeam === true,
         mine,
       };
