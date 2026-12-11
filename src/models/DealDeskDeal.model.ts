@@ -1,5 +1,5 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
-import { DEAL_STAGES, DEAL_SOURCES, DOCUMENT_KINDS, DEAL_CLOSED_AS, DECLINE_REASONS, DealStage, DealSource, DealDocumentKind, DealClosedAs, DeclineReason } from '../services/dealDesk/constants';
+import { DEAL_STAGES, DEAL_SOURCES, DOCUMENT_KINDS, DealStage, DealSource, DealDocumentKind } from '../services/dealDesk/constants';
 
 export interface IDealPersonRef {
   id?: Types.ObjectId;
@@ -233,8 +233,10 @@ export interface IDealDeskDeal extends Document {
   };
   needsInfoNote?: string;
   cancelReason?: string;
-  closedAs?: DealClosedAs;
-  declineReason?: DeclineReason;
+  /** Set while the deal is marked Dead (archived). Cleared on restore. */
+  dead?: { at: Date; by?: { id?: Types.ObjectId; name?: string }; reason: string; fromStage: DealStage } | null;
+  /** Deposit taken during Working / Deposit. */
+  deposit?: { amount?: number; method?: string; receivedAt?: Date | null; receivedBy?: { id?: Types.ObjectId; name?: string } | null; note?: string };
   depositRequested?: boolean;
   lastActivityAt: Date;
   createdAt: Date;
@@ -483,8 +485,31 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     },
     needsInfoNote: String,
     cancelReason: String,
-    closedAs: { type: String, enum: DEAL_CLOSED_AS },
-    declineReason: { type: String, enum: DECLINE_REASONS },
+    dead: {
+      type: new Schema(
+        {
+          at: { type: Date, required: true },
+          by: { id: { type: Schema.Types.ObjectId }, name: String },
+          reason: { type: String, required: true, trim: true, maxlength: 1000 },
+          fromStage: { type: String, enum: DEAL_STAGES, required: true },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    deposit: {
+      type: new Schema(
+        {
+          amount: { type: Number, min: 0 },
+          method: { type: String, enum: ['cash', 'personal_check', 'cashiers_check', 'card', 'ach', 'other'] },
+          receivedAt: { type: Date, default: null },
+          receivedBy: { id: { type: Schema.Types.ObjectId }, name: String },
+          note: { type: String, trim: true, maxlength: 500 },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     depositRequested: Boolean,
     lastActivityAt: { type: Date, default: Date.now },
   },
@@ -493,6 +518,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
 
 DealDeskDealSchema.index({ organizationId: 1, dealNumber: 1 }, { unique: true });
 DealDeskDealSchema.index({ organizationId: 1, stage: 1, stageEnteredAt: 1 });
+DealDeskDealSchema.index({ organizationId: 1, 'dead.at': -1 });
 DealDeskDealSchema.index({ organizationId: 1, 'salesperson.id': 1, createdAt: -1 });
 DealDeskDealSchema.index({ stage: 1, 'offer.expiresAt': 1 });
 DealDeskDealSchema.index({ organizationId: 1, createdAt: -1 });

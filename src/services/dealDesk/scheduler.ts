@@ -48,7 +48,7 @@ async function expireTick() {
 }
 
 async function waitingTick() {
-  const waiting = await DealDeskDeal.find({ stage: 'ready_for_fi' }).sort({ stageEnteredAt: 1 }).select('_id organizationId').limit(100).lean();
+  const waiting = await DealDeskDeal.find({ stage: 'ready_for_fi', 'dead.at': null }).sort({ stageEnteredAt: 1 }).select('_id organizationId').limit(100).lean();
   const stalledOrgs = new Set<string>();
   for (const d of waiting as any[]) {
     const org = String(d.organizationId);
@@ -77,7 +77,7 @@ export async function stuckProcessingTick() {
 }
 
 async function slaTick() {
-  const open = await DealDeskDeal.find({ stage: { $in: OPEN_STAGES.filter((s) => s !== 'offered') } })
+  const open = await DealDeskDeal.find({ stage: { $in: OPEN_STAGES.filter((s) => s !== 'offered') }, 'dead.at': null })
     .select('_id organizationId stage stageEnteredAt slaNotifiedStage dealNumber customer vehicle salesperson reviewer financeManager offer analysis offerAttempts escalatedAt documents timestamps createdAt updatedAt lastActivityAt source')
     .limit(2000)
     .lean();
@@ -94,7 +94,7 @@ async function slaTick() {
     const mins = Math.round((now - new Date(d.stageEnteredAt).getTime()) / 60000);
     const summary = toDealSummary(d);
     emitToStaff(String(d.organizationId), 'deal:sla', { deal: summary, minutes: mins });
-    const owner = d.stage === 'needs_info' ? d.salesperson?.id : d.stage === 'in_fi' ? d.financeManager?.id : d.reviewer?.id;
+    const owner = d.stage === 'needs_info' ? d.salesperson?.id : (d.stage === 'in_fi' || d.stage === 'working') ? d.financeManager?.id : d.reviewer?.id;
     if (owner) emitToUser(String(owner), 'deal:sla', { deal: summary, minutes: mins });
     await postSystemMessage(d, `Over target: ${mins} min in "${STAGE_LABELS[d.stage as DealStage]}".`);
   }

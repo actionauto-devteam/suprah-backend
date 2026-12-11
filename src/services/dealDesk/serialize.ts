@@ -51,6 +51,7 @@ export function toDealSummary(d: any) {
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
     closedAs: d.closedAs || null,
+    dead: d.dead?.at ? { at: d.dead.at, reason: d.dead.reason, fromStage: d.dead.fromStage, by: personDTO(d.dead.by) } : null,
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
@@ -137,6 +138,15 @@ export function toDealDetail(d: any) {
     cancelReason: plain.cancelReason,
     declineReason: plain.declineReason || undefined,
     depositRequested: !!plain.depositRequested,
+    deposit: plain.deposit
+      ? {
+          amount: plain.deposit.amount ?? undefined,
+          method: plain.deposit.method || undefined,
+          note: plain.deposit.note || undefined,
+          receivedAt: plain.deposit.receivedAt || null,
+          receivedBy: personDTO(plain.deposit.receivedBy),
+        }
+      : null,
   };
 }
 

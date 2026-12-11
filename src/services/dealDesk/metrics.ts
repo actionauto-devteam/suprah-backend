@@ -48,7 +48,7 @@ export async function getQueueMetrics(orgId: string, range: MetricsRange, scope:
   const scopeFilter = scope.onlySalespersonId ? { 'salesperson.id': new Types.ObjectId(scope.onlySalespersonId) } : {};
 
   const [open, recent, presence] = await Promise.all([
-    DealDeskDeal.find({ organizationId: org, stage: { $in: OPEN_STAGES }, ...scopeFilter })
+    DealDeskDeal.find({ organizationId: org, stage: { $in: OPEN_STAGES }, 'dead.at': null, ...scopeFilter })
       .select('stage stageEnteredAt source')
       .lean(),
     DealDeskDeal.find({

@@ -81,9 +81,11 @@ export function rolesFor(actor: Actor, settings: IDealDeskSettings): Roles {
 }
 
 type PersonLike = { id?: unknown } | undefined;
-export function canViewDeal(actor: Actor, roles: Roles, deal: { salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
-  if (roles.isStaff) return true;
-  // Anyone the deal is assigned to can see it, even if they aren't in a Deal Desk role list.
+export function canViewDeal(actor: Actor, roles: Roles, deal: { stage?: string; salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
+  // Everyone in the dealership can open any submitted deal (deals are already scoped to the org).
+  // Editing is still limited — see permissionsFor() in the controller.
+  if (roles.isStaff || deal.stage !== 'draft') return true;
+  // someone else's unfinished draft stays private to the people on it
   return [deal.salesperson?.id, deal.createdBy?.id, deal.reviewer?.id, deal.financeManager?.id].some((id) => String(id || '') === actor.id);
 }
 

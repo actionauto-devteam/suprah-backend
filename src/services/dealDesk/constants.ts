@@ -15,6 +15,8 @@ export const DEAL_STAGES = [
   'structured',
   'ready_for_fi',
   'offered',
+  // a Finance Manager has the deal and is collecting the deposit before F&I
+  'working',
   'in_fi',
   'signed',
   'funded',
@@ -35,6 +37,7 @@ export const STAGE_LABELS: Record<DealStage, string> = {
   structured: 'Structured',
   ready_for_fi: 'Ready for F&I',
   offered: 'Offered to FM',
+  working: 'Working / Deposit',
   in_fi: 'In F&I',
   signed: 'Signed',
   funded: 'Funded',
@@ -50,8 +53,11 @@ export const STAGE_TRANSITIONS: Record<DealStage, DealStage[]> = {
   needs_info: ['submitted', 'cancelled'],
   structured: ['processing', 'ready_for_fi', 'needs_info', 'picked_up', 'cancelled'],
   // ready_for_fi → in_fi: a manager assigns an FM directly (skips the rotation)
-  ready_for_fi: ['offered', 'in_fi', 'structured', 'cancelled'],
-  offered: ['in_fi', 'ready_for_fi', 'structured', 'cancelled'],
+  // a Finance Manager taking the deal puts it in Working / Deposit
+  ready_for_fi: ['offered', 'working', 'in_fi', 'structured', 'cancelled'],
+  offered: ['working', 'in_fi', 'ready_for_fi', 'structured', 'cancelled'],
+  // Working / Deposit → In F&I (Start F&I), or the FM releases it / it's pulled back
+  working: ['in_fi', 'ready_for_fi', 'structured', 'cancelled'],
   in_fi: ['signed', 'ready_for_fi', 'structured', 'cancelled'],
   signed: ['funded', 'in_fi'],
   funded: [],
@@ -65,6 +71,7 @@ export const STAGE_TRANSITIONS: Record<DealStage, DealStage[]> = {
 export const BACK_STEP: Partial<Record<DealStage, DealStage>> = {
   picked_up: 'submitted',
   structured: 'picked_up',
+  working: 'structured',
   ready_for_fi: 'structured',
   offered: 'structured',
   in_fi: 'structured',
@@ -80,26 +87,11 @@ export const OPEN_STAGES: DealStage[] = [
   'structured',
   'ready_for_fi',
   'offered',
+  'working',
   'in_fi',
 ];
 
 export const CLOSED_STAGES: DealStage[] = ['signed', 'funded', 'cancelled'];
-
-export const DEAL_CLOSED_AS = ['declined', 'sold'] as const;
-export type DealClosedAs = (typeof DEAL_CLOSED_AS)[number];
-
-export const DECLINE_REASONS = ['credit', 'income', 'customer', 'other'] as const;
-export type DeclineReason = (typeof DECLINE_REASONS)[number];
-
-export const DECLINE_REASON_LABELS: Record<DeclineReason, string> = {
-  credit: 'Credit didn’t verify',
-  income: 'Income didn’t verify',
-  customer: 'Customer backed out',
-  other: 'Other',
-};
-
-export const SOLD_FROM_STAGES: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'in_fi'];
-export const DECLINE_FROM_STAGES: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'in_fi'];
 
 /** Default target minutes per stage (green until target, amber to 2×, red after). */
 export const DEFAULT_SLA_MINUTES: Partial<Record<DealStage, number>> = {
@@ -108,6 +100,7 @@ export const DEFAULT_SLA_MINUTES: Partial<Record<DealStage, number>> = {
   processing: 5,
   needs_info: 120,
   structured: 15,
+  working: 60,
   ready_for_fi: 5,
   offered: 5,
   in_fi: 90,

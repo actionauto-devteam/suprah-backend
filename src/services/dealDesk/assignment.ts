@@ -93,7 +93,8 @@ export async function acceptOffer(dealId: string, actor: Actor) {
     throw new ApiError(409, 'This offer has expired and moved to the next Finance Manager.');
   }
 
-  const updated = await transition(deal, 'in_fi', actor, {
+  // accepted → Working / Deposit (the FM presses Start F&I once the deposit is in)
+  const updated = await transition(deal, 'working', actor, {
     match: { 'offer.fmId': oid(actor.id), 'offer.expiresAt': { $gt: now } },
     set: {
       financeManager: { id: oid(actor.id), name: actor.name },
@@ -111,7 +112,7 @@ export async function acceptOffer(dealId: string, actor: Actor) {
     },
     action: 'offer_accepted',
     meta: { acceptSeconds: deal.offer?.offeredAt ? Math.round((now.getTime() - deal.offer.offeredAt.getTime()) / 1000) : undefined },
-    systemMessage: `${actor.name} accepted the deal.`,
+    systemMessage: `${actor.name} took the deal. It’s in Working / Deposit until they start F&I.`,
   });
 
   await DealDeskFmPresence.updateOne(
@@ -161,7 +162,7 @@ export async function expireOffer(dealId: string, fmId: string, offeredAt?: Date
   return moveOn(dealId, fmId, 'expired', null, offeredAt);
 }
 
-/** FM hands a deal back (in_fi → ready_for_fi) — it goes back into rotation. */
+/** FM hands a deal back (Working / Deposit or In F&I → ready_for_fi) — it goes back into rotation. */
 export async function releaseDeal(dealId: string, actor: Actor, reason?: string) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
@@ -202,7 +203,7 @@ export async function setAvailability(actor: Actor, available: boolean) {
 
 /** Try to place every ready_for_fi deal in an org (oldest first). */
 export async function offerWaitingDeals(orgId: string) {
-  const waiting = await DealDeskDeal.find({ organizationId: oid(orgId), stage: 'ready_for_fi' })
+  const waiting = await DealDeskDeal.find({ organizationId: oid(orgId), stage: 'ready_for_fi', 'dead.at': null })
     .sort({ stageEnteredAt: 1 })
     .select('_id')
     .limit(50)
@@ -291,7 +292,8 @@ export async function assignDeal(
     if (['structured', 'ready_for_fi', 'offered'].includes(stage)) {
       if (stage === 'structured' && !opts.force) throw new ApiError(400, 'Approve the deal for F&I first, or have a manager assign it directly.');
       const prevOffer = stage === 'offered' ? String(deal.offer?.fmId || '') : '';
-      updated = await transition(deal, 'in_fi', actor, {
+      // the FM gets it in Working / Deposit
+      updated = await transition(deal, 'working', actor, {
         set: { financeManager: person, offer: { round: deal.offer?.round || 1 }, escalatedAt: null },
         push:
           prevOffer && prevOffer !== target.id
@@ -306,7 +308,7 @@ export async function assignDeal(
       });
       await bumpFm(orgId, target, now);
       if (prevOffer) emitToUser(prevOffer, 'offer:cleared', { dealId, reason: prevOffer === target.id ? 'accepted' : 'withdrawn' });
-    } else if (stage === 'in_fi' || stage === 'signed' || stage === 'funded') {
+    } else if (stage === 'working' || stage === 'in_fi' || stage === 'signed' || stage === 'funded') {
       const prev = String(deal.financeManager?.id || '');
       if (prev === target.id) throw new ApiError(400, `${target.name} is already the Finance Manager on this deal.`);
       updated = await DealDeskDeal.findOneAndUpdate(
@@ -315,7 +317,7 @@ export async function assignDeal(
         { new: true },
       );
       if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
-      if (stage === 'in_fi') {
+      if (stage === 'in_fi' || stage === 'working') {
         if (prev) await decrementFm(orgId, prev);
         await bumpFm(orgId, target, now);
       }

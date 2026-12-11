@@ -16,6 +16,8 @@ import { emitDealChanged, emitDealMessage } from './realtime';
 import type { Actor } from './access';
 
 export interface TransitionOptions {
+  /** Let a Dead deal move (only restoring does this). */
+  allowDead?: boolean;
   /** Extra filter conditions that must still hold (e.g. offer.fmId). */
   match?: Record<string, unknown>;
   set?: Record<string, unknown>;
@@ -36,7 +38,9 @@ const MILESTONE: Partial<Record<DealStage, { field: string; firstOnly: boolean }
   structured: { field: 'timestamps.analyzedAt', firstOnly: false },
   ready_for_fi: { field: 'timestamps.approvedAt', firstOnly: false },
   offered: { field: 'timestamps.firstOfferedAt', firstOnly: true },
-  in_fi: { field: 'timestamps.acceptedAt', firstOnly: false },
+  // the FM takes the deal → Working / Deposit; F&I itself starts later
+  working: { field: 'timestamps.acceptedAt', firstOnly: false },
+  in_fi: { field: 'timestamps.fiStartedAt', firstOnly: false },
   signed: { field: 'timestamps.signedAt', firstOnly: false },
   funded: { field: 'timestamps.fundedAt', firstOnly: false },
   cancelled: { field: 'timestamps.cancelledAt', firstOnly: false },
@@ -59,6 +63,11 @@ export async function transition(
   if (!deal) throw new ApiError(404, 'Deal not found');
 
   const from = deal.stage as DealStage;
+  // A dead deal is frozen until someone restores it.
+  if ((deal as any).dead?.at && !opts.allowDead) {
+    if (opts.quietConflict) return null;
+    throw new ApiError(409, 'This deal is marked Dead. Restore it first.');
+  }
   if (!opts.force && !STAGE_TRANSITIONS[from]?.includes(to)) {
     if (opts.quietConflict) return null;
     throw new ApiError(409, `This deal is "${STAGE_LABELS[from]}" and can't move to "${STAGE_LABELS[to]}".`);
