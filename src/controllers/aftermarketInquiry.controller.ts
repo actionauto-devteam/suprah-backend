@@ -23,7 +23,7 @@ import {
   taxRateFrom,
 } from "../utils/invoiceLines";
 import { FINANCE_ACCESS_MESSAGE, crmUserHasFinanceAccess } from "../utils/financeAccess";
-import { dealershipForPayments, paymentLimitProblem } from "../services/suprahPaySettings.service";
+import { dealershipForPayments, invoiceFeeFields, paymentLimitProblem } from "../services/suprahPaySettings.service";
 import { emailInvoiceInBackground } from "../services/invoiceDelivery.service";
 
 
@@ -457,7 +457,7 @@ export const adminCreateInvoiceForInquiry = asyncHandler(async (req: Request, re
     notes: typeof notes === "string" ? notes.trim() || undefined : undefined,
     customerNote: noteToCustomer,
     purpose: "aftermarket",
-    suprahFeePercent: dealership.feePercent,
+    ...invoiceFeeFields(dealership),
     createdBy: actor._id,
   });
 

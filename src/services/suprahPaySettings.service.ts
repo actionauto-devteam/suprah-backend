@@ -8,7 +8,9 @@ import { ApiError } from '../utils/ApiError';
  *
  * Suprah-wide, set by super admins: Suprah's fee on customer payments (starts
  * at 0%) and the largest amount a customer can pay in one payment. Stored in
- * the existing SystemConfig settings store under one key.
+ * the existing SystemConfig settings store under one key. The fee can also
+ * have a fixed amount per payment (2026-12-11, starts at $0), for example
+ * 2.9% + $0.30.
  *
  * Per dealership: whether SuprahPay is on (Action Auto Utah pilots it first)
  * and the dealership's default sales tax rate.
@@ -24,12 +26,18 @@ export const STRIPE_MAX_PAYMENT = 999_999.99;
 export interface SuprahPayPlatformSettings {
   /** Suprah's fee on each customer payment, in percent (0 to 100). */
   feePercent: number;
+  /** Suprah's fixed fee on each customer payment, in dollars (0 to FEE_FIXED_MAX), added to the percentage. */
+  feeFixed: number;
   /** The largest amount a customer can pay in one payment, in dollars. */
   maxPaymentAmount: number;
 }
 
+/** The largest fixed fee per payment a super admin can set, in dollars. */
+export const FEE_FIXED_MAX = 100;
+
 export const DEFAULT_PLATFORM_SETTINGS: Readonly<SuprahPayPlatformSettings> = Object.freeze({
   feePercent: 0,
+  feeFixed: 0,
   maxPaymentAmount: STRIPE_MAX_PAYMENT,
 });
 
@@ -37,6 +45,9 @@ const hasAtMostTwoDecimals = (n: number) => Math.abs(Math.round(n * 100) - n * 1
 
 const validFee = (n: unknown): n is number =>
   typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 100 && hasAtMostTwoDecimals(n);
+
+const validFixedFee = (n: unknown): n is number =>
+  typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= FEE_FIXED_MAX && hasAtMostTwoDecimals(n);
 
 const validLimit = (n: unknown): n is number =>
   typeof n === 'number' && Number.isFinite(n) && n > 0 && n <= STRIPE_MAX_PAYMENT && hasAtMostTwoDecimals(n);
@@ -52,8 +63,8 @@ export type PlatformSettingsChange =
   | { ok: false; message: string };
 
 /**
- * Checks a change super admins asked for. Only the two known settings are
- * read; anything else in the request is ignored.
+ * Checks a change super admins asked for. Only the known settings are read;
+ * anything else in the request is ignored.
  */
 export function platformSettingsChange(raw: unknown): PlatformSettingsChange {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -66,6 +77,13 @@ export function platformSettingsChange(raw: unknown): PlatformSettingsChange {
     const fee = toNumber(body.feePercent);
     if (!validFee(fee)) return { ok: false, message: "Enter Suprah's fee as a percentage from 0 to 100, with up to 2 decimals." };
     change.feePercent = fee;
+  }
+  if (body.feeFixed !== undefined) {
+    const fixed = toNumber(body.feeFixed);
+    if (!validFixedFee(fixed)) {
+      return { ok: false, message: `Enter the fixed fee in dollars and cents, from $0 to $${FEE_FIXED_MAX}, for example 0.30.` };
+    }
+    change.feeFixed = fixed;
   }
   if (body.maxPaymentAmount !== undefined) {
     const limit = toNumber(body.maxPaymentAmount);
@@ -83,6 +101,7 @@ export function platformSettingsFrom(stored: unknown): SuprahPayPlatformSettings
   const value = (stored && typeof stored === 'object' ? stored : {}) as Record<string, unknown>;
   return {
     feePercent: validFee(value.feePercent) ? value.feePercent : DEFAULT_PLATFORM_SETTINGS.feePercent,
+    feeFixed: validFixedFee(value.feeFixed) ? value.feeFixed : DEFAULT_PLATFORM_SETTINGS.feeFixed,
     maxPaymentAmount: validLimit(value.maxPaymentAmount) ? value.maxPaymentAmount : DEFAULT_PLATFORM_SETTINGS.maxPaymentAmount,
   };
 }
@@ -112,7 +131,7 @@ export async function savePlatformSettings(
   const next = platformSettingsFrom({ ...current, ...change });
   await SystemConfig.findOneAndUpdate(
     { key: SUPRAHPAY_CONFIG_KEY },
-    { $set: { value: next, description: "SuprahPay: Suprah's fee and the largest payment (super admins)" } },
+    { $set: { value: next, description: "SuprahPay: Suprah's fee (percentage and fixed amount) and the largest payment (super admins)" } },
     { upsert: true, new: true },
   );
   cached = { value: next, at: Date.now() };
@@ -221,7 +240,23 @@ export interface DealershipForPayments {
   name: string;
   defaultTaxRate: number;
   feePercent: number;
+  feeFixed: number;
   maxPaymentAmount: number;
+}
+
+/**
+ * The fee fields a new dealership invoice keeps (2026-12-11), so a later change
+ * to Suprah's fee only affects invoices made after it. A fixed fee that is
+ * missing or out of range counts as $0.
+ */
+export function invoiceFeeFields(settings: { feePercent: number; feeFixed?: number | null }): {
+  suprahFeePercent: number;
+  suprahFeeFixed: number;
+} {
+  return {
+    suprahFeePercent: settings.feePercent,
+    suprahFeeFixed: validFixedFee(settings.feeFixed) ? settings.feeFixed : 0,
+  };
 }
 
 /**
@@ -240,6 +275,7 @@ export async function dealershipForPayments(orgId: string | undefined | null): P
     name: String(org.name || ''),
     defaultTaxRate: dealershipTaxRate(org),
     feePercent: platform.feePercent,
+    feeFixed: platform.feeFixed,
     maxPaymentAmount: platform.maxPaymentAmount,
   };
 }

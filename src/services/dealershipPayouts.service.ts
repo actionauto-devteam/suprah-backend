@@ -54,7 +54,7 @@ const CLAIM_TIMEOUT_MS = 10 * 60 * 1000;
 /** Stripe forgets a "don't repeat this" key after about a day. */
 const SAFE_RETRY_MS = 20 * 60 * 60 * 1000;
 
-const PAYOUT_PAYMENT_FIELDS = 'organizationId status amount refundedAmount disputeStatus disputedAmount suprahFeePercent paidAt';
+const PAYOUT_PAYMENT_FIELDS = 'organizationId status amount refundedAmount disputeStatus disputedAmount suprahFeePercent suprahFeeFixed paidAt';
 
 /** What earlier payouts (sending or sent) covered for each payment. */
 async function alreadySentByPayment(orgIds: string[]): Promise<Map<string, number>> {

@@ -37,7 +37,7 @@ import { cleanSearchText, escapeSearchRegex } from '../utils/searchText';
 import mongoose from 'mongoose';
 import { invoiceLinesFrom, taxRateFrom } from '../utils/invoiceLines';
 import { paymentPurposeFrom } from '../utils/paymentPurpose';
-import { dealershipForPayments, getPlatformSettings, paymentLimitProblem } from '../services/suprahPaySettings.service';
+import { dealershipForPayments, getPlatformSettings, invoiceFeeFields, paymentLimitProblem } from '../services/suprahPaySettings.service';
 import Organization from '../models/Organization.model';
 import Lead from '../models/lead.model';
 import { SUPRAHPAY_PAGE_NOTE, statementSuffixFor, suprahPayPageBranding } from '../utils/paymentBranding';
@@ -277,8 +277,9 @@ async function broadcastPaymentSuccess(payment: any) {
 // A payment request from the dealership's staff (Leads → Request Payment).
 // Everything is checked before anything is saved (2026-11-21): SuprahPay must
 // be on for the dealership, the amount within SuprahPay's limit, US dollars
-// only, and lines, tax and dates real values. Suprah's fee rate at this moment
-// is recorded on the invoice for the dealership's payout.
+// only, and lines, tax and dates real values. Suprah's fee at this moment (its
+// percentage and fixed amount) is recorded on the invoice for the dealership's
+// payout.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const textOf = (value: unknown, max: number): string | null => {
   if (value === undefined || value === null) return '';
@@ -368,7 +369,7 @@ const createPayment = asyncHandler(async (req: Request, res: Response) => {
     currency,
     description,
     purpose,
-    suprahFeePercent: dealership.feePercent,
+    ...invoiceFeeFields(dealership),
     status: 'pending',
     quoteId: body.quoteId || undefined,
     shipmentId: body.shipmentId || undefined,

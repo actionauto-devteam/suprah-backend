@@ -11,7 +11,7 @@ import { storageService, BucketType } from '../services/storage.service';
 import membershipService from '../services/membership.service';
 import { notifyOrgAdmins } from '../utils/safeNotification';
 import logger from '../utils/logger';
-import { dealershipForPayments, paymentLimitProblem } from '../services/suprahPaySettings.service';
+import { dealershipForPayments, invoiceFeeFields, paymentLimitProblem } from '../services/suprahPaySettings.service';
 import { getSocketIO } from '../utils/socketEmitter';
 
 
@@ -304,7 +304,7 @@ const buyNow = asyncHandler(async (req: Request, res: Response) => {
     status: 'pending',
     source: 'aftermarket',
     purpose: 'aftermarket',
-    suprahFeePercent: dealership.feePercent,
+    ...invoiceFeeFields(dealership),
     aftermarketProductId: product._id,
     createdBy: customerId,
   });
