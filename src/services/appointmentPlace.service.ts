@@ -34,7 +34,7 @@ export interface AppointmentRoom {
 export const MEET_ROOM_LOCATION = 'Suprah Meet video call';
 
 /** Fields only the server sets; the browser may only name a store or ask for a room. */
-export const SERVER_OWNED_PLACE_FIELDS = ['storeCode', 'meetingRoomCode', 'generateMeetingRoom'] as const;
+export const SERVER_OWNED_PLACE_FIELDS = ['storeCode', 'meetingRoomCode', 'generateMeetingRoom', 'locationTyped'] as const;
 
 const ROOM_SOURCE_PREFIX = 'appointment:';
 const roomSource = (appointmentId: unknown) => `${ROOM_SOURCE_PREFIX}${String(appointmentId)}`;
@@ -65,9 +65,11 @@ export function takePlaceRequest<T extends Record<string, any>>(data: T): {
   rest: T;
   storeCode: unknown;
   wantsRoom: boolean;
+  /** "Other address" was picked: the customer's texts send the typed address as is. */
+  typedAddress: boolean;
 } {
-  const { storeCode, generateMeetingRoom, meetingRoomCode: _ignored, ...rest } = (data || {}) as Record<string, any>;
-  return { rest: rest as T, storeCode, wantsRoom: generateMeetingRoom === true };
+  const { storeCode, generateMeetingRoom, locationTyped, meetingRoomCode: _ignored, ...rest } = (data || {}) as Record<string, any>;
+  return { rest: rest as T, storeCode, wantsRoom: generateMeetingRoom === true, typedAddress: locationTyped === true };
 }
 
 export function meetGuestUrl(code: string): string | null {
