@@ -5,7 +5,8 @@
  * person who made them (or a manager or admin), missing names read "there",
  * and over-long templates get a clear message. Later the same batch
  * (2026-12-11): staff with Finance access can delete team templates others
- * made, and the list says who added each template. The database is a stand-in.
+ * made, and the list says who added each template and who last edited it.
+ * The database is a stand-in.
  */
 jest.mock('../../src/models/cannedReply.model', () => ({
   __esModule: true,
@@ -347,5 +348,48 @@ describe('staff with Finance access can delete team templates others made (2026-
     users.findOne.mockReturnValue(query({ role: 'employee', financeOrganizationIds: [] }));
     const plain = await call(getCannedReplies, { ...finance, email: 'rep@dealer.com' });
     expect(plain.body.find((t: any) => t.title === 'Team')).toMatchObject({ canEdit: false, canDelete: false });
+  });
+});
+
+describe('who last edited each template (2026-12-11)', () => {
+  it('saving a change records who made it and when', async () => {
+    const team = { ...template('Team', { createdBy: rep._id, sharedWithTeam: true }), save: jest.fn() };
+    replies.findOne.mockReturnValue(query(team));
+    const out = await call(updateCannedReply, manager, { params: { id: String(team._id) }, body: { body: 'New text' } });
+    expect(out.code).toBe(200);
+    expect(String((team as any).lastEditedBy)).toBe(String(manager._id));
+    expect((team as any).lastEditedAt).toBeInstanceOf(Date);
+    expect(team.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('moving a template in the list, or saving with nothing changed, is not an edit', async () => {
+    const mine = { ...template('Hello'), save: jest.fn() };
+    replies.findOne.mockReturnValue(query(mine));
+    await call(updateCannedReply, rep, { params: { id: String(mine._id) }, body: { sortOrder: 3 } });
+    await call(updateCannedReply, rep, { params: { id: String(mine._id) }, body: { title: ' Hello ', body: 'Hello text', sharedWithTeam: false } });
+    expect(mine.save).toHaveBeenCalledTimes(2);
+    expect((mine as any).lastEditedBy).toBeUndefined();
+    expect((mine as any).lastEditedAt).toBeUndefined();
+  });
+
+  it('the list shows the last editor and when, says when it was you, and is empty for templates nobody has edited', async () => {
+    const at = new Date('2026-12-11T15:00:00Z');
+    const byManager = template('Team', { sharedWithTeam: true, lastEditedBy: manager._id, lastEditedAt: at });
+    const byMe = template('Mine', { lastEditedBy: rep._id, lastEditedAt: at });
+    const byGone = template('Old editor', { sharedWithTeam: true, lastEditedBy: new mongoose.Types.ObjectId(), lastEditedAt: at });
+    const never = template('Never edited');
+    replies.find.mockReturnValue(query([byManager, byMe, byGone, never]));
+    crmUsers.find.mockReturnValue(query([{ _id: rep._id, fullName: 'Casey Rep' }, { _id: manager._id, fullName: 'Morgan Lee' }]));
+
+    const out = await call(getCannedReplies, rep);
+    const rows = Object.fromEntries(out.body.map((t: any) => [t.title, [t.lastEditedByName, t.lastEditedByYou, t.lastEditedAt]]));
+    expect(rows).toEqual({
+      Team: ['Morgan Lee', false, '2026-12-11T15:00:00.000Z'],
+      Mine: ['Casey Rep', true, '2026-12-11T15:00:00.000Z'],
+      'Old editor': [null, false, '2026-12-11T15:00:00.000Z'],
+      'Never edited': [null, false, null],
+    });
+    // Makers and editors are looked up together.
+    expect(crmUsers.find).toHaveBeenCalledTimes(1);
   });
 });

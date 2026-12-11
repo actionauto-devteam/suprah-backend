@@ -135,11 +135,11 @@ export async function canDeleteTeamTemplates(req: Request): Promise<boolean> {
 }
 
 /**
- * The names of the people who added these templates (2026-12-11), so the
- * list can show who added each one. CRM accounts first, then website
+ * The names of the people who added or last edited these templates
+ * (2026-12-11), so the list can show them. CRM accounts first, then website
  * accounts; two reads however many templates there are.
  */
-export async function templateMakerNames(orgId: string, makerIds: unknown[]): Promise<Map<string, string>> {
+export async function templatePeopleNames(orgId: string, makerIds: unknown[]): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const ids = Array.from(new Set(makerIds.map((id) => String(id ?? '')))).filter((id) => mongoose.isValidObjectId(id));
   if (!ids.length) return names;
@@ -205,9 +205,9 @@ export const getCannedReplies = asyncHandler(async (req: Request, res: Response)
   const replies = await CannedReply.find(showAll ? { organizationId: orgId } : visibleFilter(orgId, ownerIds))
     .sort({ sortOrder: 1, usageCount: -1, createdAt: -1 })
     .lean();
-  const [settings, makerNames, financeDelete] = await Promise.all([
+  const [settings, names, financeDelete] = await Promise.all([
     personalSettings(orgId, ownerIds, replies.map((reply: any) => reply._id)),
-    templateMakerNames(orgId, replies.map((reply: any) => reply.createdBy)),
+    templatePeopleNames(orgId, replies.flatMap((reply: any) => [reply.createdBy, reply.lastEditedBy])),
     canManage ? Promise.resolve(false) : canDeleteTeamTemplates(req),
   ]);
 
@@ -222,7 +222,11 @@ export const getCannedReplies = asyncHandler(async (req: Request, res: Response)
       canEdit: mine || canManage,
       canDelete: mine || canManage || (financeDelete && reply.sharedWithTeam === true),
       /** Who added it (2026-12-11); null when that account is gone. */
-      createdByName: makerNames.get(String(reply.createdBy)) || null,
+      createdByName: names.get(String(reply.createdBy)) || null,
+      /** Who last changed it and when (2026-12-11); empty until someone edits it. */
+      lastEditedAt: reply.lastEditedAt ? new Date(reply.lastEditedAt).toISOString() : null,
+      lastEditedByName: reply.lastEditedBy ? names.get(String(reply.lastEditedBy)) || null : null,
+      lastEditedByYou: reply.lastEditedBy ? ownerIds.includes(String(reply.lastEditedBy)) : false,
       pinned: personal?.pinned === true,
       pinnedAt: personal?.pinned && personal.pinnedAt ? personal.pinnedAt.toISOString() : null,
       myUsageCount: personal?.uses || 0,
@@ -265,6 +269,8 @@ export const createCannedReply = asyncHandler(async (req: Request, res: Response
 
 export const updateCannedReply = asyncHandler(async (req: Request, res: Response) => {
   const { reply, canShare, canManage, mine } = await findEditable(req);
+  const actingUser: any = req.user || req.crmUser;
+  const before = { title: reply.title, body: reply.body, category: reply.category, shared: reply.sharedWithTeam === true };
 
   const body = req.body || {};
 
@@ -296,6 +302,17 @@ export const updateCannedReply = asyncHandler(async (req: Request, res: Response
   }
   if (has(body, 'sortOrder')) {
     reply.sortOrder = Number(body.sortOrder) || 0;
+  }
+
+  // Who last changed it (2026-12-11). Moving it in the list, or saving with
+  // nothing changed, isn't an edit.
+  const changed = reply.title !== before.title
+    || reply.body !== before.body
+    || reply.category !== before.category
+    || (reply.sharedWithTeam === true) !== before.shared;
+  if (changed && actingUser?._id) {
+    reply.lastEditedBy = actingUser._id;
+    reply.lastEditedAt = new Date();
   }
 
   await reply.save();
