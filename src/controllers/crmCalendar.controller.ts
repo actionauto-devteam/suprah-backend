@@ -207,7 +207,10 @@ export const crmCalendarController = {
    */
   getAppointments: asyncHandler(async (req: Request, res: Response) => {
     const crmUserId = (req.crmUser as any)._id.toString();
-    const { skip = 0, limit = 2500, startDate, endDate } = req.query;
+    const { skip = 0, limit = 2500, startDate, endDate, sort } = req.query;
+    // Newest first when asked (2026-12-12): the Appointments page reads past
+    // appointments this way so a long history never hides the recent ones.
+    const order = sort === 'desc' ? -1 : 1;
 
     const filter: any = {
       participants: crmUserId,
@@ -223,7 +226,7 @@ export const crmCalendarController = {
     const appointments = await Appointment
       .find(filter)
       .populate('createdBy participants', 'fullName name email avatar') // SENIOR FIX: Populate for UI
-      .sort({ startTime: 1 })
+      .sort({ startTime: order })
       .skip(Number(skip))
       .limit(Number(limit))
       .lean();
