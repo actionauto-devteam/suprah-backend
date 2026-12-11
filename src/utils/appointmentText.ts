@@ -16,6 +16,8 @@ export interface AppointmentTextFacts {
   directionsUrl: string | null;
   repFirstName: string;
   remote?: boolean;
+  /** The appointment's Suprah Meet room link, for video calls (2026-12-11). */
+  meetingUrl?: string | null;
 }
 
 const REMOTE_VISIT_LABELS = new Map([['phone', 'Phone call'], ['video', 'Video call']]);
@@ -73,6 +75,11 @@ function placeLines(facts: AppointmentTextFacts): string[] {
   return [where ? `Address: ${where}` : '', facts.directionsUrl ? `Directions: ${facts.directionsUrl}` : ''].filter(Boolean);
 }
 
+/** A video call's Suprah Meet link (2026-12-11). */
+function joinLine(facts: AppointmentTextFacts): string {
+  return facts.remote && facts.meetingUrl ? `Video call link: ${facts.meetingUrl}` : '';
+}
+
 function lines(parts: string[]): string {
   return parts.filter(Boolean).join('\n');
 }
@@ -91,6 +98,7 @@ export function buildBookedText(facts: AppointmentTextFacts, options: { bringLis
     `${facts.visit}: ${whenText(facts.start)}`,
     vehicleLine(facts),
     ...placeLines(facts),
+    joinLine(facts),
     facts.repFirstName ? `Rep: ${facts.repFirstName}` : '',
     options.bringList && !facts.remote ? BRING_LIST : '',
     `Reply RESCHEDULE or CANCEL to make changes. ${STOP_LINE}`,
@@ -102,6 +110,7 @@ export function buildDayBeforeText(facts: AppointmentTextFacts): string {
   return lines([
     `${hello(facts)}reminder of your ${lower(facts.visit)} tomorrow at ${clockText(facts.start)}${rep}${vehicleWords(facts)}.`,
     ...placeLines(facts),
+    joinLine(facts),
     `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
   ]);
 }
@@ -111,6 +120,7 @@ export function buildSoonText(facts: AppointmentTextFacts, now = new Date()): st
   return lines([
     `See you soon${name}! Your ${lower(facts.visit)} is ${dayWords(facts, now)}.`,
     ...placeLines(facts),
+    joinLine(facts),
     facts.remote ? '' : BRING_LIST,
     `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
   ]);

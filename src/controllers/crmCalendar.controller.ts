@@ -12,6 +12,7 @@ import { emitToOrg, emitToUser } from '../utils/socketEmitter';
 import { readCalendarStateDetails, signCalendarState } from '../utils/calendarOAuthState';
 import { appointmentSnapshot, diffAppointment, recordAppointmentHistory } from '../services/appointmentHistory.service';
 import { sendBookedText, sendStaffCancelText } from '../services/appointmentTexts.service';
+import { refreshAppointmentMeetRoom } from '../services/appointmentPlace.service';
 import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAccess.service';
 import { bookedToday } from '../services/appointmentBookedToday.service';
 
@@ -347,6 +348,8 @@ export const crmCalendarController = {
     );
 
     if (!appointment) throw new ApiError(409, 'Appointment status changed. Refresh and try again.');
+    // Cancelling removes the Suprah Meet room; restoring makes it again (2026-12-11).
+    await refreshAppointmentMeetRoom(appointment);
     await recordAppointmentHistory(
       appointment,
       { userId: String((req.crmUser as any)._id), name: crmActorName(req) },

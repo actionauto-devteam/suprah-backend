@@ -1,6 +1,7 @@
 import express from 'express';
 import crmCalendarController from '../controllers/crmCalendar.controller';
 import crmAuth from '../middleware/crmAuth.middleware';
+import { getAppointmentLocations } from '../controllers/appointmentPlace.controller';
 
 const router = express.Router();
 
@@ -12,6 +13,7 @@ router.get('/auth', crmCalendarController.connect);
 router.get('/status', crmCalendarController.getStatus);
 router.get('/team', crmCalendarController.getTeamStatus);
 router.get('/booked-today', crmCalendarController.getBookedToday);
+router.get('/appointment-locations', getAppointmentLocations);
 router.get('/appointments', crmCalendarController.getAppointments);
 router.post('/appointments', crmCalendarController.createAppointment);
 router.put('/appointments/:id', crmCalendarController.updateAppointment);

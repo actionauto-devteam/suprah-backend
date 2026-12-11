@@ -23,6 +23,14 @@ import mongoose from 'mongoose';
 import CrmUser from '../models/CrmUser.model';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
 import {
+  MEET_ROOM_LOCATION,
+  refreshAppointmentMeetRoom,
+  removeAppointmentMeetRoom,
+  resolveAppointmentStore,
+  syncAppointmentMeetRoom,
+  takePlaceRequest,
+} from './appointmentPlace.service';
+import {
   appointmentSnapshot,
   assertSalespersonAvailable,
   denverDateTime,
@@ -194,6 +202,20 @@ async function planRescheduleNotice(appointment: any) {
 const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: { actorName?: string } = {}) => {
   const { allowDoubleBooking, ...withoutOverlapFlag } = withoutServerOwnedNoticeFields(data);
   data = withoutOverlapFlag;
+  // Where it happens (2026-12-11): a store's address and the Suprah Meet room
+  // are set here, never by the browser.
+  const placeRequest = takePlaceRequest(data);
+  data = placeRequest.rest;
+  const pickedStore = placeRequest.storeCode !== undefined && placeRequest.storeCode !== null && placeRequest.storeCode !== ''
+    ? await resolveAppointmentStore(orgId, placeRequest.storeCode)
+    : null;
+  if (pickedStore && placeRequest.wantsRoom) throw new ApiError(400, 'Choose either a store or a Suprah Meet room.');
+  if (pickedStore) data.location = pickedStore.location;
+  if (placeRequest.wantsRoom) {
+    data.type = 'video';
+    data.location = MEET_ROOM_LOCATION;
+    data.meetingLink = undefined;
+  }
   const start = new Date(data.startTime);
   const end = new Date(data.endTime);
 
@@ -249,8 +271,22 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     };
   }
 
+  // Only team members (the CRM) can make a Suprah Meet room.
+  if (placeRequest.wantsRoom && identityModel !== 'CrmUser') throw new ApiError(403, 'Only team members can make a Suprah Meet room.');
+  const appointmentId = new mongoose.Types.ObjectId();
+  const room = placeRequest.wantsRoom
+    ? await syncAppointmentMeetRoom({
+      _id: appointmentId, organizationId: orgId, title: data.title, startTime: start, status: 'scheduled',
+      salesperson, createdBy: userId, createdByModel: identityModel,
+    }, { create: true })
+    : null;
+  if (placeRequest.wantsRoom && !room) throw new ApiError(400, 'The Suprah Meet room could not be made. Pick a future time and try again.');
+
   const appointment = await Appointment.create({
     ...appointmentData,
+    _id: appointmentId,
+    ...(pickedStore ? { storeCode: pickedStore.storeCode } : {}),
+    ...(room ? { meetingLink: room.url, meetingRoomCode: room.code } : {}),
     salesperson,
     createdBy: userId,
     createdByModel: identityModel,
@@ -262,6 +298,9 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     leadId: data.leadId ? new mongoose.Types.ObjectId(data.leadId) : undefined,
     status: 'scheduled',
     entryType: data.entryType || 'appointment'
+  }).catch(async (error) => {
+    if (room) await removeAppointmentMeetRoom({ _id: appointmentId, organizationId: orgId }).catch(() => undefined);
+    throw error;
   });
 
   const organizer = await resolveOrganizer(userId);
@@ -538,6 +577,17 @@ const updateAppointment = async (
   }
 
   updateData = withoutServerOwnedNoticeFields(updateData);
+  // Place (2026-12-11): the store and the Suprah Meet room are server-owned.
+  // Typing a different address unlinks the store; replacing the room's link
+  // or changing it to a non-video visit removes the room.
+  updateData = takePlaceRequest(updateData).rest;
+  const storeUnlinked = Boolean(appointment.storeCode) && updateData.location !== undefined
+    && String(updateData.location || '').trim() !== String(appointment.location || '').trim();
+  const roomLink = String(appointment.meetingLink || '').trim();
+  const roomReplaced = Boolean(appointment.meetingRoomCode) && (
+    (updateData.meetingLink !== undefined && String(updateData.meetingLink || '').trim() !== roomLink)
+    || (updateData.type !== undefined && String(updateData.type) !== 'video')
+  );
   const allowDoubleBooking = updateData.allowDoubleBooking === true;
   delete updateData.allowDoubleBooking;
   const before = appointmentSnapshot(appointment);
@@ -555,6 +605,11 @@ const updateAppointment = async (
   const previousStartTime = appointment.startTime;
   const previousEndTime = appointment.endTime;
   Object.assign(appointment, updateData);
+  if (storeUnlinked) appointment.storeCode = undefined;
+  if (roomReplaced) {
+    if (String(appointment.meetingLink || '').trim() === roomLink) appointment.meetingLink = undefined;
+    appointment.meetingRoomCode = undefined;
+  }
   if (appointment.customerBooking?.isCustomerBooking) {
     appointment.customerBooking.email = contactValue(appointment.customerBooking.email).toLowerCase();
     appointment.customerBooking.phone = contactValue(appointment.customerBooking.phone);
@@ -629,6 +684,13 @@ const updateAppointment = async (
 
   console.log(`[AppointmentService] Saving appointment ${appointmentId}...`);
   await appointment.save();
+  if (roomReplaced) {
+    await removeAppointmentMeetRoom(appointment).catch((error: any) => {
+      console.error('[AppointmentService] Suprah Meet room not removed:', error?.message);
+    });
+  } else {
+    await refreshAppointmentMeetRoom(appointment);
+  }
   console.log(`[AppointmentService] Saved. Starting sync...`);
   const actorName = await actorNameFor(userId, options.actorName);
   await recordAppointmentHistory(appointment, { userId, name: actorName }, 'updated', diffAppointment(before, appointmentSnapshot(appointment)));
@@ -759,6 +821,11 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   });
   await appointment.save();
   if (previousStatus !== 'cancelled') await recordAppointmentHistory(appointment, { userId, name: actorName }, 'cancelled');
+  if (appointment.meetingRoomCode) {
+    await removeAppointmentMeetRoom(appointment).catch((error: any) => {
+      console.error('[AppointmentService] Suprah Meet room not removed:', error?.message);
+    });
+  }
 
   if (appointment.googleCalendarEventId) {
     try {
@@ -890,6 +957,11 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
   }
   const customerEmailNotice = await saveCustomerEmailNotice(appointment, 'cancellation', deletionBlockedReason, false, false);
 
+  if (appointment.meetingRoomCode) {
+    await removeAppointmentMeetRoom(appointment).catch((error: any) => {
+      console.error('[AppointmentService] Suprah Meet room not removed:', error?.message);
+    });
+  }
   console.log(`[AppointmentService] Removing from database...`);
   await Appointment.findByIdAndDelete(appointmentId);
   console.log(`[AppointmentService] Delete complete.`);

@@ -127,6 +127,10 @@ export interface IAppointment extends Document {
 
   googleCalendarEventId?: string;
   meetingLink?: string;
+  /** The store picked in the Schedule form; its address comes from Online booking (2026-12-11). */
+  storeCode?: string;
+  /** The private Suprah Meet room made for this appointment (2026-12-11). */
+  meetingRoomCode?: string;
   syncedWithGoogleCalendar: boolean;
   lastSyncedAt?: Date;
 
@@ -333,6 +337,8 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     }],
     googleCalendarEventId: String,
     meetingLink: String,
+    storeCode: { type: String, trim: true },
+    meetingRoomCode: { type: String, trim: true },
     syncedWithGoogleCalendar: { type: Boolean, default: false },
     lastSyncedAt: Date,
     notes: { type: String, trim: true },

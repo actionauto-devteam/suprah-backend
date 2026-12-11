@@ -37,7 +37,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const SOON_SLACK_MS = 10 * 60 * 1000;
 const DAY_BEFORE_BATCH = 500;
 const OPEN_STATUSES = ['scheduled', 'confirmed'];
-const TEXT_FIELDS = 'organizationId title type startTime status entryType customerBooking leadId salesperson location vehicleId vehicleIds createdAt createdBy reminderSent';
+const TEXT_FIELDS = 'organizationId title type startTime status entryType customerBooking leadId salesperson location storeCode meetingLink meetingRoomCode vehicleId vehicleIds createdAt createdBy reminderSent';
 
 const notifyLeadPeople = async (input: LeadNoticeInput) => (await import('./leadNoticeRouting.service')).notifyLeadPeople(input);
 
@@ -94,7 +94,8 @@ async function placeFacts(appointment: any, lead: any) {
   const organizationId = String(appointment.organizationId);
   const view = await bookingSettingsView(organizationId);
   const linked: any = await BookingLink.findOne({ appointmentId: appointment._id }).sort({ createdAt: 1 }).select('storeCode').lean();
-  const code = linked?.storeCode || (lead ? await storeCodeForLead(organizationId, lead) : null);
+  // The store picked in the Schedule form comes first (2026-12-11).
+  const code = appointment.storeCode || linked?.storeCode || (lead ? await storeCodeForLead(organizationId, lead) : null);
   const ready = view.stores.filter((s) => s.ready);
   const store = (code ? view.stores.find((s) => s.code === code) : null) || (ready.length === 1 ? ready[0] : null);
   if (store) {
@@ -116,6 +117,10 @@ function basicFacts(appointment: any): AppointmentTextFacts {
     directionsUrl: null,
     repFirstName: cleanFirstName(appointment.salesperson?.name),
     remote: isRemoteVisit(appointment.type),
+    // Only links to the appointment's own Suprah Meet room go in texts (2026-12-11).
+    meetingUrl: appointment.meetingRoomCode && /^https?:\/\//i.test(String(appointment.meetingLink || ''))
+      ? String(appointment.meetingLink)
+      : null,
   };
 }
 
