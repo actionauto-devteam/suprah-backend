@@ -139,7 +139,7 @@ export async function runAppointmentReminderSweep(now = new Date()): Promise<Rem
       { reminderTime: { $in: [null, undefined] }, startTime: { $gte: now, $lte: windowEnd } },
     ],
   })
-    .select('title type startTime organizationId customerBooking guestEmails reminderTime leadId salesperson location storeCode meetingLink meetingRoomCode vehicleId vehicleIds')
+    .select('title type startTime organizationId customerBooking guestEmails reminderTime leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds')
     .limit(BATCH_LIMIT)
     .lean();
 

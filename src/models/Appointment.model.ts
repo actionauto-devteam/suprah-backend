@@ -131,6 +131,8 @@ export interface IAppointment extends Document {
   storeCode?: string;
   /** The private Suprah Meet room made for this appointment (2026-12-11). */
   meetingRoomCode?: string;
+  /** "Other address" was picked, so the customer's texts send the typed location (2026-12-11). */
+  locationTyped?: boolean;
   syncedWithGoogleCalendar: boolean;
   lastSyncedAt?: Date;
 
@@ -339,6 +341,7 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     meetingLink: String,
     storeCode: { type: String, trim: true },
     meetingRoomCode: { type: String, trim: true },
+    locationTyped: Boolean,
     syncedWithGoogleCalendar: { type: Boolean, default: false },
     lastSyncedAt: Date,
     notes: { type: String, trim: true },
