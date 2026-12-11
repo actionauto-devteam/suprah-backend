@@ -169,13 +169,14 @@ beforeEach(() => {
 
 describe('picking a place on the Schedule form', () => {
   it('takes the place fields out of what the browser sends', () => {
-    const { rest, storeCode, wantsRoom } = takePlaceRequest({
-      title: 'Visit', storeCode: 'orem', generateMeetingRoom: true, meetingRoomCode: 'MEET-11111111',
+    const { rest, storeCode, wantsRoom, typedAddress } = takePlaceRequest({
+      title: 'Visit', storeCode: 'orem', generateMeetingRoom: true, meetingRoomCode: 'MEET-11111111', locationTyped: true,
     });
     expect(rest).toEqual({ title: 'Visit' });
     expect(storeCode).toBe('orem');
     expect(wantsRoom).toBe(true);
-    expect(takePlaceRequest({ generateMeetingRoom: 'true' }).wantsRoom).toBe(false);
+    expect(typedAddress).toBe(true);
+    expect(takePlaceRequest({ generateMeetingRoom: 'true', locationTyped: 'true' })).toMatchObject({ wantsRoom: false, typedAddress: false });
   });
 
   it('lists the stores with their saved address, blank when none is saved', async () => {
@@ -219,7 +220,20 @@ describe('making an appointment', () => {
     const saved = appointmentCreate.mock.calls[0][0];
     expect(saved.location).toBe('500 Main St, Provo');
     expect(saved.storeCode).toBeUndefined();
+    expect(saved.locationTyped).toBeUndefined();
     expect(meetingFindOne).not.toHaveBeenCalled();
+  });
+
+  it('marks an Other address so the texts send it', async () => {
+    await appointmentService.createAppointment(STAFF, ORG, bookingData({ location: '500 Main St, Provo', locationTyped: true }));
+    expect(appointmentCreate.mock.calls[0][0]).toMatchObject({ location: '500 Main St, Provo', locationTyped: true });
+  });
+
+  it('does not mark an empty address, a store or a room as typed', async () => {
+    await appointmentService.createAppointment(STAFF, ORG, bookingData({ location: '  ', locationTyped: true }));
+    await appointmentService.createAppointment(STAFF, ORG, bookingData({ storeCode: 'orem', location: 'typed', locationTyped: true }));
+    await appointmentService.createAppointment(STAFF, ORG, bookingData({ generateMeetingRoom: true, location: 'typed', locationTyped: true }));
+    for (const [saved] of appointmentCreate.mock.calls) expect(saved.locationTyped).toBeUndefined();
   });
 
   it('does not save an unknown store', async () => {
@@ -381,12 +395,14 @@ describe('editing an appointment', () => {
     await edit(appointment, { location: '500 Main St, Provo', storeCode: 'lehi' });
     expect(appointment.storeCode).toBeUndefined();
     expect(appointment.location).toBe('500 Main St, Provo');
+    expect(appointment.locationTyped).toBe(true);
   });
 
   it('keeps the store when the same address is sent back', async () => {
     const appointment = savedAppointment({ type: 'test-drive', storeCode: 'orem', location: 'Orem, 123 State St, Orem, UT 84057' });
-    await edit(appointment, { location: 'Orem, 123 State St, Orem, UT 84057', notes: 'Bring keys' });
+    await edit(appointment, { location: 'Orem, 123 State St, Orem, UT 84057', notes: 'Bring keys', locationTyped: true });
     expect(appointment.storeCode).toBe('orem');
+    expect(appointment.locationTyped).toBeUndefined();
   });
 
   it('removes the room when its link is replaced', async () => {
@@ -453,6 +469,23 @@ describe('what the customer is texted', () => {
     bookingLinkFindOne.mockReturnValue(chain({ storeCode: 'orem' }));
     const result = await appointmentTextFacts(savedAppointment({ type: 'test-drive', storeCode: 'lehi', location: 'Lehi' }));
     expect(result.storeName).toBe('Lehi');
+  });
+
+  it('sends the typed address, with directions, when Other address was picked', async () => {
+    bookingLinkFindOne.mockReturnValue(chain({ storeCode: 'orem' }));
+    const result = await appointmentTextFacts(savedAppointment({ type: 'test-drive', location: ' 500 Main St, Provo ', locationTyped: true }));
+    expect(result).toMatchObject({
+      storeName: '',
+      address: '500 Main St, Provo',
+      directionsUrl: `https://maps.example/?q=${encodeURIComponent('500 Main St, Provo')}`,
+    });
+    expect(bookingSettingsView).not.toHaveBeenCalled();
+  });
+
+  it('keeps guessing the store for older appointments with a typed location', async () => {
+    bookingLinkFindOne.mockReturnValue(chain({ storeCode: 'orem' }));
+    const result = await appointmentTextFacts(savedAppointment({ type: 'test-drive', location: 'Lobby' }));
+    expect(result).toMatchObject({ storeName: 'Orem', address: '123 State St, Orem, UT 84057' });
   });
 
   it('sends only the appointment\'s own room link', async () => {
