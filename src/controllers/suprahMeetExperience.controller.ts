@@ -5,7 +5,7 @@ import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import Meeting, { IMeeting } from '../models/Meeting.model';
 import {
-  MEET_EVENTS, audioFlags, audioView, cleanEmoji, experienceView, parseLayout, parseTheme, roomSync,
+  MEET_EVENTS, audioFlags, audioView, cleanEmoji, currentTheme, parseLayout, parseTheme, roomSync,
 } from '../services/suprahMeetExperience.service';
 import { emitMeet } from '../services/suprahMeetRealtime.service';
 import { isParticipantPresent, participantKey } from '../services/suprahMeetPresence.service';
@@ -61,7 +61,7 @@ const setLayout = asyncHandler(async (req: Request, res: Response) => {
   if (!isHost(user, meeting)) throw new ApiError(403, 'Only the meeting host can change the shared layout.');
   assertOpen(meeting);
   const layout = parseLayout(req.body?.layout);
-  const theme = parseTheme(req.body?.theme, (meeting as any).experience?.theme);
+  const theme = parseTheme(req.body?.theme, currentTheme(meeting));
   const updatedAt = new Date();
   (meeting as any).experience = {
     layout,
@@ -72,9 +72,9 @@ const setLayout = asyncHandler(async (req: Request, res: Response) => {
   };
   meeting.markModified?.('experience');
   await meeting.save();
-  const experience = experienceView(meeting);
-  emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.layout, { code: meeting.code, ...experience });
-  res.json(new ApiResponse(200, { experience, ...roomSync(meeting) }, 'Layout updated'));
+  const sync = roomSync(meeting);
+  emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.layout, { code: meeting.code, ...sync.experience });
+  res.json(new ApiResponse(200, sync, 'Layout updated'));
 });
 
 const setAudioPolicy = asyncHandler(async (req: Request, res: Response) => {

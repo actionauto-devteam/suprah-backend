@@ -36,8 +36,17 @@ export const MEET_EVENTS = {
 /** How long a reaction stays on the meeting document so a heartbeat can still deliver it. */
 export const REACTION_TTL_MS = 12_000;
 
-const has = (list: readonly string[], value: unknown): value is string =>
-  typeof value === 'string' && list.includes(value);
+function isOneOf<T extends string>(list: readonly T[], value: unknown): value is T {
+  return typeof value === 'string' && list.some((item) => item === value);
+}
+
+export function isMeetLayout(value: unknown): value is MeetLayout {
+  return isOneOf(MEET_LAYOUTS, value);
+}
+
+export function isMeetTheme(value: unknown): value is MeetTheme {
+  return isOneOf(MEET_THEMES, value);
+}
 
 export function wantsEchoReduction(meeting: { audio?: { echoReduction?: boolean } | null } | null | undefined): boolean {
   return meeting?.audio?.echoReduction !== false;
@@ -45,7 +54,7 @@ export function wantsEchoReduction(meeting: { audio?: { echoReduction?: boolean 
 
 export function parseLayout(raw: unknown): MeetLayout {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (!has(MEET_LAYOUTS, value)) {
+  if (!isMeetLayout(value)) {
     throw new ApiError(400, `Layout must be one of: ${MEET_LAYOUTS.join(', ')}.`);
   }
   return value;
@@ -54,7 +63,7 @@ export function parseLayout(raw: unknown): MeetLayout {
 export function parseTheme(raw: unknown, fallback: MeetTheme = 'default'): MeetTheme {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  if (!has(MEET_THEMES, value)) {
+  if (!isMeetTheme(value)) {
     throw new ApiError(400, `Theme must be one of: ${MEET_THEMES.join(', ')}.`);
   }
   return value;
@@ -69,12 +78,14 @@ export function cleanEmoji(raw: unknown): string {
   return emoji;
 }
 
-export function currentLayout(meeting: any): MeetLayout {
-  return has(MEET_LAYOUTS, meeting?.experience?.layout) ? meeting.experience.layout : 'conference';
+export function currentLayout(meeting: { experience?: { layout?: unknown } | null } | null | undefined): MeetLayout {
+  const layout = meeting?.experience?.layout;
+  return isMeetLayout(layout) ? layout : 'conference';
 }
 
-export function currentTheme(meeting: any): MeetTheme {
-  return has(MEET_THEMES, meeting?.experience?.theme) ? meeting.experience.theme : 'default';
+export function currentTheme(meeting: { experience?: { theme?: unknown } | null } | null | undefined): MeetTheme {
+  const theme = meeting?.experience?.theme;
+  return isMeetTheme(theme) ? theme : 'default';
 }
 
 export function experienceView(meeting: any) {
