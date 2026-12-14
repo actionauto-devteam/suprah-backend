@@ -28,6 +28,7 @@ jest.mock('../../src/services/suprahMeetNotification.service', () => ({ MEET_REM
 jest.mock('../../src/utils/logger', () => ({ __esModule: true, default: { error: jest.fn() } }));
 
 import controller from '../../src/controllers/suprahMeet.controller';
+import { signGuest } from '../../src/services/suprahMeetGuestPass.service';
 
 const response = () => {
   const res: any = { json: jest.fn() };
@@ -292,6 +293,40 @@ it('admits a public guest to a due scheduled room without its host', async () =>
   await invoke(controller.guestJoin, { params: { code: meeting.code }, headers: { authorization: `Bearer ${token}` } }, joined);
   expect(joined.json.mock.calls[0][0].data.self.isGuest).toBe(true);
 });
+
+it('admits a customer with a deal-meeting pass into a private room and rejects a stale pass', async () => {
+  meeting.visibility = 'private';
+  meeting.status = 'live';
+  meeting.waiting = [];
+  meeting.dealRef = { dealId: 'deal-1', dealNumber: 42, customerName: 'Jane Doe', purchaseType: 'finance' };
+  meeting.shareActive = true;
+  meeting.dealLinkNonce = 3;
+  const token = signGuest({
+    code: meeting.code, guestId: 'g-deal', name: 'Jane Doe', email: 'jane@example.com',
+    organizationId: 'org-1', dealLink: true, dealLinkNonce: 3,
+  });
+  const joined = response();
+  await invoke(controller.guestJoin, { params: { code: meeting.code }, headers: { authorization: `Bearer ${token}` } }, joined);
+  expect(joined.json.mock.calls[0][0].data.self).toMatchObject({ isGuest: true, fullName: 'Jane Doe' });
+  expect(joined.json.mock.calls[0][0].data.meeting.deal).toMatchObject({
+    customerName: 'Jane Doe', dealNumber: 42, purchaseType: 'finance',
+  });
+  expect(joined.json.mock.calls[0][0].data.meeting.deal.customerEmail).toBeUndefined();
+  expect(joined.json.mock.calls[0][0].data.meeting.deal.amountFinanced).toBeUndefined();
+  expect(joined.json.mock.calls[0][0].data.meeting.audio.noiseCancellation).toBe(true);
+  expect(joined.json.mock.calls[0][0].data.meeting.audio.volumeLeveling).toBe(true);
+  expect(joined.json.mock.calls[0][0].data.meeting.experience.layout).toBe('conference');
+
+  meeting.shareActive = false;
+  const stale = signGuest({
+    code: meeting.code, guestId: 'g-deal', name: 'Jane Doe', email: null,
+    organizationId: 'org-1', dealLink: true, dealLinkNonce: 3,
+  });
+  await expect(invoke(controller.guestJoin, {
+    params: { code: meeting.code }, headers: { authorization: `Bearer ${stale}` },
+  }, response())).rejects.toMatchObject({ statusCode: 403 });
+});
+
 it('keeps private admission enforced after the scheduled room opens', async () => {
   meeting.status = 'scheduled';
   meeting.scheduledAt = new Date(Date.now() - 1_000);

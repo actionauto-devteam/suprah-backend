@@ -19,7 +19,7 @@ import { mailConfigured, sendRecordingEmail } from '../services/suprahMeetMail.s
 import { MEET_REMINDER_WINDOW_MS, notifyMeetingCreated, notifyMeetingLive } from '../services/suprahMeetNotification.service';
 import {
   clearParticipantSessions, hasParticipantSession, hasScheduledMeetingOpened, isHostPresent, meetingEndedMessage,
-  leaveParticipantSession, meetingTimerSnapshot, reconcileMeetingTimer,
+  leaveParticipantSession, meetingTimerSnapshot, participantKey, reconcileMeetingTimer,
   touchParticipantSession,
 } from '../services/suprahMeetPresence.service';
 import logger from '../utils/logger';
@@ -32,6 +32,10 @@ import { GUEST_SECRET, GuestPass, signGuest, verifyGuest } from '../services/sup
 import {
   assertAttemptAllowed, clearFailures, dealDeskUrls, isQueueEntryLive, notifyHostCustomerQueued, recordFailure, verifyRoomPassword,
 } from '../services/suprahMeetDealDesk.service';
+import { MEET_EVENTS, roomSync, wantsEchoReduction } from '../services/suprahMeetExperience.service';
+import { emitMeet } from '../services/suprahMeetRealtime.service';
+import { dealLinkPassMatches } from '../services/suprahMeetDealLink.policy';
+import { publicDealView, teamDealView } from '../services/suprahMeetDealContext';
 
 const isDealDesk = (m: any) => m?.roomType === 'dealdesk';
 
@@ -354,6 +358,8 @@ const pubParticipants = (meeting: IMeeting) =>
     isGuest: Boolean(p.isGuest),
     joinedAt: p.joinedAt,
     leftAt: p.leftAt ?? null,
+    handRaised: Boolean(p.handRaised) && !p.leftAt,
+    hostMuted: Boolean(p.hostMuted) && !p.leftAt,
   }));
 
 // POST /api/crm/meet/guest/:code/request   Body: { name, email? }   (public)
@@ -423,9 +429,18 @@ const guestRequest = asyncHandler(async (req: Request, res: Response) => {
     return res.json(new ApiResponse(200, { denied: true, guestToken }, 'Removed by the host'));
   }
 
-  if ((meeting as any).visibility !== 'private') {
+  const linkGuest = dealLinkPassMatches(meeting, previous);
+  if ((meeting as any).visibility !== 'private' || linkGuest) {
+    const admittedToken = linkGuest
+      ? signGuest({
+          code: meeting.code, guestId, name, email,
+          organizationId: meeting.organizationId.toString(),
+          dealLink: true, dealLinkNonce: meeting.dealLinkNonce,
+          ...(dealDeskVerified ? { dealDesk: true } : {}),
+        })
+      : guestToken;
     return res.json(new ApiResponse(200,
-      { admitted: true, live, guestToken, title: meeting.title, scheduledAt }, 'Admitted'));
+      { admitted: true, live, guestToken: admittedToken, title: meeting.title, scheduledAt }, 'Admitted'));
   }
   const waiting: any[] = (meeting as any).waiting ?? ((meeting as any).waiting = []);
   const entry = waiting.find((w) => w.guestId === guestId);
@@ -477,7 +492,7 @@ const guestJoin = asyncHandler(async (req: Request, res: Response) => {
   if (!isHostPresent(meeting) && !hasScheduledMeetingOpened(meeting)) {
     throw new ApiError(409, "The host has stepped away. You'll be able to join when they return.");
   }
-  if ((meeting as any).visibility === 'private') {
+  if ((meeting as any).visibility === 'private' && !dealLinkPassMatches(meeting, g)) {
     const entry = (((meeting as any).waiting ?? []) as any[]).find((w) => w.guestId === g.guestId);
     if (!entry || entry.status !== 'admitted') {
       throw new ApiError(403, 'The host has not admitted you to this meeting yet.');
@@ -487,7 +502,10 @@ const guestJoin = asyncHandler(async (req: Request, res: Response) => {
   const previousChimeMeetingId = meeting.chimeMeetingId;
   let chimeMeeting = meeting.chimeMeetingId ? await getChimeMeeting(meeting.chimeMeetingId) : null;
   if (!chimeMeeting) {
-    chimeMeeting = await wrapAws(createChimeMeeting(meeting._id.toString(), chimeRequestToken(meeting)), 'Creating the meeting');
+    chimeMeeting = await wrapAws(
+      createChimeMeeting(meeting._id.toString(), chimeRequestToken(meeting), { echoReduction: wantsEchoReduction(meeting) }),
+      'Creating the meeting',
+    );
     meeting.chimeMeetingId = chimeMeeting.MeetingId!;
     meeting.mediaRegion = chimeMeeting.MediaRegion;
     meeting.captionsEnabled = false;
@@ -501,8 +519,9 @@ const guestJoin = asyncHandler(async (req: Request, res: Response) => {
 
   try {
     const joined = await persistMeetingJoin(meeting, { meetingId: meeting.chimeMeetingId!, mediaRegion: meeting.mediaRegion, previousMeetingId: previousChimeMeetingId }, current => {
-      if (isRemovedParticipant(current, `guest:${g.guestId}`) || (current.visibility === 'private' &&
-        !(current.waiting ?? []).some(entry => entry.guestId === g.guestId && entry.status === 'admitted'))) {
+      if (isRemovedParticipant(current, `guest:${g.guestId}`) || (current.visibility === 'private'
+        && !dealLinkPassMatches(current, g)
+        && !(current.waiting ?? []).some(entry => entry.guestId === g.guestId && entry.status === 'admitted'))) {
         throw new ApiError(403, 'The host has not admitted you to this meeting.');
       }
       if (current.status === 'scheduled' || (!isHostPresent(current) && !hasScheduledMeetingOpened(current))) {
@@ -538,6 +557,8 @@ const guestJoin = asyncHandler(async (req: Request, res: Response) => {
       recording: { status: meeting.recording.status },
       captionsEnabled: Boolean(meeting.captionsEnabled),
       captionLanguage: meeting.captionLanguage || 'en-US',
+      ...roomSync(meeting),
+      deal: publicDealView(meeting),
     },
     self: { crmUserId: `guest:${g.guestId}`, fullName: g.name, canControl: false, canEndForAll: false, isGuest: true },
   }, 'Joined as guest'));
@@ -551,9 +572,14 @@ const guestLeave = asyncHandler(async (req: Request, res: Response) => {
   if (!meeting) throw new ApiError(404, 'No meeting found for that link.');
   const participant = meeting.participants.find((p: any) => p.guestId === g.guestId);
   if (participant) {
+    const wasRaised = Boolean((participant as any).handRaised);
     leaveParticipantSession(participant, String(req.body?.attendeeId || '').trim() || undefined);
+    if (wasRaised) (participant as any).handRaised = false;
     reconcileMeetingTimer(meeting);
     await meeting.save();
+    if (wasRaised) emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.hand, {
+      code: meeting.code, participantId: participantKey(participant), name: participant.fullName, raised: false, at: null,
+    });
   }
   res.json(new ApiResponse(200, {}, 'Left meeting'));
 });
@@ -573,6 +599,8 @@ const guestRoster = asyncHandler(async (req: Request, res: Response) => {
     timer: meetingTimerSnapshot(meeting),
     status: meeting.status,
     endedReason: meeting.status === 'ended' ? meetingEndedMessage(meeting.endedReason) : null,
+    ...roomSync(meeting),
+    deal: publicDealView(meeting),
   }, 'Roster'));
 });
 
@@ -580,6 +608,9 @@ const guestHeartbeat = asyncHandler(async (req: Request, res: Response) => {
   const g = verifyGuest(req);
   const meeting = await findMeetingByCodePublic(String(req.params.code || ''), g.organizationId);
   if (!meeting || g.code !== meeting.code) throw new ApiError(404, 'No meeting found for that link.');
+  if (g.dealLink && !dealLinkPassMatches(meeting, g)) {
+    throw new ApiError(403, 'This meeting link is no longer valid.');
+  }
   if (meeting.status === 'ended') throw new ApiError(410, meetingEndedMessage(meeting.endedReason));
   const attendeeId = String(req.body?.attendeeId || '').trim();
   const participant = meeting.participants.find((person: any) => person.guestId === g.guestId);
@@ -592,6 +623,8 @@ const guestHeartbeat = asyncHandler(async (req: Request, res: Response) => {
   res.json(new ApiResponse(200, {
     participants: pubParticipants(meeting), startedAt: meeting.startedAt ?? null,
     timer: meetingTimerSnapshot(meeting),
+    ...roomSync(meeting),
+    deal: publicDealView(meeting),
   }, 'Presence refreshed'));
 });
 
@@ -1054,7 +1087,10 @@ const joinMeeting = asyncHandler(async (req: Request, res: Response) => {
   const previousChimeMeetingId = meeting.chimeMeetingId;
   let chimeMeeting = meeting.chimeMeetingId ? await getChimeMeeting(meeting.chimeMeetingId) : null;
   if (!chimeMeeting) {
-    chimeMeeting = await wrapAws(createChimeMeeting(meeting._id.toString(), chimeRequestToken(meeting)), 'Creating the meeting');
+    chimeMeeting = await wrapAws(
+      createChimeMeeting(meeting._id.toString(), chimeRequestToken(meeting), { echoReduction: wantsEchoReduction(meeting) }),
+      'Creating the meeting',
+    );
     meeting.chimeMeetingId = chimeMeeting.MeetingId!;
     meeting.mediaRegion = chimeMeeting.MediaRegion;
     meeting.captionsEnabled = false;
@@ -1259,9 +1295,14 @@ const leaveMeeting = asyncHandler(async (req: Request, res: Response) => {
   const { user, meeting } = await findOrgMeeting(req);
   const participant = meeting.participants.find((p) => p.crmUserId && p.crmUserId.toString() === user._id.toString());
   if (participant) {
+    const wasRaised = Boolean((participant as any).handRaised);
     leaveParticipantSession(participant, String(req.body?.attendeeId || '').trim() || undefined);
+    if (wasRaised) (participant as any).handRaised = false;
     reconcileMeetingTimer(meeting);
     await meeting.save();
+    if (wasRaised) emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.hand, {
+      code: meeting.code, participantId: participantKey(participant), name: participant.fullName, raised: false, at: null,
+    });
   }
   res.json(new ApiResponse(200, null, 'Left meeting'));
 });
@@ -1296,6 +1337,13 @@ const setParticipantAudio = asyncHandler(async (req: Request, res: Response) => 
     throw new ApiError(404, 'That participant session is no longer in this meeting.');
   }
   await wrapAws(setChimeAttendeeMuted(meeting.chimeMeetingId, attendeeId, muted), muted ? 'Muting participant' : 'Allowing participant audio');
+  (participant as any).hostMuted = muted;
+  meeting.markModified?.('participants');
+  await meeting.save();
+  emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.participantAudio, {
+    code: meeting.code, participantId, attendeeId, muted,
+    by: { id: String(user._id), name: user.fullName },
+  });
   res.json(new ApiResponse(200, { participantId, muted }, muted ? 'Participant muted' : 'Participant can unmute'));
 });
 
@@ -1323,8 +1371,12 @@ const removeParticipant = asyncHandler(async (req: Request, res: Response) => {
   removed.add(participantId);
   (meeting as any).removedParticipantIds = [...removed];
   clearParticipantSessions(participant);
+  (participant as any).handRaised = false;
   reconcileMeetingTimer(meeting);
   await meeting.save();
+  emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.participantRemoved, {
+    code: meeting.code, participantId, by: { id: String(user._id), name: user.fullName },
+  });
   res.json(new ApiResponse(200, { participantId }, 'Participant removed'));
 });
 
@@ -1506,6 +1558,8 @@ function serializeMeeting(m: any) {
       role: p.role,
       joinedAt: p.joinedAt,
       leftAt: p.leftAt,
+      handRaised: Boolean(p.handRaised) && !p.leftAt,
+      hostMuted: Boolean(p.hostMuted) && !p.leftAt,
     })),
     recording: {
       status: m.recording?.status ?? 'idle',
@@ -1516,6 +1570,8 @@ function serializeMeeting(m: any) {
     captionsEnabled: Boolean(m.captionsEnabled),
     captionLanguage: m.captionLanguage || 'en-US',
     ai: { status: m.ai?.status ?? 'idle', summary: m.ai?.summary, generatedAt: m.ai?.generatedAt },
+    ...roomSync(m),
+    deal: teamDealView(m),
     startedAt: m.startedAt,
     endedAt: m.endedAt,
     endedReason: m.status === 'ended' ? meetingEndedMessage(m.endedReason) : null,

@@ -32,13 +32,49 @@ function assertConfigured() {
   if (!AWS_ACCOUNT_ID) throw new Error('AWS_ACCOUNT_ID is not set');
 }
 
-export async function createChimeMeeting(externalMeetingId: string, requestToken: string = randomUUID()) {
-  const res = await meetingsClient.send(new CreateMeetingCommand({
+export function buildCreateMeetingInput(
+  externalMeetingId: string,
+  requestToken: string,
+  echoReduction = true,
+) {
+  return {
     ClientRequestToken: requestToken,
     MediaRegion: MEDIA_REGION,
     ExternalMeetingId: externalMeetingId.slice(0, 64),
-  }));
-  return res.Meeting!;
+    ...(echoReduction
+      ? { MeetingFeatures: { Audio: { EchoReduction: 'AVAILABLE' as const } } }
+      : {}),
+  };
+}
+
+export function echoReductionRejected(err: any): boolean {
+  const msg = `${err?.name || ''} ${err?.message || ''}`.toLowerCase();
+  return msg.includes('echo') || msg.includes('meetingfeature');
+}
+
+/**
+ * New rooms request Chime server-side echo reduction. If the account cannot
+ * enable it, the room is still created so joining never depends on that feature.
+ */
+export async function createChimeMeeting(
+  externalMeetingId: string,
+  requestToken: string = randomUUID(),
+  options: { echoReduction?: boolean } = {},
+) {
+  const echoReduction = options.echoReduction !== false;
+  const input = buildCreateMeetingInput(externalMeetingId, requestToken, echoReduction);
+  try {
+    const res = await meetingsClient.send(new CreateMeetingCommand(input));
+    return res.Meeting!;
+  } catch (err) {
+    if (!echoReduction || !echoReductionRejected(err)) throw err;
+    console.error('[SuprahMeet] Echo reduction unavailable, creating the room without it:', {
+      name: (err as any)?.name, message: (err as any)?.message,
+    });
+    const fallback = buildCreateMeetingInput(externalMeetingId, requestToken, false);
+    const res = await meetingsClient.send(new CreateMeetingCommand(fallback));
+    return res.Meeting!;
+  }
 }
 
 export async function getChimeMeeting(meetingId: string) {
