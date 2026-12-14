@@ -753,6 +753,9 @@ async function executeStep(run: ICrmAutomationRun, step: any, values: Record<str
 }
 
 function stepDue(run: ICrmAutomationRun, step: any, now: Date): Date | 'skip' | string {
+  if (MESSAGE_STEPS.has(step.type) && run.event === 'appointment_booked' && run.targetAt && run.targetAt.getTime() <= run.triggerAt.getTime()) {
+    return 'The visit time had already passed when it was booked, so no message goes out';
+  }
   const timing = step.config?.timing;
   let due = run.triggerAt;
   if (timing?.when === 'after') due = new Date(run.triggerAt.getTime() + timing.amount * UNIT_MS[timing.unit]);
