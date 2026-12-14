@@ -14,7 +14,8 @@ import { verifyGuest } from '../services/suprahMeetGuestPass.service';
 /**
  * In-room controls that the Chime data channel cannot persist: shared layout
  * and theme, raise-hand, emoji reactions, and the room audio policy.
- * Host mute / remove stay on the meeting controller and emit the same events.
+ * Anyone currently in the meeting can change the shared layout, theme, and
+ * audio policy. Host mute / remove stay on the meeting controller.
  */
 
 function requireCrmUser(req: Request) {
@@ -56,46 +57,65 @@ function emitHand(meeting: IMeeting, person: any, raised: boolean, at: Date | nu
   });
 }
 
-const setLayout = asyncHandler(async (req: Request, res: Response) => {
-  const { user, meeting } = await findOrgMeeting(req);
-  if (!isHost(user, meeting)) throw new ApiError(403, 'Only the meeting host can change the shared layout.');
-  assertOpen(meeting);
-  const layout = parseLayout(req.body?.layout);
-  const theme = parseTheme(req.body?.theme, currentTheme(meeting));
-  const updatedAt = new Date();
-  (meeting as any).experience = {
-    layout,
-    theme,
-    updatedAt,
-    updatedById: user._id,
-    updatedByName: user.fullName,
+function requirePresent(person: any, what: string) {
+  if (!person || !isParticipantPresent(person)) {
+    throw new ApiError(403, `Join the meeting before changing the ${what}.`);
+  }
+  return person;
+}
+
+function editorFields(person: any, at: Date) {
+  return {
+    updatedAt: at,
+    updatedByParticipantId: participantKey(person),
+    updatedByName: person.fullName,
+    ...(person.crmUserId ? { updatedById: person.crmUserId } : {}),
   };
+}
+
+async function saveLayout(meeting: IMeeting, person: any, body: any) {
+  assertOpen(meeting);
+  requirePresent(person, 'shared layout');
+  const layout = parseLayout(body?.layout);
+  const theme = parseTheme(body?.theme, currentTheme(meeting));
+  (meeting as any).experience = { layout, theme, ...editorFields(person, new Date()) };
   meeting.markModified?.('experience');
   await meeting.save();
   const sync = roomSync(meeting);
   emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.layout, { code: meeting.code, ...sync.experience });
+  return sync;
+}
+
+async function saveAudio(meeting: IMeeting, person: any, body: any) {
+  assertOpen(meeting);
+  requirePresent(person, 'room audio');
+  const input = body ?? {};
+  const touched = ['noiseCancellation', 'volumeLeveling', 'echoReduction'].filter((key) => input[key] !== undefined);
+  if (touched.length === 0) throw new ApiError(400, 'Send noiseCancellation, volumeLeveling, or echoReduction.');
+  for (const key of touched) {
+    if (typeof input[key] !== 'boolean') throw new ApiError(400, `${key} must be true or false.`);
+  }
+  const next = { ...audioFlags(meeting), ...Object.fromEntries(touched.map((key) => [key, input[key]])) };
+  (meeting as any).audio = { ...next, ...editorFields(person, new Date()) };
+  meeting.markModified?.('audio');
+  await meeting.save();
+  const echoReductionTiming = input.echoReduction !== undefined && meeting.chimeMeetingId
+    ? 'next-chime-room'
+    : 'on-create';
+  const audio = { ...audioView(meeting), echoReductionTiming };
+  emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.audio, { code: meeting.code, ...audio });
+  return { audio, echoReductionTiming };
+}
+
+const setLayout = asyncHandler(async (req: Request, res: Response) => {
+  const { user, meeting } = await findOrgMeeting(req);
+  const sync = await saveLayout(meeting, selfParticipant(meeting, user), req.body);
   res.json(new ApiResponse(200, sync, 'Layout updated'));
 });
 
 const setAudioPolicy = asyncHandler(async (req: Request, res: Response) => {
   const { user, meeting } = await findOrgMeeting(req);
-  if (!isHost(user, meeting)) throw new ApiError(403, 'Only the meeting host can change room audio settings.');
-  assertOpen(meeting);
-  const body = req.body ?? {};
-  const touched = ['noiseCancellation', 'volumeLeveling', 'echoReduction'].filter((key) => body[key] !== undefined);
-  if (touched.length === 0) throw new ApiError(400, 'Send noiseCancellation, volumeLeveling, or echoReduction.');
-  for (const key of touched) {
-    if (typeof body[key] !== 'boolean') throw new ApiError(400, `${key} must be true or false.`);
-  }
-  const next = { ...audioFlags(meeting), ...Object.fromEntries(touched.map((key) => [key, body[key]])) };
-  (meeting as any).audio = next;
-  meeting.markModified?.('audio');
-  await meeting.save();
-  const echoReductionTiming = body.echoReduction !== undefined && meeting.chimeMeetingId
-    ? 'next-chime-room'
-    : 'on-create';
-  const audio = { ...audioView(meeting), echoReductionTiming };
-  emitMeet(meeting.organizationId, meeting.code, MEET_EVENTS.audio, { code: meeting.code, ...audio });
+  const { audio, echoReductionTiming } = await saveAudio(meeting, selfParticipant(meeting, user), req.body);
   res.json(new ApiResponse(200, { audio }, echoReductionTiming === 'next-chime-room'
     ? 'Audio settings saved. Noise cancellation and volume leveling apply now. Echo reduction applies the next time the media room is created.'
     : 'Audio settings saved'));
@@ -160,6 +180,24 @@ async function findGuestMeeting(req: Request) {
   return { guest, meeting };
 }
 
+function guestParticipant(meeting: IMeeting, guestId: string) {
+  return meeting.participants.find((person: any) => person.guestId === guestId);
+}
+
+const guestSetLayout = asyncHandler(async (req: Request, res: Response) => {
+  const { guest, meeting } = await findGuestMeeting(req);
+  const sync = await saveLayout(meeting, guestParticipant(meeting, guest.guestId), req.body);
+  res.json(new ApiResponse(200, sync, 'Layout updated'));
+});
+
+const guestSetAudioPolicy = asyncHandler(async (req: Request, res: Response) => {
+  const { guest, meeting } = await findGuestMeeting(req);
+  const { audio, echoReductionTiming } = await saveAudio(meeting, guestParticipant(meeting, guest.guestId), req.body);
+  res.json(new ApiResponse(200, { audio }, echoReductionTiming === 'next-chime-room'
+    ? 'Audio settings saved. Noise cancellation and volume leveling apply now. Echo reduction applies the next time the media room is created.'
+    : 'Audio settings saved'));
+});
+
 const guestSetHand = asyncHandler(async (req: Request, res: Response) => {
   const { guest, meeting } = await findGuestMeeting(req);
   assertOpen(meeting);
@@ -200,5 +238,6 @@ const guestSendReaction = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export default {
-  setLayout, setAudioPolicy, setHand, sendReaction, guestSetHand, guestSendReaction,
+  setLayout, setAudioPolicy, setHand, sendReaction,
+  guestSetLayout, guestSetAudioPolicy, guestSetHand, guestSendReaction,
 };

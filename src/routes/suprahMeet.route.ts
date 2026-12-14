@@ -23,6 +23,8 @@ router.post('/guest/:code/join',    suprahMeetController.guestJoin);
 router.post('/guest/:code/leave',   suprahMeetController.guestLeave);
 router.post('/guest/:code/heartbeat', suprahMeetController.guestHeartbeat);
 router.post('/guest/:code/captions', suprahMeetController.guestCaptions);
+router.post('/guest/:code/layout', experience.guestSetLayout);
+router.post('/guest/:code/audio', experience.guestSetAudioPolicy);
 router.post('/guest/:code/hand', experience.guestSetHand);
 router.post('/guest/:code/reactions', experience.guestSendReaction);
 router.get('/guest/:code/roster',   suprahMeetController.guestRoster);
