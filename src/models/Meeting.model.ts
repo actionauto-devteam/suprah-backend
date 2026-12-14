@@ -11,6 +11,10 @@ export interface IMeetingParticipant {
   guestId?: string;                      // stable id from the guest pass (JWT)
   guestEmail?: string;                   // collected at guest join, used for distribution
   sessions?: { attendeeId: string; lastSeenAt: Date }[];
+  handRaised?: boolean;
+  handRaisedAt?: Date;
+  /** Host took away this person's permission to send audio. */
+  hostMuted?: boolean;
 }
 
 export interface IMeetingWaiting {
@@ -51,6 +55,35 @@ export interface IMeetingSummary {
   actionItems: string[];
 }
 
+export interface IMeetingDealRef {
+  dealId: mongoose.Types.ObjectId;
+  dealNumber?: number;
+  customerName?: string;
+  customerEmail?: string;
+  vehicleLabel?: string;
+  stockNumber?: string;
+  purchaseType?: 'cash' | 'finance';
+  amountFinanced?: number | null;
+  stage?: string;
+  stageLabel?: string;
+  salespersonName?: string;
+  financeManagerName?: string;
+}
+
+export interface IMeetingExperience {
+  layout?: string;
+  theme?: string;
+  updatedAt?: Date;
+  updatedById?: mongoose.Types.ObjectId;
+  updatedByName?: string;
+}
+
+export interface IMeetingAudioPolicy {
+  noiseCancellation?: boolean;
+  volumeLeveling?: boolean;
+  echoReduction?: boolean;
+}
+
 export interface IMeeting extends Document {
   organizationId: mongoose.Types.ObjectId;
   code: string;
@@ -64,6 +97,17 @@ export interface IMeeting extends Document {
    *  (waiting room, listings, alerts) treats them as host-admitted. */
   roomType: MeetingRoomType;
   dealDesk?: IMeetingDealDesk;
+  /** Snapshot of the Deal Desk deal this customer meeting was created from. */
+  dealRef?: IMeetingDealRef;
+  /** Unguessable customer link. `select: false` — load with +shareToken. */
+  shareToken?: string;
+  shareActive?: boolean;
+  dealLinkNonce?: number;
+  experience?: IMeetingExperience;
+  audio?: IMeetingAudioPolicy;
+  signals?: {
+    reactions?: { id: string; emoji: string; name: string; participantId: string; at: Date }[];
+  };
   scheduledAt?: Date;              // UTC instant of the MDT wall time chosen
   seriesId?: string;               // groups the sessions of a recurring meeting
   invitees: mongoose.Types.ObjectId[];
@@ -143,6 +187,53 @@ const MeetingSchema = new Schema<IMeeting>(
       archivedAt: { type: Date, default: null },
       reopenedFrom: { type: String },
     },
+    dealRef: {
+      dealId: { type: Schema.Types.ObjectId, ref: 'DealDeskDeal' },
+      dealNumber: { type: Number },
+      customerName: { type: String },
+      customerEmail: { type: String },
+      vehicleLabel: { type: String },
+      stockNumber: { type: String },
+      purchaseType: { type: String, enum: ['cash', 'finance'] },
+      amountFinanced: { type: Number, default: null },
+      stage: { type: String },
+      stageLabel: { type: String },
+      salespersonName: { type: String },
+      financeManagerName: { type: String },
+    },
+    shareToken: { type: String, select: false },
+    shareActive: { type: Boolean, default: false },
+    dealLinkNonce: { type: Number, default: 0 },
+    experience: {
+      layout: {
+        type: String,
+        enum: ['conference', 'together', 'classroom', 'presentation', 'gallery', 'speaker', 'sidebar'],
+        default: 'conference',
+      },
+      theme: {
+        type: String,
+        enum: ['default', 'midnight', 'daylight', 'slate', 'forest', 'showroom'],
+        default: 'default',
+      },
+      updatedAt: { type: Date },
+      updatedById: { type: Schema.Types.ObjectId, ref: 'CrmUser' },
+      updatedByName: { type: String },
+    },
+    audio: {
+      noiseCancellation: { type: Boolean, default: true },
+      volumeLeveling: { type: Boolean, default: true },
+      echoReduction: { type: Boolean, default: true },
+    },
+    signals: {
+      reactions: [{
+        _id: false,
+        id: { type: String, required: true },
+        emoji: { type: String, required: true },
+        name: { type: String, default: '' },
+        participantId: { type: String, default: '' },
+        at: { type: Date, required: true },
+      }],
+    },
     scheduledAt: { type: Date, default: null, index: true },
     seriesId: { type: String, default: null, index: true },
     invitees: [{ type: Schema.Types.ObjectId, ref: 'CrmUser' }],
@@ -170,6 +261,9 @@ const MeetingSchema = new Schema<IMeeting>(
         isGuest: { type: Boolean, default: false },
         guestId: { type: String },
         guestEmail: { type: String },
+        handRaised: { type: Boolean, default: false },
+        handRaisedAt: { type: Date },
+        hostMuted: { type: Boolean, default: false },
         sessions: [{
           attendeeId: { type: String, required: true },
           lastSeenAt: { type: Date, required: true, default: Date.now },
@@ -247,6 +341,8 @@ MeetingSchema.index({ organizationId: 1, status: 1, scheduledAt: 1 });
 // Public Deal Desk page + rep management view.
 MeetingSchema.index({ organizationId: 1, roomType: 1, status: 1, 'dealDesk.isOpen': 1 });
 MeetingSchema.index({ organizationId: 1, roomType: 1, hostCrmUserId: 1, createdAt: -1 });
+MeetingSchema.index({ shareToken: 1 }, { unique: true, sparse: true });
+MeetingSchema.index({ organizationId: 1, 'dealRef.dealId': 1, createdAt: -1 });
 
 const Meeting = mongoose.model<IMeeting>('SuprahMeeting', MeetingSchema);
 export default Meeting;

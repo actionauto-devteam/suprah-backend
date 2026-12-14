@@ -4,6 +4,11 @@ import suprahMeetController from '../controllers/suprahMeet.controller';
 import { testMeetingDevicePush } from '../controllers/suprahMeetPush.controller';
 import { previewUnusedMeetings, removeUnusedMeetings } from '../controllers/suprahMeetCleanup.controller';
 import dealDesk from '../controllers/suprahMeetDealDesk.controller';
+import experience from '../controllers/suprahMeetExperience.controller';
+import dealLinks from '../controllers/suprahMeetDealLink.controller';
+import { bootMeetRealtime } from '../socket/meet.socket';
+
+bootMeetRealtime();
 
 // NOTE: if your existing route file imports the auth middleware differently
 // (named import / different filename), keep YOUR import + router.use line and
@@ -18,8 +23,15 @@ router.post('/guest/:code/join',    suprahMeetController.guestJoin);
 router.post('/guest/:code/leave',   suprahMeetController.guestLeave);
 router.post('/guest/:code/heartbeat', suprahMeetController.guestHeartbeat);
 router.post('/guest/:code/captions', suprahMeetController.guestCaptions);
+router.post('/guest/:code/hand', experience.guestSetHand);
+router.post('/guest/:code/reactions', experience.guestSendReaction);
 router.get('/guest/:code/roster',   suprahMeetController.guestRoster);
 router.get('/guest/recording/:code', suprahMeetController.recordingAccess); // token-gated
+
+// Customer meeting links (NO auth). The token is the credential; the short
+// MEET- code is not accepted here.
+router.get('/deal-links/:token', dealLinks.preview);
+router.post('/deal-links/:token/request', dealLinks.guestRequest);
 
 // ── Public Deal Desk (NO auth). Scoped to one organization; never returns
 // room passwords. Entering a room requires its password and issues a
@@ -61,6 +73,10 @@ router.post('/meetings/:code/heartbeat',        suprahMeetController.heartbeatMe
 router.post('/meetings/:code/end',              suprahMeetController.endMeeting);
 router.post('/meetings/:code/participants/:participantId/audio', suprahMeetController.setParticipantAudio);
 router.post('/meetings/:code/participants/:participantId/remove', suprahMeetController.removeParticipant);
+router.post('/meetings/:code/layout', experience.setLayout);
+router.post('/meetings/:code/audio', experience.setAudioPolicy);
+router.post('/meetings/:code/hand', experience.setHand);
+router.post('/meetings/:code/reactions', experience.sendReaction);
 router.post('/meetings/:code/captions',         suprahMeetController.setCaptions);
 router.post('/meetings/:code/recording/start',  suprahMeetController.startRecording);
 router.post('/meetings/:code/recording/stop',   suprahMeetController.stopRecording);

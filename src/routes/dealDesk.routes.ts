@@ -8,6 +8,7 @@ import multer from 'multer';
 import crmAuth from '../middleware/crmAuth.middleware';
 import { ApiError } from '../utils/ApiError';
 import * as c from '../controllers/dealDesk.controller';
+import dealMeetings from '../controllers/suprahMeetDealLink.controller';
 import * as vt from '../controllers/vehicleTransfer.controller';
 import { bootDealDesk } from '../services/dealDesk/boot';
 
@@ -34,6 +35,9 @@ router.get('/metrics', c.getMetrics);
 router.get('/deals', c.listDeals);
 router.post('/deals', c.createDeal);
 router.get('/deals/:id', c.getDeal);
+router.post('/deals/:id/meetings', dealMeetings.create);
+router.get('/deals/:id/meetings', dealMeetings.list);
+router.post('/deals/:id/meetings/:code/revoke', dealMeetings.revoke);
 router.patch('/deals/:id', c.updateDeal);
 router.delete('/deals/:id', c.deleteDraftDeal);
 router.post('/deals/:id/submit', c.submitDeal);

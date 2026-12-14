@@ -22,6 +22,9 @@ export interface GuestPass {
   email: string | null;
   organizationId: string;
   dealDesk?: boolean;
+  /** Set only after the unguessable deal-meeting token was checked. */
+  dealLink?: boolean;
+  dealLinkNonce?: number;
 }
 
 export const signGuest = (p: Omit<GuestPass, 'guest'>) =>
@@ -31,10 +34,14 @@ function rawBearer(req: Request) {
   return String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
 }
 
-function decode(raw: string): GuestPass {
+export function decodeGuestToken(raw: string): GuestPass {
   const p = jwt.verify(raw, GUEST_SECRET) as any;
   if (!p?.guest || !p?.guestId || !p?.code || !p?.organizationId) throw new Error('not a guest pass');
   return p as GuestPass;
+}
+
+function decode(raw: string): GuestPass {
+  return decodeGuestToken(raw);
 }
 
 /** Throws 401 when the pass is missing or invalid. */
