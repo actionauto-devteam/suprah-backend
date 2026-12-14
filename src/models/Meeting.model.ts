@@ -74,7 +74,10 @@ export interface IMeetingExperience {
   layout?: string;
   theme?: string;
   updatedAt?: Date;
+  /** CRM user id when the editor has an account. Guests are identified by updatedByParticipantId. */
   updatedById?: mongoose.Types.ObjectId;
+  /** Participant id: CRM user id, or `guest:<guestId>`. */
+  updatedByParticipantId?: string;
   updatedByName?: string;
 }
 
@@ -82,6 +85,9 @@ export interface IMeetingAudioPolicy {
   noiseCancellation?: boolean;
   volumeLeveling?: boolean;
   echoReduction?: boolean;
+  updatedAt?: Date;
+  updatedByParticipantId?: string;
+  updatedByName?: string;
 }
 
 export interface IMeeting extends Document {
@@ -217,12 +223,16 @@ const MeetingSchema = new Schema<IMeeting>(
       },
       updatedAt: { type: Date },
       updatedById: { type: Schema.Types.ObjectId, ref: 'CrmUser' },
+      updatedByParticipantId: { type: String },
       updatedByName: { type: String },
     },
     audio: {
       noiseCancellation: { type: Boolean, default: true },
       volumeLeveling: { type: Boolean, default: true },
       echoReduction: { type: Boolean, default: true },
+      updatedAt: { type: Date },
+      updatedByParticipantId: { type: String },
+      updatedByName: { type: String },
     },
     signals: {
       reactions: [{

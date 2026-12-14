@@ -1,6 +1,6 @@
 import { ApiError } from '../utils/ApiError';
 
-/** Shared room layouts. The host changes these for everyone; clients render them. */
+/** Shared room layouts. Anyone currently in the meeting can change these for everyone. */
 export const MEET_LAYOUTS = [
   'conference',
   'together',
@@ -88,21 +88,33 @@ export function currentTheme(meeting: { experience?: { theme?: unknown } | null 
   return isMeetTheme(theme) ? theme : 'default';
 }
 
+/** Who last changed a shared setting. `id` is the CRM user id or `guest:<guestId>`. */
+export function updatedByView(record: {
+  updatedByName?: unknown;
+  updatedByParticipantId?: unknown;
+  updatedById?: unknown;
+} | null | undefined): { id: string | null; name: string } | null {
+  const name = typeof record?.updatedByName === 'string' ? record.updatedByName.trim() : '';
+  if (!name) return null;
+  const participantId = record?.updatedByParticipantId;
+  const id = typeof participantId === 'string' && participantId
+    ? participantId
+    : (record?.updatedById ? String(record.updatedById) : null);
+  return { id, name };
+}
+
 export function experienceView(meeting: any) {
-  const name = meeting?.experience?.updatedByName;
   return {
     layout: currentLayout(meeting),
     theme: currentTheme(meeting),
     updatedAt: meeting?.experience?.updatedAt ?? null,
-    updatedBy: name
-      ? { id: meeting.experience?.updatedById ? String(meeting.experience.updatedById) : null, name }
-      : null,
+    updatedBy: updatedByView(meeting?.experience),
   };
 }
 
 export function clientAudioPolicy(flags: { noiseCancellation: boolean; volumeLeveling: boolean; echoReduction: boolean }) {
   return {
-    /** Browser getUserMedia constraint. On for every participant unless the host turns the room off. */
+    /** Browser getUserMedia constraint. On for every participant unless someone in the room turns it off. */
     noiseSuppression: flags.noiseCancellation,
     /** Browser auto gain. Pairs with the compressor below so levels stay comfortable. */
     autoGainControl: flags.volumeLeveling,
@@ -132,7 +144,11 @@ export function audioFlags(meeting: any) {
 
 export function audioView(meeting: any) {
   const flags = audioFlags(meeting);
-  return { ...flags, clientAudio: clientAudioPolicy(flags) };
+  return {
+    ...flags,
+    clientAudio: clientAudioPolicy(flags),
+    updatedBy: updatedByView(meeting?.audio),
+  };
 }
 
 export function recentReactions(meeting: any, now = Date.now()) {

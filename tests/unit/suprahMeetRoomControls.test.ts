@@ -37,26 +37,37 @@ beforeEach(() => {
   updateMeeting.mockResolvedValue({ modifiedCount: 1 });
 });
 
-it('lets only the host change the shared layout and theme', async () => {
-  await expect(invoke(controller.setLayout, request('participant', 'admin', { layout: 'together' }), response()))
-    .rejects.toMatchObject({ statusCode: 403 });
+it('lets anyone currently in the meeting change the shared layout and names them', async () => {
   const res = response();
-  await invoke(controller.setLayout, request('host', 'employee', { layout: 'Classroom', theme: 'showroom' }), res);
-  expect(meeting.experience).toMatchObject({ layout: 'classroom', theme: 'showroom', updatedByName: 'Host Person' });
+  await invoke(controller.setLayout, request('participant', 'employee', { layout: 'Together', theme: 'showroom' }), res);
+  expect(meeting.experience).toMatchObject({
+    layout: 'together', theme: 'showroom', updatedByParticipantId: 'participant', updatedByName: 'Pat Participant',
+  });
   expect(meeting.save).toHaveBeenCalled();
-  expect(res.json.mock.calls[0][0].data.experience).toMatchObject({ layout: 'classroom', theme: 'showroom' });
+  expect(res.json.mock.calls[0][0].data.experience).toMatchObject({
+    layout: 'together',
+    theme: 'showroom',
+    updatedBy: { id: 'participant', name: 'Pat Participant' },
+  });
+
+  meeting.participants[1].leftAt = new Date();
+  await expect(invoke(controller.setLayout, request('participant', 'admin', { layout: 'classroom' }), response()))
+    .rejects.toMatchObject({ statusCode: 403, message: 'Join the meeting before changing the shared layout.' });
+  await expect(invoke(controller.setLayout, request('outsider', 'manager', { layout: 'classroom' }), response()))
+    .rejects.toMatchObject({ statusCode: 403 });
   await expect(invoke(controller.setLayout, request('host', 'employee', { layout: 'arena' }), response()))
     .rejects.toMatchObject({ statusCode: 400 });
 });
 
-it('saves room audio policy and reports when echo reduction waits for the next media room', async () => {
+it('saves room audio policy from any present participant and names them on the broadcast payload', async () => {
   const res = response();
-  await invoke(controller.setAudioPolicy, request('host', 'employee', { noiseCancellation: false, volumeLeveling: true }), res);
+  await invoke(controller.setAudioPolicy, request('participant', 'employee', { noiseCancellation: false, volumeLeveling: true }), res);
   expect(res.json.mock.calls[0][0].data.audio).toMatchObject({
     noiseCancellation: false,
     volumeLeveling: true,
     echoReduction: true,
     echoReductionTiming: 'on-create',
+    updatedBy: { id: 'participant', name: 'Pat Participant' },
   });
   expect(res.json.mock.calls[0][0].data.audio.clientAudio.noiseSuppression).toBe(false);
   expect(res.json.mock.calls[0][0].data.audio.clientAudio.volumeLeveling.enabled).toBe(true);
@@ -65,9 +76,10 @@ it('saves room audio policy and reports when echo reduction waits for the next m
   await invoke(controller.setAudioPolicy, request('host', 'employee', { echoReduction: false }), echo);
   expect(echo.json.mock.calls[0][0].data.audio.echoReductionTiming).toBe('next-chime-room');
   expect(echo.json.mock.calls[0][0].data.audio.echoReduction).toBe(false);
+  expect(echo.json.mock.calls[0][0].data.audio.updatedBy).toEqual({ id: 'host', name: 'Host Person' });
 
-  await expect(invoke(controller.setAudioPolicy, request('participant', 'manager', { noiseCancellation: false }), response()))
-    .rejects.toMatchObject({ statusCode: 403 });
+  await expect(invoke(controller.setAudioPolicy, request('outsider', 'manager', { noiseCancellation: false }), response()))
+    .rejects.toMatchObject({ statusCode: 403, message: 'Join the meeting before changing the room audio.' });
 });
 
 it('lets a participant raise their own hand and only the host lower someone else', async () => {
@@ -97,6 +109,35 @@ it('stores a short-lived reaction for people already in the room', async () => {
   });
   meeting.participants = [{ crmUserId: 'host', fullName: 'Host Person' }];
   await expect(invoke(controller.sendReaction, request('participant', 'employee', { emoji: '👍' }), response()))
+    .rejects.toMatchObject({ statusCode: 403 });
+});
+
+it('lets a present guest, including a deal-link guest, change layout and audio', async () => {
+  (verifyGuest as jest.Mock).mockReturnValue({
+    guest: true, code: 'MEET-1234', guestId: 'g-deal', name: 'Jane Doe', organizationId: 'org-1',
+    dealLink: true, dealLinkNonce: 1,
+  });
+  meeting.participants.push({ isGuest: true, guestId: 'g-deal', fullName: 'Jane Doe', role: 'participant' });
+  const layout = response();
+  await invoke(controller.guestSetLayout, { params: { code: 'MEET-1234' }, body: { layout: 'classroom', theme: 'midnight' }, headers: {} }, layout);
+  expect(layout.json.mock.calls[0][0].data.experience).toMatchObject({
+    layout: 'classroom',
+    theme: 'midnight',
+    updatedBy: { id: 'guest:g-deal', name: 'Jane Doe' },
+  });
+  expect(meeting.experience.updatedById).toBeUndefined();
+
+  const audio = response();
+  await invoke(controller.guestSetAudioPolicy, { params: { code: 'MEET-1234' }, body: { volumeLeveling: false }, headers: {} }, audio);
+  expect(audio.json.mock.calls[0][0].data.audio).toMatchObject({
+    volumeLeveling: false,
+    updatedBy: { id: 'guest:g-deal', name: 'Jane Doe' },
+  });
+
+  meeting.participants.pop();
+  await expect(invoke(controller.guestSetLayout, { params: { code: 'MEET-1234' }, body: { layout: 'together' }, headers: {} }, response()))
+    .rejects.toMatchObject({ statusCode: 403 });
+  await expect(invoke(controller.guestSetAudioPolicy, { params: { code: 'MEET-1234' }, body: { echoReduction: false }, headers: {} }, response()))
     .rejects.toMatchObject({ statusCode: 403 });
 });
 
