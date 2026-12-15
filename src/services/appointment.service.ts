@@ -31,6 +31,16 @@ import {
   takePlaceRequest,
 } from './appointmentPlace.service';
 import {
+  carNames,
+  carPlaces,
+  carsOfAppointment,
+  checkedCarLocations,
+  checkedVehicleIds,
+  savedVehicleIds,
+  takeCarRequest,
+  withCarLocations,
+} from './appointmentCars.service';
+import {
   appointmentSnapshot,
   assertSalespersonAvailable,
   denverDateTime,
@@ -67,6 +77,8 @@ interface CreateAppointmentData {
   outcomeNotes?: string;
   salespersonUserId?: string | null;
   allowDoubleBooking?: boolean;
+  /** Where a car is for this visit; only when editing (2026-12-15). */
+  carLocations?: unknown;
 }
 
 export interface AppointmentEditOptions {
@@ -201,8 +213,24 @@ async function planRescheduleNotice(appointment: any) {
   return plannedSmsNotice('sending', appointment.startTime);
 }
 
+const sameAddress = (a: string, b: string) => {
+  const addressLine = (place: string) => place.split('\n')[0].replace(/\s+/g, ' ').trim().toLowerCase();
+  return addressLine(a) === addressLine(b);
+};
+
+/** Where the customer is told to go; '' when that can't be read, so an edit is never blocked by it. */
+async function placeToldToCustomer(appointment: any): Promise<string> {
+  try {
+    return await (await import('./appointmentTexts.service')).customerPlaceText(appointment);
+  } catch (error: any) {
+    console.error('[AppointmentService] Could not read where the appointment is:', error?.message);
+    return '';
+  }
+}
+
 const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: { actorName?: string } = {}) => {
-  const { allowDoubleBooking, ...withoutOverlapFlag } = withoutServerOwnedNoticeFields(data);
+  // A car's place is set when editing, where it's checked against the appointment's cars (2026-12-15).
+  const { allowDoubleBooking, carLocations: _carLocations, ...withoutOverlapFlag } = withoutServerOwnedNoticeFields(data);
   data = withoutOverlapFlag;
   // Where it happens (2026-12-11): a store's address and the Suprah Meet room
   // are set here, never by the browser.
@@ -581,13 +609,28 @@ const updateAppointment = async (
   }
 
   updateData = withoutServerOwnedNoticeFields(updateData);
+  // Cars (2026-12-15): checked against this dealership's inventory before they're saved.
+  const carRequest = takeCarRequest(updateData);
+  updateData = carRequest.rest;
+  const pickedCars = carRequest.vehicleIds === undefined ? null : await checkedVehicleIds(orgId, carRequest.vehicleIds);
+  const carsTouched = pickedCars !== null || carRequest.carLocations !== undefined;
+  const carsBefore = carsTouched ? await carsOfAppointment(orgId, appointment) : [];
   // Place (2026-12-11): the store and the Suprah Meet room are server-owned.
-  // Typing a different address unlinks the store (texts then send what was
-  // typed); replacing the room's link
-  // or changing it to a non-video visit removes the room.
-  updateData = takePlaceRequest(updateData).rest;
-  const storeUnlinked = Boolean(appointment.storeCode) && updateData.location !== undefined
-    && String(updateData.location || '').trim() !== String(appointment.location || '').trim();
+  // Staff can pick another store or type a different address (2026-12-15); a
+  // typed address unlinks the store, so texts send what was typed. Replacing
+  // the room's link or changing it to a non-video visit removes the room.
+  const placeRequest = takePlaceRequest(updateData);
+  updateData = placeRequest.rest;
+  const pickedStore = placeRequest.storeCode !== undefined && placeRequest.storeCode !== null && placeRequest.storeCode !== ''
+    ? await resolveAppointmentStore(orgId, placeRequest.storeCode)
+    : null;
+  if (pickedStore) updateData.location = pickedStore.location;
+  const nextLocation = String((updateData.location === undefined ? appointment.location : updateData.location) || '').trim();
+  const locationChanged = nextLocation !== String(appointment.location || '').trim();
+  // The same words can be kept and marked as the address to send.
+  const newlyTyped = placeRequest.typedAddress && !pickedStore && Boolean(nextLocation) && !appointment.locationTyped && !appointment.storeCode;
+  const placeTouched = locationChanged || newlyTyped || Boolean(pickedStore && pickedStore.storeCode !== appointment.storeCode);
+  const placeBefore = placeTouched && options.staffEditor && isCustomerBooking ? await placeToldToCustomer(appointment) : '';
   const roomLink = String(appointment.meetingLink || '').trim();
   const roomReplaced = Boolean(appointment.meetingRoomCode) && (
     (updateData.meetingLink !== undefined && String(updateData.meetingLink || '').trim() !== roomLink)
@@ -610,9 +653,24 @@ const updateAppointment = async (
   const previousStartTime = appointment.startTime;
   const previousEndTime = appointment.endTime;
   Object.assign(appointment, updateData);
-  if (storeUnlinked) {
+  if (pickedStore) {
+    appointment.storeCode = pickedStore.storeCode;
+    appointment.locationTyped = undefined;
+  } else if (placeTouched) {
     appointment.storeCode = undefined;
-    appointment.locationTyped = String(appointment.location || '').trim() ? true : undefined;
+    appointment.locationTyped = nextLocation ? true : undefined;
+  }
+  let carsAfter = carsBefore;
+  if (carsTouched) {
+    if (pickedCars && !sameIds(pickedCars, savedVehicleIds(appointment))) {
+      appointment.vehicleIds = pickedCars.map((id) => new mongoose.Types.ObjectId(id));
+      // Website test drives and online bookings keep their car in its own field too.
+      if (appointment.vehicleId) appointment.vehicleId = appointment.vehicleIds[0];
+      carsAfter = await carsOfAppointment(orgId, appointment);
+    }
+    const places = checkedCarLocations(carRequest.carLocations ?? appointment.carLocations, carsAfter);
+    appointment.carLocations = places.length ? places : undefined;
+    carsAfter = withCarLocations(carsAfter, places);
   }
   if (roomReplaced) {
     if (String(appointment.meetingLink || '').trim() === roomLink) appointment.meetingLink = undefined;
@@ -701,7 +759,16 @@ const updateAppointment = async (
   }
   console.log(`[AppointmentService] Saved. Starting sync...`);
   const actorName = await actorNameFor(userId, options.actorName);
-  await recordAppointmentHistory(appointment, { userId, name: actorName }, 'updated', diffAppointment(before, appointmentSnapshot(appointment)));
+  const changes = diffAppointment(
+    { ...before, cars: carNames(carsBefore), carPlaces: carPlaces(carsBefore) },
+    { ...appointmentSnapshot(appointment), cars: carNames(carsAfter), carPlaces: carPlaces(carsAfter) },
+  );
+  await recordAppointmentHistory(appointment, { userId, name: actorName }, 'updated', changes);
+  // Where the customer goes now, when that's different from what they were told (2026-12-15).
+  const placeNow = placeTouched && options.staffEditor && isCustomerBooking ? await placeToldToCustomer(appointment) : '';
+  const newPlace = sameAddress(placeNow, placeBefore) ? '' : placeNow;
+  // Where a car is parked is for staff, so that change alone doesn't email the customer.
+  const staffOnlyChange = changes.length > 0 && changes.every((change) => change.field === 'carPlaces');
 
   emitToOrg(orgId, 'appointment:status_updated', {
     _id: appointment._id,
@@ -714,7 +781,7 @@ const updateAppointment = async (
   const plannedNotice = appointment.rescheduleNotice;
   if (startTimeChanged && plannedNotice?.status === 'sending') {
     const forStartTime = plannedNotice.forStartTime;
-    notifyCustomerOfReschedule(appointment)
+    (newPlace ? notifyCustomerOfReschedule(appointment, { newPlace }) : notifyCustomerOfReschedule(appointment))
       .then(noticeOutcomeFromSendResult, noticeOutcomeFromSendError)
       .then((outcome) => finishAppointmentSmsNotice(appointment._id, 'rescheduleNotice', forStartTime, outcome))
       .catch((error: any) => {
@@ -724,7 +791,14 @@ const updateAppointment = async (
 
   const repReplaced = salespersonChange && Boolean(previousSalesperson?.userId) && Boolean(nextSalesperson?.userId)
     && String(nextSalesperson?.userId) !== String(previousSalesperson?.userId);
-  if (repReplaced && !startTimeChanged && options.staffEditor) {
+  // One text per edit: a new time's text carries the new address, and a new address's text names the new rep.
+  if (newPlace && !startTimeChanged) {
+    import('./appointmentTexts.service')
+      .then(({ sendPlaceChangeText }) => sendPlaceChangeText(appointment._id, { first: !placeBefore, newRep: repReplaced }))
+      .catch((error: any) => {
+        console.error('[AppointmentService] Failed to text the customer about the new address:', error?.message);
+      });
+  } else if (repReplaced && !startTimeChanged && options.staffEditor) {
     import('./appointmentTexts.service')
       .then(({ sendRepChangeText }) => sendRepChangeText(appointment._id))
       .catch((error: any) => {
@@ -767,7 +841,7 @@ const updateAppointment = async (
   console.log(`[AppointmentService] Sending emails...`);
   let updateBlockedReason: string | null = null;
   let customerUpdateSent = false;
-  if (appointment.guestEmails.length > 0) {
+  if (appointment.guestEmails.length > 0 && !staffOnlyChange) {
     const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
     if (organizer) {
       console.log(`[AppointmentService] Sending update to ${appointment.guestEmails.length} guests...`);
@@ -783,7 +857,7 @@ const updateAppointment = async (
   }
 
   // Send update email to customer booking
-  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email) {
+  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && !staffOnlyChange) {
     const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
     if (organizer) {
       try {

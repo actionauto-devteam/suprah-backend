@@ -494,8 +494,12 @@ export function buildConfirmReplyMessage(timeLabel: string): string {
 
 export const RESCHEDULE_ASK_REPLY = "Got it! What day and time works best for you? We'll get you rebooked.";
 
-export function buildRescheduleNoticeMessage(sender: string, firstName: string, timeLabel: string): string {
-  return `Hi ${firstName}, this is ${sender}. Your appointment has been moved to ${timeLabel}. Reply STOP to opt out.`;
+/** `newPlace`: the address and directions lines, when the address changed in the same edit (2026-12-15). */
+export function buildRescheduleNoticeMessage(sender: string, firstName: string, timeLabel: string, newPlace = ""): string {
+  const moved = `Hi ${firstName}, this is ${sender}. Your appointment has been moved to ${timeLabel}`;
+  return newPlace
+    ? `${moved} and has a new address.\n${newPlace}\nReply STOP to opt out.`
+    : `${moved}. Reply STOP to opt out.`;
 }
 
 function appointmentTextNoticeMeta(appointment: any) {
@@ -764,7 +768,7 @@ export async function sendSystemSms(opts: {
   return toAppointmentTextResult(await sendStaffAttributedSms({ ...opts, actor: await automatedActor(opts.orgId) }));
 }
 
-export async function notifyCustomerOfReschedule(appointment: any): Promise<AppointmentTextResult> {
+export async function notifyCustomerOfReschedule(appointment: any, options: { newPlace?: string } = {}): Promise<AppointmentTextResult> {
   const phone = appointment.customerBooking?.phone;
   if (!phone) return false;
 
@@ -781,13 +785,14 @@ export async function notifyCustomerOfReschedule(appointment: any): Promise<Appo
     }),
   ]);
   const timeLabel = formatApptTimeForSms(new Date(appointment.startTime));
+  const newPlace = options.newPlace || "";
 
   if (delivery.action === "send") {
     try {
       const result = await sendStaffAttributedSms({
         orgId: appointment.organizationId,
         toPhone: phone,
-        body: `Hi ${firstName}, it's ${agentName} from ${dealerName}. Quick update — your appointment has been moved to ${timeLabel}. See you then! Reply STOP to opt out.`,
+        body: `Hi ${firstName}, it's ${agentName} from ${dealerName}. Quick update — your appointment has been moved to ${timeLabel}${newPlace ? ` and has a new address.\n${newPlace}\n` : ". "}See you then! Reply STOP to opt out.`,
         leadId: appointment.leadId,
         actor: { userId: AI_AGENT_ACTOR_ID, name: agentName },
         aiWorkflow: "reschedule_notice",
@@ -801,7 +806,7 @@ export async function notifyCustomerOfReschedule(appointment: any): Promise<Appo
   return sendSystemSms({
     orgId: appointment.organizationId,
     toPhone: phone,
-    body: buildRescheduleNoticeMessage(senderIntro(dealerName, agentNameConfigured ? agentName : null), firstName, timeLabel),
+    body: buildRescheduleNoticeMessage(senderIntro(dealerName, agentNameConfigured ? agentName : null), firstName, timeLabel, newPlace),
     leadId: appointment.leadId,
   });
 }

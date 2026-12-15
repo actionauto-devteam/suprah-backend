@@ -51,6 +51,9 @@ const TRACKED_FIELDS: Array<[string, string]> = [
   ['salesperson', 'Salesperson'],
   ['status', 'Status'],
   ['location', 'Location'],
+  // Filled in by the edit itself, which knows the cars' names (2026-12-15).
+  ['cars', 'Vehicle'],
+  ['carPlaces', 'Vehicle location'],
   ['description', 'Description'],
   ['notes', 'Notes'],
   ['outcomeNotes', 'Outcome notes'],

@@ -15,10 +15,12 @@ import {
   buildNoShowText,
   buildNotInterestedText,
   buildPickNewTimeText,
+  buildPlaceChangeText,
   buildRepChangeText,
   buildSoonText,
   cleanFirstName,
   isRemoteVisit,
+  placeLines,
   vinTail,
   visitLabel,
   whenText,
@@ -105,6 +107,15 @@ async function placeFacts(appointment: any, lead: any) {
     return { storeName: store.name, address: store.address || '', directionsUrl: store.address ? mapsUrl(store.address) : null };
   }
   return { storeName: '', address: String(appointment.location || '').trim().slice(0, 200), directionsUrl: null };
+}
+
+/**
+ * What the customer's texts say about where to go: the address and directions
+ * lines, or '' for a call or when no address is known (2026-12-15).
+ */
+export async function customerPlaceText(appointment: any): Promise<string> {
+  if (isRemoteVisit(appointment.type)) return '';
+  return placeLines(await placeFacts(appointment, await leadFor(appointment))).join('\n');
 }
 
 function basicFacts(appointment: any): AppointmentTextFacts {
@@ -343,6 +354,19 @@ export async function sendStaffCancelText(input: any, now = new Date()): Promise
   if (new Date(appointment.startTime).getTime() <= now.getTime()) return false;
   const url = await createAppointmentBookingLink(appointment).catch(() => null);
   return deliverAppointmentText(appointment, buildCancelledText(await appointmentTextFacts(appointment), url, { greet: true }));
+}
+
+/** Tells the customer their visit is now somewhere else, and who will help them when that changed too (2026-12-15). */
+export async function sendPlaceChangeText(
+  input: any,
+  options: { first?: boolean; newRep?: boolean; now?: Date } = {},
+): Promise<boolean> {
+  const appointment = await loadAppointment(input);
+  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status)) return false;
+  if (new Date(appointment.startTime).getTime() <= (options.now || new Date()).getTime()) return false;
+  const facts = await appointmentTextFacts(appointment);
+  if (!placeLines(facts).length) return false;
+  return deliverAppointmentText(appointment, buildPlaceChangeText(facts, options));
 }
 
 export async function sendRepChangeText(input: any, now = new Date()): Promise<boolean> {

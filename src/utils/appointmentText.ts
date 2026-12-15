@@ -69,7 +69,7 @@ function vehicleWords(facts: AppointmentTextFacts): string {
   return facts.vinTail ? ` for the ${facts.vehicleName} (VIN ending ${facts.vinTail})` : ` for the ${facts.vehicleName}`;
 }
 
-function placeLines(facts: AppointmentTextFacts): string[] {
+export function placeLines(facts: Pick<AppointmentTextFacts, 'remote' | 'storeName' | 'address' | 'directionsUrl'>): string[] {
   if (facts.remote) return [];
   const where = [facts.storeName, facts.address].filter(Boolean).join(', ');
   return [where ? `Address: ${where}` : '', facts.directionsUrl ? `Directions: ${facts.directionsUrl}` : ''].filter(Boolean);
@@ -158,6 +158,17 @@ export function buildCancelledText(facts: AppointmentTextFacts, bookingUrl: stri
 export function buildNotInterestedText(facts: AppointmentTextFacts): string {
   const name = facts.firstName ? `, ${facts.firstName}` : '';
   return `Thanks for letting us know${name}. If anything changes, just text us here.`;
+}
+
+/** The visit is now somewhere else (2026-12-15). `first`: the customer hadn't been given an address before. */
+export function buildPlaceChangeText(facts: AppointmentTextFacts, options: { first?: boolean; newRep?: boolean } = {}): string {
+  const visit = `your ${lower(facts.visit)} on ${whenText(facts.start)}`;
+  return lines([
+    `${hello(facts)}${options.first ? `here is the address for ${visit}.` : `${visit} has a new address.`}`,
+    ...placeLines(facts),
+    options.newRep && facts.repFirstName ? `${facts.repFirstName} will be helping you now.` : '',
+    STOP_LINE,
+  ]);
 }
 
 export function buildRepChangeText(facts: AppointmentTextFacts): string {
