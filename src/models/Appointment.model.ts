@@ -133,6 +133,8 @@ export interface IAppointment extends Document {
   meetingRoomCode?: string;
   /** "Other address" was picked, so the customer's texts send the typed location (2026-12-11). */
   locationTyped?: boolean;
+  /** Where a car is for this visit, when it's not where Inventory says (2026-12-15). Staff only. */
+  carLocations?: Array<{ car: string; location: string }>;
   syncedWithGoogleCalendar: boolean;
   lastSyncedAt?: Date;
 
@@ -342,6 +344,14 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     storeCode: { type: String, trim: true },
     meetingRoomCode: { type: String, trim: true },
     locationTyped: Boolean,
+    carLocations: {
+      type: [{
+        _id: false,
+        car: { type: String, trim: true, required: true },
+        location: { type: String, trim: true, required: true },
+      }],
+      default: undefined,
+    },
     syncedWithGoogleCalendar: { type: Boolean, default: false },
     lastSyncedAt: Date,
     notes: { type: String, trim: true },
