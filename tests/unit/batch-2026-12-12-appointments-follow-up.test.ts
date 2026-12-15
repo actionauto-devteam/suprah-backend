@@ -47,9 +47,9 @@ describe('the Appointments page lists', () => {
     const chain = query([{ _id: 'a' }]);
     appointmentFind.mockReturnValue(chain);
     const body = await list({ startDate: '2026-12-12T07:00:00.000Z', limit: '500' });
-    expect(chain.sort).toHaveBeenCalledWith({ startTime: 1 });
+    expect(chain.sort).toHaveBeenCalledWith({ startTime: 1, _id: 1 });
     expect(appointmentFind.mock.calls[0][0]).toEqual({
-      participants: 'staff-1',
+      $or: [{ participants: { $in: ['staff-1'] } }, { 'salesperson.userId': { $in: ['staff-1'] } }, { 'salesperson.crmUserId': { $in: ['staff-1'] } }],
       status: { $ne: 'cancelled' },
       startTime: { $gte: new Date('2026-12-12T07:00:00.000Z') },
     });
@@ -60,7 +60,7 @@ describe('the Appointments page lists', () => {
     const chain = query([]);
     appointmentFind.mockReturnValue(chain);
     await list({ endDate: '2026-12-12T06:59:59.999Z', sort: 'desc', limit: '500' });
-    expect(chain.sort).toHaveBeenCalledWith({ startTime: -1 });
+    expect(chain.sort).toHaveBeenCalledWith({ startTime: -1, _id: -1 });
     expect(chain.limit).toHaveBeenCalledWith(500);
     expect(appointmentFind.mock.calls[0][0].startTime).toEqual({ $lte: new Date('2026-12-12T06:59:59.999Z') });
   });
@@ -69,6 +69,6 @@ describe('the Appointments page lists', () => {
     const chain = query([]);
     appointmentFind.mockReturnValue(chain);
     await list({ sort: '{"$where":"1"}' });
-    expect(chain.sort).toHaveBeenCalledWith({ startTime: 1 });
+    expect(chain.sort).toHaveBeenCalledWith({ startTime: 1, _id: 1 });
   });
 });
