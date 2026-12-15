@@ -46,7 +46,7 @@ import { cardFailureReason, refundProblemMessage, stripeErrorForLog } from '../u
 import { notifySuperAdmins } from '../services/dealershipPayouts.service';
 import { SUPPORT_EMAIL } from '../utils/userMessages';
 import { SUPRAH_BILLING_ORG, isSuprahBilled } from '../utils/loadBilling';
-import { CUSTOMER_APP_URL, payLinkExpired, payLinkHashFrom, payLinkReturnUrls, payLinkView } from '../utils/invoicePayLink';
+import { CUSTOMER_APP_URL, PayLinkCard, payLinkCardFrom, payLinkExpired, payLinkHashFrom, payLinkReturnUrls, payLinkView } from '../utils/invoicePayLink';
 import { deliverySummary, sendInvoiceToCustomer } from '../services/invoiceDelivery.service';
 
 /** The dealership an invoice belongs to: for Suprah's own shipping invoices, the load's dealership (2026-11-25). */
@@ -1471,10 +1471,41 @@ async function payLinkDealershipName(payment: { organizationId?: unknown; forOrg
   return String(org?.name ?? '').trim();
 }
 
+/** Stripe's receipt and payment type for a payment; without Stripe's answer the payment is still recorded. */
+async function paidDetailsFromIntentId(paymentIntentId: string): Promise<Record<string, unknown>> {
+  try {
+    return await paidDetailsFromIntent(await stripe.paymentIntents.retrieve(paymentIntentId));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The card a paid invoice was paid with, for its receipt (2026-12-15). Asked
+ * from Stripe each time and never saved in Suprah, as the pay page promises.
+ * Without a quick answer the receipt just leaves the card out.
+ */
+async function cardForReceipt(payment: { _id: unknown; status?: string; stripePaymentIntentId?: string }): Promise<PayLinkCard | undefined> {
+  if (payment.status !== 'succeeded' || !payment.stripePaymentIntentId) return undefined;
+  try {
+    const intent = await stripe.paymentIntents.retrieve(
+      payment.stripePaymentIntentId,
+      { expand: ['latest_charge'] },
+      { timeout: 5000, maxNetworkRetries: 0 },
+    );
+    const charge = typeof intent.latest_charge === 'object' ? intent.latest_charge : null;
+    return payLinkCardFrom(charge?.payment_method_details);
+  } catch (error) {
+    logger.warn({ ...stripeErrorForLog(error), paymentId: String(payment._id) }, 'Pay link: receipt shown without the card');
+    return undefined;
+  }
+}
+
 // POST /api/payments/pay-link/view  { secret, left? }
-// What the pay page shows. Back from Stripe's page: a payment Stripe confirms
-// is marked paid (once); after leaving without paying ("left"), the page is
-// closed and the invoice is due again.
+// What the pay page shows: the invoice to pay, or its receipt once it's paid.
+// Back from Stripe's page: a payment Stripe confirms is marked paid (once);
+// after leaving without paying ("left"), the page is closed and the invoice is
+// due again.
 const viewPayLink = asyncHandler(async (req: Request, res: Response) => {
   res.set('Cache-Control', 'no-store');
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -1492,7 +1523,7 @@ const viewPayLink = asyncHandler(async (req: Request, res: Response) => {
           const piId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
           const claimed = await claimPaid(
             { _id: payment._id },
-            { stripeCheckoutSessionId: session.id, ...(piId ? { stripePaymentIntentId: piId } : {}) },
+            { stripeCheckoutSessionId: session.id, ...(piId ? { stripePaymentIntentId: piId, ...(await paidDetailsFromIntentId(piId)) } : {}) },
           );
           if (claimed) await afterPaid(claimed, 'STRIPE_CHECKOUT_RETURN');
         }
@@ -1504,7 +1535,8 @@ const viewPayLink = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  const view = payLinkView(payment, await payLinkDealershipName(payment));
+  const [dealershipName, card] = await Promise.all([payLinkDealershipName(payment), cardForReceipt(payment)]);
+  const view = payLinkView(payment, dealershipName, { card });
   res.json(new ApiResponse(200, view, 'Invoice'));
 });
 

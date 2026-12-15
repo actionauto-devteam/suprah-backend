@@ -7,9 +7,10 @@ import { isAwaitingPayment } from './customerPayments';
  * A customer can pay an invoice from its email or text without a Suprah
  * account. Each link carries a long random secret made for that one invoice
  * (never the invoice number). Suprah keeps only a fingerprint (SHA-256) of the
- * secret, so the database never holds a working link. A link works for 30
- * days and only while the invoice is unpaid; sending the invoice again makes a
- * new link and the old one stops working.
+ * secret, so the database never holds a working link. An unpaid invoice can be
+ * paid with its link for 30 days; sending the invoice again makes a new link
+ * and the old one stops working. Once it's paid, the link opens the receipt
+ * (2026-12-15).
  *
  * The secret sits after "#" in the address, which browsers never send to a
  * server, so it stays out of website and server logs and isn't passed on to
@@ -94,6 +95,7 @@ export interface PayLinkInvoice {
   dueDate?: Date | string | null;
   customerNote?: string | null;
   paidAt?: Date | string | null;
+  refundedAmount?: number | null;
   payLinkExpiresAt?: Date | string | null;
 }
 
@@ -103,6 +105,12 @@ export interface PayLinkLine {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
+}
+
+/** The card on a receipt: its kind and last 4 digits, nothing else. */
+export interface PayLinkCard {
+  brand: string;
+  last4: string;
 }
 
 export interface PayLinkView {
@@ -119,6 +127,9 @@ export interface PayLinkView {
   dueDate?: string;
   customerNote?: string;
   paidAt?: string;
+  /** Paid invoices only: the card, when Stripe says, and what was refunded since. */
+  card?: PayLinkCard;
+  refundedAmount?: number;
   linkExpiresAt?: string;
 }
 
@@ -130,27 +141,41 @@ const isoOf = (value: Date | string | null | undefined): string | undefined => {
 const numberOf = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
+const CARD_NAMES: Record<string, string> = {
+  visa: 'Visa',
+  mastercard: 'Mastercard',
+  amex: 'American Express',
+  discover: 'Discover',
+  diners: 'Diners Club',
+  jcb: 'JCB',
+  unionpay: 'UnionPay',
+};
+
+/** The card from what Stripe says about a payment, or undefined when it wasn't a card. */
+export function payLinkCardFrom(
+  method: { card?: { brand?: string | null; last4?: string | null } | null } | null | undefined,
+): PayLinkCard | undefined {
+  const last4 = method?.card?.last4;
+  if (typeof last4 !== 'string' || !/^\d{4}$/.test(last4)) return undefined;
+  return { brand: CARD_NAMES[String(method?.card?.brand ?? '').toLowerCase()] ?? 'Card', last4 };
+}
+
 /**
- * What the pay page may show for an invoice. Only what's needed to pay it:
- * never the customer's name, email or phone, staff notes, who sent it, or any
- * Stripe or Suprah reference. A paid invoice shows a short confirmation; a
- * cancelled, refunded or expired one shows only which dealership it's from.
+ * What the pay page may show for an invoice. Only what's needed to pay it, or
+ * its receipt once it's paid: never the customer's name, email or phone, staff
+ * notes, who sent it, or any Stripe or Suprah reference. A cancelled, refunded
+ * or expired one shows only which dealership it's from.
  */
-export function payLinkView(invoice: PayLinkInvoice, dealershipName: string, now: Date = new Date()): PayLinkView {
+export function payLinkView(
+  invoice: PayLinkInvoice,
+  dealershipName: string,
+  { now = new Date(), card }: { now?: Date; card?: PayLinkCard } = {},
+): PayLinkView {
   const dealership = String(dealershipName || '').trim();
-  if (invoice.status === 'succeeded') {
-    return {
-      state: 'paid',
-      dealershipName: dealership,
-      invoiceNumber: invoice.invoiceNumber || undefined,
-      amount: numberOf(invoice.amount),
-      currency: invoice.currency || 'usd',
-      paidAt: isoOf(invoice.paidAt),
-    };
-  }
+  const paid = invoice.status === 'succeeded';
   if (invoice.status === 'refunded') return { state: 'refunded', dealershipName: dealership };
-  if (!isAwaitingPayment(invoice.status)) return { state: 'cancelled', dealershipName: dealership };
-  if (payLinkExpired(invoice.payLinkExpiresAt, now)) return { state: 'expired', dealershipName: dealership };
+  if (!paid && !isAwaitingPayment(invoice.status)) return { state: 'cancelled', dealershipName: dealership };
+  if (!paid && payLinkExpired(invoice.payLinkExpiresAt, now)) return { state: 'expired', dealershipName: dealership };
 
   const lines = Array.isArray(invoice.lineItems)
     ? invoice.lineItems.map((line) => ({
@@ -161,8 +186,7 @@ export function payLinkView(invoice: PayLinkInvoice, dealershipName: string, now
       lineTotal: numberOf(line?.lineTotal) ?? 0,
     }))
     : undefined;
-  return {
-    state: 'due',
+  const billed = {
     dealershipName: dealership,
     invoiceNumber: invoice.invoiceNumber || undefined,
     description: invoice.description || undefined,
@@ -172,6 +196,20 @@ export function payLinkView(invoice: PayLinkInvoice, dealershipName: string, now
     taxAmount: numberOf(invoice.taxAmount),
     amount: numberOf(invoice.amount),
     currency: invoice.currency || 'usd',
+  };
+  if (paid) {
+    const refunded = numberOf(invoice.refundedAmount) ?? 0;
+    return {
+      state: 'paid',
+      ...billed,
+      paidAt: isoOf(invoice.paidAt),
+      card,
+      refundedAmount: refunded > 0 ? refunded : undefined,
+    };
+  }
+  return {
+    state: 'due',
+    ...billed,
     dueDate: isoOf(invoice.dueDate),
     customerNote: invoice.customerNote || undefined,
     linkExpiresAt: isoOf(invoice.payLinkExpiresAt),
