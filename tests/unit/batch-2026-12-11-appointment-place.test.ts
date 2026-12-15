@@ -20,10 +20,15 @@ const storeCodeForLead = jest.fn().mockResolvedValue(null);
 const feedbackPageBase = jest.fn();
 const recordAppointmentHistory = jest.fn().mockResolvedValue(undefined);
 const loggerError = jest.fn();
+const vehicleFind = jest.fn();
+const leadFind = jest.fn();
+const sendAutomatedSms = jest.fn();
+const notifyCustomerOfReschedule = jest.fn();
+const sendAppointmentUpdate = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('../../src/models/Appointment.model', () => ({
   __esModule: true,
-  default: { findOne: appointmentFindOne, updateOne: appointmentUpdateOne, create: appointmentCreate },
+  default: { findOne: appointmentFindOne, findById: (id: string) => appointmentFindOne({ _id: id }), updateOne: appointmentUpdateOne, create: appointmentCreate },
 }));
 jest.mock('../../src/models/Meeting.model', () => ({
   __esModule: true,
@@ -36,9 +41,9 @@ jest.mock('../../src/models/CrmUser.model', () => ({
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: userFindById } }));
 jest.mock('../../src/models/lead.model', () => ({
   __esModule: true,
-  default: { findOne: jest.fn(), updateOne: jest.fn(), findOneAndUpdate: jest.fn().mockResolvedValue(null) },
+  default: { find: leadFind, findOne: jest.fn(), updateOne: jest.fn(), findOneAndUpdate: jest.fn().mockResolvedValue(null) },
 }));
-jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { findOne: jest.fn() } }));
+jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { find: vehicleFind, findOne: jest.fn() } }));
 jest.mock('../../src/models/BookingLink.model', () => ({ __esModule: true, default: { findOne: bookingLinkFindOne } }));
 jest.mock('../../src/services/onlineBooking.service', () => ({
   bookingSettingsView,
@@ -69,7 +74,7 @@ jest.mock('../../src/services/notification.service', () => ({
 }));
 jest.mock('../../src/services/email.service', () => ({
   __esModule: true,
-  default: { sendAppointmentInvitation: jest.fn().mockResolvedValue(undefined), sendAppointmentUpdate: jest.fn().mockResolvedValue(undefined) },
+  default: { sendAppointmentInvitation: jest.fn().mockResolvedValue(undefined), sendAppointmentUpdate },
 }));
 jest.mock('../../src/services/customerbooking.service', () => ({
   __esModule: true,
@@ -77,9 +82,9 @@ jest.mock('../../src/services/customerbooking.service', () => ({
 }));
 jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: jest.fn(), emitToOrg: jest.fn() }));
 jest.mock('../../src/services/communication.service', () => ({
-  notifyCustomerOfReschedule: jest.fn().mockResolvedValue(true),
+  notifyCustomerOfReschedule: (...args: unknown[]) => notifyCustomerOfReschedule(...args),
   isSmsOptedOut: jest.fn().mockResolvedValue(false),
-  sendAutomatedSms: jest.fn().mockResolvedValue(true),
+  sendAutomatedSms: (...args: unknown[]) => sendAutomatedSms(...args),
 }));
 
 import appointmentService from '../../src/services/appointment.service';
@@ -94,7 +99,7 @@ import {
   takePlaceRequest,
 } from '../../src/services/appointmentPlace.service';
 import { appointmentTextFacts } from '../../src/services/appointmentTexts.service';
-import { buildBookedText, buildDayBeforeText, buildSoonText, type AppointmentTextFacts } from '../../src/utils/appointmentText';
+import { buildBookedText, buildDayBeforeText, buildPlaceChangeText, buildSoonText, type AppointmentTextFacts } from '../../src/utils/appointmentText';
 
 const ORG = '64b000000000000000000001';
 const STAFF = '64b000000000000000000002';
@@ -165,6 +170,10 @@ beforeEach(() => {
   meetingFindOne.mockReturnValue(chain(null));
   meetingCreate.mockImplementation(async (doc: any) => ({ ...doc }));
   bookingLinkFindOne.mockReturnValue(chain(null));
+  vehicleFind.mockReturnValue(chain([]));
+  leadFind.mockReturnValue(chain([]));
+  sendAutomatedSms.mockResolvedValue(true);
+  notifyCustomerOfReschedule.mockResolvedValue(true);
 });
 
 describe('picking a place on the Schedule form', () => {
@@ -392,7 +401,7 @@ describe('editing an appointment', () => {
 
   it('unlinks the store when a different address is typed', async () => {
     const appointment = savedAppointment({ type: 'test-drive', storeCode: 'orem', location: 'Orem, 123 State St, Orem, UT 84057' });
-    await edit(appointment, { location: '500 Main St, Provo', storeCode: 'lehi' });
+    await edit(appointment, { location: '500 Main St, Provo', locationTyped: true });
     expect(appointment.storeCode).toBeUndefined();
     expect(appointment.location).toBe('500 Main St, Provo');
     expect(appointment.locationTyped).toBe(true);
@@ -432,6 +441,176 @@ describe('editing an appointment', () => {
     expect(meetingFindOneAndUpdate.mock.calls[0][1].$set.title).toBe('Video call with Alex Lee');
     expect(meetingDeleteMany).not.toHaveBeenCalled();
     expect(appointment.meetingRoomCode).toBe('MEET-12345678');
+  });
+});
+
+describe('moving an appointment to another address (2026-12-15)', () => {
+  const OREM = 'Orem, 123 State St, Orem, UT 84057';
+  const visit = (overrides: Record<string, any> = {}) => savedAppointment({
+    type: 'test-drive', storeCode: 'orem', location: OREM,
+    customerBooking: { isCustomerBooking: true, firstName: 'Alex', lastName: 'Lee', email: '', phone: '+18015550142' },
+    ...overrides,
+  });
+  const edit = async (appointment: any, changes: Record<string, any>, options: Record<string, any> = { staffEditor: true }) => {
+    appointmentFindOne.mockImplementation((filter: any) => (filter.organizationId
+      ? { populate: jest.fn().mockResolvedValue(appointment) }
+      : chain(appointment)));
+    crmUserExists.mockResolvedValue(null);
+    await appointmentService.updateAppointment(String(appointment._id), ORG, STAFF, changes as any, options);
+    // The text goes out in the background.
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  const texts = () => sendAutomatedSms.mock.calls.map(([message]) => message.body);
+
+  it('saves the picked store with its Online booking address and texts the customer', async () => {
+    const appointment = visit({ storeCode: undefined, location: '500 Main St, Provo', locationTyped: true });
+    await edit(appointment, { storeCode: 'orem', location: 'typed by the browser' });
+    expect(appointment).toMatchObject({ storeCode: 'orem', location: OREM, locationTyped: undefined });
+    expect(texts()).toHaveLength(1);
+    expect(texts()[0]).toMatch(/^Hi Alex, your test drive on .* has a new address\.\nAddress: Orem, 123 State St, Orem, UT 84057\nDirections: https:\/\/maps\.example\/.*\nReply STOP to opt out\.$/);
+  });
+
+  it('texts a typed address', async () => {
+    const appointment = visit();
+    await edit(appointment, { location: '500 Main St, Provo', locationTyped: true });
+    expect(appointment).toMatchObject({ storeCode: undefined, location: '500 Main St, Provo', locationTyped: true });
+    expect(texts()[0]).toContain('Address: 500 Main St, Provo\nDirections: ');
+  });
+
+  it('refuses a store that is not one of the dealership\'s, and saves nothing', async () => {
+    const appointment = visit();
+    await expect(edit(appointment, { storeCode: 'elsewhere' })).rejects.toMatchObject({ statusCode: 400 });
+    expect(appointment.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the address is the same', {}, { location: `  ${OREM} ` }],
+    ['the same store is picked again', {}, { storeCode: 'orem' }],
+    ['only other details change', {}, { notes: 'Bring keys' }],
+    ['it is a phone call', { type: 'phone' }, { location: '500 Main St', locationTyped: true }],
+    ['it was cancelled', { status: 'cancelled' }, { location: '500 Main St', locationTyped: true }],
+    ['it already started', { startTime: new Date(Date.now() - 60_000) }, { location: '500 Main St', locationTyped: true }],
+    ['there is no phone number', { customerBooking: { isCustomerBooking: true, firstName: 'Alex', lastName: 'Lee', email: 'a@b.co', phone: '' } }, { location: '500 Main St', locationTyped: true }],
+    ['it is a meeting without a customer', { customerBooking: undefined }, { location: '500 Main St', locationTyped: true }],
+  ])('sends nothing when %s', async (_why, overrides, changes) => {
+    await edit(visit(overrides), changes);
+    expect(sendAutomatedSms).not.toHaveBeenCalled();
+  });
+
+  it('only texts for edits made by staff', async () => {
+    await edit(visit(), { location: '500 Main St, Provo', locationTyped: true }, {});
+    expect(sendAutomatedSms).not.toHaveBeenCalled();
+  });
+
+  it('puts the new time and the new address in one text', async () => {
+    const start = inDays(5);
+    await edit(visit(), { storeCode: 'lehi', startTime: start, endTime: new Date(start.getTime() + 3_600_000) });
+    expect(sendAutomatedSms).not.toHaveBeenCalled();
+    expect(notifyCustomerOfReschedule).toHaveBeenCalledTimes(1);
+    expect(notifyCustomerOfReschedule.mock.calls[0][1]).toEqual({ newPlace: 'Address: Lehi' });
+    const { buildRescheduleNoticeMessage } = jest.requireActual('../../src/services/communication.service');
+    expect(buildRescheduleNoticeMessage('Orem Auto', 'Alex', 'Fri, Dec 18 at 3:00 PM', 'Address: Lehi')).toBe(
+      'Hi Alex, this is Orem Auto. Your appointment has been moved to Fri, Dec 18 at 3:00 PM and has a new address.\nAddress: Lehi\nReply STOP to opt out.',
+    );
+    expect(buildRescheduleNoticeMessage('Orem Auto', 'Alex', 'Fri, Dec 18 at 3:00 PM')).toBe(
+      'Hi Alex, this is Orem Auto. Your appointment has been moved to Fri, Dec 18 at 3:00 PM. Reply STOP to opt out.',
+    );
+  });
+
+  it('still saves the edit when the address text fails', async () => {
+    sendAutomatedSms.mockRejectedValue(new Error('text service down'));
+    const appointment = visit();
+    await edit(appointment, { location: '500 Main St, Provo', locationTyped: true });
+    expect(appointment.save).toHaveBeenCalledTimes(1);
+  });
+
+  it('words a first address and a new rep in the same text', () => {
+    const facts: AppointmentTextFacts = {
+      firstName: '', visit: 'Test drive', start: new Date('2026-12-18T22:00:00.000Z'), vehicleName: '', vinTail: '', moreVehicles: 0,
+      storeName: 'Lehi', address: '', directionsUrl: null, repFirstName: 'Maria',
+    };
+    expect(buildPlaceChangeText(facts, { first: true, newRep: true })).toBe(
+      'Hi, here is the address for your test drive on Fri, Dec 18 at 3:00 PM.\nAddress: Lehi\nMaria will be helping you now.\nReply STOP to opt out.',
+    );
+  });
+});
+
+describe('changing an appointment\'s cars (2026-12-15)', () => {
+  const CIVIC = '64b0000000000000000000c1';
+  const CAMRY = '64b0000000000000000000c2';
+  const INVENTORY = [
+    { _id: CIVIC, organizationId: ORG, year: 2022, make: 'Honda', modelName: 'Civic', stockNumber: 'M1', vin: '1hgcv1f34na123456', dealerCity: 'Orem', dealerState: 'UT', dealerZip: '84057' },
+    { _id: CAMRY, organizationId: ORG, year: 2023, make: 'Toyota', modelName: 'Camry', stockNumber: 'M2', vin: '4t1b11hk5ku654321' },
+    { _id: '64b0000000000000000000c3', organizationId: 'another-dealership', year: 2020, make: 'Ford', modelName: 'F-150' },
+  ];
+  const edit = async (appointment: any, changes: Record<string, any>) => {
+    vehicleFind.mockImplementation((filter: any) => chain(INVENTORY.filter((car) => filter.organizationId === car.organizationId && filter._id.$in.includes(car._id))));
+    appointmentFindOne.mockReturnValueOnce({ populate: jest.fn().mockResolvedValue(appointment) });
+    crmUserExists.mockResolvedValue(null);
+    userFindById.mockReturnValue(chain({ name: 'Sam Staff', email: 'sam@example.com' }));
+    await appointmentService.updateAppointment(String(appointment._id), ORG, STAFF, changes as any, { staffEditor: true });
+    return recordAppointmentHistory.mock.calls[0][3];
+  };
+  const visit = (overrides: Record<string, any> = {}) => savedAppointment({
+    type: 'test-drive', vehicleIds: [CIVIC],
+    customerBooking: { isCustomerBooking: true, firstName: 'Alex', lastName: 'Lee', email: 'alex@example.com', phone: '' },
+    ...overrides,
+  });
+
+  it('saves another car and writes both names in the history', async () => {
+    const appointment = visit();
+    const changes = await edit(appointment, { vehicleIds: [CAMRY, CAMRY] });
+    expect(appointment.vehicleIds.map(String)).toEqual([CAMRY]);
+    expect(appointment.vehicleId).toBeUndefined();
+    expect(changes).toEqual([{ field: 'cars', label: 'Vehicle', from: '2022 Honda Civic', to: '2023 Toyota Camry' }]);
+    expect(sendAppointmentUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a website test drive\'s own car field in step, and can remove every car', async () => {
+    const appointment = visit({ vehicleIds: [], vehicleId: CIVIC });
+    await edit(appointment, { vehicleIds: [CAMRY] });
+    expect(String(appointment.vehicleId)).toBe(CAMRY);
+    recordAppointmentHistory.mockClear();
+    await edit(appointment, { vehicleIds: [] });
+    expect(appointment.vehicleIds).toEqual([]);
+    expect(appointment.vehicleId).toBeUndefined();
+  });
+
+  it.each([
+    ['another dealership\'s car', ['64b0000000000000000000c3']],
+    ['something that is not a car', ['x']],
+    ['a query instead of a list', { $ne: null }],
+    ['too many cars', Array.from({ length: 31 }, (_, index) => `64b00000000000000000${String(index).padStart(4, '0')}`)],
+  ])('refuses %s', async (_what, vehicleIds) => {
+    const appointment = visit();
+    await expect(edit(appointment, { vehicleIds })).rejects.toMatchObject({ statusCode: 400 });
+    expect(appointment.save).not.toHaveBeenCalled();
+  });
+
+  it('saves where a car is for this visit only, without emailing the customer', async () => {
+    const appointment = visit();
+    const changes = await edit(appointment, { carLocations: [
+      { car: CIVIC, location: '  Lehi   lot ' }, { car: CAMRY, location: 'Not on this appointment' }, null, { car: CIVIC },
+    ] });
+    expect(appointment.carLocations).toEqual([{ car: CIVIC, location: 'Lehi lot' }]);
+    expect(changes).toEqual([{ field: 'carPlaces', label: 'Vehicle location', from: 'none', to: '2022 Honda Civic: Lehi lot' }]);
+    expect(sendAppointmentUpdate).not.toHaveBeenCalled();
+  });
+
+  it('goes back to Inventory\'s location when it is cleared or the same, or the car is removed', async () => {
+    const saved = () => visit({ carLocations: [{ car: CIVIC, location: 'Lehi lot' }] });
+    for (const changes of [
+      { carLocations: [] },
+      { carLocations: [{ car: CIVIC, location: 'orem, ut, 84057' }] },
+      { vehicleIds: [CAMRY] },
+    ]) {
+      const appointment = saved();
+      await edit(appointment, changes);
+      expect(appointment.carLocations).toBeUndefined();
+    }
+    const kept = saved();
+    await edit(kept, { vehicleIds: [CIVIC, CAMRY] });
+    expect(kept.carLocations).toEqual([{ car: CIVIC, location: 'Lehi lot' }]);
   });
 });
 

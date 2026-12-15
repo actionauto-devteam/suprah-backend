@@ -19,8 +19,12 @@ const mockService = { updateAppointment: jest.fn(), cancelAppointment: jest.fn()
 const mockViewer = jest.fn();
 const mockRole = jest.fn();
 const mockPeople = jest.fn();
+const mockVehicleFind = jest.fn();
+const mockLeadFind = jest.fn();
 
 jest.mock('../../src/models/Appointment.model', () => ({ __esModule: true, default: mockAppointment }));
+jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { find: mockVehicleFind } }));
+jest.mock('../../src/models/lead.model', () => ({ __esModule: true, default: { find: mockLeadFind } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findOne: mockUserFindOne } }));
 jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { findOne: mockCrmFindOne } }));
 jest.mock('../../src/services/appointment.service', () => ({ __esModule: true, default: mockService }));
@@ -36,7 +40,7 @@ jest.mock('../../src/services/appointmentHistory.service', () => ({
 jest.mock('../../src/utils/socketEmitter', () => ({ emitToOrg: jest.fn(), emitToUser: jest.fn() }));
 
 import { crmCalendarController } from '../../src/controllers/crmCalendar.controller';
-import { getAppointmentAccess, getAppointmentStaff } from '../../src/controllers/appointmentAccess.controller';
+import { getAppointmentAccess, getAppointmentCars, getAppointmentStaff } from '../../src/controllers/appointmentAccess.controller';
 import { NOT_YOURS_MESSAGE, canChangeAppointment, canRemoveAppointment, isOpenWebsiteBooking } from '../../src/services/appointmentAccess.service';
 
 const me = { _id: ME_CRM, email: 'Me@Dealer.com', role: 'employee', organizationId: ORG };
@@ -160,7 +164,7 @@ describe('whose appointments the list shows', () => {
     // The list shows names, and an account that can't be found comes back empty.
     const shown = [{ _id: 'a', title: 'Mine', createdBy: null, participants: [] }, { _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER } }];
     const { body } = await listFilter({ staff: 'all' }, shown, [mine, theirs]);
-    expect(body.data).toEqual([{ ...shown[0], canChange: true }, { ...shown[1], canChange: false }]);
+    expect(body.data).toEqual([{ ...shown[0], canChange: true, cars: [] }, { ...shown[1], canChange: false, cars: [] }]);
     expect(mockAppointment.find.mock.calls[1][0]).toEqual({ _id: { $in: ['a', 'b'] } });
 
     mockAppointment.find.mockReset();
@@ -169,7 +173,7 @@ describe('whose appointments the list shows', () => {
 
     // My own list needs no second look.
     mockAppointment.find.mockReset();
-    expect((await listFilter({}, [{ _id: 'a' }])).body.data).toEqual([{ _id: 'a', canChange: true }]);
+    expect((await listFilter({}, [{ _id: 'a' }])).body.data).toEqual([{ _id: 'a', canChange: true, cars: [] }]);
     expect(mockAppointment.find).toHaveBeenCalledTimes(1);
   });
 
@@ -276,6 +280,65 @@ describe('who can change an appointment', () => {
     expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: false, canRemove: false });
     mockViewer.mockRejectedValueOnce(new Error('database down'));
     await expect(call(getAppointmentAccess, {})).rejects.toThrow('database down');
+  });
+});
+
+describe('the cars on each appointment', () => {
+  const CIVIC = '650000000000000000000c01';
+  const CAMRY = '650000000000000000000c02';
+  const THEIRS = '650000000000000000000c03';
+  const LEAD = '650000000000000000000d01';
+  const TYPED_LEAD = '650000000000000000000d02';
+  const INVENTORY = [
+    { _id: CIVIC, organizationId: ORG, year: 2022, make: 'Honda', modelName: 'Civic', trim: 'EX', stockNumber: 'M21704', vin: '1hgcv1f34na123456', dealerCity: 'Orem', dealerState: 'UT', dealerZip: '84057', price: 21000, images: ['civic.jpg', 'b.jpg'] },
+    { _id: CAMRY, organizationId: ORG, year: 2023, make: 'Toyota', modelName: 'Camry', stockNumber: 'M2', vin: '4T1B11HK5KU654321' },
+    { _id: THEIRS, organizationId: 'another-dealership', year: 2020, make: 'Ford', modelName: 'F-150' },
+  ];
+  const LEADS = [
+    { _id: LEAD, organizationId: ORG, vehicleId: CAMRY, vehicle: { year: '2023', make: 'toyota', model: 'camry' } },
+    { _id: TYPED_LEAD, organizationId: ORG, vehicle: { year: '2019', make: 'Ford', model: 'F-150', stock: 'T9', vin: '1ftew1ep5kfa99887' } },
+  ];
+  beforeEach(() => {
+    mockVehicleFind.mockImplementation((filter: any) => answer(INVENTORY.filter((car) => car.organizationId === filter.organizationId && filter._id.$in.includes(car._id))));
+    mockLeadFind.mockImplementation((filter: any) => answer(LEADS.filter((lead) => filter.organizationId.$in.map(String).includes(lead.organizationId) && filter._id.$in.includes(lead._id))));
+  });
+
+  it('finds them on the appointment, a website booking or the lead, in that order, with few reads', async () => {
+    const rows = [
+      { _id: 'picked', vehicleIds: [CIVIC, CAMRY], leadId: TYPED_LEAD },
+      { _id: 'website', vehicleId: CIVIC },
+      { _id: 'lead', leadId: LEAD },
+      { _id: 'typed', leadId: TYPED_LEAD, vehicleIds: [] },
+      { _id: 'gone', vehicleIds: [THEIRS] },
+      { _id: 'none' },
+    ];
+    const { body } = await listFilter({}, rows);
+    const names = Object.fromEntries(body.data.map((row: any) => [row._id, row.cars.map((car: any) => `${car.name} (${car.source})`)]));
+    expect(names).toEqual({
+      picked: ['2022 Honda Civic EX (appointment)', '2023 Toyota Camry (appointment)'],
+      website: ['2022 Honda Civic EX (appointment)'],
+      lead: ['2023 Toyota Camry (lead)'],
+      typed: ['2019 Ford F-150 (lead)'],
+      gone: [],
+      none: [],
+    });
+    expect(body.data[0].cars[0]).toEqual({
+      key: CIVIC, vehicleId: CIVIC, name: '2022 Honda Civic EX', year: '2022', make: 'Honda', model: 'Civic', trim: 'EX',
+      stockNumber: 'M21704', vin: '1HGCV1F34NA123456', inventoryLocation: 'Orem, UT, 84057', location: 'Orem, UT, 84057', source: 'appointment',
+    });
+    expect(body.data[3].cars[0]).toMatchObject({ key: 'lead:2019 ford f-150', vehicleId: null, stockNumber: 'T9', inventoryLocation: '' });
+    expect(mockVehicleFind.mock.calls.length + mockLeadFind.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it('opens one appointment\'s cars with a photo, price and where each one is for this visit', async () => {
+    stored({ vehicleIds: [CIVIC], carLocations: [{ car: CIVIC, location: 'Lehi lot' }] });
+    const { data } = await call(getAppointmentCars, {});
+    expect(mockAppointment.findOne).toHaveBeenCalledWith({ _id: APT, organizationId: ORG });
+    expect(data).toHaveLength(1);
+    expect(data[0]).toMatchObject({ location: 'Lehi lot', inventoryLocation: 'Orem, UT, 84057', image: 'civic.jpg', price: 21000 });
+    stored(null);
+    await expect(call(getAppointmentCars, {})).rejects.toMatchObject({ statusCode: 404 });
+    await expect(call(getAppointmentCars, { params: { id: 'x' } })).rejects.toMatchObject({ statusCode: 404 });
   });
 });
 
