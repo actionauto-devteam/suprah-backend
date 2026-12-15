@@ -16,6 +16,7 @@ import { refreshAppointmentMeetRoom } from '../services/appointmentPlace.service
 import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAccess.service';
 import { bookedToday } from '../services/appointmentBookedToday.service';
 import { appointmentListFilter, assertMayChangeAppointment, withChangeAccess } from '../services/appointmentAccess.service';
+import { withCars } from '../services/appointmentCars.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -239,7 +240,7 @@ export const crmCalendarController = {
     const total = await Appointment.countDocuments(filter);
 
     res.json({
-      data: await withChangeAccess(req.crmUser, orgId, appointments, listed.mine),
+      data: await withCars(orgId, await withChangeAccess(req.crmUser, orgId, appointments, listed.mine)),
       total,
       skip: Number(skip),
       limit: Number(limit),

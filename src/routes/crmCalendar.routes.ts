@@ -2,7 +2,7 @@ import express from 'express';
 import crmCalendarController from '../controllers/crmCalendar.controller';
 import crmAuth from '../middleware/crmAuth.middleware';
 import { getAppointmentLocations } from '../controllers/appointmentPlace.controller';
-import { getAppointmentAccess, getAppointmentStaff } from '../controllers/appointmentAccess.controller';
+import { getAppointmentAccess, getAppointmentCars, getAppointmentStaff } from '../controllers/appointmentAccess.controller';
 
 const router = express.Router();
 
@@ -19,6 +19,7 @@ router.get('/appointment-staff', getAppointmentStaff);
 router.get('/appointments', crmCalendarController.getAppointments);
 router.post('/appointments', crmCalendarController.createAppointment);
 router.get('/appointments/:id/access', getAppointmentAccess);
+router.get('/appointments/:id/cars', getAppointmentCars);
 router.put('/appointments/:id', crmCalendarController.updateAppointment);
 router.post('/appointments/:id/cancel', crmCalendarController.cancelAppointment);
 router.post('/appointments/:id/status', crmCalendarController.updateStatus);
