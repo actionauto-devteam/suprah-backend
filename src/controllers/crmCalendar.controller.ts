@@ -15,6 +15,7 @@ import { sendBookedText, sendStaffCancelText } from '../services/appointmentText
 import { refreshAppointmentMeetRoom } from '../services/appointmentPlace.service';
 import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAccess.service';
 import { bookedToday } from '../services/appointmentBookedToday.service';
+import { appointmentListFilter, withChangeAccess } from '../services/appointmentAccess.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -207,16 +208,18 @@ export const crmCalendarController = {
    * 6. Get Appointments
    */
   getAppointments: asyncHandler(async (req: Request, res: Response) => {
-    const crmUserId = (req.crmUser as any)._id.toString();
-    const { skip = 0, limit = 2500, startDate, endDate, sort } = req.query;
+    const orgId = String((req.crmUser as any).organizationId || '');
+    const { skip = 0, limit = 2500, startDate, endDate, sort, staff, history } = req.query;
     // Newest first when asked (2026-12-12): the Appointments page reads past
     // appointments this way so a long history never hides the recent ones.
     const order = sort === 'desc' ? -1 : 1;
 
-    const filter: any = {
-      participants: crmUserId,
-      status: { $ne: 'cancelled' },
-    };
+    // Whose appointments (2026-12-15): yours, the whole team's customer
+    // appointments ("all"), or one team member's customer appointments.
+    // "history" lists those people's finished and cancelled customer appointments.
+    const showHistory = history === 'true';
+    const listed = await appointmentListFilter(req.crmUser, orgId, { staff, history: showHistory });
+    const filter: any = listed.filter;
 
     if (startDate || endDate) {
       filter.startTime = {};
@@ -227,7 +230,8 @@ export const crmCalendarController = {
     const appointments = await Appointment
       .find(filter)
       .populate('createdBy participants', 'fullName name email avatar') // SENIOR FIX: Populate for UI
-      .sort({ startTime: order })
+      // Same start time: a fixed order, so reading the list in parts never skips one.
+      .sort(showHistory ? { updatedAt: -1, _id: -1 } : { startTime: order, _id: order })
       .skip(Number(skip))
       .limit(Number(limit))
       .lean();
@@ -235,7 +239,7 @@ export const crmCalendarController = {
     const total = await Appointment.countDocuments(filter);
 
     res.json({
-      data: appointments,
+      data: await withChangeAccess(req.crmUser, orgId, appointments, listed.mine),
       total,
       skip: Number(skip),
       limit: Number(limit),
