@@ -15,7 +15,7 @@ import { sendBookedText, sendStaffCancelText } from '../services/appointmentText
 import { refreshAppointmentMeetRoom } from '../services/appointmentPlace.service';
 import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAccess.service';
 import { bookedToday } from '../services/appointmentBookedToday.service';
-import { appointmentListFilter, withChangeAccess } from '../services/appointmentAccess.service';
+import { appointmentListFilter, assertMayChangeAppointment, withChangeAccess } from '../services/appointmentAccess.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -274,13 +274,15 @@ export const crmCalendarController = {
     const crmUserId = (req.crmUser as any)._id.toString();
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
+    // Only the person who booked it, the person it's assigned to, or a manager (2026-12-15).
+    await assertMayChangeAppointment(req.crmUser, orgId, id);
 
     const appointment = await appointmentService.updateAppointment(
       id,
       orgId,
       crmUserId,
       req.body,
-      { staffEditor: true, actorName: crmActorName(req) }
+      { staffEditor: true, actorName: crmActorName(req), accessChecked: true }
     );
 
     res.json({
@@ -297,13 +299,14 @@ export const crmCalendarController = {
     const crmUserId = (req.crmUser as any)._id.toString();
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
+    await assertMayChangeAppointment(req.crmUser, orgId, id, 'remove');
     const before: any = await Appointment.findOne({ _id: id, organizationId: orgId }).select('status').lean();
 
     const appointment = await appointmentService.cancelAppointment(
       id,
       orgId,
       crmUserId,
-      { staffEditor: true, actorName: crmActorName(req) }
+      { staffEditor: true, actorName: crmActorName(req), accessChecked: true }
     );
     if (req.body?.textCustomer === true && ['scheduled', 'confirmed'].includes(String(before?.status))) {
       textInBackground('Cancel text', () => sendStaffCancelText(appointment._id));
@@ -327,8 +330,10 @@ export const crmCalendarController = {
     if (!['scheduled', 'confirmed', 'cancelled', 'completed', 'no-show'].includes(status)) {
       throw new ApiError(400, 'Invalid status');
     }
+    // Marking Completed or No-show is a change too (2026-12-15).
+    await assertMayChangeAppointment(req.crmUser, orgId, id);
 
-    // Direct update — CRM staff can update any booking in their org without creator check
+    // Direct update — the check above decides who may mark it (booker, assigned person or manager)
     const current = await Appointment.findOne({ _id: id, organizationId: orgId });
     if (!current) throw new ApiError(404, 'Appointment not found');
 
@@ -386,10 +391,12 @@ export const crmCalendarController = {
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
 
+    await assertMayChangeAppointment(req.crmUser, orgId, id, 'remove');
     const result = await appointmentService.deleteAppointment(
       id,
       orgId,
-      crmUserId
+      crmUserId,
+      { accessChecked: true }
     );
 
     res.json({

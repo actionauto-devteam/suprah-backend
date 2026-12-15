@@ -72,6 +72,8 @@ interface CreateAppointmentData {
 export interface AppointmentEditOptions {
   staffEditor?: boolean;
   actorName?: string;
+  /** The CRM Appointments page already checked the booker / assigned person / manager rule (2026-12-15). */
+  accessChecked?: boolean;
 }
 
 async function actorNameFor(userId: string, given?: string): Promise<string> {
@@ -553,7 +555,7 @@ const updateAppointment = async (
   const isCustomerBooking = Boolean(appointment.customerBooking?.isCustomerBooking);
   const staffMayEdit = Boolean(options.staffEditor) && isCustomerBooking;
 
-  if (!isCreator && !isParticipant && !staffMayEdit) {
+  if (!options.accessChecked && !isCreator && !isParticipant && !staffMayEdit) {
     throw new ApiError(403, 'Not authorized to update this appointment');
   }
 
@@ -810,7 +812,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   }
 
   const staffMayCancel = Boolean(options.staffEditor) && Boolean(appointment.customerBooking?.isCustomerBooking);
-  if (appointment.createdBy._id.toString() !== userId && !staffMayCancel) {
+  if (!options.accessChecked && appointment.createdBy._id.toString() !== userId && !staffMayCancel) {
     throw new ApiError(403, 'Only the creator can cancel this appointment');
   }
 
@@ -902,7 +904,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   return appointment;
 };
 
-const deleteAppointment = async (appointmentId: string, orgId: string, userId: string) => {
+const deleteAppointment = async (appointmentId: string, orgId: string, userId: string, options: Pick<AppointmentEditOptions, 'accessChecked'> = {}) => {
   const appointment = await Appointment.findOne({ _id: appointmentId, organizationId: orgId })
     .populate('createdBy', 'name fullName email');
 
@@ -910,7 +912,7 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
     throw new ApiError(404, 'Appointment not found');
   }
 
-  if (appointment.createdBy._id.toString() !== userId) {
+  if (!options.accessChecked && appointment.createdBy._id.toString() !== userId) {
     throw new ApiError(403, 'Only the creator can delete this appointment');
   }
 
