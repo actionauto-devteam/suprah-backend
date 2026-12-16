@@ -93,6 +93,16 @@ export interface IPayment extends Document {
   payLinkSentAt?: Date;
   /** When that link stops working. */
   payLinkExpiresAt?: Date;
+  /**
+   * Where the customer last asked for their receipt on the pay page, after
+   * paying (2026-12-16). Typed by whoever has the link, so it's only for
+   * Stripe's receipts: it never replaces customerEmail, which decides whose
+   * Suprah account shows the invoice.
+   */
+  receiptEmail?: string;
+  receiptEmailAt?: Date;
+  /** How many times a receipt was asked for that way (limited per invoice). */
+  receiptEmailCount?: number;
 
   createdBy: mongoose.Types.ObjectId;
   createdAt: Date;
@@ -183,6 +193,9 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     payLinkHash: { type: String, select: false, index: { unique: true, sparse: true } },
     payLinkSentAt: { type: Date },
     payLinkExpiresAt: { type: Date },
+    receiptEmail: { type: String, trim: true, lowercase: true, maxlength: 254 },
+    receiptEmailAt: { type: Date },
+    receiptEmailCount: { type: Number, min: 0 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true }

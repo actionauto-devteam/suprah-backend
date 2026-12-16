@@ -55,6 +55,7 @@ router.post('/webhook', paymentController.handleStripeWebhook);
 // link's secret is checked on every request; nothing else is reachable here.
 router.post('/pay-link/view', payLinkLimiter('view', 60), paymentController.viewPayLink);
 router.post('/pay-link/checkout', payLinkLimiter('checkout', 15), paymentController.payWithPayLink);
+router.post('/pay-link/email-receipt', payLinkLimiter('receipt', 10), paymentController.emailPayLinkReceipt);
 
 router.use(auth());
 
