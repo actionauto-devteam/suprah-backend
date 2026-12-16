@@ -7,7 +7,7 @@ jest.mock('stripe', () => {
   const instance = {
     webhooks: { constructEvent: jest.fn() },
     paymentIntents: { retrieve: jest.fn(), create: jest.fn(), cancel: jest.fn() },
-    charges: { retrieve: jest.fn() },
+    charges: { retrieve: jest.fn(), update: jest.fn() },
     customers: { list: jest.fn(), create: jest.fn(), retrieve: jest.fn((id: string) => Promise.resolve({ id })) },
     checkout: { sessions: { retrieve: jest.fn(), create: jest.fn(), expire: jest.fn() } },
     accounts: { retrieve: jest.fn(), create: jest.fn() },
@@ -94,10 +94,12 @@ import {
   payLinkReturnUrls,
   payLinkUrl,
   payLinkView,
+  receiptEmailFrom,
 } from '../../src/utils/invoicePayLink';
 import { deliverySummary, emailInvoiceInBackground, sendInvoiceToCustomer } from '../../src/services/invoiceDelivery.service';
 import { resendLoadInvoice } from '../../src/services/loadBilling.service';
 import Load from '../../src/models/Load.model';
+import ReferralService from '../../src/services/referral.service';
 import { redactForLog } from '../../src/utils/logRedaction';
 import fs from 'fs';
 import path from 'path';
@@ -260,12 +262,19 @@ describe('pay links: what the pay page shows', () => {
       state: 'paid', dealershipName: 'Action Auto Utah', invoiceNumber: 'INV-202612-0007', description: 'Window tint',
       lineItems: [{ label: 'Window tint', kind: 'product', quantity: 1, unitPrice: 250, lineTotal: 250 }],
       subtotal: 250, taxRate: 7.25, taxAmount: 18.13, amount: 268.13, currency: 'usd', paidAt: paidAt.toISOString(),
-      card: { brand: 'Visa', last4: '4242' },
+      card: { brand: 'Visa', last4: '4242' }, receiptEmailed: true,
     });
     for (const field of [...PRIVATE, 'stripeChargeId', 'stripePaymentIntentId', 'receiptUrl']) expect(receipt).not.toHaveProperty(field);
     // Part of it refunded since: the receipt says so.
     expect(payLinkView({ ...paid, refundedAmount: 50 } as any, 'Action Auto Utah').refundedAmount).toBe(50);
     expect(payLinkView({ ...paid, refundedAmount: 0 } as any, 'Action Auto Utah').refundedAmount).toBeUndefined();
+    // Whether Stripe has an email for the receipt, never which one (2026-12-16).
+    const textOnly = { ...paid, customerEmail: undefined };
+    expect(payLinkView(textOnly as any, 'Action Auto Utah').receiptEmailed).toBe(false);
+    expect(payLinkView(textOnly as any, 'Action Auto Utah', { receiptEmailed: true }).receiptEmailed).toBe(true);
+    const asked = payLinkView({ ...textOnly, receiptEmail: 'new@example.com' } as any, 'Action Auto Utah');
+    expect(asked.receiptEmailed).toBe(true);
+    expect(JSON.stringify(asked)).not.toContain('new@example.com');
   });
 
   it("a receipt shows only the card's kind and last 4 digits, and only for a card", () => {
@@ -475,6 +484,117 @@ describe('pay links: sending an invoice', () => {
     expect(deliverySummary({ email: 'sent', text: 'opted_out' })).toBe('Invoice sent by email with a link to pay. No text was sent because the customer replied STOP to texts from your dealership.');
     expect(deliverySummary({ email: 'failed', text: 'sent' })).toBe("Invoice sent by text with a link to pay. The email didn't go through, so check the customer's email address.");
     expect(deliverySummary({ email: 'sent', text: 'not_asked' })).toBe('Invoice sent by email with a link to pay.');
+    expect(deliverySummary({ email: 'no_email', text: 'sent' })).toBe('Invoice sent by text with a link to pay.');
+  });
+});
+
+describe('invoices for a customer with only a phone number (2026-12-16)', () => {
+  const STAFF = { _id: 'staff-1', role: 'employee', name: 'Sam' };
+  const request = (body: Record<string, unknown>) =>
+    call(paymentController.createPayment, { user: STAFF, orgId: ORG_ID, body: { customerName: 'Pat Lee', description: 'Window tint', amount: 250, ...body } });
+  const textOnly = (fields: Record<string, unknown> = {}) => invoice({ customerEmail: undefined, ...fields });
+  const send = (fields: Record<string, unknown> = {}) => {
+    payments.findOneAndUpdate.mockResolvedValueOnce(textOnly(fields));
+    return sendInvoiceToCustomer(PAYMENT_ID, {
+      text: true, sender: { userId: 'staff-1', name: 'Sam' }, portalNotice: { title: 't', message: 'm' },
+    }).catch((error) => error);
+  };
+  beforeEach(() => payments.create.mockImplementation((doc: any) => Promise.resolve({ _id: PAYMENT_ID, ...doc })));
+
+  it('can be made without an email when the number gets texts and invoice texts are on', async () => {
+    const { res, error } = await request({ customerPhone: '(801) 555-0100' });
+    expect(error).toBeUndefined();
+    expect(res.statusCode).toBe(201);
+    const saved = payments.create.mock.calls[0][0];
+    expect(saved).toMatchObject({ customerId: '+18015550100', customerPhone: '(801) 555-0100', amount: 250 });
+    expect(saved.customerEmail).toBeUndefined();
+
+    // With an email, nothing changes: it's the customer's id, and any phone number is fine.
+    await request({ customerEmail: 'Pat@Example.com', customerPhone: 'ext 5' });
+    expect(payments.create.mock.calls[1][0]).toMatchObject({ customerId: 'pat@example.com', customerEmail: 'pat@example.com' });
+  });
+
+  it('says what to fix when there is no way to send it, and saves nothing', async () => {
+    const refused = async (body: Record<string, unknown>) => (await request(body)).error;
+    expect(await refused({})).toMatchObject({ statusCode: 400, message: "Enter the customer's name, their email or phone number, and a description of the payment." });
+    expect(await refused({ customerPhone: '555-0100' })).toMatchObject({ statusCode: 400, message: "The phone number is missing digits. Fix it, or add the customer's email." });
+    expect(await refused({ customerEmail: 'nope', customerPhone: '(801) 555-0100' })).toMatchObject({ statusCode: 400, message: expect.stringMatching(/email address/) });
+    textsSwitch(false);
+    clearInvoiceTextsCache();
+    expect(await refused({ customerPhone: '(801) 555-0100' })).toMatchObject({ statusCode: 400, message: expect.stringMatching(/Add the customer's email\. Invoice texts are turned off/) });
+    expect(payments.create).not.toHaveBeenCalled();
+  });
+
+  it('staff find it by phone number, however it was typed, and by the email the customer added', async () => {
+    const listed = { sort: jest.fn(() => listed), skip: jest.fn(() => listed), limit: jest.fn(() => listed), populate: jest.fn(() => listed), select: jest.fn(() => listed), lean: jest.fn(() => Promise.resolve([])), then: (done: any) => Promise.resolve([]).then(done) } as any;
+    const search = async (text: string) => {
+      payments.find.mockReturnValueOnce(listed);
+      payments.countDocuments?.mockResolvedValueOnce(0);
+      await call(paymentController.getPayments, { user: STAFF, orgId: ORG_ID, query: { search: text } });
+      return payments.find.mock.calls.at(-1)![0].$or as Array<Record<string, RegExp>>;
+    };
+    const phoneOf = (or: Array<Record<string, RegExp>>) => or.find((one) => one.customerPhone)?.customerPhone;
+    for (const typed of ['801-555-0100', '+1 (801) 555-0100', '5550100', '8015550100']) {
+      const pattern = phoneOf(await search(typed));
+      for (const saved of ['(801) 555-0100', '+18015550100', '801.555.0100']) expect(pattern?.test(saved)).toBe(true);
+      expect(pattern?.test('(801) 555-0199')).toBe(false);
+    }
+    const byEmail = await search('new@example.com');
+    expect(phoneOf(byEmail)).toBeUndefined();
+    expect(byEmail.some((one) => one.receiptEmail?.test('new@example.com'))).toBe(true);
+  });
+
+  it('goes by text only: no email is tried and no account is looked up', async () => {
+    expect(await send()).toMatchObject({ email: 'no_email', text: 'sent', portal: false });
+    expect(staffText).toHaveBeenCalledTimes(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(users.findOne).not.toHaveBeenCalled();
+  });
+
+  it("when the text can't go, staff are told why and what they can do", async () => {
+    staffText.mockResolvedValueOnce(false);
+    expect(await send()).toMatchObject({
+      statusCode: 502,
+      message: "The invoice couldn't be sent. It has no email, so it can only go by text. The customer replied STOP to texts from your dealership, so no text was sent. You can also cancel it and make a new one with the customer's email.",
+    });
+    staffText.mockRejectedValueOnce(new Error('provider down'));
+    expect((await send()).message).toMatch(/The text didn't go through\. Try again in a few minutes\./);
+    textsSwitch(false);
+    clearInvoiceTextsCache();
+    expect((await send()).message).toMatch(/Invoice texts are turned off right now\./);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("paying makes a new Stripe customer, and never picks up somebody else's", async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(textOnly({ stripeCustomerId: undefined }));
+    stripe.customers.create.mockResolvedValueOnce({ id: 'cus_new' });
+    stripe.checkout.sessions.create.mockResolvedValueOnce({ id: 'cs_3', url: 'https://checkout.stripe.com/c/pay/cs_3' });
+    payments.findOneAndUpdate.mockResolvedValueOnce(textOnly({ status: 'processing' }));
+    const { error } = await call(paymentController.payWithPayLink, { body: { secret } });
+    expect(error).toBeUndefined();
+    expect(stripe.customers.list).not.toHaveBeenCalled();
+    expect(stripe.customers.create.mock.calls[0][0]).toMatchObject({ name: 'Pat Lee', phone: '(801) 555-0100', email: undefined });
+    expect(stripe.checkout.sessions.create.mock.calls[0][0].customer).toBe('cus_new');
+  });
+
+  it("isn't any account's: nobody signed in can open or cancel it, and no referral reward is looked for", async () => {
+    const user = { _id: 'u-1', email: 'someone@example.com', role: 'customer' };
+    for (const handler of [paymentController.createCustomerCheckoutSession, paymentController.leaveCheckout, paymentController.cancelMyPayment]) {
+      payments.findById.mockResolvedValueOnce(textOnly());
+      const { error } = await call(handler, { user, params: { id: PAYMENT_ID }, body: { paymentId: PAYMENT_ID } });
+      expect(error?.statusCode).toBe(403);
+    }
+
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(textOnly({ status: 'processing', stripeCheckoutSessionId: 'cs_3' }));
+    stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ id: 'cs_3', status: 'complete', payment_status: 'paid' });
+    payments.findOneAndUpdate.mockResolvedValueOnce(textOnly({ status: 'succeeded' }));
+    payments.findById.mockResolvedValueOnce(textOnly({ status: 'succeeded', paidAt: new Date() }));
+    const { res } = await call(paymentController.viewPayLink, { body: { secret } });
+    expect(res.body.data).toMatchObject({ state: 'paid', receiptEmailed: false });
+    expect((ReferralService as any).processPaymentReward).not.toHaveBeenCalled();
+    expect(users.findOne).not.toHaveBeenCalled();
   });
 });
 
@@ -702,6 +822,93 @@ describe("pay links: sending a load's invoice again", () => {
   it('only staff with Finance access can reach it', () => {
     const routes = fs.readFileSync(path.join(__dirname, '../../src/routes/load.routes.ts'), 'utf8');
     expect(routes).toContain('router.post("/:id/billing/send-again", staffOnly, requireFinanceAccess, loadController.resendLoadInvoiceToCustomer);');
+  });
+});
+
+describe('pay links: the receipt to an email the customer types after paying (2026-12-16)', () => {
+  const ask = (body: Record<string, unknown>) => call(paymentController.emailPayLinkReceipt, { body });
+  const paid = (fields: Record<string, unknown> = {}) => invoice({ status: 'succeeded', paidAt: new Date(), stripeChargeId: 'ch_1', stripePaymentIntentId: 'pi_1', ...fields });
+  const { secret } = newPayLink();
+
+  it("Stripe sends its receipt there; the email is kept on the payment, never in place of the invoice's own, and never logged", async () => {
+    payments.findOne.mockResolvedValueOnce(paid());
+    payments.findOneAndUpdate.mockResolvedValueOnce(paid({ receiptEmailCount: 1 }));
+    stripe.charges.update.mockResolvedValueOnce({ id: 'ch_1' });
+    const logs = [jest.spyOn(logger, 'info'), jest.spyOn(logger, 'warn')];
+    const { res, error } = await ask({ secret, email: '  New.Email@Example.com ' });
+    expect(error).toBeUndefined();
+    expect(stripe.charges.update).toHaveBeenCalledWith('ch_1', { receipt_email: 'new.email@example.com' });
+    const saved = payments.updateOne.mock.calls[0][1].$set;
+    expect(saved).toMatchObject({ receiptEmail: 'new.email@example.com' });
+    expect(saved).not.toHaveProperty('customerEmail');
+    expect(res.headers['Cache-Control']).toBe('no-store');
+    expect(res.body.data).toEqual({ sent: true });
+    expect(JSON.stringify(logs.flatMap((spy) => spy.mock.calls))).not.toMatch(/example\.com/i);
+    logs.forEach((spy) => spy.mockRestore());
+  });
+
+  it('only a real link to a paid invoice, with a real email, gets that far', async () => {
+    expect((await ask({ secret: 'short', email: 'a@example.com' })).error?.statusCode).toBe(404);
+    expect(payments.findOne).not.toHaveBeenCalled();
+    for (const email of [undefined, '', 'nope', 'a@b', { $ne: '' }, ['a@example.com'], 'a@example.com,b@example.com', 'a@example.com\nBcc: b@example.com', `${'a'.repeat(250)}@example.com`]) {
+      payments.findOne.mockResolvedValueOnce(paid());
+      expect((await ask({ secret, email })).error).toMatchObject({ statusCode: 400, message: 'Enter your full email address, for example name@example.com.' });
+    }
+    for (const status of ['pending', 'processing', 'cancelled', 'refunded']) {
+      payments.findOne.mockResolvedValueOnce(invoice({ status }));
+      expect((await ask({ secret, email: 'a@example.com' })).error?.statusCode).toBe(409);
+    }
+    expect(stripe.charges.update).not.toHaveBeenCalled();
+    expect(receiptEmailFrom(' A@Example.com ')).toBe('a@example.com');
+  });
+
+  it("isn't sent to the same email twice, or more than 5 times for one invoice", async () => {
+    payments.findOne.mockResolvedValueOnce(paid({ receiptEmail: 'a@example.com', receiptEmailCount: 1 }));
+    expect((await ask({ secret, email: 'A@example.com' })).error).toMatchObject({ statusCode: 409, message: expect.stringMatching(/already sent your receipt to this email/) });
+    expect(payments.findOneAndUpdate).not.toHaveBeenCalled();
+
+    payments.findOne.mockResolvedValueOnce(paid({ receiptEmailCount: 5 }));
+    payments.findOneAndUpdate.mockResolvedValueOnce(null);
+    expect((await ask({ secret, email: 'b@example.com' })).error?.statusCode).toBe(429);
+    // Counted in one step, only while it's under the limit.
+    expect(payments.findOneAndUpdate.mock.calls[0]).toEqual([
+      { _id: PAYMENT_ID, status: 'succeeded', receiptEmailCount: { $not: { $gte: 5 } } },
+      { $inc: { receiptEmailCount: 1 } },
+      { new: true },
+    ]);
+    expect(stripe.charges.update).not.toHaveBeenCalled();
+  });
+
+  it("when Stripe can't send it, it doesn't count, nothing is saved, and the customer is told what to do", async () => {
+    const fails = async (problem: unknown) => {
+      payments.updateOne.mockClear();
+      payments.findOne.mockResolvedValueOnce(paid());
+      payments.findOneAndUpdate.mockResolvedValueOnce(paid({ receiptEmailCount: 1 }));
+      stripe.charges.update.mockRejectedValueOnce(problem);
+      const { error } = await ask({ secret, email: 'a@example.com' });
+      expect(payments.updateOne.mock.calls).toEqual([[{ _id: PAYMENT_ID }, { $inc: { receiptEmailCount: -1 } }]]);
+      return error;
+    };
+    expect(await fails({ type: 'StripeConnectionError' })).toMatchObject({ statusCode: 502, message: "We couldn't send your receipt just now. Please try again in a moment, or print it instead." });
+    expect(await fails({ type: 'StripeInvalidRequestError', param: 'receipt_email' })).toMatchObject({ statusCode: 400, message: expect.stringMatching(/didn't work/) });
+  });
+
+  it("finds the payment's charge when it wasn't saved, and still succeeds if Suprah can't save the email", async () => {
+    payments.findOne.mockResolvedValueOnce(paid({ stripeChargeId: undefined }));
+    payments.findOneAndUpdate.mockResolvedValueOnce(paid());
+    stripe.paymentIntents.retrieve.mockResolvedValueOnce({ id: 'pi_1', latest_charge: 'ch_from_stripe' });
+    stripe.charges.update.mockResolvedValueOnce({});
+    payments.updateOne.mockRejectedValueOnce(new Error('database busy'));
+    const { res, error } = await ask({ secret, email: 'a@example.com' });
+    expect(error).toBeUndefined();
+    expect(res.body.data).toEqual({ sent: true });
+    expect(stripe.charges.update.mock.calls[0][0]).toBe('ch_from_stripe');
+  });
+
+  it('is open without signing in, with its own limit on tries', () => {
+    const routes = fs.readFileSync(path.join(__dirname, '../../src/routes/payment.routes.ts'), 'utf8');
+    const open = routes.slice(0, routes.indexOf('router.use(auth());'));
+    expect(open).toContain("router.post('/pay-link/email-receipt', payLinkLimiter('receipt', 10), paymentController.emailPayLinkReceipt);");
   });
 });
 
