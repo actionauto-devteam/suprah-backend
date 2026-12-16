@@ -91,7 +91,7 @@ describe('secondary reads for read-only routes', () => {
 
   it('applies to real mongoose queries and aggregations when they run', async () => {
     readFromSecondaries();
-    const connection = mongoose.createConnection();
+    const connection = new mongoose.Mongoose().connection;
     const Thing = connection.model('SecondaryReadThing', new Schema({ name: String }, { bufferCommands: false, autoCreate: false, autoIndex: false }));
 
     const inside = Thing.find({ name: 'a' });
