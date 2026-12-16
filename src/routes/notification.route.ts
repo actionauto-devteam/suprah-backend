@@ -2,14 +2,16 @@ import express from "express";
 import notificationController from "../controllers/notification.controller";
 import auth from "../middleware/auth.middleware";
 import { requireSuperAdmin } from "../middleware/rbac.middleware";
+import { readFromSecondaries } from "../utils/secondaryReads";
 
 const router = express.Router();
+const secondaryReads = readFromSecondaries();
 
 router.use(auth());
 
-router.get("/", notificationController.getNotifications);
+router.get("/", secondaryReads, notificationController.getNotifications);
 
-router.get("/unread-count", notificationController.getUnreadCount);
+router.get("/unread-count", secondaryReads, notificationController.getUnreadCount);
 
 router.patch("/:id/read", notificationController.markAsRead);
 
