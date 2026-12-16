@@ -182,6 +182,19 @@ describe('whose appointments the list shows', () => {
     expect(filter.startTime).toEqual({ $gte: new Date('2026-12-15T07:00:00.000Z') });
     expect(chain.sort).toHaveBeenCalledWith({ startTime: -1, _id: -1 });
   });
+
+  it('has an index, with the start time, for every way an appointment can match', async () => {
+    const { default: Appointment } = jest.requireActual('../../src/models/Appointment.model');
+    const indexed = Appointment.schema.indexes()
+      .map(([keys]: [Record<string, number>]) => Object.keys(keys))
+      .filter((fields: string[]) => fields.length === 2 && fields[1] === 'startTime')
+      .map((fields: string[]) => fields[0]);
+    const { filter } = await listFilter({ staff: 'all' });
+    // One way without an index makes the database read every appointment in the dates.
+    const searched = filter.$or.map((part: Record<string, unknown>) => Object.keys(part)[0]);
+    expect(searched).toEqual(['participants', 'salesperson.userId', 'salesperson.crmUserId', 'customerBooking.isCustomerBooking']);
+    expect(indexed).toEqual(expect.arrayContaining(searched));
+  });
 });
 
 describe('who can change an appointment', () => {

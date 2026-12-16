@@ -365,6 +365,10 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
 
 AppointmentSchema.index({ createdBy: 1, startTime: -1 });
 AppointmentSchema.index({ participants: 1, startTime: -1 });
+// The appointment lists and the same-time check also look for the salesperson,
+// who can be saved under either of their accounts (2026-12-16).
+AppointmentSchema.index({ 'salesperson.userId': 1, startTime: -1 });
+AppointmentSchema.index({ 'salesperson.crmUserId': 1, startTime: -1 });
 AppointmentSchema.index({ status: 1, startTime: 1 });
 AppointmentSchema.index({ entryType: 1, startTime: 1 });
 AppointmentSchema.index({ 'guestEmails.email': 1 });
