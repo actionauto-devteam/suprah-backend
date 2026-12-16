@@ -2073,7 +2073,8 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
           { _id: message._id },
           { $set: { leadId: lead._id, ...(lead.customerLink?.status === 'linked' ? { customerId: lead.customerId } : {}) } }
         ).catch(() => {});
-        emitToOrg(orgId, "lead:new", lead.toObject ? lead.toObject() : lead);
+        if (result.created) emitToOrg(orgId, "lead:new", lead.toObject ? lead.toObject() : lead);
+        else emitToOrg(orgId, "lead:update", { leadId: String(lead._id) });
 
         if (result.created) {
           const customerNameForNotice = leadDisplayName(lead);
