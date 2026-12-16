@@ -1114,6 +1114,7 @@ async function updateDeliveredConversationSummary(conversation: any, message: an
 }
 
 const AVATAR_SIGN_TTL = 7 * 24 * 60 * 60;
+const SUPRASPACE_COUNT_MAX_TIME_MS = 5000;
 
 async function withFreshAvatar<T extends { avatarKey?: string | null; avatar?: string | null }>(conv: T): Promise<T> {
   if (conv?.avatarKey) {
@@ -1266,11 +1267,29 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
   const visibleIds = visibleSafe.map((c: any) => c._id);
 
   const groupCounts = async (match: any) => {
-    const rows = await SupraSpaceMessage.aggregate([
-      { $match: match },
-      { $group: { _id: '$conversationId', count: { $sum: 1 } } },
-    ]);
-    return new Map(rows.map((row: any) => [row._id.toString(), row.count]));
+    try {
+      const rows = await SupraSpaceMessage.aggregate([
+        { $match: match },
+        { $group: { _id: '$conversationId', count: { $sum: 1 } } },
+      ])
+        .read('secondaryPreferred')
+        .option({ maxTimeMS: SUPRASPACE_COUNT_MAX_TIME_MS });
+      return new Map<string, number>(rows.map((row: any) => [row._id.toString(), row.count]));
+    } catch (err) {
+      logger.warn({ err, userId: userIdStr }, '[SupraSpace] Conversation counts skipped');
+      return new Map<string, number>();
+    }
+  };
+
+  const safeCount = async (filter: any) => {
+    try {
+      return await SupraSpaceMessage.countDocuments(filter)
+        .read('secondaryPreferred')
+        .maxTimeMS(SUPRASPACE_COUNT_MAX_TIME_MS);
+    } catch (err) {
+      logger.warn({ err, userId: userIdStr }, '[SupraSpace] Conversation count skipped');
+      return 0;
+    }
   };
 
   const messageBaseMatch = {
@@ -1280,11 +1299,8 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
     scheduledStatus: { $ne: 'pending' },
   };
 
-  const [unreadCounts, mentionCounts, unreadMentionCounts] = await Promise.all([
+  const [unreadCounts, unreadMentionCounts] = await Promise.all([
     groupCounts({ ...messageBaseMatch, readBy: { $ne: userId } }),
-    mentionContentQuery.length
-      ? groupCounts({ ...messageBaseMatch, $or: mentionContentQuery })
-      : Promise.resolve(new Map<string, number>()),
     mentionContentQuery.length
       ? groupCounts({ ...messageBaseMatch, readBy: { $ne: userId }, $or: mentionContentQuery })
       : Promise.resolve(new Map<string, number>()),
@@ -1302,13 +1318,11 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
         scheduledStatus: { $ne: 'pending' },
         createdAt,
       };
-      const [unread, mentions, unreadMentions] = await Promise.all([
-        SupraSpaceMessage.countDocuments({ ...base, readBy: { $ne: userId } }),
-        mentionContentQuery.length ? SupraSpaceMessage.countDocuments({ ...base, $or: mentionContentQuery }) : Promise.resolve(0),
-        mentionContentQuery.length ? SupraSpaceMessage.countDocuments({ ...base, readBy: { $ne: userId }, $or: mentionContentQuery }) : Promise.resolve(0),
+      const [unread, unreadMentions] = await Promise.all([
+        safeCount({ ...base, readBy: { $ne: userId } }),
+        mentionContentQuery.length ? safeCount({ ...base, readBy: { $ne: userId }, $or: mentionContentQuery }) : Promise.resolve(0),
       ]);
       unreadCounts.set(convId, unread);
-      mentionCounts.set(convId, mentions);
       unreadMentionCounts.set(convId, unreadMentions);
     }));
 
@@ -1328,7 +1342,6 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
       });
     }
     const unreadCount = unreadCounts.get(convId) || 0;
-    const mentionCount = mentionCounts.get(convId) || 0;
     const unreadMentionCount = unreadMentionCounts.get(convId) || 0;
     const manualUnread = idIn(safeConv.manualUnreadBy as any, userId);
     const leftAt = getConversationLeftAt(safeConv, userId);
@@ -1348,7 +1361,7 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
       notificationPreference: getConversationNotificationPref(safeConv, userIdStr),
       viewerQuickReactions: safeConv.memberSettings?.[userIdStr]?.quickReactions || [],
       unreadCount: manualUnread ? Math.max(unreadCount, 1) : unreadCount,
-      mentionCount,
+      mentionCount: unreadMentionCount,
       unreadMentionCount,
       manualUnread,
     });
