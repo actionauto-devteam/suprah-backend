@@ -87,6 +87,7 @@ import {
   invoiceEmail,
   invoiceText,
   newPayLink,
+  payLinkCardFrom,
   payLinkExpired,
   payLinkHash,
   payLinkHashFrom,
@@ -248,11 +249,35 @@ describe('pay links: what the pay page shows', () => {
     expect(payLinkView(invoice({ status: 'processing' }) as any, 'A').state).toBe('due');
   });
 
-  it('paid shows a short confirmation; cancelled, refunded and expired show only the dealership', () => {
+  it('paid shows the receipt and nothing private, also after the 30 days to pay (2026-12-15)', () => {
     const paidAt = new Date('2026-12-09T16:00:00.000Z');
-    expect(payLinkView(invoice({ status: 'succeeded', paidAt }) as any, 'Action Auto Utah')).toEqual({
-      state: 'paid', dealershipName: 'Action Auto Utah', invoiceNumber: 'INV-202612-0007', amount: 250, currency: 'usd', paidAt: paidAt.toISOString(),
+    const paid = invoice({
+      status: 'succeeded', paidAt, payLinkExpiresAt: new Date(Date.now() - 1000), subtotal: 250, taxRate: 7.25, taxAmount: 18.13, amount: 268.13,
+      stripeChargeId: 'ch_1', stripePaymentIntentId: 'pi_1', receiptUrl: 'https://pay.stripe.com/receipts/x', dueDate: paidAt,
     });
+    const receipt = payLinkView(paid as any, 'Action Auto Utah', { card: { brand: 'Visa', last4: '4242' } });
+    expect(receipt).toEqual({
+      state: 'paid', dealershipName: 'Action Auto Utah', invoiceNumber: 'INV-202612-0007', description: 'Window tint',
+      lineItems: [{ label: 'Window tint', kind: 'product', quantity: 1, unitPrice: 250, lineTotal: 250 }],
+      subtotal: 250, taxRate: 7.25, taxAmount: 18.13, amount: 268.13, currency: 'usd', paidAt: paidAt.toISOString(),
+      card: { brand: 'Visa', last4: '4242' },
+    });
+    for (const field of [...PRIVATE, 'stripeChargeId', 'stripePaymentIntentId', 'receiptUrl']) expect(receipt).not.toHaveProperty(field);
+    // Part of it refunded since: the receipt says so.
+    expect(payLinkView({ ...paid, refundedAmount: 50 } as any, 'Action Auto Utah').refundedAmount).toBe(50);
+    expect(payLinkView({ ...paid, refundedAmount: 0 } as any, 'Action Auto Utah').refundedAmount).toBeUndefined();
+  });
+
+  it("a receipt shows only the card's kind and last 4 digits, and only for a card", () => {
+    expect(payLinkCardFrom({ card: { brand: 'visa', last4: '4242', exp_year: 2030, fingerprint: 'f' } as any })).toEqual({ brand: 'Visa', last4: '4242' });
+    expect(payLinkCardFrom({ card: { brand: 'amex', last4: '0005' } })).toEqual({ brand: 'American Express', last4: '0005' });
+    expect(payLinkCardFrom({ card: { brand: 'something_new', last4: '1234' } })).toEqual({ brand: 'Card', last4: '1234' });
+    for (const none of [undefined, null, {}, { card: null }, { card: { brand: 'visa', last4: null } }, { card: { brand: 'visa', last4: '42421' } }]) {
+      expect(payLinkCardFrom(none as any)).toBeUndefined();
+    }
+  });
+
+  it('cancelled, refunded and expired show only the dealership', () => {
     expect(payLinkView(invoice({ status: 'cancelled' }) as any, 'Action Auto Utah')).toEqual({ state: 'cancelled', dealershipName: 'Action Auto Utah' });
     expect(payLinkView(invoice({ status: 'refunded' }) as any, 'Action Auto Utah')).toEqual({ state: 'refunded', dealershipName: 'Action Auto Utah' });
     expect(payLinkView(invoice({ payLinkExpiresAt: new Date(Date.now() - 1000) }) as any, 'Action Auto Utah')).toEqual({ state: 'expired', dealershipName: 'Action Auto Utah' });
@@ -729,10 +754,47 @@ describe('pay links: paying without an account', () => {
     stripe.checkout.sessions.retrieve.mockResolvedValueOnce({ id: 'cs_1', status: 'complete', payment_status: 'paid', payment_intent: 'pi_1' });
     payments.findOneAndUpdate.mockResolvedValueOnce(invoice({ status: 'succeeded', paidAt: new Date() }));
     users.findOne.mockReturnValue({ select: () => Promise.resolve(null) });
-    payments.findById.mockResolvedValueOnce(invoice({ status: 'succeeded', paidAt: new Date() }));
+    payments.findById.mockResolvedValueOnce(invoice({ status: 'succeeded', paidAt: new Date(), stripePaymentIntentId: 'pi_1' }));
+    const card = { type: 'card', card: { brand: 'visa', last4: '4242' } };
+    stripe.paymentIntents.retrieve
+      .mockResolvedValueOnce({ id: 'pi_1', latest_charge: 'ch_1' })
+      .mockResolvedValueOnce({ id: 'pi_1', latest_charge: { id: 'ch_1', payment_method_details: card } });
+    stripe.charges.retrieve.mockResolvedValueOnce({ id: 'ch_1', receipt_url: 'https://pay.stripe.com/receipts/x', payment_method_details: card });
     const { res } = await view({ secret });
     expect(payments.findOneAndUpdate.mock.calls[0][0]).toEqual({ _id: PAYMENT_ID, status: { $nin: ['succeeded', 'refunded'] } });
-    expect(res.body.data.state).toBe('paid');
+    // Stripe's receipt is saved here too, so the customer's SuprahPay page can open it (2026-12-15); the card isn't.
+    expect(payments.findOneAndUpdate.mock.calls[0][1].$set).toMatchObject({
+      stripePaymentIntentId: 'pi_1', stripeChargeId: 'ch_1', receiptUrl: 'https://pay.stripe.com/receipts/x', paymentMethod: 'card',
+    });
+    expect(JSON.stringify(payments.findOneAndUpdate.mock.calls)).not.toContain('4242');
+    expect(res.body.data).toMatchObject({ state: 'paid', card: { brand: 'Visa', last4: '4242' }, lineItems: [{ label: 'Window tint' }] });
+  });
+
+  it("a paid invoice's link opens its receipt any time, with or without Stripe's answer, and saves nothing", async () => {
+    const { secret } = newPayLink();
+    const paid = invoice({ status: 'succeeded', paidAt: new Date('2026-10-01T16:00:00.000Z'), payLinkExpiresAt: new Date('2026-10-30T00:00:00.000Z'), stripePaymentIntentId: 'pi_9' });
+    payments.findOne.mockResolvedValueOnce(paid).mockResolvedValueOnce(paid);
+    stripe.paymentIntents.retrieve.mockResolvedValueOnce({ id: 'pi_9', latest_charge: { id: 'ch_9', payment_method_details: { card: { brand: 'mastercard', last4: '4444' } } } });
+    const first = await view({ secret });
+    expect(first.res.body.data).toMatchObject({ state: 'paid', amount: 250, card: { brand: 'Mastercard', last4: '4444' } });
+    expect(stripe.paymentIntents.retrieve).toHaveBeenCalledWith('pi_9', { expand: ['latest_charge'] }, { timeout: 5000, maxNetworkRetries: 0 });
+    expect(JSON.stringify(first.res.body)).not.toMatch(/pat@example\.com|555-0100|Pat Lee|Staff only|cus_1|pi_9|ch_9/);
+
+    stripe.paymentIntents.retrieve.mockRejectedValueOnce(new Error('Stripe is down'));
+    const second = await view({ secret });
+    expect(second.error).toBeUndefined();
+    expect(second.res.body.data).toMatchObject({ state: 'paid', amount: 250 });
+    expect(second.res.body.data.card).toBeUndefined();
+
+    expect(payments.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(payments.updateOne).not.toHaveBeenCalled();
+  });
+
+  it("an unpaid invoice never asks Stripe for a card", async () => {
+    const { secret } = newPayLink();
+    payments.findOne.mockResolvedValueOnce(invoice({ stripePaymentIntentId: 'pi_old' }));
+    expect((await view({ secret })).res.body.data.card).toBeUndefined();
+    expect(stripe.paymentIntents.retrieve).not.toHaveBeenCalled();
   });
 
   it("opens Stripe's page for an unpaid invoice; the secret never goes to Stripe", async () => {
