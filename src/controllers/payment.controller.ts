@@ -33,11 +33,12 @@ import {
   keptAmount,
 } from '../utils/paymentDispute';
 import { PAID_MONTH, fillMonthlyRevenue, lastMonths, paidSince } from '../utils/paymentTrend';
-import { cleanSearchText, escapeSearchRegex } from '../utils/searchText';
+import { cleanSearchText, escapeSearchRegex, phoneSearchDigits } from '../utils/searchText';
 import mongoose from 'mongoose';
 import { invoiceLinesFrom, taxRateFrom } from '../utils/invoiceLines';
 import { paymentPurposeFrom } from '../utils/paymentPurpose';
-import { dealershipForPayments, getPlatformSettings, invoiceFeeFields, paymentLimitProblem } from '../services/suprahPaySettings.service';
+import { resolveSmsDestination } from '../utils/smsDestination';
+import { dealershipForPayments, getPlatformSettings, invoiceFeeFields, invoiceTextsOn, paymentLimitProblem } from '../services/suprahPaySettings.service';
 import Organization from '../models/Organization.model';
 import Lead from '../models/lead.model';
 import { SUPRAHPAY_PAGE_NOTE, statementSuffixFor, suprahPayPageBranding } from '../utils/paymentBranding';
@@ -103,7 +104,8 @@ async function afterPaid(payment: any, source: string) {
   });
 
   // A dealership's own shipping bill from Suprah isn't a customer's payment (2026-11-25).
-  if (payment.billedTo !== 'dealership') {
+  // Referrals are found by the invoice's email, so one with only a phone number has none (2026-12-16).
+  if (payment.billedTo !== 'dealership' && payment.customerEmail) {
     try { await ReferralService.processPaymentReward(payment, source); }
     catch (e) { logger.error({ err: e, paymentId: payment._id }, 'Referral reward failed after payment'); }
   }
@@ -291,6 +293,11 @@ async function broadcastPaymentSuccess(payment: any) {
 // percentage and fixed amount) is recorded on the invoice for the dealership's
 // payout.
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Whether an invoice is this signed-in customer's: the same email. One sent to only a phone number is nobody's account's. */
+const isInvoiceFor = (payment: { customerEmail?: string }, user: { email: string }) =>
+  Boolean(payment.customerEmail) && payment.customerEmail!.toLowerCase() === user.email.toLowerCase();
+
 const textOf = (value: unknown, max: number): string | null => {
   if (value === undefined || value === null) return '';
   if (typeof value !== 'string') return null;
@@ -312,10 +319,20 @@ const createPayment = asyncHandler(async (req: Request, res: Response) => {
   if (customerName === null || customerEmail === null || description === null || customerPhone === null || notes === null) {
     throw new ApiError(400, "One of the details is too long or isn't text. Please check the form.");
   }
-  if (!customerName || !customerEmail || !description) {
-    throw new ApiError(400, "Enter the customer's name and email, and a description of the payment.");
+  if (!customerName || (!customerEmail && !customerPhone) || !description) {
+    throw new ApiError(400, "Enter the customer's name, their email or phone number, and a description of the payment.");
   }
-  if (!EMAIL_PATTERN.test(customerEmail)) throw new ApiError(400, "Enter the customer's email address, for example name@example.com.");
+  if (customerEmail && !EMAIL_PATTERN.test(customerEmail)) throw new ApiError(400, "Enter the customer's email address, for example name@example.com.");
+  // No email (2026-12-16): the invoice can only go by text, so the number must be one that gets texts.
+  let textNumber = '';
+  if (!customerEmail) {
+    const destination = resolveSmsDestination(customerPhone, 'manual');
+    if (!destination.ok) throw new ApiError(400, `${destination.message} Fix it, or add the customer's email.`);
+    if (!(await invoiceTextsOn())) {
+      throw new ApiError(400, "Add the customer's email. Invoice texts are turned off right now, so an invoice can't go to only a phone number.");
+    }
+    textNumber = destination.e164;
+  }
 
   const currency = body.currency === undefined ? 'usd' : String(body.currency).trim().toLowerCase();
   if (currency !== 'usd') throw new ApiError(400, 'SuprahPay takes payments in US dollars only.');
@@ -372,9 +389,9 @@ const createPayment = asyncHandler(async (req: Request, res: Response) => {
 
   const payment = await Payment.create({
     organizationId: orgId,
-    customerId: customerEmail,
+    customerId: customerEmail || textNumber,
     customerName,
-    customerEmail,
+    customerEmail: customerEmail || undefined,
     customerPhone: customerPhone || undefined,
     currency,
     description,
@@ -424,11 +441,15 @@ const getPayments = asyncHandler(async (req: Request, res: Response) => {
   const searchText = cleanSearchText(search, 100);
   if (searchText) {
     const regex = new RegExp(escapeSearchRegex(searchText), 'i');
+    // A phone number is found however it was typed: some invoices have no email (2026-12-16).
+    const digits = phoneSearchDigits(searchText)?.replace(/^1(?=\d{10}$)/, '');
     filter.$or = [
       { customerName: regex },
       { customerEmail: regex },
+      { receiptEmail: regex },
       { invoiceNumber: regex },
       { description: regex },
+      ...(digits ? [{ customerPhone: new RegExp(digits.split('').join('\\D*')) }] : []),
     ];
   }
 
@@ -689,11 +710,14 @@ async function stripeCustomerFor(payment: any): Promise<string> {
       if (error?.code !== 'resource_missing') throw error;
     }
   }
-  const customers = await stripe.customers.list({ email: payment.customerEmail, limit: 1 });
-  if (customers.data.length > 0) return customers.data[0].id;
+  // Without an email, Stripe would list any customer, so a new one is made (2026-12-16).
+  if (payment.customerEmail) {
+    const customers = await stripe.customers.list({ email: payment.customerEmail, limit: 1 });
+    if (customers.data.length > 0) return customers.data[0].id;
+  }
   const created = await stripe.customers.create({
     name: payment.customerName,
-    email: payment.customerEmail,
+    email: payment.customerEmail || undefined,
     phone: payment.customerPhone,
     metadata: { organizationId: String(payment.organizationId) },
   });
@@ -862,7 +886,7 @@ const createCustomerCheckoutSession = asyncHandler(async (req: Request, res: Res
 
   const payment = await Payment.findById(paymentId);
   if (!payment) throw new ApiError(404, 'Invoice not found');
-  if (payment.customerEmail.toLowerCase() !== user.email.toLowerCase()) {
+  if (!isInvoiceFor(payment, user)) {
     throw new ApiError(403, 'You are not authorized to pay this invoice');
   }
   refuseDealershipBill(payment);
@@ -890,7 +914,7 @@ const leaveCheckout = asyncHandler(async (req: Request, res: Response) => {
 
   const payment = await Payment.findById(req.params.id);
   if (!payment) throw new ApiError(404, 'Invoice not found');
-  if (payment.customerEmail.toLowerCase() !== user.email.toLowerCase()) {
+  if (!isInvoiceFor(payment, user)) {
     throw new ApiError(403, 'You are not authorized to change this invoice');
   }
   if (!isAwaitingPayment(payment.status) || !payment.stripeCheckoutSessionId) {
@@ -921,7 +945,7 @@ const getCheckoutSessionStatus = asyncHandler(async (req: Request, res: Response
     ? await Payment.findById(paymentId)
     : await Payment.findOne({ stripeCheckoutSessionId: sessionId });
   if (!payment) throw new ApiError(404, 'Invoice not found');
-  if (payment.customerEmail.toLowerCase() !== user.email.toLowerCase()) throw new ApiError(403, 'Not authorized');
+  if (!isInvoiceFor(payment, user)) throw new ApiError(403, 'Not authorized');
 
   // If the webhook hasn't landed yet but Stripe says paid, reconcile now
   // (only once, even if the webhook lands at the same moment).
@@ -1757,7 +1781,7 @@ const createCustomerPaymentIntent = asyncHandler(async (req: Request, res: Respo
 
   const payment = await Payment.findById(paymentId);
   if (!payment) throw new ApiError(404, 'Payment not found');
-  if (payment.customerEmail.toLowerCase() !== user.email.toLowerCase()) throw new ApiError(403, 'You are not authorized to pay this invoice');
+  if (!isInvoiceFor(payment, user)) throw new ApiError(403, 'You are not authorized to pay this invoice');
   refuseDealershipBill(payment);
   if (payment.status === 'succeeded') throw new ApiError(400, 'This payment has already been completed');
   if (payment.status === 'cancelled') throw new ApiError(400, 'This payment has been cancelled');
@@ -1805,7 +1829,7 @@ const confirmCustomerPayment = asyncHandler(async (req: Request, res: Response) 
   const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
   let payment = await Payment.findOne({ stripePaymentIntentId: paymentIntentId });
   if (!payment) throw new ApiError(404, 'Payment record not found');
-  if (payment.customerEmail.toLowerCase() !== user.email.toLowerCase()) throw new ApiError(403, 'Not authorized');
+  if (!isInvoiceFor(payment, user)) throw new ApiError(403, 'Not authorized');
 
   if (payment.status === 'succeeded') return res.json(new ApiResponse(200, customerInvoiceView(payment), 'Payment already confirmed'));
 
@@ -1858,7 +1882,7 @@ const cancelMyPayment = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
   const payment = await Payment.findById(id);
   if (!payment) throw new ApiError(404, 'Invoice not found');
-  if (payment.customerEmail.toLowerCase() !== user.email.toLowerCase()) {
+  if (!isInvoiceFor(payment, user)) {
     throw new ApiError(403, 'You are not authorized to cancel this invoice');
   }
   refuseDealershipBill(payment);

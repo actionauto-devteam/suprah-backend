@@ -11,10 +11,12 @@ export interface IPaymentLineItem {
 export interface IPayment extends Document {
   organizationId: string;
   orgId?: mongoose.Types.ObjectId;
+  /** The customer's email, or their phone number when the invoice has no email. */
   customerId: string;
 
   customerName: string;
-  customerEmail: string;
+  /** Missing on an invoice sent by text to a customer without an email (2026-12-16). */
+  customerEmail?: string;
   customerPhone?: string;
 
   amount: number;
@@ -136,7 +138,13 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     orgId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
     customerId: { type: String, required: true, index: true },
     customerName: { type: String, required: true, trim: true },
-    customerEmail: { type: String, required: true, trim: true, lowercase: true },
+    customerEmail: {
+      type: String,
+      // An email, or a phone number the invoice can be texted to (2026-12-16).
+      required: [function (this: { customerPhone?: string }) { return !this.customerPhone; }, "An invoice needs the customer's email or phone number."],
+      trim: true,
+      lowercase: true,
+    },
     customerPhone: { type: String, trim: true },
 
     amount: { type: Number, required: true, min: 0 },
