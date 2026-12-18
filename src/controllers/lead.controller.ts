@@ -83,6 +83,8 @@ import { triggerAiEmailReplyForNewInquiry } from '../services/aiEmailReply.servi
 import { getLeadIntakeMode } from '../services/leadIntakeControl.service';
 import { submitLeadInquiry } from '../services/leadIntake.service';
 import { adfInquiryRequest, intakeHandled, startNewLeadAutomations } from '../services/leadIntakeIntegration';
+import { prepareDealersCloudCreditApp } from '../services/dealersCloud/creditAppDetection';
+import { finishDealersCloudCreditApp } from '../services/dealersCloud/creditAppDeal';
 import { processGmailMessageThroughIntake } from '../services/gmailLeadIntake';
 import { CLOSED_LEAD_SEND_MESSAGE, isClosedForManualSend } from '../utils/closedLeadGuard';
 import { clearLeadConversationEmailCache, withoutOtherLeadsEmails } from '../services/leadConversation.service';
@@ -634,6 +636,11 @@ export const receiveADF = async (req: Request, res: Response) => {
     if (!adfData) {
       return res.status(400).json({ message: 'Invalid ADF format — could not parse' });
     }
+    const preparedCreditApp = prepareDealersCloudCreditApp({
+      adf: adfData,
+      body: typeof xmlData === 'string' ? xmlData : undefined,
+    });
+    const adf = preparedCreditApp?.adf ?? adfData;
 
     const orgId = req.query.orgId || req.body.organizationId;
     const config = (req as any).orgLeadConfig;
@@ -646,30 +653,40 @@ export const receiveADF = async (req: Request, res: Response) => {
     }
 
     if ((await getLeadIntakeMode(orgId)) !== 'off') {
-      const intakeVehicle = await resolveLeadStore(orgId, adfData.vehicle).catch(() => null);
+      const intakeVehicle = await resolveLeadStore(orgId, adf.vehicle).catch(() => null);
       const intake = await submitLeadInquiry(adfInquiryRequest({
         organizationId: String(orgId),
-        adf: adfData,
+        adf,
         receivedAt: new Date(),
         channel: 'adf',
         source: LEAD_SOURCE.THIRD_PARTY_LEAD,
+        sourceProvider: preparedCreditApp?.sourceProvider,
         sourceIds: { adfPayloadHash: ingestionFingerprint },
         leadDraft: {
           createdBy: systemUserId,
-          vehicle: adfData.vehicle,
+          vehicle: adf.vehicle,
           vehicleId: intakeVehicle?.vehicleId,
           location: intakeVehicle?.location,
-          parsedContent: adfData.parsedContent,
+          parsedContent: adf.parsedContent,
+          ...(preparedCreditApp?.leadDraft || {}),
           senderEmail: config?.leadSourceEmail || LEADS_SOURCE_EMAIL,
           centralIngestion: true,
           ingestionFingerprint,
-          sourceSubmittedAt: adfData.requestDate ? new Date(adfData.requestDate) : undefined,
+          sourceSubmittedAt: adf.requestDate ? new Date(adf.requestDate) : undefined,
           followUp: { lastCustomerActivityAt: new Date(), reminderCount: 0, reminderHistory: [] },
         },
       }));
       if (intakeHandled(intake)) {
         await startNewLeadAutomations(String(orgId), intake).catch((err) =>
           logger.warn({ err, orgId }, '[ADF] New-lead automations will not run for this inquiry'));
+        if (preparedCreditApp && (intake.status === 'associated' || intake.status === 'duplicate') && intake.leadId) {
+          await finishDealersCloudCreditApp({
+            organizationId: String(orgId),
+            leadId: intake.leadId,
+            leadDraft: preparedCreditApp.leadDraft,
+            salespersonName: preparedCreditApp.salespersonName,
+          }).catch((err) => logger.warn({ err, orgId }, '[DealersCloud] Credit app deal was not created'));
+        }
         logger.info({ orgId, intake }, '[ADF] Inquiry received through lead intake');
         return res.status(200).send(intake.status === 'duplicate' ? 'Lead already processed' : 'Lead received');
       }
@@ -680,47 +697,48 @@ export const receiveADF = async (req: Request, res: Response) => {
     // of. Treat the same email + vehicle landing again within a short window
     // as a redelivery of the same lead rather than a brand-new inquiry.
     const dedupWindowMs = 15 * 60 * 1000;
-    const duplicateLead = adfData.email
+    const duplicateLead = adf.email
       ? await Lead.findOne({
         organizationId: orgId,
-        email: adfData.email,
-        'vehicle.year': adfData.vehicle?.year,
-        'vehicle.make': adfData.vehicle?.make,
-        'vehicle.model': adfData.vehicle?.model,
+        email: adf.email,
+        'vehicle.year': adf.vehicle?.year,
+        'vehicle.make': adf.vehicle?.make,
+        'vehicle.model': adf.vehicle?.model,
         createdAt: { $gte: new Date(Date.now() - dedupWindowMs) },
       })
       : null;
 
     if (duplicateLead) {
       logger.info(
-        { leadId: duplicateLead._id, orgId, email: adfData.email },
+        { leadId: duplicateLead._id, orgId, email: adf.email },
         'Duplicate ADF webhook delivery ignored',
       );
       return res.status(200).send('Lead already processed');
     }
 
-    const vehicleContext = await resolveLeadStore(orgId, adfData.vehicle).catch(() => null);
+    const vehicleContext = await resolveLeadStore(orgId, adf.vehicle).catch(() => null);
 
     const leadToInsert = {
       organizationId: orgId,
       createdBy: systemUserId,
-      firstName: adfData.firstName,
-      lastName: adfData.lastName,
-      email: adfData.email,
-      phone: adfData.phone,
-      vehicle: adfData.vehicle,
+      firstName: adf.firstName,
+      lastName: adf.lastName,
+      email: adf.email,
+      phone: adf.phone,
+      vehicle: adf.vehicle,
       vehicleId: vehicleContext?.vehicleId,
       location: vehicleContext?.location,
-      comments: adfData.comments,
-      address: postalAddressLine(adfData.rawFields),
-      parsedContent: adfData.parsedContent,
+      comments: adf.comments,
+      address: postalAddressLine(adf.rawFields),
+      parsedContent: adf.parsedContent,
       channel: 'adf',
       source: LEAD_SOURCE.THIRD_PARTY_LEAD,
-      sourceProvider: adfData.provider || adfData.vendor || undefined,
+      sourceProvider: preparedCreditApp?.sourceProvider || adf.provider || adf.vendor || undefined,
+      ...(preparedCreditApp?.leadDraft || {}),
       senderEmail: config?.leadSourceEmail || LEADS_SOURCE_EMAIL,
       centralIngestion: true,
       ingestionFingerprint,
-      sourceSubmittedAt: adfData.requestDate ? new Date(adfData.requestDate) : undefined,
+      sourceSubmittedAt: adf.requestDate ? new Date(adf.requestDate) : undefined,
       followUp: {
         lastCustomerActivityAt: new Date(),
         reminderCount: 0,
@@ -752,7 +770,16 @@ export const receiveADF = async (req: Request, res: Response) => {
       return res.status(200).send('Lead already processed');
     }
 
-    console.log(`[ADF] New Lead Saved: ${adfData.firstName} ${adfData.lastName}`);
+    if (preparedCreditApp) {
+      await finishDealersCloudCreditApp({
+        organizationId: String(orgId),
+        leadId: String(newLead._id),
+        leadDraft: preparedCreditApp.leadDraft,
+        salespersonName: preparedCreditApp.salespersonName,
+      }).catch((err) => logger.warn({ err, orgId }, '[DealersCloud] Credit app deal was not created'));
+    }
+
+    console.log(`[ADF] New Lead Saved: ${adf.firstName} ${adf.lastName}`);
 
     triggerAiReplyForNewInquiry(orgId, newLead, newLead.phone, newLead.comments).catch((err) => {
       console.error('[ADF] triggerAiReplyForNewInquiry failed:', err);
@@ -769,12 +796,12 @@ export const receiveADF = async (req: Request, res: Response) => {
       io.to(crmStaffRoom(String(orgIdString))).emit('lead:new', newLead);
     }
 
-    const vehicleInterest = adfData.vehicle
-      ? `${adfData.vehicle.year} ${adfData.vehicle.make} ${adfData.vehicle.model}`.trim()
+    const vehicleInterest = adf.vehicle
+      ? `${adf.vehicle.year} ${adf.vehicle.make} ${adf.vehicle.model}`.trim()
       : undefined;
 
     const { title, message } = notificationTemplates.new_lead({
-      customerName: `${adfData.firstName} ${adfData.lastName}`.trim(),
+      customerName: `${adf.firstName} ${adf.lastName}`.trim(),
       source: 'ADF Email',
       vehicleInterest: vehicleInterest || undefined,
     });
@@ -787,8 +814,8 @@ export const receiveADF = async (req: Request, res: Response) => {
       message,
       metadata: {
         leadId: newLead._id.toString(),
-        customerName: `${adfData.firstName} ${adfData.lastName}`.trim(),
-        email: adfData.email,
+        customerName: `${adf.firstName} ${adf.lastName}`.trim(),
+        email: adf.email,
         source: 'ADF Email',
         channel: 'adf',
       },
@@ -800,7 +827,7 @@ export const receiveADF = async (req: Request, res: Response) => {
       organizationId: orgId || 'global',
       type: 'other',
       title: 'New Lead Ingested',
-      description: `New lead ${adfData.firstName} ${adfData.lastName} from ${newLead.source}`,
+      description: `New lead ${adf.firstName} ${adf.lastName} from ${newLead.source}`,
       metadata: { leadId: newLead._id.toString(), channel: 'adf' },
       ipAddress: req.ip,
     });

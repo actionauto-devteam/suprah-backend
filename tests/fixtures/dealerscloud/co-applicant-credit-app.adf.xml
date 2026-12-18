@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<?adf version="1.0"?>
+<adf>
+  <prospect status="new">
+    <id sequence="1" source="DealersCloud">6366820</id>
+    <requestdate>2026-12-18T16:10:00-07:00</requestdate>
+    <vehicle interest="buy" status="used">
+      <year>2023</year>
+      <make>Honda</make>
+      <model>CR-V</model>
+      <vin>7FARW2H85PE000001</vin>
+      <stock>H2304</stock>
+    </vehicle>
+    <customer>
+      <contact primarycontact="1">
+        <name part="first">Riley</name>
+        <name part="last">Nguyen</name>
+        <email>family@example.com</email>
+        <phone type="voice">801-555-0160</phone>
+      </contact>
+      <contact primarycontact="0">
+        <name part="first">Jordan</name>
+        <name part="last">Nguyen</name>
+        <email>family@example.com</email>
+        <phone type="voice">801-555-0161</phone>
+      </contact>
+      <comments>Joint credit application. SSN: 123-45-6789. DOB: 03/04/1991. Monthly income: $5,100. Driver's License: D5551212.</comments>
+    </customer>
+    <vendor>
+      <vendorname>Example Motors</vendorname>
+      <contact><name part="full">LJ</name></contact>
+    </vendor>
+    <provider>
+      <name part="full">Credit Application</name>
+      <service>Credit Application</service>
+    </provider>
+    <ssn>999-99-9999</ssn>
+  </prospect>
+</adf>

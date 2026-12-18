@@ -99,6 +99,13 @@ const envVarsSchema = Joi.object()
     APNS_PRIVATE_KEY_PATH: Joi.string().allow('').default('').description('Filesystem path to the APNs .p8 private key'),
     APNS_ENV: Joi.string().valid('production', 'sandbox').empty('').default('production')
       .description('Default APNs environment; a device environment overrides this'),
+
+    // Draft Deal Desk deals for DealersCloud credit applications received by ADF email.
+    // Off until explicitly enabled. Sensitive credit fields from the email are never stored.
+    DEALERS_CLOUD_CREDIT_APP_DEALS: Joi.boolean()
+      .truthy('true', '1', 'yes', 'on')
+      .falsy('false', '0', 'no', 'off', '')
+      .default(false),
   })
   .unknown();
 

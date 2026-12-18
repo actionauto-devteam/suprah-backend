@@ -93,6 +93,25 @@ export interface ILead extends Document {
 
   source: string;
 
+  /** DealersCloud prospect id for a credit application, used to avoid duplicate deals. */
+  externalRefs?: {
+    dealersCloud?: {
+      id?: string;
+      source?: string;
+      provider?: string;
+      leadType?: string;
+    };
+  };
+
+  /** Other people named on a credit application. Contact details only — no SSN, DOB, or income. */
+  coApplicants?: Array<{
+    firstName?: string;
+    lastName?: string;
+    email?: string;
+    phone?: string;
+    relationship?: string;
+  }>;
+
   /** Constrained at the DB layer to LEAD_STATUS_VALUES (constants/leadStatus.ts). */
   status: string;
 
@@ -440,6 +459,31 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
     source: {
       type: String,
       default: 'Email',
+    },
+
+    externalRefs: {
+      dealersCloud: {
+        id: { type: String, trim: true },
+        source: { type: String, trim: true },
+        provider: { type: String, trim: true },
+        leadType: { type: String, trim: true },
+      },
+    },
+
+    coApplicants: {
+      type: [
+        new mongoose.Schema(
+          {
+            firstName: { type: String, trim: true },
+            lastName: { type: String, trim: true },
+            email: { type: String, trim: true },
+            phone: { type: String, trim: true },
+            relationship: { type: String, trim: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
     },
 
     status: {
@@ -811,6 +855,15 @@ LeadSchema.index({
   organizationId: 1,
   createdAt: -1,
 });
+
+LeadSchema.index(
+  { organizationId: 1, 'externalRefs.dealersCloud.id': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'externalRefs.dealersCloud.id': { $type: 'string' } },
+    name: 'lead_org_dealerscloud_id_unique',
+  },
+);
 
 LeadSchema.index(
   { organizationId: 1, ingestionFingerprint: 1 },

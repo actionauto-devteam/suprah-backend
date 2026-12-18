@@ -1,0 +1,41 @@
+<?xml version="1.0"?>
+<?adf version="1.0"?>
+<adf>
+  <prospect status="new">
+    <id sequence="1" source="CarGurus">CG-1001</id>
+    <id sequence="2" source="DealersCloud">6366807</id>
+    <requestdate>2026-12-18T15:04:00-07:00</requestdate>
+    <vehicle interest="buy" status="used">
+      <year>2022</year>
+      <make>Toyota</make>
+      <model>Camry</model>
+      <vin>1HGBH41JXMN109186</vin>
+      <stock>T2201</stock>
+      <price>25990</price>
+    </vehicle>
+    <customer>
+      <contact>
+        <name part="first">Jane</name>
+        <name part="last">Doe</name>
+        <email>jane.doe@example.com</email>
+        <phone type="voice">801-555-0148</phone>
+      </contact>
+      <comments>Credit application received. SSN: 123-45-6789. DOB: 01/02/1980. Monthly income: $4,200. Driver's License: D1234567. Please call 801-555-0148.</comments>
+    </customer>
+    <vendor>
+      <vendorname>Example Motors</vendorname>
+      <contact>
+        <name part="full">LJ</name>
+        <email>lj@example.com</email>
+      </contact>
+    </vendor>
+    <provider>
+      <name part="full">Credit Application</name>
+      <service>Credit Application</service>
+    </provider>
+    <ssn>999-99-9999</ssn>
+    <income>4200</income>
+    <dateofbirth>1980-01-02</dateofbirth>
+    <driverslicense>D9999999</driverslicense>
+  </prospect>
+</adf>

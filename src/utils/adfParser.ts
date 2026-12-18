@@ -1,4 +1,5 @@
 import { parseStringPromise } from 'xml2js';
+import { stripSensitiveAdfNodes } from '../services/dealersCloud/creditAppDetection';
 import logger from './logger';
 
 export interface ParsedADFLead {
@@ -27,6 +28,14 @@ export interface ParsedADFLead {
   requestDateProvided?: boolean;
   providerInquiryId?: string;
   providerInquiryIdSource?: string;
+  /** Every prospect id, so a DealersCloud id is kept even when another source has a lower sequence. */
+  prospectIds?: Array<{ value: string; source: string }>;
+  dealersCloudProspectId?: string;
+  dealersCloudProspectSource?: string;
+  /** ADF provider service / lead type, when the file includes one. */
+  leadType?: string;
+  /** Dealership salesperson carried on the ADF. Never a customer name. */
+  salespersonName?: string;
   parsedContent: string;
   channel: 'email' | 'sms' | 'adf' | 'phone' | 'web';
   rawFields: Record<string, string>;
@@ -86,8 +95,8 @@ function hasContactDetails(contact: ADFContact): boolean {
   return Boolean(contact.firstName || contact.lastName || contact.email || contact.phone);
 }
 
-function extractProspectInquiryId(node: any): { value: string; source: string } | null {
-  const entries = (Array.isArray(node) ? node : node === undefined || node === null ? [] : [node])
+function readIdEntries(node: any): Array<{ value: string; source: string; sequence: number }> {
+  return (Array.isArray(node) ? node : node === undefined || node === null ? [] : [node])
     .map((entry: any) => {
       if (typeof entry === 'string') return { value: entry.trim(), source: '', sequence: Number.POSITIVE_INFINITY };
       if (!entry || typeof entry !== 'object') return null;
@@ -97,9 +106,49 @@ function extractProspectInquiryId(node: any): { value: string; source: string } 
       return { value, source, sequence: Number.isFinite(sequence) ? sequence : Number.POSITIVE_INFINITY };
     })
     .filter((entry): entry is { value: string; source: string; sequence: number } => Boolean(entry?.value));
+}
+
+function extractProspectInquiryId(node: any): { value: string; source: string } | null {
+  const entries = readIdEntries(node);
   if (!entries.length) return null;
   const [first] = [...entries].sort((a, b) => a.sequence - b.sequence);
   return { value: first.value, source: first.source };
+}
+
+function dealersCloudId(entries: Array<{ value: string; source: string; sequence: number }>): { value: string; source: string } | null {
+  const matches = entries.filter((entry) => /dealers\s*cloud/i.test(entry.source));
+  if (!matches.length) return null;
+  const [first] = [...matches].sort((a, b) => a.sequence - b.sequence);
+  return { value: first.value, source: first.source };
+}
+
+function personNameFrom(node: any): string {
+  if (!node) return '';
+  if (typeof node === 'string') return node.trim();
+  const contact = node.contact && typeof node.contact === 'object' ? node.contact : node;
+  const person = readContact(contact?.name ? contact : { name: contact?.name || node.name || node });
+  return `${person.firstName} ${person.lastName}`.replace(/\s+/g, ' ').trim();
+}
+
+function salespersonFromProspect(prospect: any, vendor: any, provider: any, comments: string): string {
+  const explicit = [
+    prospect?.salesperson,
+    prospect?.salesrep,
+    prospect?.salesrepresentative,
+    prospect?.assignedto,
+    vendor?.salesperson,
+    provider?.salesperson,
+  ];
+  for (const node of explicit) {
+    const named = personNameFrom(node) || extractText(node);
+    if (named) return named;
+  }
+  const vendorName = extractText(vendor?.vendorname || vendor?.name || vendor?._ || vendor);
+  const vendorContact = personNameFrom(vendor?.contact);
+  if (vendorContact && vendorContact.toLowerCase() !== vendorName.toLowerCase()) return vendorContact;
+  const labeled = comments.match(/(?:salesperson|sales\s*rep|sales\s*person|assigned(?:\s*to)?)\s*[:\-]\s*([A-Za-z][A-Za-z.'\- ]{0,60})/i);
+  if (!labeled) return '';
+  return labeled[1].replace(/\s+(?:lead|source|phone|email|stock|vin)$/i, '').trim();
 }
 
 export function detectChannel(
@@ -307,8 +356,8 @@ function sanitizeXML(xml: string): string {
 
 export async function parseADF(xmlData: string): Promise<ParsedADFLead | null> {
   try {
-    // Sanitize the XML to handle real-world malformed ADF from dealers
-    const sanitized = sanitizeXML(xmlData);
+    // Drop credit-file elements before parsing so they cannot land in a lead or a log.
+    const sanitized = sanitizeXML(stripSensitiveAdfNodes(xmlData));
 
     const result = await parseStringPromise(sanitized, {
       explicitArray: false,
@@ -407,6 +456,7 @@ export async function parseADF(xmlData: string): Promise<ParsedADFLead | null> {
       comments = deepFindComments(prospect);
     }
     comments = decodeHtmlEntities(comments);
+    const salespersonName = salespersonFromProspect(prospect, vendor, provider, comments);
 
     // --- Extract source / provider / vendor ---
     const sourceName = extractText(provider?.name || provider?._ || provider) ||
@@ -417,6 +467,13 @@ export async function parseADF(xmlData: string): Promise<ParsedADFLead | null> {
     const requestDateText = extractText(prospect.requestdate);
     const requestDate = requestDateText || new Date().toISOString();
     const providerInquiry = extractProspectInquiryId(prospect.id);
+    const prospectIds = readIdEntries(prospect.id).map(({ value, source }) => ({ value, source }));
+    const dealersCloud = dealersCloudId([...readIdEntries(prospect.id), ...readIdEntries(provider?.id)]);
+    const leadType = extractText(provider?.service)
+      || extractText(provider?.leadtype)
+      || extractText(prospect?.leadtype)
+      || extractText(prospect?.service)
+      || '';
 
     // --- Build raw fields for metadata ---
     const rawFields: Record<string, string> = {};
@@ -436,6 +493,8 @@ export async function parseADF(xmlData: string): Promise<ParsedADFLead | null> {
       vehicle: vehicleInfo, comments,
       source: sourceName, vendor: vendorName,
       requestDate, rawFields,
+      salespersonName, leadType,
+      dealersCloudId: dealersCloud?.value,
     });
 
     return {
@@ -452,13 +511,18 @@ export async function parseADF(xmlData: string): Promise<ParsedADFLead | null> {
       requestDateProvided: Boolean(requestDateText),
       providerInquiryId: providerInquiry?.value,
       providerInquiryIdSource: providerInquiry?.source || undefined,
+      ...(prospectIds.length ? { prospectIds } : {}),
+      dealersCloudProspectId: dealersCloud?.value,
+      dealersCloudProspectSource: dealersCloud?.source || undefined,
+      leadType: cleanString(leadType) || undefined,
+      salespersonName: cleanString(salespersonName) || undefined,
       parsedContent,
       channel: 'adf',
       rawFields,
       ...(coApplicants.length ? { coApplicants } : {}),
     };
   } catch (err) {
-    logger.error({ err, xmlData }, '[ADF Parser] Failed to parse ADF XML');
+    logger.error({ err }, '[ADF Parser] Failed to parse ADF XML');
     return null;
   }
 }
@@ -478,6 +542,9 @@ function buildReadableContent(data: {
   vendor: string;
   requestDate: string;
   rawFields: Record<string, string>;
+  salespersonName?: string;
+  leadType?: string;
+  dealersCloudId?: string;
 }): string {
   const lines: string[] = [];
   const v = data.vehicle;
@@ -539,6 +606,9 @@ function buildReadableContent(data: {
   if (data.vendor || data.requestDate) {
     lines.push('— Lead Details —');
     if (data.vendor) lines.push(`Dealer/Vendor: ${data.vendor}`);
+    if (data.leadType) lines.push(`Lead Type: ${data.leadType}`);
+    if (data.salespersonName) lines.push(`Salesperson: ${data.salespersonName}`);
+    if (data.dealersCloudId) lines.push(`DealersCloud ID: ${data.dealersCloudId}`);
     if (data.requestDate) {
       try {
         const d = new Date(data.requestDate);

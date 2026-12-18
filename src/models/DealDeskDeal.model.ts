@@ -238,6 +238,15 @@ export interface IDealDeskDeal extends Document {
   /** Deposit taken during Working / Deposit. */
   deposit?: { amount?: number; method?: string; receivedAt?: Date | null; receivedBy?: { id?: Types.ObjectId; name?: string } | null; note?: string };
   depositRequested?: boolean;
+  /** DealersCloud credit-app identity. The id is unique per organization when present. */
+  externalRefs?: {
+    dealersCloud?: {
+      id?: string;
+      source?: string;
+      provider?: string;
+      leadType?: string;
+    };
+  };
   lastActivityAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -511,12 +520,28 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       default: undefined,
     },
     depositRequested: Boolean,
+    externalRefs: {
+      dealersCloud: {
+        id: { type: String, trim: true },
+        source: { type: String, trim: true },
+        provider: { type: String, trim: true },
+        leadType: { type: String, trim: true },
+      },
+    },
     lastActivityAt: { type: Date, default: Date.now },
   },
   { timestamps: true, collection: 'dealdesk_deals' },
 );
 
 DealDeskDealSchema.index({ organizationId: 1, dealNumber: 1 }, { unique: true });
+DealDeskDealSchema.index(
+  { organizationId: 1, 'externalRefs.dealersCloud.id': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'externalRefs.dealersCloud.id': { $type: 'string' } },
+    name: 'deal_org_dealerscloud_id_unique',
+  },
+);
 DealDeskDealSchema.index({ organizationId: 1, stage: 1, stageEnteredAt: 1 });
 DealDeskDealSchema.index({ organizationId: 1, 'dead.at': -1 });
 DealDeskDealSchema.index({ organizationId: 1, 'salesperson.id': 1, createdAt: -1 });

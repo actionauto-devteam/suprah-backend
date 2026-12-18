@@ -2,7 +2,7 @@
  * Deal Desk — shared constants.
  *
  * One stage machine for every deal, whatever its source (Supra New Deal
- * channel, website widget, CRM). Every stage change is timestamped in
+ * channel, website widget, CRM, DealersCloud credit app). Every stage change is timestamped in
  * deal.stageHistory, which is what the Deal Queue metrics are built on.
  */
 
@@ -25,7 +25,7 @@ export const DEAL_STAGES = [
 
 export type DealStage = (typeof DEAL_STAGES)[number];
 
-export const DEAL_SOURCES = ['supra', 'web', 'crm'] as const;
+export const DEAL_SOURCES = ['supra', 'web', 'crm', 'dealerscloud'] as const;
 export type DealSource = (typeof DEAL_SOURCES)[number];
 
 export const STAGE_LABELS: Record<DealStage, string> = {

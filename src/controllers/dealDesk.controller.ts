@@ -21,6 +21,7 @@ import {
 import {
   CLOSED_STAGES,
   CONSENT_TEXT,
+  DEAL_SOURCES,
   DEAL_STAGES,
   DOCUMENT_KINDS,
   OPEN_STAGES,
@@ -380,7 +381,7 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     .split(',')
     .filter((s) => (DEAL_STAGES as readonly string[]).includes(s));
   if (stages.length) filter.stage = { $in: stages };
-  if (['supra', 'web', 'crm'].includes(String(req.query.source))) filter.source = String(req.query.source);
+  if ((DEAL_SOURCES as readonly string[]).includes(String(req.query.source))) filter.source = String(req.query.source);
   // Stock-number prefix: L / M lots (e.g. ?stock=L)
   const stock = String(req.query.stock || '').toUpperCase();
   if (/^[A-Z]{1,3}$/.test(stock)) filter['vehicle.stockNumber'] = { $regex: `^${stock}`, $options: 'i' };
