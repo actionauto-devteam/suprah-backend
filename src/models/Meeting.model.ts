@@ -62,7 +62,7 @@ export interface IMeetingDealRef {
   customerEmail?: string;
   vehicleLabel?: string;
   stockNumber?: string;
-  purchaseType?: 'cash' | 'finance';
+  purchaseType?: 'cash' | 'finance' | 'purchase_contract';
   amountFinanced?: number | null;
   stage?: string;
   stageLabel?: string;
@@ -200,7 +200,7 @@ const MeetingSchema = new Schema<IMeeting>(
       customerEmail: { type: String },
       vehicleLabel: { type: String },
       stockNumber: { type: String },
-      purchaseType: { type: String, enum: ['cash', 'finance'] },
+      purchaseType: { type: String, enum: ['cash', 'finance', 'purchase_contract'] },
       amountFinanced: { type: Number, default: null },
       stage: { type: String },
       stageLabel: { type: String },
