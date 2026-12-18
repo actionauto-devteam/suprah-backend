@@ -452,17 +452,27 @@ function supraSpaceMessageUrl(conversationId: string, messageId?: string): strin
   return `/crm/supra-space?${params.toString()}`;
 }
 
+function extractMemberId(member: any): string {
+  if (!member) return '';
+  if (typeof member === 'string') return member;
+  if (typeof member === 'object' && member._id) {
+    return member._id.toString ? member._id.toString() : String(member._id);
+  }
+  return member.toString ? member.toString() : String(member);
+}
+
 export async function pushToConversationMembers(conv: any, senderId: string, title: string, body: string, textForMention = '', messageId?: string): Promise<void> {
   try {
+    const senderIdStr = senderId == null ? '' : String(senderId);
     const recipientIds = (conv.members || [])
-      .map((m: any) => (m.toString ? m.toString() : String(m)))
-      .filter((id: string) => id !== senderId && !idIn(conv.archivedBy as any, id));
+      .map(extractMemberId)
+      .filter((id: string) => !!id && id !== senderIdStr && !idIn(conv.archivedBy as any, id));
 
     if (!recipientIds.length) return;
 
     const pushTitle = conv.type === 'group' && conv.emoji ? `${conv.emoji} ${title}` : title;
 
-    const senderDoc = await CrmUser.findById(senderId).select('fullName avatar').lean();
+    const senderDoc = await CrmUser.findById(senderIdStr).select('fullName avatar').lean();
     const senderName = (senderDoc as any)?.fullName || 'Someone';
     const senderAvatar = (senderDoc as any)?.avatar as string | undefined;
     const channelAvatar = conv.type === 'group'
@@ -470,7 +480,7 @@ export async function pushToConversationMembers(conv: any, senderId: string, tit
         ? await getCachedSignedUrl('supraspace-avatar', conv.avatarKey, AVATAR_SIGN_TTL)
         : conv.avatar)
       : undefined;
-    const iconUrl = channelAvatar || senderAvatar || createPushAvatarFallback(senderId, senderName);
+    const iconUrl = channelAvatar || senderAvatar || createPushAvatarFallback(senderIdStr, senderName);
     const senderPrefix = new RegExp(`^${escapeRegex(senderName)}:\\s*`, 'i');
     const singlePreview = body.replace(senderPrefix, '').trim() || 'New message';
     const notificationTitle = conv.type === 'group' ? pushTitle : senderName;
@@ -502,7 +512,7 @@ export async function pushToConversationMembers(conv: any, senderId: string, tit
       const mentioned = recipient ? isUserMentioned(textForMention, recipient as any) : /(^|[^\w@])@all(?=$|[^\w])/i.test(textForMention);
       const notifPrefs = (recipient as any)?.notificationPreferences;
 
-      const isPrioritySender = Array.isArray(notifPrefs?.prioritySenders) && notifPrefs.prioritySenders.includes(senderId);
+      const isPrioritySender = Array.isArray(notifPrefs?.prioritySenders) && notifPrefs.prioritySenders.includes(senderIdStr);
 
       if (mentioned) return;
 
@@ -669,7 +679,7 @@ function shouldNotifyForPreference(pref: SupraSpaceNotifPref, isMentioned: boole
   return true;
 }
 
-async function notifyMentionedMembers(params: {
+export async function notifyMentionedMembers(params: {
   text: string;
   conversation: any;
   senderId: any;
@@ -681,13 +691,16 @@ async function notifyMentionedMembers(params: {
     const text = normalizeMentionText(params.text).trim();
     if (!text) return;
 
+    const senderIdStr = params.senderId?.toString?.() ? params.senderId.toString() : String(params.senderId ?? '');
     const hasAll = /(^|[^\p{L}\p{N}_@])@\s*all(?=$|[^\p{L}\p{N}_])/iu.test(text);
     const memberIds = (params.conversation.members as any[])
-      .map((x: any) => x.toString())
-      .filter((x: string) => x !== params.senderId.toString() && !idIn(params.conversation.archivedBy as any, x));
+      .map(extractMemberId)
+      .filter((x: string) => !!x && x !== senderIdStr && !idIn(params.conversation.archivedBy as any, x));
     if (!memberIds.length) return;
 
-    const members = await CrmUser.find({ _id: { $in: memberIds } }).select('_id fullName username notificationPreferences').lean();
+    const members = await CrmUser.find({ _id: { $in: memberIds } })
+      .select('_id fullName username notificationPreferences pushSubscriptions organizationId')
+      .lean();
     const toNotify = hasAll
       ? members.map((x: any) => x._id.toString())
       : members
@@ -697,7 +710,7 @@ async function notifyMentionedMembers(params: {
     const isPrioritySender = (memberId: string) => {
       const member = members.find((m: any) => m._id.toString() === memberId);
       const list = (member as any)?.notificationPreferences?.prioritySenders;
-      return Array.isArray(list) && list.includes(params.senderId.toString());
+      return Array.isArray(list) && list.includes(senderIdStr);
     };
 
     const uniqueRecipients = [...new Set(toNotify)].filter((memberId) =>
@@ -728,32 +741,89 @@ async function notifyMentionedMembers(params: {
 
     if (!uniqueRecipients.length) return;
 
-    const senderDoc = await CrmUser.findById(params.senderId).select('fullName avatar').lean();
+    const senderDoc = await CrmUser.findById(senderIdStr).select('fullName avatar').lean();
     const senderName = (senderDoc as any)?.fullName || 'Someone';
     const preview = truncateWithEllipsis(stripMessageFormatting(text), 100);
     const isGroup = params.conversation.type === 'group';
     const context = isGroup ? (params.conversation.name || 'Channel') : senderName;
     const message = isGroup ? `${senderName}\nMentioned you: ${preview}` : `Mentioned you: ${preview}`;
-    const pushIcon = (senderDoc as any)?.avatar || createPushAvatarFallback(params.senderId.toString(), senderName);
+    const pushIcon = (senderDoc as any)?.avatar || createPushAvatarFallback(senderIdStr, senderName);
+    const route = params.route || supraSpaceMessageUrl(params.conversation._id.toString(), params.messageId);
+    const convIdStr = params.conversation._id.toString();
 
-    await Promise.allSettled(uniqueRecipients.map((memberId: string) =>
-      notificationService.createNotification({
-        userId: memberId,
-        organizationId: params.organizationId,
-        type: 'crm_message',
+    // Mention pushes go through the same SupraSpace pipeline as ordinary
+    // channel messages. notificationService.createNotification('crm_message')
+    // returns before any push when the main app has CRM notifications off or
+    // crm_message muted, which dropped @mentions and @all entirely — including
+    // on the dedicated SupraSpace app, and including priority senders.
+    await Promise.allSettled(uniqueRecipients.map(async (memberId: string) => {
+      const recipient = members.find((m: any) => m._id.toString() === memberId);
+      const notifPrefs = (recipient as any)?.notificationPreferences;
+      const priority = isPrioritySender(memberId);
+      const orgId = (recipient as any)?.organizationId?.toString?.() || params.organizationId;
+
+      if (orgId) {
+        Notification.create({
+          userId: memberId,
+          organizationId: orgId,
+          type: 'crm_message',
+          category: 'crm',
+          title: context,
+          message,
+          metadata: {
+            conversationId: convIdStr,
+            messageId: params.messageId,
+            route,
+            pushPresentation: 'conversation',
+            pushIcon,
+            kind: 'mention',
+          },
+        })
+          .then((notification) => emitNotificationToUser(memberId, notification))
+          .catch((err) => logger.warn({ err, memberId }, '[SupraSpace] Failed to persist mention notification log entry'));
+      }
+
+      const allSubs: any[] = Array.isArray((recipient as any)?.pushSubscriptions) ? (recipient as any).pushSubscriptions : [];
+      const isMobileHint = (hint?: string) => !!hint && hint.toLowerCase().includes('mobile');
+      const hasDedicatedMobileApp = allSubs.some((s) => s.appSource === 'supraspace' && isMobileHint(s.deviceHint));
+      const excludeEndpoints = hasDedicatedMobileApp
+        ? allSubs.filter((s) => s.appSource !== 'supraspace' && isMobileHint(s.deviceHint)).map((s) => s.endpoint)
+        : undefined;
+
+      let restrictToAppSources: string[] = ['main', 'supraspace'];
+      if (!priority) {
+        const crmCategoryOff = notifPrefs?.crm === false;
+        const messagesMuted = Array.isArray(notifPrefs?.mutedTypes) && notifPrefs.mutedTypes.includes('crm_message');
+        if (crmCategoryOff || messagesMuted) restrictToAppSources = ['supraspace'];
+      }
+
+      const pushResult = await CrmPushService.sendToUsers([memberId], {
         title: context,
-        message,
-        metadata: {
-          conversationId: params.conversation._id.toString(),
+        body: message,
+        icon: pushIcon,
+        tag: convIdStr,
+        topic: convIdStr,
+        actions: [
+          { action: 'mark_read', title: 'Mark as Read' },
+          { action: 'reply', title: 'Reply', type: 'text', placeholder: 'Type a message…' },
+        ],
+        data: {
+          url: route,
+          conversationId: convIdStr,
           messageId: params.messageId,
-          route: params.route || supraSpaceMessageUrl(params.conversation._id.toString(), params.messageId),
           pushPresentation: 'conversation',
-          pushIcon,
           kind: 'mention',
         },
-      })
-    ));
-  } catch {
+      }, { appSources: restrictToAppSources, excludeEndpoints });
+      if (pushResult.sent === 0 && pushResult.subscriptions > 0) {
+        logger.warn(
+          { memberId, conversationId: convIdStr, pushResult },
+          '[SupraSpace] Mention push delivered to NO devices'
+        );
+      }
+    }));
+  } catch (err) {
+    logger.warn({ err }, '[SupraSpace] notifyMentionedMembers failed');
   }
 }
 

@@ -2,13 +2,13 @@ import cron from 'node-cron';
 import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
 import SupraSpaceMessage from '../models/SupraSpaceMessage.model';
 import { getIO } from '../socket/supraspace.socket';
-import { pushToConversationMembers } from '../controllers/supraspace.controller';
+import { notifyMentionedMembers, pushToConversationMembers } from '../controllers/supraspace.controller';
 import { stripMessageFormatting, truncateWithEllipsis } from '../utils/messagePreview';
 import logger from '../utils/logger';
 
 async function emitScheduledMessage(messageId: string) {
   const message = await SupraSpaceMessage.findById(messageId)
-    .populate("sender", "fullName username avatar")
+    .populate("sender", "fullName username avatar organizationId")
     .populate({
       path: "replyTo",
       populate: { path: "sender", select: "fullName username avatar" },
@@ -57,16 +57,34 @@ async function emitScheduledMessage(messageId: string) {
   const convName = (conversation as any).name;
   const pushTitle = convName ? convName : senderName;
   const pushBodyFinal = convName ? `${senderName}: ${pushBody}` : pushBody;
+  const senderIdStr = (sender?._id ?? message.sender).toString();
+  const messageIdStr = (message._id as any).toString();
+  const mentionText = content?.trim() || "";
   pushToConversationMembers(
     conversation,
-    (sender?._id ?? message.sender).toString(),
+    senderIdStr,
     pushTitle,
     pushBodyFinal,
-    content?.trim() || "",
-    (message._id as any).toString(),
+    mentionText,
+    messageIdStr,
   ).catch((error) =>
     logger.warn({ error }, "[SupraSpaceSchedule] Push failed"),
   );
+  // pushToConversationMembers skips anyone the text @mentions and leaves
+  // them to notifyMentionedMembers. Live sends do both; scheduled release
+  // has to as well, or @all / @name in a scheduled channel message never
+  // pushes once the app is closed.
+  if (mentionText) {
+    notifyMentionedMembers({
+      text: mentionText,
+      conversation,
+      senderId: senderIdStr,
+      organizationId: sender?.organizationId ? String(sender.organizationId) : "",
+      messageId: messageIdStr,
+    }).catch((error) =>
+      logger.warn({ error }, "[SupraSpaceSchedule] Mention push failed"),
+    );
+  }
 }
 
 export async function releaseDueSupraSpaceMessages(): Promise<void> {
