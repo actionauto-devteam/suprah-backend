@@ -5,6 +5,8 @@ import CrmUser from '../models/CrmUser.model';
 import logger from '../utils/logger';
 import { normalizePushPayload } from '../utils/pushPayload';
 import { emitToUser, emitToCrmUser } from '../utils/socketEmitter';
+import { sendApnsToDevices } from './apns.service';
+import { selectNativeDevices } from './nativePushDevices';
 
 const LOG_PREFIX = '[UnifiedPushService]';
 
@@ -37,6 +39,7 @@ interface PushTarget {
   model: PushRecipientModel;
   id: string;
   pushSubscriptions: any[];
+  nativePushDevices: any[];
 }
 
 const RECENT_DELIVERY_MS = 30_000;
@@ -59,22 +62,46 @@ const mainAppSubscriptions = (subs: any[] | undefined, includeSupraSpaceApp: boo
   includeSupraSpaceApp ? (subs || []) : (subs || []).filter((s: any) => s.appSource !== 'supraspace');
 
 async function resolveTargets(userId: string, includeSupraSpaceApp = false): Promise<PushTarget[]> {
-  const user = await User.findById(userId).select('pushSubscriptions email organizationId').lean();
+  const user = await User.findById(userId).select('pushSubscriptions nativePushDevices email organizationId').lean();
   if (user) {
-    const targets: PushTarget[] = [{ model: 'User', id: userId, pushSubscriptions: user.pushSubscriptions || [] }];
+    const targets: PushTarget[] = [{
+      model: 'User',
+      id: userId,
+      pushSubscriptions: user.pushSubscriptions || [],
+      nativePushDevices: user.nativePushDevices || [],
+    }];
     const linked = user.email && user.organizationId
-      ? await CrmUser.findOne({ email: user.email, organizationId: user.organizationId, isActive: { $ne: false } }).select('pushSubscriptions').lean()
+      ? await CrmUser.findOne({ email: user.email, organizationId: user.organizationId, isActive: { $ne: false } }).select('pushSubscriptions nativePushDevices').lean()
       : null;
-    if (linked) targets.push({ model: 'CrmUser', id: String(linked._id), pushSubscriptions: mainAppSubscriptions(linked.pushSubscriptions, includeSupraSpaceApp) });
+    if (linked) {
+      targets.push({
+        model: 'CrmUser',
+        id: String(linked._id),
+        pushSubscriptions: mainAppSubscriptions(linked.pushSubscriptions, includeSupraSpaceApp),
+        nativePushDevices: linked.nativePushDevices || [],
+      });
+    }
     return targets;
   }
-  const crmUser = await CrmUser.findById(userId).select('pushSubscriptions email organizationId').lean();
+  const crmUser = await CrmUser.findById(userId).select('pushSubscriptions nativePushDevices email organizationId').lean();
   if (!crmUser) return [];
-  const targets: PushTarget[] = [{ model: 'CrmUser', id: userId, pushSubscriptions: mainAppSubscriptions(crmUser.pushSubscriptions, includeSupraSpaceApp) }];
+  const targets: PushTarget[] = [{
+    model: 'CrmUser',
+    id: userId,
+    pushSubscriptions: mainAppSubscriptions(crmUser.pushSubscriptions, includeSupraSpaceApp),
+    nativePushDevices: crmUser.nativePushDevices || [],
+  }];
   const linked = crmUser.email && crmUser.organizationId
-    ? await User.findOne({ email: crmUser.email, organizationId: crmUser.organizationId }).select('pushSubscriptions').lean()
+    ? await User.findOne({ email: crmUser.email, organizationId: crmUser.organizationId }).select('pushSubscriptions nativePushDevices').lean()
     : null;
-  if (linked) targets.push({ model: 'User', id: String(linked._id), pushSubscriptions: linked.pushSubscriptions || [] });
+  if (linked) {
+    targets.push({
+      model: 'User',
+      id: String(linked._id),
+      pushSubscriptions: linked.pushSubscriptions || [],
+      nativePushDevices: linked.nativePushDevices || [],
+    });
+  }
   return targets;
 }
 
@@ -169,6 +196,21 @@ const sendToUser = async (userId: string, payload: object, includeSupraSpaceApp 
       total.sent += result.sent;
       total.failed += result.failed;
       total.pruned += result.pruned;
+    }
+    const nativeDevices = selectNativeDevices(
+      targets.map((target) => target.nativePushDevices),
+      { includeSupraSpaceApp },
+    );
+    total.devices += nativeDevices.length;
+    if (nativeDevices.length > 0) {
+      try {
+        const native = await sendApnsToDevices(nativeDevices, payload as Record<string, unknown>);
+        total.sent += native.sent;
+        total.failed += native.failed;
+        total.pruned += native.pruned;
+      } catch (error) {
+        logger.error(error, `${LOG_PREFIX} APNs delivery failed for ${userId}`);
+      }
     }
     return total;
   } catch (error: any) {

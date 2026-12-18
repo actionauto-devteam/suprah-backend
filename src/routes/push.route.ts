@@ -9,5 +9,7 @@ router.use(auth());
 router.post('/subscribe', PushController.subscribe);
 router.delete('/subscribe', PushController.unsubscribe);
 router.post('/broadcast', PushController.broadcast);
+router.post('/native/register', PushController.registerNative);
+router.delete('/native/register', PushController.unregisterNative);
 
 export default router;

@@ -6,6 +6,8 @@ import CrmUser from '../models/CrmUser.model';
 import logger from '../utils/logger';
 import { bullConnection } from './push.queue';
 import { normalizePushPayload } from '../utils/pushPayload';
+import { sendApnsToDevices } from '../services/apns.service';
+import { collectNativeDevicesForUser } from '../services/nativePushRegistry.service';
 
 const LOG_PREFIX = '[PushWorker]';
 
@@ -30,6 +32,9 @@ if (config.redis.enabled) {
         return;
       }
 
+      const nativeDelivery = deliverNativePush(String(userId), payload);
+
+      try {
       // Resolve subscriptions: try User first, then CrmUser (SupraSpace targets)
       const userDoc = await User.findById(userId).select('pushSubscriptions');
       let subscriptions: any[] = userDoc?.pushSubscriptions ?? [];
@@ -94,6 +99,9 @@ if (config.redis.enabled) {
       }
 
       logger.debug(`${LOG_PREFIX} Processed ${results.length} subscriptions for user ${userId} (Pruned: ${endpointsToPrune.length})`);
+      } finally {
+        await nativeDelivery;
+      }
     },
     {
       connection: bullConnection,
@@ -117,6 +125,17 @@ if (config.redis.enabled) {
   logger.info(`${LOG_PREFIX} initialized and listening for jobs.`);
 } else {
   logger.info(`${LOG_PREFIX} skipped (REDIS_ENABLED=false).`);
+}
+
+async function deliverNativePush(userId: string, payload: object): Promise<void> {
+  try {
+    const devices = await collectNativeDevicesForUser(userId);
+    if (!devices.length) return;
+    const result = await sendApnsToDevices(devices, payload as Record<string, unknown>);
+    logger.debug(`${LOG_PREFIX} APNs for ${userId}: sent=${result.sent} failed=${result.failed} pruned=${result.pruned}`);
+  } catch (error) {
+    logger.error(error, `${LOG_PREFIX} APNs delivery failed for ${userId}`);
+  }
 }
 
 export default pushWorker;

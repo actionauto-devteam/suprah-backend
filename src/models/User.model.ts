@@ -2,6 +2,7 @@ import mongoose, { Document, Schema, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import config from '../config';
 import { notificationPreferencesSchema, NotificationPreferences } from './notificationPreferences.schema';
+import type { NativePushDevice } from '../services/nativePushDevices';
 
 export type OnlineStatus = 'online' | 'idle' | 'away' | 'busy' | 'offline' | 'do_not_disturb';
 
@@ -99,6 +100,7 @@ export interface IUser extends Document {
   notificationPreferences: NotificationPreferences;
   stripeConnectAccountId?: string;
   pushSubscriptions: IPushSubscription[];
+  nativePushDevices: NativePushDevice[];
   signatureDataUrl?: string | null;
   signatureUpdatedAt?: Date | null;
   isPasswordMatch(password: string): Promise<boolean>;
@@ -338,6 +340,18 @@ const UserSchema = new Schema(
         createdAt: { type: Date, default: Date.now },
       },
     ],
+    nativePushDevices: [
+      {
+        _id: false,
+        token: { type: String, required: true },
+        platform: { type: String, enum: ['ios'], required: true },
+        environment: { type: String, enum: ['production', 'sandbox'] },
+        appSource: { type: String, enum: ['main', 'supraspace'] },
+        bundleId: { type: String },
+        createdAt: { type: Date, default: Date.now },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
 
     // Digital signature (Create Load e-sign)
     signatureDataUrl: {
@@ -415,6 +429,7 @@ UserSchema.methods.isPasswordMatch = async function (password: string): Promise<
 // isActive })) — without this, that query only narrows on the single-field
 // organizationId index and filters role/isActive in memory.
 UserSchema.index({ organizationId: 1, role: 1, isActive: 1 });
+UserSchema.index({ 'nativePushDevices.token': 1 });
 
 const User = mongoose.model<IUser, IUserModel>('User', UserSchema);
 

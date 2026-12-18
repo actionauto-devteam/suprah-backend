@@ -90,6 +90,15 @@ const envVarsSchema = Joi.object()
     VAPID_SUBJECT: Joi.string()
       .when('NODE_ENV', { is: 'production', then: Joi.required(), otherwise: Joi.allow('') })
       .description('VAPID Subject (mailto)'),
+
+    // Native iOS (APNs). All optional: when unset, native pushes no-op and web push still works.
+    APNS_KEY_ID: Joi.string().allow('').default('').description('Apple APNs auth key id'),
+    APNS_TEAM_ID: Joi.string().allow('').default('').description('Apple developer team id'),
+    APNS_BUNDLE_ID: Joi.string().allow('').default('').description('iOS bundle id used as the default apns-topic'),
+    APNS_PRIVATE_KEY: Joi.string().allow('').default('').description('APNs .p8 private key (PEM, escaped newlines, or base64 PEM)'),
+    APNS_PRIVATE_KEY_PATH: Joi.string().allow('').default('').description('Filesystem path to the APNs .p8 private key'),
+    APNS_ENV: Joi.string().valid('production', 'sandbox').empty('').default('production')
+      .description('Default APNs environment; a device environment overrides this'),
   })
   .unknown();
 
@@ -178,6 +187,14 @@ const config = {
     vapidPublicKey: envVars.VAPID_PUBLIC_KEY,
     vapidPrivateKey: envVars.VAPID_PRIVATE_KEY,
     vapidSubject: envVars.VAPID_SUBJECT,
+  },
+  apns: {
+    keyId: envVars.APNS_KEY_ID || '',
+    teamId: envVars.APNS_TEAM_ID || '',
+    bundleId: envVars.APNS_BUNDLE_ID || '',
+    privateKey: envVars.APNS_PRIVATE_KEY || '',
+    privateKeyPath: envVars.APNS_PRIVATE_KEY_PATH || '',
+    env: envVars.APNS_ENV || 'production',
   },
 };
 
