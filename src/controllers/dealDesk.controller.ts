@@ -59,6 +59,7 @@ import {
 import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
+import { startDealForLead } from '../services/dealDesk/fromLead';
 import { submitProblems } from '../services/dealDesk/submit';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { startAnalysis, recomputeNumbers } from '../services/dealDesk/pipeline';
@@ -94,7 +95,16 @@ const dealInputSchema = z.object({
     .partial()
     .optional(),
   worksheet: z
-    .object({ dealDate: str(30), salesRepName: str(120), leadSource: str(80), appointmentSet: bool, walkaroundVideoSent: bool, deliveryToday: bool, outOfState: bool })
+    .object({
+      dealDate: str(30),
+      salesRepName: str(120),
+      leadSource: str(80),
+      sourceProvider: str(80),
+      appointmentSet: bool,
+      walkaroundVideoSent: bool,
+      deliveryToday: bool,
+      outOfState: bool,
+    })
     .partial()
     .optional(),
   coBuyer: z
@@ -548,6 +558,31 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   await logEvent(deal, actor, 'created', { source: deal.source });
   emitDealChanged(deal, 'created');
   ok(res, { deal: toDealDetail(deal) }, 'Deal created', 201);
+});
+
+/**
+ * Start Deal from a lead page.
+ * Creates the deal (or reopens the one already open for that lead) and, when
+ * the minimum is on the lead, submits it to the desk in the same click.
+ */
+export const startDealFromLead = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles, settings } = await contextFromRequest(req);
+  const { deal, reused } = await startDealForLead(actor, roles, settings, String(req.params.leadId || ''));
+  let current: any = deal;
+  // Only a draft is auto-submitted. A deal already on the desk (or sent back
+  // for info) is returned as-is so a second click does not move it again.
+  if (current.stage === 'draft' && submitProblems(current, false).length === 0) {
+    current = await transition(current, 'submitted', actor, {
+      action: 'submitted',
+      systemMessage: `${actor.name} submitted Deal #${current.dealNumber}.`,
+    });
+  }
+  ok(
+    res,
+    { deal: toDealDetail(current), reused, permissions: permissionsFor(current, actor, roles) },
+    reused ? 'Deal opened' : 'Deal created',
+    reused ? 200 : 201,
+  );
 });
 
 export const updateDeal = asyncHandler(async (req: Request, res: Response) => {

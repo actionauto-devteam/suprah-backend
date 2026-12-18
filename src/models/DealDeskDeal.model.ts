@@ -93,6 +93,8 @@ export interface IDealDeskDeal extends Document {
     dealDate?: Date;
     salesRepName?: string;
     leadSource?: string;
+    /** Provider behind the lead (DealersCloud, a credit app, …). Not a stage. */
+    sourceProvider?: string;
     appointmentSet?: boolean;
     walkaroundVideoSent?: boolean;
     deliveryToday?: boolean;
@@ -345,6 +347,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       dealDate: Date,
       salesRepName: String,
       leadSource: String,
+      sourceProvider: String,
       appointmentSet: Boolean,
       walkaroundVideoSent: Boolean,
       deliveryToday: Boolean,

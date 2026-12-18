@@ -3,6 +3,7 @@
  * never leave the server.
  */
 import { STAGE_LABELS } from './constants';
+import { creditAppReceived, missingItems } from './completeness';
 import { maskSsn } from './pii';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
@@ -48,6 +49,10 @@ export function toDealSummary(d: any) {
     id: String(d._id),
     dealNumber: d.dealNumber,
     source: d.source,
+    /** True for a DealersCloud lead or a credit-application source. Drives the "Credit app received" badge. */
+    creditAppReceived: creditAppReceived(d),
+    /** Gaps still open on this deal. Each entry leaves the list once that item is saved. */
+    missingItems: missingItems(d),
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
     closedAs: d.closedAs || null,

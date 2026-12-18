@@ -34,6 +34,8 @@ router.get('/metrics', c.getMetrics);
 
 router.get('/deals', c.listDeals);
 router.post('/deals', c.createDeal);
+// Before /deals/:id so "from-lead" is never treated as a deal id.
+router.post('/deals/from-lead/:leadId', c.startDealFromLead);
 router.get('/deals/:id', c.getDeal);
 router.post('/deals/:id/meetings', dealMeetings.create);
 router.get('/deals/:id/meetings', dealMeetings.list);
