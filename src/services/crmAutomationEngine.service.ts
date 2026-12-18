@@ -647,7 +647,16 @@ async function sendText(run: ICrmAutomationRun, body: string): Promise<ActionRes
   }
 }
 
+/** Staff can turn off every automatic message about one appointment (2026-12-19). The team's own steps still run. */
+async function appointmentMessagesOff(run: ICrmAutomationRun): Promise<boolean> {
+  if (!run.event.startsWith('appointment_') || !run.appointmentId || !mongoose.isValidObjectId(run.appointmentId)) return false;
+  return Boolean(await Appointment.exists({ _id: run.appointmentId, organizationId: run.organizationId, customerMessagesOff: true }));
+}
+
 async function executeStep(run: ICrmAutomationRun, step: any, values: Record<string, string>, agentName: string): Promise<ActionResult> {
+  if (MESSAGE_STEPS.has(step.type) && await appointmentMessagesOff(run)) {
+    return { status: 'skipped', detail: 'Messages to the customer are turned off for this appointment' };
+  }
   const config = step.config || {};
   const orgId = run.organizationId;
   const test = run.mode === 'test';
@@ -682,12 +691,13 @@ async function executeStep(run: ICrmAutomationRun, step: any, values: Record<str
     case 'send_appointment_confirmation': {
       const upcoming = (appointment: any) => appointment && new Date(appointment.startTime) > new Date() && ['scheduled', 'confirmed'].includes(appointment.status);
       let appointment: any = run.appointmentId && mongoose.isValidObjectId(run.appointmentId)
-        ? await Appointment.findOne({ _id: run.appointmentId, organizationId: orgId }).select('title startTime status').lean()
+        ? await Appointment.findOne({ _id: run.appointmentId, organizationId: orgId }).select('title startTime status customerMessagesOff').lean()
         : null;
       if (!upcoming(appointment) && run.contact.leadId && mongoose.isValidObjectId(run.contact.leadId)) {
-        appointment = await Appointment.findOne({ organizationId: orgId, leadId: run.contact.leadId, entryType: 'appointment', status: { $in: ['scheduled', 'confirmed'] }, startTime: { $gt: new Date() } }).sort({ startTime: 1 }).select('title startTime status').lean();
+        appointment = await Appointment.findOne({ organizationId: orgId, leadId: run.contact.leadId, entryType: 'appointment', status: { $in: ['scheduled', 'confirmed'] }, startTime: { $gt: new Date() } }).sort({ startTime: 1 }).select('title startTime status customerMessagesOff').lean();
       }
       if (!upcoming(appointment)) return { status: 'skipped', detail: 'No upcoming appointment' };
+      if (appointment.customerMessagesOff) return { status: 'skipped', detail: 'Messages to the customer are turned off for this appointment' };
       const sender = senderIntro(values.dealership_name, values.agent_name_configured || null);
       const asked = await sendText(run, `Hi ${values.first_name}, this is ${sender}. Confirming your appointment "${appointment.title}" on ${formatApptTimeForSms(new Date(appointment.startTime))}. Reply YES to confirm, RESCHEDULE to change it, or CANCEL to cancel.`);
       if (asked.status === 'sent') await Appointment.updateOne({ _id: appointment._id }, { $set: { confirmationRequestedAt: new Date() } });

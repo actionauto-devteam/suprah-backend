@@ -76,6 +76,7 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
         },
       ],
       'customerBooking.phone': { $exists: true, $ne: '' },
+      customerMessagesOff: { $ne: true },
       updatedAt: ageWindow,
     })
       .select('title organizationId customerBooking leadId vehicleId reviewRequestAttemptCount')
@@ -255,6 +256,7 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
         },
       ],
       'customerBooking.email': { $exists: true, $ne: '' },
+      customerMessagesOff: { $ne: true },
       updatedAt: ageWindow,
     })
       .select('title organizationId customerBooking leadId vehicleId reviewRequestEmailAttemptCount')

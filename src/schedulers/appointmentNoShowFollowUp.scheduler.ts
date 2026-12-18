@@ -85,6 +85,7 @@ export async function runNoShowFollowUpSweep(): Promise<FollowUpStats> {
       },
     ],
     'customerBooking.phone': { $exists: true, $ne: '' },
+    customerMessagesOff: { $ne: true },
     updatedAt: {
       $gte: new Date(now.getTime() - MAX_AGE_HOURS * 60 * 60 * 1000),
       $lte: new Date(now.getTime() - DELAY_MINUTES * 60 * 1000),

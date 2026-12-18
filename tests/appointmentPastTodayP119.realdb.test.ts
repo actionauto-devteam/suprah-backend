@@ -165,11 +165,17 @@ describe('Real-DB: Phase 119 booked text choice and earlier times today (local t
     expect(mockEmailCalls.sendAppointmentInvitation?.mock.calls.length ?? 0).toBe(2);
   });
 
-  it('CRM booking: yesterday is still blocked', async () => {
+  it('CRM booking: a past day is saved with how the visit went, and the customer gets nothing (2026-12-19)', async () => {
     const start = new Date(Date.now() - 26 * 60 * 60 * 1000);
-    await expect(callHandler(crmCalendarController.createAppointment, crmReq(booking({ startTime: start, endTime: new Date(start.getTime() + 30 * 60 * 1000) }))))
-      .rejects.toMatchObject({ statusCode: 400, message: 'Cannot schedule appointments in the past' });
-    expect(mockSendBookedText).not.toHaveBeenCalled();
+    const result = await callHandler(crmCalendarController.createAppointment, crmReq({
+      ...booking({ startTime: start, endTime: new Date(start.getTime() + 30 * 60 * 1000) }), visitResult: 'completed',
+    }));
+    expect(result.statusCode).toBe(201);
+    const saved: any = await Appointment.findById(result.body.data._id).lean();
+    expect(saved).toMatchObject({ status: 'completed', customerMessagesOff: true });
+    const actual = jest.requireActual('../src/services/appointmentTexts.service');
+    await expect(actual.sendBookedText(saved._id)).resolves.toBe(false);
+    expect(mockEmailCalls.sendAppointmentInvitation?.mock.calls.length ?? 0).toBe(0);
   });
 
   it('other booking paths still block an earlier time today', async () => {
