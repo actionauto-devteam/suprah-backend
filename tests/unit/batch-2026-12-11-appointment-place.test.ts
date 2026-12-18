@@ -658,6 +658,22 @@ describe('visits that already happened, quiet edits and the messages switch (202
     expect(saved()).not.toHaveProperty('statusHistory');
   });
 
+  it('treats earlier today as still going on until staff say how it went', async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-18T22:00:00Z'), doNotFake: ['setImmediate', 'nextTick', 'setTimeout'] });
+    try {
+      const earlier = new Date('2026-12-18T20:30:00Z');
+      await appointmentService.createAppointment(STAFF, ORG, at(earlier), staff);
+      expect(saved()).toMatchObject({ status: 'scheduled' });
+      expect(saved()).not.toHaveProperty('customerMessagesOff');
+      expect(sendAppointmentInvitation).not.toHaveBeenCalled();
+      appointmentCreate.mockClear();
+      await appointmentService.createAppointment(STAFF, ORG, at(earlier, { visitResult: 'completed' }), staff);
+      expect(saved()).toMatchObject({ status: 'completed', customerMessagesOff: true });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('saves a past video call without making a room', async () => {
     await appointmentService.createAppointment(STAFF, ORG, at(inDays(-1), { generateMeetingRoom: true }), staff);
     expect(saved()).toMatchObject({ type: 'video', location: MEET_ROOM_LOCATION });

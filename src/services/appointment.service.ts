@@ -311,7 +311,8 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     throw new ApiError(400, 'Only a visit that already happened can be saved as Completed or No-show.');
   }
   const visitIsOver = startPassed && (Boolean(result) || zoneDateStr(start, CALENDAR_TZ) !== zoneDateStr(now, CALENDAR_TZ));
-  const messagesOff = Boolean(options.staffBooking) && isCustomerBooking && (startPassed || customerMessagesOff === true);
+  // Nothing goes out about a visit that's over; one from earlier today may still be going on.
+  const messagesOff = Boolean(options.staffBooking) && isCustomerBooking && (visitIsOver || customerMessagesOff === true);
   // Two visits at the same time only matter for times still to come.
   if (allowDoubleBooking !== true && !startPassed) {
     if (isCustomerBooking) {
