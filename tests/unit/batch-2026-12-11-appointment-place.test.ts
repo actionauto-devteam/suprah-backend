@@ -25,10 +25,17 @@ const leadFind = jest.fn();
 const sendAutomatedSms = jest.fn();
 const notifyCustomerOfReschedule = jest.fn();
 const sendAppointmentUpdate = jest.fn().mockResolvedValue(undefined);
+const sendAppointmentInvitation = jest.fn().mockResolvedValue(undefined);
+const sendAppointmentCancellation = jest.fn().mockResolvedValue(undefined);
+const appointmentFind = jest.fn();
+const leadUpdateOne = jest.fn().mockResolvedValue({});
+const leadFindOneAndUpdate = jest.fn().mockResolvedValue(null);
+const userCount = jest.fn().mockResolvedValue(0);
+const crmUserCount = jest.fn().mockResolvedValue(0);
 
 jest.mock('../../src/models/Appointment.model', () => ({
   __esModule: true,
-  default: { findOne: appointmentFindOne, findById: (id: string) => appointmentFindOne({ _id: id }), updateOne: appointmentUpdateOne, create: appointmentCreate },
+  default: { find: appointmentFind, findOne: appointmentFindOne, findById: (id: string) => appointmentFindOne({ _id: id }), updateOne: appointmentUpdateOne, create: appointmentCreate, findByIdAndDelete: jest.fn() },
 }));
 jest.mock('../../src/models/Meeting.model', () => ({
   __esModule: true,
@@ -36,12 +43,12 @@ jest.mock('../../src/models/Meeting.model', () => ({
 }));
 jest.mock('../../src/models/CrmUser.model', () => ({
   __esModule: true,
-  default: { exists: crmUserExists, findById: crmUserFindById, findOne: crmUserFindOne },
+  default: { exists: crmUserExists, findById: crmUserFindById, findOne: crmUserFindOne, countDocuments: crmUserCount },
 }));
-jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: userFindById } }));
+jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findById: userFindById, countDocuments: userCount } }));
 jest.mock('../../src/models/lead.model', () => ({
   __esModule: true,
-  default: { find: leadFind, findOne: jest.fn(), updateOne: jest.fn(), findOneAndUpdate: jest.fn().mockResolvedValue(null) },
+  default: { find: leadFind, findOne: jest.fn(), updateOne: leadUpdateOne, findOneAndUpdate: leadFindOneAndUpdate },
 }));
 jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { find: vehicleFind, findOne: jest.fn() } }));
 jest.mock('../../src/models/BookingLink.model', () => ({ __esModule: true, default: { findOne: bookingLinkFindOne } }));
@@ -74,13 +81,14 @@ jest.mock('../../src/services/notification.service', () => ({
 }));
 jest.mock('../../src/services/email.service', () => ({
   __esModule: true,
-  default: { sendAppointmentInvitation: jest.fn().mockResolvedValue(undefined), sendAppointmentUpdate },
+  default: { sendAppointmentInvitation, sendAppointmentUpdate, sendAppointmentCancellation },
 }));
 jest.mock('../../src/services/customerbooking.service', () => ({
   __esModule: true,
   default: { updateBookingHistory: jest.fn().mockResolvedValue(undefined) },
 }));
 jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: jest.fn(), emitToOrg: jest.fn() }));
+jest.mock('../../src/utils/sendingWindow', () => ({ ...jest.requireActual('../../src/utils/sendingWindow'), isWithinSendingHours: () => true }));
 jest.mock('../../src/services/communication.service', () => ({
   notifyCustomerOfReschedule: (...args: unknown[]) => notifyCustomerOfReschedule(...args),
   isSmsOptedOut: jest.fn().mockResolvedValue(false),
@@ -98,7 +106,7 @@ import {
   syncAppointmentMeetRoom,
   takePlaceRequest,
 } from '../../src/services/appointmentPlace.service';
-import { appointmentTextFacts } from '../../src/services/appointmentTexts.service';
+import { appointmentTextFacts, sendBookedText } from '../../src/services/appointmentTexts.service';
 import { buildBookedText, buildDayBeforeText, buildPlaceChangeText, buildSoonText, type AppointmentTextFacts } from '../../src/utils/appointmentText';
 
 const ORG = '64b000000000000000000001';
@@ -611,6 +619,182 @@ describe('changing an appointment\'s cars (2026-12-15)', () => {
     const kept = saved();
     await edit(kept, { vehicleIds: [CIVIC, CAMRY] });
     expect(kept.carLocations).toEqual([{ car: CIVIC, location: 'Lehi lot' }]);
+  });
+});
+
+describe('visits that already happened, quiet edits and the messages switch (2026-12-19)', () => {
+  const staff = { staffBooking: true };
+  const customer = { isCustomerBooking: true, firstName: 'Alex', lastName: 'Lee', email: 'alex@example.com', phone: '+18015550142' };
+  const at = (start: Date, over: Record<string, any> = {}) => bookingData({
+    startTime: start, endTime: new Date(start.getTime() + 3_600_000), customerBooking: customer, leadId: '64b0000000000000000000dd', ...over,
+  });
+  const saved = () => appointmentCreate.mock.calls[0][0];
+  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  const open = (appointment: any) => appointmentFindOne.mockImplementation((filter: any) => (filter.organizationId
+    ? { populate: jest.fn().mockResolvedValue(appointment) }
+    : chain(appointment)));
+  const edit = async (appointment: any, changes: Record<string, any>, options: Record<string, any> = {}, by = STAFF) => {
+    open(appointment);
+    await appointmentService.updateAppointment(String(appointment._id), ORG, by, changes as any, { staffEditor: true, accessChecked: true, ...options });
+    await settle();
+  };
+  const visit = (over: Record<string, any> = {}) => savedAppointment({ type: 'test-drive', storeCode: 'orem', location: 'Orem, 123 State St, Orem, UT 84057', customerBooking: customer, ...over });
+  const told = () => sendAutomatedSms.mock.calls.length + notifyCustomerOfReschedule.mock.calls.length + sendAppointmentUpdate.mock.calls.length;
+
+  it('lets the team book any past day, and saves how the visit went', async () => {
+    await appointmentService.createAppointment(STAFF, ORG, at(inDays(-40), { visitResult: 'no-show' }), staff);
+    expect(saved()).toMatchObject({ status: 'no-show', customerMessagesOff: true });
+    expect(saved().statusHistory).toEqual([expect.objectContaining({ from: 'scheduled', to: 'no-show', changedBy: STAFF })]);
+    expect(saved()).not.toHaveProperty('visitResult');
+    expect(sendAppointmentInvitation).not.toHaveBeenCalled();
+    // It's over, so the lead isn't moved to "Appointment Set".
+    expect(leadUpdateOne).not.toHaveBeenCalled();
+    expect(leadFindOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('leaves a past visit without a result open, for Follow up', async () => {
+    await appointmentService.createAppointment(STAFF, ORG, at(inDays(-2)), staff);
+    expect(saved()).toMatchObject({ status: 'scheduled', customerMessagesOff: true });
+    expect(saved()).not.toHaveProperty('statusHistory');
+  });
+
+  it('saves a past video call without making a room', async () => {
+    await appointmentService.createAppointment(STAFF, ORG, at(inDays(-1), { generateMeetingRoom: true }), staff);
+    expect(saved()).toMatchObject({ type: 'video', location: MEET_ROOM_LOCATION });
+    expect(meetingCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a result for a visit still to come', inDays(2), { visitResult: 'completed' }],
+    ['a result that does not exist', inDays(-2), { visitResult: 'cancelled' }],
+  ])('refuses %s', async (_why, start, over) => {
+    await expect(appointmentService.createAppointment(STAFF, ORG, at(start, over), staff)).rejects.toMatchObject({ statusCode: 400 });
+    expect(appointmentCreate).not.toHaveBeenCalled();
+  });
+
+  it('still refuses a past time from customers and online booking, and ignores the team\'s choices there', async () => {
+    await expect(appointmentService.createAppointment(STAFF, ORG, at(inDays(-1)))).rejects.toMatchObject({ message: 'Cannot schedule appointments in the past' });
+    await appointmentService.createAppointment(STAFF, ORG, at(inDays(2), { customerMessagesOff: true, visitResult: 'completed' }));
+    expect(saved().status).toBe('scheduled');
+    expect(saved()).not.toHaveProperty('customerMessagesOff');
+    expect(sendAppointmentInvitation).toHaveBeenCalledTimes(1);
+  });
+
+  it('books quietly when the messages are off', async () => {
+    await appointmentService.createAppointment(STAFF, ORG, at(inDays(2), { customerMessagesOff: true }), staff);
+    expect(saved()).toMatchObject({ status: 'scheduled', customerMessagesOff: true });
+    expect(sendAppointmentInvitation).not.toHaveBeenCalled();
+    appointmentFindOne.mockReturnValue(chain(visit({ customerMessagesOff: true })));
+    expect(await sendBookedText('64b0000000000000000000aa')).toBe(false);
+    expect(sendAutomatedSms).not.toHaveBeenCalled();
+  });
+
+  const moved = () => { const start = inDays(6); return { startTime: start, endTime: new Date(start.getTime() + 3_600_000) }; };
+  it.each([
+    ['the box is unticked', {}, { notifyCustomer: false }],
+    ['the messages are off', { customerMessagesOff: true }, {}],
+  ])('tells the customer nothing about an edit when %s', async (_why, over, options) => {
+    const time = visit(over);
+    await edit(time, moved(), options);
+    expect(time.rescheduleNotice).toBeUndefined();
+    await edit(visit(over), { location: '500 Main St, Provo', locationTyped: true }, options);
+    await edit(visit(over), { title: 'New title' }, options);
+    expect(told()).toBe(0);
+  });
+
+  it('tells them when the box is ticked, and never about a visit that already happened', async () => {
+    await edit(visit(), moved(), { notifyCustomer: true });
+    expect(notifyCustomerOfReschedule).toHaveBeenCalledTimes(1);
+    expect(sendAppointmentUpdate).toHaveBeenCalledTimes(1);
+    jest.clearAllMocks();
+    const missed = visit({ status: 'no-show', startTime: inDays(-3), endTime: new Date(inDays(-3).getTime() + 3_600_000) });
+    const start = inDays(-2);
+    await edit(missed, { startTime: start, endTime: new Date(start.getTime() + 3_600_000) });
+    expect(told()).toBe(0);
+    // Correcting when a missed visit was keeps it missed.
+    expect(missed.status).toBe('no-show');
+  });
+
+  it('turns the messages off and on again, writes it in the history, and does not email about it', async () => {
+    const appointment = visit();
+    await edit(appointment, { customerMessagesOff: true });
+    expect(appointment.customerMessagesOff).toBe(true);
+    expect(recordAppointmentHistory.mock.calls[0][3]).toEqual([{ field: 'customerMessages', label: 'Messages to the customer', from: 'On', to: 'Off' }]);
+    await edit(appointment, { customerMessagesOff: false });
+    expect(appointment.customerMessagesOff).toBeUndefined();
+    expect(told()).toBe(0);
+    // Only a plain yes or no, and only from the team.
+    await edit(appointment, { customerMessagesOff: 'yes' });
+    await edit(appointment, { customerMessagesOff: true }, { staffEditor: false });
+    expect(appointment.customerMessagesOff).toBeUndefined();
+  });
+
+  it('lets another staff member change the people on a customer appointment, only from the team', async () => {
+    const OTHER = '64b0000000000000000000e1';
+    const appointment = visit();
+    crmUserCount.mockResolvedValueOnce(1);
+    await edit(appointment, { participants: [STAFF, REP], guestEmails: [{ email: 'friend@example.com', status: 'pending' }] }, {}, OTHER);
+    expect(appointment.participants).toEqual([STAFF, REP]);
+    expect(crmUserCount).toHaveBeenCalledWith({ _id: { $in: [REP] }, organizationId: ORG });
+    await expect(edit(visit(), { participants: [STAFF, REP] }, {}, OTHER)).rejects.toMatchObject({ statusCode: 400, message: 'Choose participants from your team.' });
+  });
+
+  it('never lets an edit rewrite who made it, its dealership or its history', async () => {
+    const appointment = visit({ changeHistory: [{ action: 'created' }], createdByModel: 'CrmUser' });
+    await edit(appointment, {
+      title: 'New title', organizationId: 'another-dealership', createdBy: REP, createdByModel: 'User', participantModel: 'User',
+      salesperson: { userId: REP, name: 'Someone' }, statusHistory: [{ from: 'a', to: 'b' }], changeHistory: [],
+    });
+    expect(appointment).toMatchObject({ title: 'New title', organizationId: ORG, createdBy: { _id: STAFF }, createdByModel: 'CrmUser', statusHistory: [], changeHistory: [{ action: 'created' }] });
+    expect(appointment.participantModel).toBeUndefined();
+    expect(appointment.salesperson).toBeUndefined();
+  });
+
+  it('cancels and deletes without an email when the messages are off or the visit is over, unless staff tick the text', async () => {
+    const cancel = async (over: Record<string, any>, options: Record<string, any> = {}) => {
+      open(visit(over));
+      await appointmentService.cancelAppointment('64b0000000000000000000aa', ORG, STAFF, { staffEditor: true, accessChecked: true, ...options });
+      return sendAppointmentCancellation.mock.calls.length;
+    };
+    expect(await cancel({ customerMessagesOff: true })).toBe(0);
+    expect(await cancel({ startTime: inDays(-1) })).toBe(0);
+    expect(await cancel({ startTime: inDays(-1) }, { notifyCustomer: true })).toBe(0);
+    expect(await cancel({})).toBe(1);
+    expect(await cancel({ customerMessagesOff: true }, { notifyCustomer: true })).toBe(2);
+    sendAppointmentCancellation.mockClear();
+    open(visit({ customerMessagesOff: true }));
+    await appointmentService.deleteAppointment('64b0000000000000000000aa', ORG, STAFF, { accessChecked: true });
+    expect(sendAppointmentCancellation).not.toHaveBeenCalled();
+  });
+
+  it('skips these appointments in every reminder, no-show text and review request', async () => {
+    const { runAppointmentReminderSweep, sendReminderFor } = await import('../../src/schedulers/appointmentReminder.scheduler');
+    const { runDayBeforeReminderSweep } = await import('../../src/services/appointmentTexts.service');
+    const { runNoShowFollowUpSweep } = await import('../../src/schedulers/appointmentNoShowFollowUp.scheduler');
+    const { runReviewRequestSweep } = await import('../../src/schedulers/reviewRequest.scheduler');
+    appointmentFind.mockReturnValue(chain([]));
+    const env = { ...process.env };
+    process.env.REVIEW_REQUEST_ENABLED = 'true';
+    process.env.REVIEW_REQUEST_EMAIL_ENABLED = 'true';
+    try {
+      await runDayBeforeReminderSweep(new Date('2026-12-18T19:00:00.000Z'));
+      await runNoShowFollowUpSweep();
+      await runReviewRequestSweep();
+    } finally {
+      process.env = env;
+    }
+    expect(appointmentFind).toHaveBeenCalledTimes(4);
+    for (const [filter] of appointmentFind.mock.calls) expect(filter.customerMessagesOff).toEqual({ $ne: true });
+
+    appointmentFind.mockClear();
+    await runAppointmentReminderSweep();
+    expect(appointmentFind.mock.calls[0][0].$nor).toEqual([{ customerMessagesOff: true, 'guestEmails.0': { $exists: false } }]);
+    // With guests on it, only they are reminded.
+    const { default: email } = await import('../../src/services/email.service') as any;
+    email.sendAppointmentReminder = jest.fn().mockResolvedValue(undefined);
+    await sendReminderFor(visit({ customerMessagesOff: true, guestEmails: [{ email: 'friend@example.com', status: 'pending' }] }));
+    expect(email.sendAppointmentReminder.mock.calls.map((args: any[]) => args[1])).toEqual(['friend@example.com']);
+    expect(sendAutomatedSms).not.toHaveBeenCalled();
   });
 });
 

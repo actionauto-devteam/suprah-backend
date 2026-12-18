@@ -1,7 +1,8 @@
 /**
- * Batch 2026-12-15: staff can look at the team's customer appointments, and
- * only the booker, the assigned person or a manager can change one. Runs the
- * real rules behind the real page handlers, with only the database mocked.
+ * Batch 2026-12-15: staff can look at the team's customer appointments. Since
+ * 2026-12-19 every one of them can also edit, mark and cancel one; deleting
+ * stays with the booker, the assigned person or a manager. Runs the real rules
+ * behind the real page handlers, with only the database mocked.
  */
 const ME_CRM = '650000000000000000000001';
 const ME_MAIN = '650000000000000000000002';
@@ -41,7 +42,7 @@ jest.mock('../../src/utils/socketEmitter', () => ({ emitToOrg: jest.fn(), emitTo
 
 import { crmCalendarController } from '../../src/controllers/crmCalendar.controller';
 import { getAppointmentAccess, getAppointmentCars, getAppointmentStaff } from '../../src/controllers/appointmentAccess.controller';
-import { NOT_YOURS_MESSAGE, canChangeAppointment, canRemoveAppointment, isOpenWebsiteBooking } from '../../src/services/appointmentAccess.service';
+import { NOT_YOURS_MESSAGE, canCancelAppointment, canChangeAppointment, canRemoveAppointment, isOpenWebsiteBooking } from '../../src/services/appointmentAccess.service';
 
 const me = { _id: ME_CRM, email: 'Me@Dealer.com', role: 'employee', organizationId: ORG };
 const answer = (row: unknown) => ({ select: () => ({ lean: () => Promise.resolve(row) }) });
@@ -67,12 +68,12 @@ function call(handler: (req: any, res: any, next: any) => unknown, req: Record<s
   });
 }
 
-/** `shown` is what the list reads (names filled in); `saved` is the same appointments with their saved ids. */
-async function listFilter(query: Record<string, unknown>, shown: unknown[] = [], saved: unknown[] = []) {
+/** `shown` is what the list reads (names filled in). */
+async function listFilter(query: Record<string, unknown>, shown: unknown[] = []) {
   const chain: any = {};
   for (const step of ['populate', 'sort', 'skip', 'limit']) chain[step] = jest.fn(() => chain);
   chain.lean = jest.fn().mockResolvedValue(shown);
-  mockAppointment.find.mockReturnValueOnce(chain).mockReturnValueOnce(answer(saved));
+  mockAppointment.find.mockReturnValueOnce(chain);
   mockAppointment.countDocuments.mockResolvedValue(shown.length);
   const body = await call(crmCalendarController.getAppointments, { query });
   const filter = mockAppointment.find.mock.calls[0][0];
@@ -158,22 +159,9 @@ describe('whose appointments the list shows', () => {
     expect(idsIn(theirs.filter).sort()).toEqual([REP_CRM, REP_MAIN].sort());
   });
 
-  it('says on each listed appointment whether I can mark it, from the saved ids', async () => {
-    const mine = { ...booking({ createdBy: ME_MAIN }), _id: 'a' };
-    const theirs = { ...booking(), _id: 'b' };
-    // The list shows names, and an account that can't be found comes back empty.
-    const shown = [{ _id: 'a', title: 'Mine', createdBy: null, participants: [] }, { _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER } }];
-    const { body } = await listFilter({ staff: 'all' }, shown, [mine, theirs]);
-    expect(body.data).toEqual([{ ...shown[0], canChange: true, cars: [] }, { ...shown[1], canChange: false, cars: [] }]);
-    expect(mockAppointment.find.mock.calls[1][0]).toEqual({ _id: { $in: ['a', 'b'] } });
-
-    mockAppointment.find.mockReset();
-    mockRole.mockResolvedValue({ view: true, edit: false });
-    expect((await listFilter({ staff: 'all' }, shown, [mine, theirs])).body.data.map((row: any) => row.canChange)).toEqual([true, true]);
-
-    // My own list needs no second look.
-    mockAppointment.find.mockReset();
-    expect((await listFilter({}, [{ _id: 'a' }])).body.data).toEqual([{ _id: 'a', canChange: true, cars: [] }]);
+  it('reads the appointments once: everything listed can be marked', async () => {
+    const { body } = await listFilter({ staff: 'all' }, [{ _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER } }]);
+    expect(body.data).toEqual([{ _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER }, cars: [] }]);
     expect(mockAppointment.find).toHaveBeenCalledTimes(1);
   });
 
@@ -205,10 +193,21 @@ describe('who can change an appointment', () => {
     ['mark', () => call(crmCalendarController.updateStatus, { body: { status: 'completed' } }), mockAppointment.findOneAndUpdate],
   ];
 
-  it.each(changes)('stops another staff member from doing it: %s', async (_name, run, done) => {
+  it.each(changes)('lets any staff member do it, except delete: %s', async (name, run, done) => {
     stored(booking());
-    await expect(run()).rejects.toMatchObject({ statusCode: 403, message: NOT_YOURS_MESSAGE });
-    expect(done).not.toHaveBeenCalled();
+    if (name === 'delete') await expect(run()).rejects.toMatchObject({ statusCode: 403, message: NOT_YOURS_MESSAGE });
+    else await run();
+    expect(done).toHaveBeenCalledTimes(name === 'delete' ? 0 : 1);
+  });
+
+  it('passes on whether the customer is told, and never saves that choice', async () => {
+    stored(booking());
+    for (const [sent, told] of [[undefined, true], [true, true], [false, false]]) {
+      mockService.updateAppointment.mockClear();
+      await call(crmCalendarController.updateAppointment, { body: { title: 'New', ...(sent === undefined ? {} : { notifyCustomer: sent }) } });
+      expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ title: 'New' });
+      expect(mockService.updateAppointment.mock.calls[0][4]).toMatchObject({ notifyCustomer: told });
+    }
   });
 
   it.each(changes)('lets a manager or admin do it: %s', async (_name, run, done) => {
@@ -245,13 +244,16 @@ describe('who can change an appointment', () => {
   });
 
   it('keeps meetings without a customer to the people on them, and only their creator can end them', async () => {
-    const manager = { ids: [ADMIN_MAIN], canChangeAll: true };
-    const viewer = { ids: [ME_CRM, ME_MAIN], canChangeAll: false };
+    const manager = { ids: [ADMIN_MAIN], canDeleteAll: true };
+    const viewer = { ids: [ME_CRM, ME_MAIN], canDeleteAll: false };
     const meeting = booking({ customerBooking: undefined, participants: [STRANGER, ME_CRM] });
     expect(canChangeAppointment(meeting, viewer)).toBe(true);
+    expect(canCancelAppointment(meeting, viewer)).toBe(false);
     expect(canRemoveAppointment(meeting, viewer)).toBe(false);
+    expect(canCancelAppointment({ ...meeting, createdBy: ME_MAIN }, viewer)).toBe(true);
     expect(canRemoveAppointment({ ...meeting, createdBy: ME_MAIN }, viewer)).toBe(true);
     expect(canChangeAppointment(meeting, manager)).toBe(false);
+    expect(canCancelAppointment(meeting, manager)).toBe(false);
     expect(canRemoveAppointment(meeting, manager)).toBe(false);
 
     stored(meeting);
@@ -263,11 +265,11 @@ describe('who can change an appointment', () => {
     expect(mockService.deleteAppointment).not.toHaveBeenCalled();
   });
 
-  it('leaves website test drives open to all staff until someone is assigned', () => {
-    const viewer = { ids: [ME_CRM], canChangeAll: false };
+  it('lets all staff delete a website test drive until someone is assigned', () => {
+    const viewer = { ids: [ME_CRM], canDeleteAll: false };
     const open = booking({ createdBy: ADMIN_MAIN, participants: [ADMIN_MAIN], changeHistory: [websiteBooking] });
-    expect(canChangeAppointment(open, viewer)).toBe(true);
-    expect(canChangeAppointment({ ...open, salesperson: { userId: REP_MAIN } }, viewer)).toBe(false);
+    expect(canRemoveAppointment(open, viewer)).toBe(true);
+    expect(canRemoveAppointment({ ...open, salesperson: { userId: REP_MAIN } }, viewer)).toBe(false);
     // Booked by staff with no salesperson yet: still the booker's.
     expect(isOpenWebsiteBooking(booking())).toBe(false);
     // Someone on staff can't open it up by calling themselves "Website booking".
@@ -276,11 +278,11 @@ describe('who can change an appointment', () => {
 
   it('tells the appointment window what I can do with it', async () => {
     stored(booking());
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: false, canRemove: false });
+    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canCancel: true, canRemove: false });
     stored(booking({ createdBy: ME_CRM }));
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canRemove: true });
+    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canCancel: true, canRemove: true });
     stored(booking({ customerBooking: undefined, participants: [ME_CRM] }));
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canRemove: false });
+    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canCancel: false, canRemove: false });
     stored(null);
     await expect(call(getAppointmentAccess, {})).rejects.toMatchObject({ statusCode: 404 });
     await expect(call(getAppointmentAccess, { params: { id: '{"$ne":1}' } })).rejects.toMatchObject({ statusCode: 404 });
@@ -290,7 +292,7 @@ describe('who can change an appointment', () => {
     const { ApiError } = jest.requireActual('../../src/utils/ApiError');
     stored(booking());
     mockViewer.mockRejectedValueOnce(new ApiError(403, 'Active staff identity required'));
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: false, canRemove: false });
+    expect((await call(getAppointmentAccess, {})).data.canRemove).toBe(false);
     mockViewer.mockRejectedValueOnce(new Error('database down'));
     await expect(call(getAppointmentAccess, {})).rejects.toThrow('database down');
   });
