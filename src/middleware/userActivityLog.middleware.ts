@@ -38,6 +38,7 @@ const AUTOMATIC_PATHS: RegExp[] = [
   /^\/service\/log$/,
   /^\/webchat\/public\//,
   /^\/health(\/|$)/,
+  /^\/repo-updates\/webhook\//,
 ];
 
 const PAGE_QUERY_KEYS = new Set([

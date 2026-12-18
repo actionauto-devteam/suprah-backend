@@ -22,6 +22,7 @@ import { errorHandler } from "./middleware/error.middleware";
 import passport from "./config/passport";
 import config from "./config";
 import { initSyncScheduler } from "./schedulers/sync.scheduler";
+import { initRepoUpdateScheduler } from "./schedulers/repoUpdate.scheduler";
 import { initCleanupScheduler } from "./schedulers/cleanup.scheduler";
 import { initMilestoneScheduler } from "./schedulers/milestone.scheduler";
 import { initScreenshotRetentionScheduler } from "./schedulers/screenshotRetention.scheduler";
@@ -118,14 +119,20 @@ const waitForDbConnection = (): Promise<void> => {
   });
 };
 
-app.use(
-  express.json({
-    limit: "512kb",
-    verify: (req: any, res, buf) => {
-      req.rawBody = buf.toString();
-    },
-  }),
-);
+const captureRawBody = (req: any, _res: any, buf: Buffer) => {
+  req.rawBody = buf.toString("utf8");
+};
+const jsonParser = express.json({ limit: "512kb", verify: captureRawBody });
+// GitHub push deliveries can list every file in a large commit. Give that
+// one public route a higher ceiling and keep the raw body for HMAC checks.
+const githubWebhookJson = express.json({ limit: "2mb", verify: captureRawBody });
+app.use((req, res, next) => {
+  const requestPath = req.originalUrl || req.url || "";
+  if (requestPath.startsWith("/api/repo-updates/webhook/github")) {
+    return githubWebhookJson(req, res, next);
+  }
+  return jsonParser(req, res, next);
+});
 
 app.use(express.urlencoded({ extended: true, limit: "512kb" }));
 
@@ -238,6 +245,7 @@ if (require.main === module) {
       logger.warn("[background-jobs] DISABLE_SCHEDULERS=true: schedulers, reminder sweeps, the Suprah Meet reminder loop and the mail sync engine are NOT running.");
     } else {
       initSyncScheduler();
+      initRepoUpdateScheduler();
       initCleanupScheduler();
       initMilestoneScheduler();
       initScreenshotRetentionScheduler();

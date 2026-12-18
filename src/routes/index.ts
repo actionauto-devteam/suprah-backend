@@ -120,6 +120,7 @@ import dealDeskPublicRoute from "./dealDeskPublic.routes";
 import oneRoomRoute from "./oneRoom.routes";
 import onlineBookingRoute from "./onlineBooking.routes";
 import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
+import repoUpdateRoute from "./repoUpdate.route";
 
 
 const router = express.Router();
@@ -620,6 +621,10 @@ const defaultRoutes = [
   {
     path: "/tray-device",
     route: trayDeviceRoute,
+  },
+  {
+    path: "/repo-updates",
+    route: repoUpdateRoute,
   },
 ];
 defaultRoutes.forEach((route) => {
