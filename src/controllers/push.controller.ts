@@ -5,6 +5,7 @@ import { ApiError } from '../utils/ApiError';
 import User from '../models/User.model';
 import CrmUser from '../models/CrmUser.model';
 import PushService from '../services/push.service';
+import { registerNativePushDevice, unregisterNativePushDevice } from '../services/nativePushRegistry.service';
 
 export class PushController {
     static subscribe = asyncHandler(async (req: Request, res: Response) => {
@@ -124,6 +125,28 @@ export class PushController {
         const results = await PushService.broadcast(targets, payload);
 
         return res.status(200).json(new ApiResponse(200, results, `Broadcast to ${targets.length} users completed.`));
+    });
+
+    static registerNative = asyncHandler(async (req: Request, res: Response) => {
+        if (!req.user?._id) throw new ApiError(401, 'Please sign in to continue.');
+        await registerNativePushDevice({
+            model: 'User',
+            userId: String(req.user._id),
+            email: req.user.email,
+            input: req.body || {},
+        });
+        return res.status(200).json({ ok: true });
+    });
+
+    static unregisterNative = asyncHandler(async (req: Request, res: Response) => {
+        if (!req.user?._id) throw new ApiError(401, 'Please sign in to continue.');
+        const queryToken = Array.isArray(req.query.token) ? req.query.token[0] : req.query.token;
+        await unregisterNativePushDevice({
+            model: 'User',
+            userId: String(req.user._id),
+            token: req.body?.token ?? queryToken,
+        });
+        return res.status(200).json({ ok: true });
     });
 }
 

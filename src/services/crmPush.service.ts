@@ -4,6 +4,8 @@ import CrmUser from '../models/CrmUser.model';
 import User from '../models/User.model';
 import logger from '../utils/logger';
 import { normalizePushPayload } from '../utils/pushPayload';
+import { sendApnsToDevices } from './apns.service';
+import { selectNativeDevices } from './nativePushDevices';
 
 const LOG_PREFIX = '[CrmPushService]';
 
@@ -140,7 +142,7 @@ export class CrmPushService {
     };
     if (!userIds.length) return stats;
     const users = await CrmUser.find({ _id: { $in: userIds }, isActive: true })
-      .select('_id pushSubscriptions email organizationId')
+      .select('_id pushSubscriptions nativePushDevices email organizationId')
       .lean();
     stats.users = users.length;
 
@@ -154,20 +156,21 @@ export class CrmPushService {
     // the same endpoint on both models for one person, and cross-model
     // "latest owner" pruning was deleting healthy CrmUser subscriptions.
     const includeMainApp = !options.appSources?.length || options.appSources.includes('main');
-    const linkedUsersByKey = new Map<string, { _id: any; pushSubscriptions: any[] }>();
+    const linkedUsersByKey = new Map<string, { _id: any; pushSubscriptions: any[]; nativePushDevices: any[] }>();
     if (includeMainApp && typeof (User as any)?.find === 'function') {
       const linkCriteria = users
         .filter((u: any) => u.email && u.organizationId)
         .map((u: any) => ({ email: u.email, organizationId: u.organizationId }));
       if (linkCriteria.length > 0) {
         const linkedUsers = await User.find({ $or: linkCriteria })
-          .select('_id email organizationId pushSubscriptions')
+          .select('_id email organizationId pushSubscriptions nativePushDevices')
           .lean();
         for (const lu of linkedUsers as any[]) {
-          if (lu.email && lu.organizationId && lu.pushSubscriptions?.length) {
+          if (lu.email && lu.organizationId && (lu.pushSubscriptions?.length || lu.nativePushDevices?.length)) {
             linkedUsersByKey.set(`${String(lu.email).toLowerCase()}::${String(lu.organizationId)}`, {
               _id: lu._id,
-              pushSubscriptions: lu.pushSubscriptions,
+              pushSubscriptions: lu.pushSubscriptions || [],
+              nativePushDevices: lu.nativePushDevices || [],
             });
           }
         }
@@ -204,8 +207,12 @@ export class CrmPushService {
             sourceModel: 'User' as const,
           }));
         const allUserSubs = [...crmSubs, ...linkedSubs];
+        const nativeDevices = selectNativeDevices(
+          [user.nativePushDevices, linkedUser?.nativePushDevices],
+          { appSources: options.appSources },
+        );
 
-        if (!allUserSubs.length) {
+        if (!allUserSubs.length && !nativeDevices.length) {
           stats.skippedNoSubscriptions += 1;
           logger.debug(`${LOG_PREFIX} No CRM push subscriptions for user ${user._id}.`);
           return;
@@ -238,76 +245,90 @@ export class CrmPushService {
               { $pull: { pushSubscriptions: { endpoint: { $in: crmEndpointsToPrune } } } }
             );
           }
-          stats.skippedNoMatchingHint += 1;
-          logger.debug(`${LOG_PREFIX} No matching CRM push subscriptions for user ${user._id}. Stored hints: ${
-            allUserSubs.map(({ sub }) => sub.deviceHint || 'unknown').join(', ')
-          }`);
-          return;
-        }
+          if (!nativeDevices.length) {
+            stats.skippedNoMatchingHint += 1;
+            logger.debug(`${LOG_PREFIX} No matching CRM push subscriptions for user ${user._id}. Stored hints: ${
+              allUserSubs.map(({ sub }) => sub.deviceHint || 'unknown').join(', ')
+            }`);
+            return;
+          }
+        } else {
+          const crmEndpointsSucceeded: string[] = [];
+          const crmEndpointsFailedSoft: string[] = [];
 
-        const crmEndpointsSucceeded: string[] = [];
-        const crmEndpointsFailedSoft: string[] = [];
-
-        await Promise.allSettled(
-          targetSubscriptions.map(async ({ sub, sourceModel }) => {
-            try {
-              await webpush.sendNotification(
-                { endpoint: sub.endpoint, keys: sub.keys },
-                stringifiedPayload,
-                { TTL: options.ttlSeconds ?? 86400, urgency: 'high', timeout: options.timeoutMs ?? 15_000, ...(topic ? { topic } : {}) }
-              );
-              stats.sent += 1;
-              if (sourceModel === 'CrmUser') crmEndpointsSucceeded.push(sub.endpoint);
-              options.onDelivered?.(sub.endpoint);
-            } catch (error: any) {
-              if (error.statusCode === 410 || error.statusCode === 404) {
-                if (sourceModel === 'User') userEndpointsToPrune.push(sub.endpoint);
-                else crmEndpointsToPrune.push(sub.endpoint);
-              } else {
-                stats.failed += 1;
-                logger.warn(
-                  {
-                    userId: user._id,
-                    endpointHost: safeEndpointHost(sub.endpoint),
-                    statusCode: error.statusCode,
-                    body: (error.body || '').toString().slice(0, 500),
-                    message: error.message,
-                  },
-                  `${LOG_PREFIX} Push failed for user ${user._id}`
+          await Promise.allSettled(
+            targetSubscriptions.map(async ({ sub, sourceModel }) => {
+              try {
+                await webpush.sendNotification(
+                  { endpoint: sub.endpoint, keys: sub.keys },
+                  stringifiedPayload,
+                  { TTL: options.ttlSeconds ?? 86400, urgency: 'high', timeout: options.timeoutMs ?? 15_000, ...(topic ? { topic } : {}) }
                 );
-                if (sourceModel === 'CrmUser') crmEndpointsFailedSoft.push(sub.endpoint);
+                stats.sent += 1;
+                if (sourceModel === 'CrmUser') crmEndpointsSucceeded.push(sub.endpoint);
+                options.onDelivered?.(sub.endpoint);
+              } catch (error: any) {
+                if (error.statusCode === 410 || error.statusCode === 404) {
+                  if (sourceModel === 'User') userEndpointsToPrune.push(sub.endpoint);
+                  else crmEndpointsToPrune.push(sub.endpoint);
+                } else {
+                  stats.failed += 1;
+                  logger.warn(
+                    {
+                      userId: user._id,
+                      endpointHost: safeEndpointHost(sub.endpoint),
+                      statusCode: error.statusCode,
+                      body: (error.body || '').toString().slice(0, 500),
+                      message: error.message,
+                    },
+                    `${LOG_PREFIX} Push failed for user ${user._id}`
+                  );
+                  if (sourceModel === 'CrmUser') crmEndpointsFailedSoft.push(sub.endpoint);
+                }
               }
-            }
-          })
-        );
+            })
+          );
 
-        if (crmEndpointsToPrune.length > 0) {
-          stats.pruned += crmEndpointsToPrune.length;
-          await CrmUser.updateOne(
-            { _id: user._id },
-            { $pull: { pushSubscriptions: { endpoint: { $in: crmEndpointsToPrune } } } }
-          );
+          if (crmEndpointsToPrune.length > 0) {
+            stats.pruned += crmEndpointsToPrune.length;
+            await CrmUser.updateOne(
+              { _id: user._id },
+              { $pull: { pushSubscriptions: { endpoint: { $in: crmEndpointsToPrune } } } }
+            );
+          }
+          if (userEndpointsToPrune.length > 0 && linkedUser && typeof (User as any)?.updateOne === 'function') {
+            stats.pruned += userEndpointsToPrune.length;
+            await User.updateOne(
+              { _id: linkedUser._id },
+              { $pull: { pushSubscriptions: { endpoint: { $in: userEndpointsToPrune } } } }
+            );
+          }
+          if (crmEndpointsSucceeded.length > 0) {
+            await CrmUser.updateOne(
+              { _id: user._id },
+              { $set: { 'pushSubscriptions.$[elem].lastSuccessAt': new Date(), 'pushSubscriptions.$[elem].failureCount': 0 } },
+              { arrayFilters: [{ 'elem.endpoint': { $in: crmEndpointsSucceeded } }] }
+            );
+          }
+          if (crmEndpointsFailedSoft.length > 0) {
+            await CrmUser.updateOne(
+              { _id: user._id },
+              { $inc: { 'pushSubscriptions.$[elem].failureCount': 1 } },
+              { arrayFilters: [{ 'elem.endpoint': { $in: crmEndpointsFailedSoft } }] }
+            );
+          }
         }
-        if (userEndpointsToPrune.length > 0 && linkedUser && typeof (User as any)?.updateOne === 'function') {
-          stats.pruned += userEndpointsToPrune.length;
-          await User.updateOne(
-            { _id: linkedUser._id },
-            { $pull: { pushSubscriptions: { endpoint: { $in: userEndpointsToPrune } } } }
-          );
-        }
-        if (crmEndpointsSucceeded.length > 0) {
-          await CrmUser.updateOne(
-            { _id: user._id },
-            { $set: { 'pushSubscriptions.$[elem].lastSuccessAt': new Date(), 'pushSubscriptions.$[elem].failureCount': 0 } },
-            { arrayFilters: [{ 'elem.endpoint': { $in: crmEndpointsSucceeded } }] }
-          );
-        }
-        if (crmEndpointsFailedSoft.length > 0) {
-          await CrmUser.updateOne(
-            { _id: user._id },
-            { $inc: { 'pushSubscriptions.$[elem].failureCount': 1 } },
-            { arrayFilters: [{ 'elem.endpoint': { $in: crmEndpointsFailedSoft } }] }
-          );
+
+        if (nativeDevices.length > 0) {
+          stats.subscriptions += nativeDevices.length;
+          try {
+            const native = await sendApnsToDevices(nativeDevices, payload as Record<string, unknown>);
+            stats.sent += native.sent;
+            stats.failed += native.failed;
+            stats.pruned += native.pruned;
+          } catch (error) {
+            logger.error(error, `${LOG_PREFIX} APNs delivery failed for user ${user._id}`);
+          }
         }
       })
     );
@@ -318,7 +339,7 @@ export class CrmPushService {
   // leaking one organization's employee events to every other org's admins.
   static async sendToOrgAdmins(orgId: string | object, payload: object): Promise<void> {
     const admins = await CrmUser.find({ organizationId: orgId, role: { $in: ['admin', 'manager'] }, isActive: true })
-      .select('_id fullName pushSubscriptions')
+      .select('_id fullName pushSubscriptions nativePushDevices')
       .lean();
 
     const { payload: normalized, topic } = normalizePushPayload(payload as any);
@@ -326,66 +347,76 @@ export class CrmPushService {
 
     await Promise.allSettled(
       admins.map(async (admin) => {
-        if (!admin.pushSubscriptions?.length) return;
+        const nativeDevices = selectNativeDevices([admin.nativePushDevices]);
+        if (!admin.pushSubscriptions?.length && !nativeDevices.length) return;
 
         // General admin broadcasts (this function) are never SupraSpace chat
         // messages — the dedicated SupraSpace app must not receive them, same
         // default as matchesAppSource above.
-        const targetSubscriptions = admin.pushSubscriptions.filter((sub: any) => sub.appSource !== 'supraspace');
-        if (!targetSubscriptions.length) return;
+        const targetSubscriptions = (admin.pushSubscriptions || []).filter((sub: any) => sub.appSource !== 'supraspace');
+        if (!targetSubscriptions.length && !nativeDevices.length) return;
+        if (targetSubscriptions.length) {
+          const endpointsToPrune: string[] = [];
+          const endpointsSucceeded: string[] = [];
+          const endpointsFailedSoft: string[] = [];
 
-        const endpointsToPrune: string[] = [];
-        const endpointsSucceeded: string[] = [];
-        const endpointsFailedSoft: string[] = [];
-
-        await Promise.allSettled(
-          targetSubscriptions.map(async (sub) => {
-            try {
-              await webpush.sendNotification(
-                { endpoint: sub.endpoint, keys: sub.keys },
-                stringifiedPayload,
-                { TTL: 86400, urgency: 'high', ...(topic ? { topic } : {}) }
-              );
-              endpointsSucceeded.push(sub.endpoint);
-            } catch (error: any) {
-              if (error.statusCode === 410 || error.statusCode === 404) {
-                endpointsToPrune.push(sub.endpoint);
-              } else {
-                logger.warn(
-                  {
-                    adminId: admin._id,
-                    endpointHost: safeEndpointHost(sub.endpoint),
-                    statusCode: error.statusCode,
-                    body: (error.body || '').toString().slice(0, 500),
-                    message: error.message,
-                  },
-                  `${LOG_PREFIX} Push failed for admin ${admin.fullName}`
+          await Promise.allSettled(
+            targetSubscriptions.map(async (sub) => {
+              try {
+                await webpush.sendNotification(
+                  { endpoint: sub.endpoint, keys: sub.keys },
+                  stringifiedPayload,
+                  { TTL: 86400, urgency: 'high', ...(topic ? { topic } : {}) }
                 );
-                endpointsFailedSoft.push(sub.endpoint);
+                endpointsSucceeded.push(sub.endpoint);
+              } catch (error: any) {
+                if (error.statusCode === 410 || error.statusCode === 404) {
+                  endpointsToPrune.push(sub.endpoint);
+                } else {
+                  logger.warn(
+                    {
+                      adminId: admin._id,
+                      endpointHost: safeEndpointHost(sub.endpoint),
+                      statusCode: error.statusCode,
+                      body: (error.body || '').toString().slice(0, 500),
+                      message: error.message,
+                    },
+                    `${LOG_PREFIX} Push failed for admin ${admin.fullName}`
+                  );
+                  endpointsFailedSoft.push(sub.endpoint);
+                }
               }
-            }
-          })
-        );
+            })
+          );
 
-        if (endpointsToPrune.length > 0) {
-          await CrmUser.updateOne(
-            { _id: admin._id },
-            { $pull: { pushSubscriptions: { endpoint: { $in: endpointsToPrune } } } }
-          );
+          if (endpointsToPrune.length > 0) {
+            await CrmUser.updateOne(
+              { _id: admin._id },
+              { $pull: { pushSubscriptions: { endpoint: { $in: endpointsToPrune } } } }
+            );
+          }
+          if (endpointsSucceeded.length > 0) {
+            await CrmUser.updateOne(
+              { _id: admin._id },
+              { $set: { 'pushSubscriptions.$[elem].lastSuccessAt': new Date(), 'pushSubscriptions.$[elem].failureCount': 0 } },
+              { arrayFilters: [{ 'elem.endpoint': { $in: endpointsSucceeded } }] }
+            );
+          }
+          if (endpointsFailedSoft.length > 0) {
+            await CrmUser.updateOne(
+              { _id: admin._id },
+              { $inc: { 'pushSubscriptions.$[elem].failureCount': 1 } },
+              { arrayFilters: [{ 'elem.endpoint': { $in: endpointsFailedSoft } }] }
+            );
+          }
         }
-        if (endpointsSucceeded.length > 0) {
-          await CrmUser.updateOne(
-            { _id: admin._id },
-            { $set: { 'pushSubscriptions.$[elem].lastSuccessAt': new Date(), 'pushSubscriptions.$[elem].failureCount': 0 } },
-            { arrayFilters: [{ 'elem.endpoint': { $in: endpointsSucceeded } }] }
-          );
-        }
-        if (endpointsFailedSoft.length > 0) {
-          await CrmUser.updateOne(
-            { _id: admin._id },
-            { $inc: { 'pushSubscriptions.$[elem].failureCount': 1 } },
-            { arrayFilters: [{ 'elem.endpoint': { $in: endpointsFailedSoft } }] }
-          );
+
+        if (nativeDevices.length > 0) {
+          try {
+            await sendApnsToDevices(nativeDevices, payload as Record<string, unknown>);
+          } catch (error) {
+            logger.error(error, `${LOG_PREFIX} APNs delivery failed for admin ${admin.fullName}`);
+          }
         }
       })
     );

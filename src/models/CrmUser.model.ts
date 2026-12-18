@@ -1,6 +1,7 @@
 import mongoose, { Document, Schema, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
 import { notificationPreferencesSchema, NotificationPreferences } from './notificationPreferences.schema';
+import type { NativePushDevice } from '../services/nativePushDevices';
 
 export interface ICrmPushSubscription {
   endpoint: string;
@@ -40,6 +41,7 @@ export interface ICrmUser extends Document {
   };
   locationSharingOptOut?: boolean;
   pushSubscriptions: ICrmPushSubscription[];
+  nativePushDevices: NativePushDevice[];
   notificationPreferences: NotificationPreferences;
   supraSpacePreferences: {
     messageTextSize: 'small' | 'default' | 'medium' | 'large' | 'extra-large';
@@ -207,6 +209,18 @@ const CrmUserSchema = new Schema<ICrmUser>(
         failureCount: { type: Number, default: 0 },
       },
     ],
+    nativePushDevices: [
+      {
+        _id: false,
+        token: { type: String, required: true },
+        platform: { type: String, enum: ['ios'], required: true },
+        environment: { type: String, enum: ['production', 'sandbox'] },
+        appSource: { type: String, enum: ['main', 'supraspace'] },
+        bundleId: { type: String },
+        createdAt: { type: Date, default: Date.now },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
     notificationPreferences: {
       type: notificationPreferencesSchema,
       default: () => ({}),
@@ -332,6 +346,7 @@ const CrmUserSchema = new Schema<ICrmUser>(
 );
 
 CrmUserSchema.index({ organizationId: 1, username: 1 }, { unique: true });
+CrmUserSchema.index({ 'nativePushDevices.token': 1 });
 
 CrmUserSchema.statics.isUsernameTaken = async function (
   username: string,

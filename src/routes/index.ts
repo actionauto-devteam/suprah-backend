@@ -49,6 +49,7 @@ import employeeOfMonthRoute from "./employeeOfMonth.route";
 import feedRoute from "./feed.route";
 import feedReactionRoute from "./feedReaction.routes";
 import crmCalendarRoute from "./crmCalendar.routes";
+import crmPushRoute from "./crmPush.route";
 import teamPulseRoute from "./teamPulse.routes";
 import locatorRoute from "./locator.routes";
 import departmentsRoute from "./departments.routes";
@@ -371,6 +372,12 @@ const defaultRoutes = [
   {
     path: "/crm/calendar",
     route: crmCalendarRoute,
+  },
+  // Native iOS registration for CRM / SupraSpace. Must stay above "/crm" so
+  // "/api/crm/push/native/register" is not swallowed by crm.route.
+  {
+    path: "/crm/push",
+    route: crmPushRoute,
   },
   {
     path: "/crm",
