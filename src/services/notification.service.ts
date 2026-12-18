@@ -294,8 +294,14 @@ const createNotification = async (params: CreateNotificationParams) => {
       existing.occurrenceCount = (existing.occurrenceCount || 1) + 1;
       existing.lastOccurredAt = new Date();
       existing.isRead = false;
-      existing.title = title;
-      existing.message = `${message} — ${existing.occurrenceCount}× in the last ${windowMinutes} min, most recently at ${formatOccurrenceTime(existing.lastOccurredAt)}`;
+      if (type === 'lead_inquiry_review') {
+        const latestName = typeof metadata?.customerName === 'string' && metadata.customerName.trim() ? metadata.customerName.trim() : 'a customer';
+        existing.title = `${existing.occurrenceCount} inquiries need review`;
+        existing.message = `Latest: ${latestName}. Open Needs review to choose which lead each one belongs to.`;
+      } else {
+        existing.title = title;
+        existing.message = `${message} — ${existing.occurrenceCount}× in the last ${windowMinutes} min, most recently at ${formatOccurrenceTime(existing.lastOccurredAt)}`;
+      }
       if (metadata) existing.metadata = { ...(existing.metadata || {}), ...metadata };
       await existing.save();
       notification = existing;

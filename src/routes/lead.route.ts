@@ -52,8 +52,10 @@ import {
 import { validateAdfSignature } from "../middleware/adfValidation.middleware";
 import { uploadLeadReplyAttachments } from "../middleware/lead-reply-upload.middleware";
 import { downloadLeadEmailAttachment } from "../controllers/leadEmailAttachment.controller";
+import { readFromSecondaries } from "../utils/secondaryReads";
 
 const router = Router();
+const secondaryReads = readFromSecondaries();
 
 router.post("/adf", adfLimiter, validateAdfSignature, receiveADF);
 
@@ -70,18 +72,18 @@ router.post(
   runUnansweredInquiryReminderCheck,
 );
 
-router.get("/", getAllLeads);
+router.get("/", secondaryReads, getAllLeads);
 router.post("/", syncLimiter, createInquiry);
 
-router.get("/status-counts", getLeadStatusCounts);
-router.get("/location-counts", getLeadLocationCounts);
-router.get("/lead-type-counts", getLeadTypeCounts);
-router.get("/stock-counts", getLeadStockCounts);
-router.get("/assigned-new-count", getAssignedNewCount);
+router.get("/status-counts", secondaryReads, getLeadStatusCounts);
+router.get("/location-counts", secondaryReads, getLeadLocationCounts);
+router.get("/lead-type-counts", secondaryReads, getLeadTypeCounts);
+router.get("/stock-counts", secondaryReads, getLeadStockCounts);
+router.get("/assigned-new-count", secondaryReads, getAssignedNewCount);
 router.get("/vehicle-search", searchLeadVehiclesHandler);
-router.get("/needs-reply-count", getNeedsReplyCount);
-router.get("/mentions", listLeadMentionsHandler);
-router.get("/mentions/count", getLeadMentionCountHandler);
+router.get("/needs-reply-count", secondaryReads, getNeedsReplyCount);
+router.get("/mentions", secondaryReads, listLeadMentionsHandler);
+router.get("/mentions/count", secondaryReads, getLeadMentionCountHandler);
 router.post("/mentions/complete", completeLeadMentionsHandler);
 router.get("/possible-matches", getLicensePossibleMatchesHandler);
 

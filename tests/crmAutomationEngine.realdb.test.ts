@@ -337,6 +337,31 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
     expect(mockSendSms.mock.calls[0][1]).toMatch(/^Hi Ana, this is Maya from Engine Motors\. Confirming your appointment "Test drive" on .+\. Reply YES to confirm, RESCHEDULE to change it, or CANCEL to cancel\. Reply STOP to opt out\.$/);
   });
 
+  it('15. "appointment booked" sends no message for a visit logged after its time, and still texts a visit booked ahead', async () => {
+    const booked = await automation({
+      name: 'Booked text',
+      trigger: { source: 'suprah', event: 'appointment_booked' },
+      steps: [{ id: 'b', type: 'send_message', config: { body: 'You are booked', timing: { when: 'on' } } }],
+    });
+    await setAutomationStatus(org, actor, String(booked._id), 'active');
+    await startCursor();
+    const walkIn = await lead({ firstName: 'Walk' });
+    const ahead = await lead({ firstName: 'Ahead' });
+    const past = new Date(Date.now() - HOUR);
+    const future = new Date(Date.now() + 3 * DAY);
+    const { insertedId: walkInId } = await Appointment.collection.insertOne({ organizationId: org, title: 'Walk-around video', entryType: 'appointment', status: 'scheduled', leadId: walkIn._id, startTime: past, endTime: new Date(past.getTime() + 15 * MINUTE), customerBooking: { firstName: 'Walk', phone: walkIn.phone }, createdAt: new Date(), updatedAt: new Date() } as any);
+    const { insertedId: aheadId } = await Appointment.collection.insertOne({ organizationId: org, title: 'Test drive', entryType: 'appointment', status: 'scheduled', leadId: ahead._id, startTime: future, endTime: new Date(future.getTime() + HOUR), customerBooking: { firstName: 'Ahead', phone: ahead.phone }, createdAt: new Date(), updatedAt: new Date() } as any);
+    await sweepTriggers(later(MINUTE));
+    await runDueSteps(later(MINUTE));
+    const walkInRun: any = await CrmAutomationRun.findOne({ automationId: booked._id, appointmentId: String(walkInId) }).lean();
+    const aheadRun: any = await CrmAutomationRun.findOne({ automationId: booked._id, appointmentId: String(aheadId) }).lean();
+    expect(walkInRun.status).toBe('completed');
+    expect(walkInRun.log[0]).toMatchObject({ type: 'send_message', status: 'skipped', detail: 'The visit time had already passed when it was booked, so no message goes out' });
+    expect(aheadRun.log[0]).toMatchObject({ type: 'send_message', status: 'sent' });
+    expect(mockSendSms).toHaveBeenCalledTimes(1);
+    expect(mockSendSms.mock.calls[0][0]).toBe(ahead.phone);
+  });
+
   it('8. turning an automation off stops its waiting runs, and things that happened before it was turned on are ignored', async () => {
     const auto = await automation({ steps: [{ id: 'm', type: 'send_message', config: { body: 'Later', timing: { when: 'after', amount: 1, unit: 'days' } } }] });
     await lead({ firstName: 'Old', createdAt: new Date(Date.now() - 30 * 1000) });

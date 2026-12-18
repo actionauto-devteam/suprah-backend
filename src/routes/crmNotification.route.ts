@@ -1,13 +1,15 @@
 import express from 'express';
 import crmNotificationController from '../controllers/crmNotification.controller';
 import crmAuth from '../middleware/crmAuth.middleware';
+import { readFromSecondaries } from '../utils/secondaryReads';
 
 const router = express.Router();
+const secondaryReads = readFromSecondaries();
 
 router.use(crmAuth());
 
-router.get('/', crmNotificationController.getNotifications);
-router.get('/unread-count', crmNotificationController.getUnreadCount);
+router.get('/', secondaryReads, crmNotificationController.getNotifications);
+router.get('/unread-count', secondaryReads, crmNotificationController.getUnreadCount);
 router.get('/preferences', crmNotificationController.getPreferences);
 router.patch('/preferences', crmNotificationController.updatePreferences);
 router.patch('/:id/read', crmNotificationController.markAsRead);

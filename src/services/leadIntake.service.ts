@@ -735,8 +735,12 @@ async function sendIntakeNotification(event: any): Promise<void> {
   const association = event.association || {};
   const metadata = { leadId: asId(association.leadId), inquiryId: String(event._id), source: event.source || null };
   if (association.state === 'pending_review' || event.review?.state === 'pending') {
-    const template = notificationTemplates.lead_inquiry_review({ customerName: customerNameOf(event) });
-    await notifyOrgAdmins(organizationId, 'lead_inquiry_review', template.title, template.message, { ...metadata, route: '/crm/leads?review=1' });
+    const customerName = customerNameOf(event);
+    const template = notificationTemplates.lead_inquiry_review({ customerName });
+    await notifyOrgAdmins(organizationId, 'lead_inquiry_review', template.title, template.message, { ...metadata, customerName, route: '/crm/leads?review=1' }, undefined, {
+      dedupeKeyPrefix: `lead-review:${organizationId}`,
+      groupWindowMinutes: 20,
+    });
     emitToOrg(organizationId, 'lead:review', { inquiryId: String(event._id) });
     if (association.state === 'pending_review') return;
   }
