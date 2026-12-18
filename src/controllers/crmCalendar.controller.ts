@@ -252,13 +252,17 @@ export const crmCalendarController = {
   createAppointment: asyncHandler(async (req: Request, res: Response) => {
     const crmUserId = (req.crmUser as any)._id.toString();
     const orgId = (req.crmUser as any).organizationId.toString();
+    const { textCustomer, ...body } = req.body || {};
 
     const appointment = await appointmentService.createAppointment(
       crmUserId,
       orgId,
-      req.body
+      body,
+      { allowPastToday: true }
     );
-    textInBackground('Booked text', () => sendBookedText(appointment._id));
+    if (textCustomer !== false) {
+      textInBackground('Booked text', () => sendBookedText(appointment._id));
+    }
 
     res.status(201).json({
       success: true,

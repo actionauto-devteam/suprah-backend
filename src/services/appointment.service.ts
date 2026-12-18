@@ -22,6 +22,8 @@ import jwt from 'jsonwebtoken';
 import mongoose from 'mongoose';
 import CrmUser from '../models/CrmUser.model';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
+import { zoneDateStr } from '../utils/companyTimezone';
+import { CALENDAR_TZ } from '../constants/calendarTimezone';
 import {
   MEET_ROOM_LOCATION,
   refreshAppointmentMeetRoom,
@@ -201,7 +203,7 @@ async function planRescheduleNotice(appointment: any) {
   return plannedSmsNotice('sending', appointment.startTime);
 }
 
-const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: { actorName?: string } = {}) => {
+const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: { actorName?: string; allowPastToday?: boolean } = {}) => {
   const { allowDoubleBooking, ...withoutOverlapFlag } = withoutServerOwnedNoticeFields(data);
   data = withoutOverlapFlag;
   // Where it happens (2026-12-11): a store's address and the Suprah Meet room
@@ -241,7 +243,9 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     }
   }
 
-  if (start < new Date()) {
+  const now = new Date();
+  const startPassed = start < now;
+  if (startPassed && !(options.allowPastToday && zoneDateStr(start, CALENDAR_TZ) === zoneDateStr(now, CALENDAR_TZ))) {
     throw new ApiError(400, 'Cannot schedule appointments in the past');
   }
 
@@ -333,7 +337,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
 
   let invitationBlockedReason: string | null = null;
   let customerInvitationSent = false;
-  if (customerBooking && customerBooking.email) {
+  if (customerBooking && customerBooking.email && !startPassed) {
     try {
       const token = jwt.sign(
         { appointmentId: appointment._id, email: customerBooking.email },
