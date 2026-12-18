@@ -1,11 +1,12 @@
 /**
  * Who sees and who changes appointments on the CRM Appointments page (2026-12-15).
  *
- * Staff can look at the team's customer appointments, but only the person who
- * booked an appointment, the person it's assigned to, or a manager or admin
- * can edit, cancel, delete or mark it. A test drive booked on the website
- * belongs to nobody until a salesperson is assigned, so any staff member can
- * pick it up. Other people's personal items (events, tasks, reminders and
+ * Every staff member can see, edit, mark and cancel the dealership's customer
+ * appointments (2026-12-19). Deleting removes the appointment and its history
+ * for good, so that stays with the person who booked it, the person it's
+ * assigned to, or a manager or admin. A test drive booked on the website
+ * belongs to nobody until a salesperson is assigned, so anyone can delete it
+ * until then. Other people's personal items (events, tasks, reminders and
  * anything synced from their own Google Calendar) never show to anyone else,
  * and only the people on them can change them.
  */
@@ -18,7 +19,7 @@ import { leaderboardRole, leaderboardViewer } from './leaderboardAccess.service'
 import { loadPeople } from './leaderboardStats.service';
 
 const STAFF_ROLES = ['employee', 'admin', 'super_admin'];
-const CHANGE_ALL_ROLES = ['admin', 'manager'];
+const DELETE_ALL_ROLES = ['admin', 'manager'];
 const CHOOSE_TEAM_MEMBER = 'Choose someone from your team.';
 const FINISHED = ['cancelled', 'completed', 'no-show'];
 /** What the change rules read. */
@@ -27,23 +28,26 @@ const ACCESS_FIELDS = 'createdBy participants salesperson customerBooking.isCust
 /** The name the public test-drive page saves in an appointment's history. */
 export const WEBSITE_BOOKING_NAME = 'Website booking';
 export const NOT_YOURS_MESSAGE =
-  "You can view this appointment, but only the person who booked it, the person it's assigned to, or a manager can change it.";
+  "Only the person who booked this appointment, the person it's assigned to, or a manager can delete it. You can cancel it instead.";
 
 export const NOT_YOUR_ITEM_MESSAGE = 'Only the person who created this can cancel or delete it.';
 
 export interface AppointmentViewer {
   /** The viewer's sign-in ids: their CRM account and main account (same email). */
   ids: string[];
-  /** Managers and admins can change everyone's appointments. */
-  canChangeAll: boolean;
+  /** Managers and admins can delete everyone's appointments. */
+  canDeleteAll: boolean;
 }
 
 export interface AppointmentAccess {
   /** Edit it, or mark it Completed or No-show. */
   canChange: boolean;
-  /** Cancel or delete it. */
+  canCancel: boolean;
+  /** Delete it for good. */
   canRemove: boolean;
 }
+
+export type AppointmentAction = 'change' | 'cancel' | 'remove';
 
 export interface AppointmentStaffMember {
   id: string;
@@ -95,10 +99,10 @@ export async function appointmentViewer(crmUser: unknown, orgId: string): Promis
   const me = (crmUser || {}) as StaffIdentity;
   const id = idOf(me);
   const ids = await staffIdsFor(orgId, id, me.email);
-  let canChangeAll = CHANGE_ALL_ROLES.includes(String(me.role || ''));
-  if (!canChangeAll) {
+  let canDeleteAll = DELETE_ALL_ROLES.includes(String(me.role || ''));
+  if (!canDeleteAll) {
     // The same manager/admin rule as "Appointments booked today" (main or CRM role).
-    canChangeAll = await leaderboardViewer(id, orgId)
+    canDeleteAll = await leaderboardViewer(id, orgId)
       .then(leaderboardRole)
       .then((role) => role.view)
       .catch((error) => {
@@ -107,7 +111,7 @@ export async function appointmentViewer(crmUser: unknown, orgId: string): Promis
         throw error;
       });
   }
-  return { ids, canChangeAll };
+  return { ids, canDeleteAll };
 }
 
 /** A test drive from the website that no salesperson has been given yet. */
@@ -140,20 +144,34 @@ export function ownsAppointment(appointment: unknown, ids: string[]): boolean {
 const isCustomerAppointment = (appointment: unknown): boolean =>
   Boolean((appointment as { customerBooking?: { isCustomerBooking?: boolean } | null } | null)?.customerBooking?.isCustomerBooking);
 
-/** Edit it, or mark it Completed or No-show. */
+const createdIt = (appointment: unknown, viewer: AppointmentViewer): boolean =>
+  viewer.ids.includes(idOf((appointment as { createdBy?: unknown } | null)?.createdBy));
+
+/** Edit it, or mark it Completed or No-show: any staff member, for a customer's appointment. */
 export function canChangeAppointment(appointment: unknown, viewer: AppointmentViewer): boolean {
-  if (ownsAppointment(appointment, viewer.ids)) return true;
-  return isCustomerAppointment(appointment) && (viewer.canChangeAll || isOpenWebsiteBooking(appointment));
+  return isCustomerAppointment(appointment) || ownsAppointment(appointment, viewer.ids);
 }
 
 /**
- * Cancel or delete it. A meeting, event or task without a customer ends for
- * everyone on it, so only the person who made it can, as before.
+ * Cancel it: any staff member, for a customer's appointment. A meeting, event
+ * or task without a customer ends for everyone on it, so only the person who
+ * made it can, as before.
  */
-export function canRemoveAppointment(appointment: unknown, viewer: AppointmentViewer): boolean {
-  if (isCustomerAppointment(appointment)) return canChangeAppointment(appointment, viewer);
-  return viewer.ids.includes(idOf((appointment as { createdBy?: unknown } | null)?.createdBy));
+export function canCancelAppointment(appointment: unknown, viewer: AppointmentViewer): boolean {
+  return isCustomerAppointment(appointment) || createdIt(appointment, viewer);
 }
+
+/** Delete it for good. */
+export function canRemoveAppointment(appointment: unknown, viewer: AppointmentViewer): boolean {
+  if (!isCustomerAppointment(appointment)) return createdIt(appointment, viewer);
+  return ownsAppointment(appointment, viewer.ids) || viewer.canDeleteAll || isOpenWebsiteBooking(appointment);
+}
+
+const CHECKS: Record<AppointmentAction, (appointment: unknown, viewer: AppointmentViewer) => boolean> = {
+  change: canChangeAppointment,
+  cancel: canCancelAppointment,
+  remove: canRemoveAppointment,
+};
 
 async function findForAccess(orgId: string, appointmentId: unknown) {
   const id = String(appointmentId || '');
@@ -167,20 +185,23 @@ async function findForAccess(orgId: string, appointmentId: unknown) {
 export async function appointmentAccess(crmUser: unknown, orgId: string, appointmentId: unknown): Promise<AppointmentAccess> {
   const appointment = await findForAccess(orgId, appointmentId);
   const viewer = await appointmentViewer(crmUser, orgId);
-  return { canChange: canChangeAppointment(appointment, viewer), canRemove: canRemoveAppointment(appointment, viewer) };
+  return {
+    canChange: canChangeAppointment(appointment, viewer),
+    canCancel: canCancelAppointment(appointment, viewer),
+    canRemove: canRemoveAppointment(appointment, viewer),
+  };
 }
 
-/** Stops anyone but the owner or a manager from editing, marking, cancelling or deleting it. */
+/** Stops anyone who may not edit, mark, cancel or delete it. */
 export async function assertMayChangeAppointment(
   crmUser: unknown,
   orgId: string,
   appointmentId: unknown,
-  action: 'change' | 'remove' = 'change',
+  action: AppointmentAction = 'change',
 ): Promise<void> {
   const appointment = await findForAccess(orgId, appointmentId);
   const viewer = await appointmentViewer(crmUser, orgId);
-  const allowed = action === 'remove' ? canRemoveAppointment(appointment, viewer) : canChangeAppointment(appointment, viewer);
-  if (allowed) return;
+  if (CHECKS[action](appointment, viewer)) return;
   throw new ApiError(403, isCustomerAppointment(appointment) ? NOT_YOURS_MESSAGE : NOT_YOUR_ITEM_MESSAGE);
 }
 
@@ -199,22 +220,19 @@ export async function appointmentListFilter(
   crmUser: unknown,
   orgId: string,
   { staff, history = false }: { staff?: unknown; history?: boolean } = {},
-): Promise<{ filter: Record<string, unknown>; mine: boolean }> {
+): Promise<Record<string, unknown>> {
   const me = (crmUser || {}) as StaffIdentity;
   const myIds = await staffIdsFor(orgId, idOf(me), me.email);
   const status = history ? { status: { $in: FINISHED } } : { status: { $ne: 'cancelled' } };
   const customersOnly = { 'customerBooking.isCustomerBooking': true };
-  const mine = { filter: { ...status, ...(history ? customersOnly : {}), $or: onAppointment(myIds) }, mine: true };
+  const mine = { ...status, ...(history ? customersOnly : {}), $or: onAppointment(myIds) };
 
   if (staff === undefined || staff === '' || staff === 'me') return mine;
   if (staff === 'all') {
     return {
-      filter: {
-        ...status,
-        organizationId: orgId,
-        ...(history ? customersOnly : { $or: [...onAppointment(myIds), customersOnly] }),
-      },
-      mine: false,
+      ...status,
+      organizationId: orgId,
+      ...(history ? customersOnly : { $or: [...onAppointment(myIds), customersOnly] }),
     };
   }
   if (typeof staff !== 'string' || !mongoose.isValidObjectId(staff)) throw new ApiError(400, CHOOSE_TEAM_MEMBER);
@@ -224,34 +242,11 @@ export async function appointmentListFilter(
     || (await CrmUser.findOne({ _id: staff, organizationId: orgId }).select('email').lean());
   if (!person) throw new ApiError(400, CHOOSE_TEAM_MEMBER);
   return {
-    filter: {
-      ...status,
-      organizationId: orgId,
-      ...customersOnly,
-      $or: onAppointment(await staffIdsFor(orgId, staff, (person as StaffIdentity).email)),
-    },
-    mine: false,
+    ...status,
+    organizationId: orgId,
+    ...customersOnly,
+    $or: onAppointment(await staffIdsFor(orgId, staff, (person as StaffIdentity).email)),
   };
-}
-
-/**
- * Adds `canChange` to each listed appointment, so Follow up offers Completed
- * and No-show only where they're allowed. Reads the saved ids again because
- * the list has people's names in their place.
- */
-export async function withChangeAccess<T extends { _id?: unknown }>(
-  crmUser: unknown,
-  orgId: string,
-  appointments: T[],
-  mine: boolean,
-): Promise<Array<T & { canChange: boolean }>> {
-  if (mine || !appointments.length) return appointments.map((appointment) => ({ ...appointment, canChange: true }));
-  const [viewer, saved] = await Promise.all([
-    appointmentViewer(crmUser, orgId),
-    Appointment.find({ _id: { $in: appointments.map((appointment) => appointment._id) } }).select(ACCESS_FIELDS).lean(),
-  ]);
-  const changeable = new Set(saved.filter((appointment) => canChangeAppointment(appointment, viewer)).map((appointment) => idOf(appointment)));
-  return appointments.map((appointment) => ({ ...appointment, canChange: changeable.has(idOf(appointment)) }));
 }
 
 /** The team for the "Show appointments for" picker: one row per person, by name. */

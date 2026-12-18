@@ -81,13 +81,50 @@ interface CreateAppointmentData {
   allowDoubleBooking?: boolean;
   /** Where a car is for this visit; only when editing (2026-12-15). */
   carLocations?: unknown;
+  /** Staff only (2026-12-19): no automatic texts or emails to the customer about this appointment. */
+  customerMessagesOff?: boolean;
+  /** Staff only (2026-12-19): how a visit that already happened went. Without one it waits in Follow up. */
+  visitResult?: string;
 }
+
+export interface AppointmentCreateOptions {
+  actorName?: string;
+  /** Booked by the team in the CRM: the time may have passed already, and they decide what the customer gets (2026-12-19). */
+  staffBooking?: boolean;
+}
+
+const VISIT_RESULTS = ['completed', 'no-show'] as const;
+type VisitResult = (typeof VISIT_RESULTS)[number];
 
 export interface AppointmentEditOptions {
   staffEditor?: boolean;
   actorName?: string;
-  /** The CRM Appointments page already checked the booker / assigned person / manager rule (2026-12-15). */
+  /** The CRM Appointments page already checked who may do this (2026-12-15). */
   accessChecked?: boolean;
+  /**
+   * false: nobody is told about this edit. true on a cancel: staff ticked the
+   * text, so the customer is told even when their messages are off (2026-12-19).
+   */
+  notifyCustomer?: boolean;
+}
+
+/** Who made an appointment and its records are the server's to write; every staff member can edit one now (2026-12-19). */
+const FIXED_ON_EDIT = ['_id', 'organizationId', 'createdBy', 'createdByModel', 'participantModel', 'salesperson', 'statusHistory', 'changeHistory'];
+
+/** The automatic messages about a visit: none when staff turned them off, or once its time has passed (2026-12-19). */
+const customerIsTold = (appointment: { customerMessagesOff?: boolean; startTime: Date | string }): boolean =>
+  !appointment.customerMessagesOff && new Date(appointment.startTime).getTime() > Date.now();
+
+/** People added to an appointment must be on this dealership's team. */
+async function assertTeamMembers(orgId: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const known = ids.every((id) => mongoose.isValidObjectId(id))
+    ? (await Promise.all([
+      User.countDocuments({ _id: { $in: ids }, organizationId: orgId }),
+      CrmUser.countDocuments({ _id: { $in: ids }, organizationId: orgId }),
+    ])).reduce((sum, count) => sum + count, 0)
+    : 0;
+  if (known !== ids.length) throw new ApiError(400, 'Choose participants from your team.');
 }
 
 async function actorNameFor(userId: string, given?: string): Promise<string> {
@@ -230,9 +267,11 @@ async function placeToldToCustomer(appointment: any): Promise<string> {
   }
 }
 
-const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: { actorName?: string; allowPastToday?: boolean } = {}) => {
+const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: AppointmentCreateOptions = {}) => {
   // A car's place is set when editing, where it's checked against the appointment's cars (2026-12-15).
-  const { allowDoubleBooking, carLocations: _carLocations, ...withoutOverlapFlag } = withoutServerOwnedNoticeFields(data);
+  const {
+    allowDoubleBooking, carLocations: _carLocations, customerMessagesOff, visitResult, ...withoutOverlapFlag
+  } = withoutServerOwnedNoticeFields(data);
   data = withoutOverlapFlag;
   // Where it happens (2026-12-11): a store's address and the Suprah Meet room
   // are set here, never by the browser.
@@ -263,18 +302,23 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   const salesperson = isCustomerBooking && data.salespersonUserId
     ? await resolveSalesperson(orgId, data.salespersonUserId)
     : null;
-  if (allowDoubleBooking !== true) {
+  const now = new Date();
+  const startPassed = start < now;
+  if (startPassed && !options.staffBooking) throw new ApiError(400, 'Cannot schedule appointments in the past');
+  // The team can write down a visit that already happened, with how it went (2026-12-19).
+  const result = options.staffBooking && isCustomerBooking && visitResult ? (visitResult as VisitResult) : null;
+  if (result && (!startPassed || !VISIT_RESULTS.includes(result))) {
+    throw new ApiError(400, 'Only a visit that already happened can be saved as Completed or No-show.');
+  }
+  const visitIsOver = startPassed && (Boolean(result) || zoneDateStr(start, CALENDAR_TZ) !== zoneDateStr(now, CALENDAR_TZ));
+  const messagesOff = Boolean(options.staffBooking) && isCustomerBooking && (startPassed || customerMessagesOff === true);
+  // Two visits at the same time only matter for times still to come.
+  if (allowDoubleBooking !== true && !startPassed) {
     if (isCustomerBooking) {
       if (salesperson) await assertSalespersonAvailable(orgId, salesperson, start, end);
     } else {
       await checkUserAvailability(userId, start, end, undefined, orgId);
     }
-  }
-
-  const now = new Date();
-  const startPassed = start < now;
-  if (startPassed && !(options.allowPastToday && zoneDateStr(start, CALENDAR_TZ) === zoneDateStr(now, CALENDAR_TZ))) {
-    throw new ApiError(400, 'Cannot schedule appointments in the past');
   }
 
   const isCrmUser = await CrmUser.exists({ _id: userId });
@@ -309,13 +353,15 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   // Only team members (the CRM) can make a Suprah Meet room.
   if (placeRequest.wantsRoom && identityModel !== 'CrmUser') throw new ApiError(403, 'Only team members can make a Suprah Meet room.');
   const appointmentId = new mongoose.Types.ObjectId();
-  const room = placeRequest.wantsRoom
+  // A video call that already happened is saved without a room to join.
+  const makeRoom = placeRequest.wantsRoom && !startPassed;
+  const room = makeRoom
     ? await syncAppointmentMeetRoom({
       _id: appointmentId, organizationId: orgId, title: data.title, startTime: start, status: 'scheduled',
       salesperson, createdBy: userId, createdByModel: identityModel,
     }, { create: true })
     : null;
-  if (placeRequest.wantsRoom && !room) throw new ApiError(400, 'The Suprah Meet room could not be made. Pick a future time and try again.');
+  if (makeRoom && !room) throw new ApiError(400, 'The Suprah Meet room could not be made. Pick a future time and try again.');
 
   const appointment = await Appointment.create({
     ...appointmentData,
@@ -331,8 +377,14 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     participants,
     guestEmails,
     customerBooking,
+    ...(messagesOff ? { customerMessagesOff: true } : {}),
     leadId: data.leadId ? new mongoose.Types.ObjectId(data.leadId) : undefined,
-    status: 'scheduled',
+    status: result || 'scheduled',
+    ...(result ? {
+      statusHistory: [{
+        from: 'scheduled', to: result, changedAt: now, changedBy: userId, ...(options.actorName ? { actorName: options.actorName } : {}),
+      }],
+    } : {}),
     entryType: data.entryType || 'appointment'
   }).catch(async (error) => {
     if (room) await removeAppointmentMeetRoom({ _id: appointmentId, organizationId: orgId }).catch(() => undefined);
@@ -356,7 +408,8 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     console.error('Failed to sync to Google Calendar:', error);
   }
 
-  if (data.leadId) {
+  // A visit that's over says nothing about an upcoming one, so the lead keeps its status.
+  if (data.leadId && !visitIsOver) {
     await Lead.updateOne(
       { _id: data.leadId, organizationId: orgId, status: { $nin: CONTACT_RESTRICTED_STATUSES }, 'combinedInto.leadId': { $exists: false } },
       { status: 'Appointment Set' },
@@ -365,7 +418,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
 
   let invitationBlockedReason: string | null = null;
   let customerInvitationSent = false;
-  if (customerBooking && customerBooking.email && !startPassed) {
+  if (customerBooking && customerBooking.email && !startPassed && !messagesOff) {
     try {
       const token = jwt.sign(
         { appointmentId: appointment._id, email: customerBooking.email },
@@ -389,7 +442,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   }
 
   // Send invitations to guest emails
-  if (guestEmails.length > 0) {
+  if (guestEmails.length > 0 && !startPassed) {
     const invitationPromises = guestEmails.map(async (guest) => {
       try {
         const token = jwt.sign(
@@ -444,7 +497,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   }
 
   // Senior Fix: Transition Lead to "Appointment Set"
-  if (data.customerBooking?.isCustomerBooking || (data.participants?.length ?? 0) > 0) {
+  if (!visitIsOver && (data.customerBooking?.isCustomerBooking || (data.participants?.length ?? 0) > 0)) {
     try {
       // Look for a lead matching the email or context
       const leadEmail = data.customerBooking?.email || (data as any).email;
@@ -608,11 +661,18 @@ const updateAppointment = async (
   if (updateData.participants !== undefined && sameIds(updateData.participants, appointment.participants)) delete updateData.participants;
   if (updateData.guestEmails !== undefined && sameGuests(updateData.guestEmails, appointment.guestEmails || [])) delete updateData.guestEmails;
 
-  if (!isCreator && (updateData.participants || updateData.guestEmails)) {
+  if (!isCreator && !staffMayEdit && (updateData.participants || updateData.guestEmails)) {
     throw new ApiError(403, 'Only the creator can modify participants or guests');
+  }
+  if (!isCreator && Array.isArray(updateData.participants)) {
+    const current = appointment.participants.map((item: any) => String(item?._id ?? item));
+    await assertTeamMembers(orgId, [...new Set(updateData.participants.map(String))].filter((id) => !current.includes(id)));
   }
 
   updateData = withoutServerOwnedNoticeFields(updateData);
+  const { customerMessagesOff, visitResult: _visitResult, ...fields } = updateData;
+  updateData = fields;
+  for (const field of FIXED_ON_EDIT) delete (updateData as Record<string, unknown>)[field];
   // Cars (2026-12-15): checked against this dealership's inventory before they're saved.
   const carRequest = takeCarRequest(updateData);
   updateData = carRequest.rest;
@@ -657,6 +717,7 @@ const updateAppointment = async (
   const previousStartTime = appointment.startTime;
   const previousEndTime = appointment.endTime;
   Object.assign(appointment, updateData);
+  if (staffMayEdit && typeof customerMessagesOff === 'boolean') appointment.customerMessagesOff = customerMessagesOff || undefined;
   if (pickedStore) {
     appointment.storeCode = pickedStore.storeCode;
     appointment.locationTyped = undefined;
@@ -705,8 +766,11 @@ const updateAppointment = async (
   if (updateData.endTime !== undefined && new Date(appointment.startTime).getTime() >= new Date(appointment.endTime).getTime()) {
     throw new ApiError(400, 'End time must be after start time');
   }
+  const tellCustomer = options.notifyCustomer !== false && customerIsTold(appointment);
+  const stillToCome = new Date(appointment.startTime).getTime() > Date.now();
   const activeSalesperson: any = appointment.salesperson;
-  if (!allowDoubleBooking && isCustomerBooking && activeSalesperson?.userId && appointment.status !== 'cancelled'
+  // Two visits at the same time only matter for times still to come.
+  if (!allowDoubleBooking && stillToCome && isCustomerBooking && activeSalesperson?.userId && appointment.status !== 'cancelled'
     && (timeChanged || (salespersonChange && String(activeSalesperson.userId) !== String(previousSalesperson?.userId || '')))) {
     await assertSalespersonAvailable(orgId, activeSalesperson, appointment.startTime, appointment.endTime, appointment._id);
   }
@@ -722,7 +786,8 @@ const updateAppointment = async (
 
   const startTimeChanged = Boolean(updateData.startTime) &&
     new Date(updateData.startTime as any).getTime() !== new Date(previousStartTime).getTime();
-  if (startTimeChanged && previousStatus === 'no-show' && appointment.status === 'no-show') {
+  // A new time gives a missed visit another chance; correcting when it was doesn't.
+  if (startTimeChanged && stillToCome && previousStatus === 'no-show' && appointment.status === 'no-show') {
     appointment.status = 'scheduled';
     appointment.statusHistory = appointment.statusHistory || [];
     appointment.statusHistory.push({
@@ -746,7 +811,7 @@ const updateAppointment = async (
     appointment.rescheduleAwaitingReplyAt = undefined;
     appointment.rescheduleStatedPreference = undefined;
     appointment.reminderSms = undefined;
-    appointment.rescheduleNotice = await planRescheduleNotice(appointment);
+    appointment.rescheduleNotice = tellCustomer ? await planRescheduleNotice(appointment) : undefined;
     if (appointment.rescheduleNotice?.status === 'not_sent') {
       console.warn(`[AppointmentService] Reschedule text not sent for ${appointmentId}: ${appointment.rescheduleNotice.reason}`);
     }
@@ -771,8 +836,8 @@ const updateAppointment = async (
   // Where the customer goes now, when that's different from what they were told (2026-12-15).
   const placeNow = placeTouched && options.staffEditor && isCustomerBooking ? await placeToldToCustomer(appointment) : '';
   const newPlace = sameAddress(placeNow, placeBefore) ? '' : placeNow;
-  // Where a car is parked is for staff, so that change alone doesn't email the customer.
-  const staffOnlyChange = changes.length > 0 && changes.every((change) => change.field === 'carPlaces');
+  // Where a car is parked and whether messages go out are for staff, so those alone don't email the customer.
+  const staffOnlyChange = changes.length > 0 && changes.every((change) => ['carPlaces', 'customerMessages'].includes(change.field));
 
   emitToOrg(orgId, 'appointment:status_updated', {
     _id: appointment._id,
@@ -796,13 +861,13 @@ const updateAppointment = async (
   const repReplaced = salespersonChange && Boolean(previousSalesperson?.userId) && Boolean(nextSalesperson?.userId)
     && String(nextSalesperson?.userId) !== String(previousSalesperson?.userId);
   // One text per edit: a new time's text carries the new address, and a new address's text names the new rep.
-  if (newPlace && !startTimeChanged) {
+  if (newPlace && !startTimeChanged && tellCustomer) {
     import('./appointmentTexts.service')
       .then(({ sendPlaceChangeText }) => sendPlaceChangeText(appointment._id, { first: !placeBefore, newRep: repReplaced }))
       .catch((error: any) => {
         console.error('[AppointmentService] Failed to text the customer about the new address:', error?.message);
       });
-  } else if (repReplaced && !startTimeChanged && options.staffEditor) {
+  } else if (repReplaced && !startTimeChanged && options.staffEditor && tellCustomer) {
     import('./appointmentTexts.service')
       .then(({ sendRepChangeText }) => sendRepChangeText(appointment._id))
       .catch((error: any) => {
@@ -845,7 +910,7 @@ const updateAppointment = async (
   console.log(`[AppointmentService] Sending emails...`);
   let updateBlockedReason: string | null = null;
   let customerUpdateSent = false;
-  if (appointment.guestEmails.length > 0 && !staffOnlyChange) {
+  if (appointment.guestEmails.length > 0 && !staffOnlyChange && options.notifyCustomer !== false) {
     const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
     if (organizer) {
       console.log(`[AppointmentService] Sending update to ${appointment.guestEmails.length} guests...`);
@@ -861,7 +926,7 @@ const updateAppointment = async (
   }
 
   // Send update email to customer booking
-  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && !staffOnlyChange) {
+  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && !staffOnlyChange && tellCustomer) {
     const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
     if (organizer) {
       try {
@@ -964,7 +1029,8 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   }
 
   // Send cancellation email to customer booking
-  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email) {
+  const tellCustomer = customerIsTold(appointment) || (options.notifyCustomer === true && new Date(appointment.startTime).getTime() > Date.now());
+  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && tellCustomer) {
     const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
     if (organizer) {
       try {
@@ -1028,7 +1094,7 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
   }
 
   // Send cancellation email to customer booking
-  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email) {
+  if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && customerIsTold(appointment)) {
     const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
     if (organizer) {
       try {

@@ -31,8 +31,9 @@ interface ReminderStats {
 export async function sendReminderFor(appointment: any): Promise<void> {
   const sends: Array<Promise<unknown>> = [];
 
-  const phone = appointment.customerBooking?.phone;
-  const email = appointment.customerBooking?.email;
+  // Guests are still reminded when the customer's messages are off (2026-12-19).
+  const phone = appointment.customerMessagesOff ? '' : appointment.customerBooking?.phone;
+  const email = appointment.customerMessagesOff ? '' : appointment.customerBooking?.email;
   const customerName =
     [appointment.customerBooking?.firstName, appointment.customerBooking?.lastName]
       .filter(Boolean)
@@ -134,12 +135,14 @@ export async function runAppointmentReminderSweep(now = new Date()): Promise<Rem
     entryType: 'appointment',
     status: { $in: ['scheduled', 'confirmed'] },
     reminderSent: false,
+    // Nobody to remind: the customer's messages are off and there are no guests.
+    $nor: [{ customerMessagesOff: true, 'guestEmails.0': { $exists: false } }],
     $or: [
       { reminderTime: { $ne: null, $lte: now } },
       { reminderTime: { $in: [null, undefined] }, startTime: { $gte: now, $lte: windowEnd } },
     ],
   })
-    .select('title type startTime organizationId customerBooking guestEmails reminderTime leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds')
+    .select('title type startTime organizationId customerBooking customerMessagesOff guestEmails reminderTime leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds')
     .limit(BATCH_LIMIT)
     .lean();
 

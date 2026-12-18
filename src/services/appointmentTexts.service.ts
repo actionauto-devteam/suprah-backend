@@ -39,7 +39,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const SOON_SLACK_MS = 10 * 60 * 1000;
 const DAY_BEFORE_BATCH = 500;
 const OPEN_STATUSES = ['scheduled', 'confirmed'];
-const TEXT_FIELDS = 'organizationId title type startTime status entryType customerBooking leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds createdAt createdBy reminderSent';
+const TEXT_FIELDS = 'organizationId title type startTime status entryType customerBooking customerMessagesOff leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds createdAt createdBy reminderSent';
 
 const notifyLeadPeople = async (input: LeadNoticeInput) => (await import('./leadNoticeRouting.service')).notifyLeadPeople(input);
 
@@ -168,7 +168,7 @@ export async function deliverAppointmentText(appointment: any, body: string, sen
 
 export async function sendBookedText(input: any, options: { senderName?: string; now?: Date } = {}): Promise<boolean> {
   const appointment = await loadAppointment(input);
-  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status)) return false;
+  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status) || appointment.customerMessagesOff) return false;
   const now = options.now || new Date();
   const startsIn = new Date(appointment.startTime).getTime() - now.getTime();
   if (startsIn <= 0) return false;
@@ -223,6 +223,7 @@ export async function runDayBeforeReminderSweep(now = new Date()) {
     status: { $in: OPEN_STATUSES },
     'customerBooking.isCustomerBooking': true,
     'customerBooking.phone': { $exists: true, $nin: ['', null] },
+    customerMessagesOff: { $ne: true },
     startTime: { $gte: denverDayStart(now, 1), $lt: denverDayStart(now, 2) },
     createdAt: { $lt: denverDayStart(now, 0) },
     'rescheduleNotice.updatedAt': { $not: { $gte: denverDayStart(now, 0) } },

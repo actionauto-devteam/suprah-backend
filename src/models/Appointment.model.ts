@@ -66,6 +66,8 @@ export interface IAppointment extends Document {
 
   guestEmails: IGuestResponse[];
   customerBooking?: ICustomerBooking;
+  /** Staff turned off every automatic text and email to the customer about this appointment (2026-12-19). */
+  customerMessagesOff?: boolean;
 
   leadId?: mongoose.Types.ObjectId;
   conversationId?: mongoose.Types.ObjectId;
@@ -248,6 +250,7 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     },
     guestEmails: [GuestResponseSchema],
     customerBooking: CustomerBookingSchema,
+    customerMessagesOff: { type: Boolean },
     leadId: {
       type: Schema.Types.ObjectId,
       ref: 'Lead',

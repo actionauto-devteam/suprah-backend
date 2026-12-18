@@ -50,6 +50,7 @@ const TRACKED_FIELDS: Array<[string, string]> = [
   ['endTime', 'End'],
   ['salesperson', 'Salesperson'],
   ['status', 'Status'],
+  ['customerMessages', 'Messages to the customer'],
   ['location', 'Location'],
   // Filled in by the edit itself, which knows the cars' names (2026-12-15).
   ['cars', 'Vehicle'],
@@ -142,6 +143,7 @@ export function appointmentSnapshot(appointment: any): Record<string, string> {
     else if (field === 'type') value = typeLabel(appointment);
     else if (field === 'status') value = STATUS_LABELS[String(appointment?.status || '')] || String(appointment?.status || '');
     else if (field === 'salesperson') value = String(appointment?.salesperson?.name || '');
+    else if (field === 'customerMessages') value = appointment?.customerMessagesOff ? 'Off' : 'On';
     else value = String(appointment?.[field] ?? '').trim();
     snapshot[field] = value;
   }
