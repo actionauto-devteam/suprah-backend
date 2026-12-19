@@ -14,10 +14,15 @@
  * DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT — text the customer when their status changes.
  *   This one defaults OFF. It runs only when the env var is exactly `true`.
  * DEAL_BUILDER_RANKING_V2 — rank by backend room and payment, and enforce DTI caps.
+ * DEAL_DESK_VEHICLE_SOLD_GUARD — flag open deals whose unit sold elsewhere.
+ * DEAL_DESK_TURN_CARS — other in-stock units when the selected car does not fit.
+ * DEAL_DESK_TURN_CARS_CUSTOMER_LINK — staff can mint a customer pre-qualified cars link.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
  * DEAL_DESK_AUTO_ADVANCE_MIN_READINESS defaults to 85.
+ * DEAL_DESK_REASSIGN_PRICE_BAND defaults to 15 (percent either side of the current price).
+ * DEAL_BUILDER_BACKEND_TARGET defaults to 4750 (see rankingV2.backendTargetFromEnv).
  */
 import { envEnabled, envOptIn } from '../../utils/envFlag';
 
@@ -91,3 +96,28 @@ export function autoSigningTextEnabled(): boolean {
 export function alternativesEnabled(): boolean {
   return envEnabled('DEAL_DESK_ALTERNATIVES');
 }
+
+/** Flag open deals whose stock or VIN sold on another deal or left inventory. */
+export function vehicleSoldGuardEnabled(): boolean {
+  return envEnabled('DEAL_DESK_VEHICLE_SOLD_GUARD');
+}
+
+/** Other in-stock units when the selected car does not fit the customer. */
+export function turnCarsEnabled(): boolean {
+  return envEnabled('DEAL_DESK_TURN_CARS');
+}
+
+/** Customer pre-qualified turn-car link. Requires turn cars to be on. */
+export function turnCarsCustomerLinkEnabled(): boolean {
+  return turnCarsEnabled() && envEnabled('DEAL_DESK_TURN_CARS_CUSTOMER_LINK');
+}
+
+/** Price window for reassignment, as a percent either side of the current unit. Default 15. */
+export function reassignPriceBandPercent(): number {
+  const raw = process.env.DEAL_DESK_REASSIGN_PRICE_BAND;
+  if (raw == null || String(raw).trim() === '') return 15;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 15;
+  return Math.min(100, n);
+}
+

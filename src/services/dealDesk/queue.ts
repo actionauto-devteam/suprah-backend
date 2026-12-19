@@ -83,6 +83,10 @@ export async function transition(
     if (opts.quietConflict) return null;
     throw new ApiError(409, `This deal is "${STAGE_LABELS[from]}" and can't move to "${STAGE_LABELS[to]}".`);
   }
+  if (to === 'ready_for_fi' || to === 'in_fi') {
+    const { assertFiNotBlockedBySoldVehicle } = await import('./vehicleSoldGuard');
+    assertFiNotBlockedBySoldVehicle(deal, to);
+  }
   // Forward moves into Structured / Ready for F&I / In F&I need the packet.
   // A step back (Ready for F&I → Structured, In F&I → Structured) does not.
   // Pending $set paths count, so the Deal Builder can fill fields from documents
@@ -154,6 +158,14 @@ export async function transition(
 
   emitDealChanged(updated, opts.action || 'stage_changed');
   noteCustomerStatusChange(updated, { stage: from, dead: (deal as any).dead || null });
+  if (to === 'signed' || to === 'funded') {
+    import('./vehicleSoldGuard')
+      .then(({ propagateSoldFromDeal }) => propagateSoldFromDeal(updated))
+      .catch((err) => console.error('[deal-desk] vehicle sold propagate failed', err));
+    import('./turnCars')
+      .then(({ recordTurnCarOutcome }) => recordTurnCarOutcome(updated, true))
+      .catch((err) => console.error('[deal-desk] turn car outcome failed', err));
+  }
   return updated;
 }
 

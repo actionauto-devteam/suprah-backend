@@ -16,6 +16,7 @@ import dealMeetings from '../controllers/suprahMeetDealLink.controller';
 import * as vt from '../controllers/vehicleTransfer.controller';
 import { bootDealDesk } from '../services/dealDesk/boot';
 import approvalAccuracy from './dealDeskApprovalAccuracy.routes';
+import * as turnCars from '../controllers/dealDeskTurnCars.controller';
 
 bootDealDesk();
 
@@ -50,6 +51,15 @@ router.patch('/deals/:id/dc-handoff', dc.updateDcHandoff);
 router.post('/deals/:id/customer-status-link', customerStatus.createCustomerStatusLink);
 router.delete('/deals/:id/customer-status-link', customerStatus.revokeCustomerStatusLinkHandler);
 router.post('/deals/:id/customer-status-text', customerStatus.textCustomerStatus);
+router.get('/deals/:id/reassign-options', turnCars.getReassignOptions);
+router.post('/deals/:id/reassign-vehicle', turnCars.postReassignVehicle);
+router.get('/deals/:id/turn-cars', turnCars.getTurnCarsHandler);
+router.post('/deals/:id/turn-cars/select', turnCars.postTurnCarSelect);
+router.post('/deals/:id/turn-cars/recalculate', turnCars.postTurnCarsRecalculate);
+router.post('/deals/:id/turn-cars-link', turnCars.postTurnCarsLink);
+router.delete('/deals/:id/turn-cars-link', turnCars.deleteTurnCarsLink);
+router.post('/deals/:id/turn-cars-link/shared', turnCars.postTurnCarsLinkShared);
+router.post('/deals/:id/turn-cars-text', turnCars.postTurnCarsText);
 router.get('/deals/:id', c.getDeal);
 router.get('/deals/:id/auto-advance', c.getAutoAdvance);
 router.post('/deals/:id/auto-advance/pause', c.pauseAutoAdvance);

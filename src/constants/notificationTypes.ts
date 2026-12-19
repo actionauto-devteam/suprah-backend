@@ -66,6 +66,9 @@ export const NOTIFICATION_TYPES = [
   'customer_call_requested',
   'deal_desk_ready',
   'deal_desk_options',
+  'deal_desk_vehicle_sold',
+  'deal_desk_turn_cars',
+  'deal_desk_customer_pick',
 ] as const;
 
 export type NotificationType = typeof NOTIFICATION_TYPES[number];

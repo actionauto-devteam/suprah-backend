@@ -7,7 +7,8 @@ import { creditAppReceived, missingItems } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
 import { autoAdvanceStatus, currentHold, historyOf, signingOf } from './autoAdvanceDecision';
 import { storedHold } from './autoAdvanceHolds';
-import { alternativesEnabled, approvalTrackingEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
+import { alternativesEnabled, approvalTrackingEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled, turnCarsCustomerLinkEnabled, turnCarsEnabled, vehicleSoldGuardEnabled } from './flags';
+import { soldVehicleDto, unresolvedVehicleSold } from './vehicleSoldFlag';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
@@ -110,6 +111,35 @@ function flagFields(d: any): Record<string, unknown> {
     };
   }
   if (approvalTrackingEnabled()) extra.outcomePending = d.outcomePending === true;
+  if (vehicleSoldGuardEnabled()) extra.vehicleSold = unresolvedVehicleSold(d) ? soldVehicleDto(d.vehicleSold) : d.vehicleSold?.resolvedAt ? soldVehicleDto(d.vehicleSold) : null;
+  if (turnCarsEnabled() && d.turnCar) {
+    extra.turnCar = {
+      originalVehicle: d.turnCar.originalVehicle || null,
+      chosenVehicleId: d.turnCar.chosenVehicleId || null,
+      optionsCount: d.turnCar.optionsCount ?? 0,
+      chosenAt: d.turnCar.chosenAt || null,
+      chosenBy: personDTO(d.turnCar.chosenBy),
+      source: d.turnCar.source || null,
+      sold: d.turnCar.sold ?? null,
+    };
+  }
+  if (turnCarsEnabled() && d.customerPick?.vehicleId) extra.customerPick = { vehicleId: d.customerPick.vehicleId, at: d.customerPick.at || null };
+  if (turnCarsCustomerLinkEnabled() && d.turnCarsLink?.createdAt) {
+    extra.turnCarsLink = {
+      active: !d.turnCarsLink.revokedAt && d.turnCarsLink.expiresAt && new Date(d.turnCarsLink.expiresAt).getTime() > Date.now(),
+      expiresAt: d.turnCarsLink.expiresAt || null,
+      revokedAt: d.turnCarsLink.revokedAt || null,
+      showRates: !!d.turnCarsLink.showRates,
+      showCreditDetails: !!d.turnCarsLink.showCreditDetails,
+      views: d.turnCarsLink.views || 0,
+      firstViewedAt: d.turnCarsLink.firstViewedAt || null,
+      lastViewedAt: d.turnCarsLink.lastViewedAt || null,
+      shareMethod: d.turnCarsLink.shareMethod || null,
+      sharedAt: d.turnCarsLink.sharedAt || null,
+      version: d.turnCarsLink.version || 1,
+      updatedAt: d.turnCarsLink.updatedAt || d.turnCarsLink.createdAt || null,
+    };
+  }
   return extra;
 }
 

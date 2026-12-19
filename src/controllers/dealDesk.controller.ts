@@ -468,6 +468,14 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   if (scope === 'dead') filter['dead.at'] = { $ne: null };
   else filter['dead.at'] = null;
 
+  const { vehicleSoldGuardEnabled } = await import('../services/dealDesk/flags');
+  const { vehicleSoldListFilter, sweepVehicleSold } = await import('../services/dealDesk/vehicleSoldGuard');
+  const soldFilter = vehicleSoldListFilter(vehicleSoldGuardEnabled(), req.query.vehicleSold);
+  if (soldFilter) (filter.$and ||= []).push(soldFilter);
+  if (vehicleSoldGuardEnabled()) {
+    sweepVehicleSold(actor.orgId).catch((err) => console.error('[deal-desk] vehicle sold sweep failed', err));
+  }
+
   if (scope === 'dead') {
     /* any stage */
   } else if (scope === 'open') filter.stage = { $in: OPEN_STAGES };
@@ -689,6 +697,12 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
     lastActivityAt: now,
   });
   deal.set(set);
+  const override = req.body?.override === true || req.body?.override === 'true';
+  const { assertVehicleAssignable } = await import('../services/dealDesk/vehicleSoldGuard');
+  await assertVehicleAssignable(
+    { organizationId: deal.organizationId, vehicle: deal.vehicle, fourSquare: deal.fourSquare },
+    { override, isManager: roles.isManager },
+  );
   await deal.save();
   await logEvent(deal, actor, 'created', { source: deal.source });
   emitDealChanged(deal, 'created');
@@ -729,6 +743,23 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   const beforeStock = deal.vehicle?.stockNumber;
   const { set, unset } = buildDealSet(input, req, deal);
   const stockChanged = updateChangesStock(beforeStock, set, unset);
+  const vinTouched = Object.prototype.hasOwnProperty.call(set, 'vehicle.vin') || unset.includes('vehicle.vin');
+  if (stockChanged || vinTouched) {
+    const { assertVehicleAssignable } = await import('../services/dealDesk/vehicleSoldGuard');
+    const override = req.body?.override === true || req.body?.override === 'true';
+    await assertVehicleAssignable(
+      {
+        organizationId: deal.organizationId,
+        vehicle: {
+          stockNumber: Object.prototype.hasOwnProperty.call(set, 'vehicle.stockNumber') ? set['vehicle.stockNumber'] : deal.vehicle?.stockNumber,
+          vin: Object.prototype.hasOwnProperty.call(set, 'vehicle.vin') ? set['vehicle.vin'] : deal.vehicle?.vin,
+          price: deal.vehicle?.price,
+        },
+        fourSquare: deal.fourSquare,
+      },
+      { override, isManager: roles.isManager, excludeDealId: deal._id },
+    );
+  }
 
   // The FM working the deal can correct anything on it (trade-in, co-signer, vehicle…).
   // This used to keep only Four Square fields, which silently dropped trade-in edits.
@@ -747,6 +778,13 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   let fresh: any = deal;
   if (deal.analysis?.computedAt && ['structured', 'ready_for_fi', 'working', 'in_fi'].includes(deal.stage)) {
     fresh = (await recomputeNumbers(String(deal._id))) || deal;
+  }
+  try {
+    const { invalidateTurnCarsCache, maybeComputeTurnCarsAfterBuilder } = await import('../services/dealDesk/turnCars');
+    invalidateTurnCarsCache(deal._id);
+    await maybeComputeTurnCarsAfterBuilder(fresh);
+  } catch (err) {
+    console.error('[deal-desk] turn cars after edit failed', err);
   }
   emitDealChanged(fresh, 'edited');
   const duplicateStock = stockChanged ? await warnDuplicateStock(fresh) : undefined;
@@ -849,6 +887,12 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   );
   if (!updated) throw new ApiError(409, 'The deal just changed — refresh and try again.');
   try { await trackDealDead(updated); } catch (err) { console.error('[deal-desk] approval tracking failed', err); }
+  try {
+    const { recordTurnCarOutcome } = await import('../services/dealDesk/turnCars');
+    await recordTurnCarOutcome(updated, false);
+  } catch (err) {
+    console.error('[deal-desk] turn car dead outcome failed', err);
+  }
   await logEvent(updated, actor, 'marked_dead', { reason, stage: deal.stage });
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');

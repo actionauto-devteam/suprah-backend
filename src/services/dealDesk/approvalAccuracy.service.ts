@@ -329,7 +329,17 @@ async function loadRows(orgId: string): Promise<AccuracyRow[]> {
 export async function approvalAccuracyReport(orgId: string, query: { from?: Date | null; to?: Date | null; lenderId?: string | null }) {
   if (!approvalTrackingEnabled()) return { enabled: false as const };
   const rows = await loadRows(orgId);
-  return { enabled: true as const, ...aggregateAccuracy(rows, query) };
+  const report = { enabled: true as const, ...aggregateAccuracy(rows, query) };
+  try {
+    const { turnCarsEnabled } = await import('./flags');
+    if (turnCarsEnabled()) {
+      const { turnCarMetrics } = await import('./turnCars');
+      return { ...report, turnCars: await turnCarMetrics(orgId) };
+    }
+  } catch (err) {
+    console.error('[deal-desk] turn car metrics failed', err);
+  }
+  return report;
 }
 
 export async function approvalAccuracySummary(orgId: string, now = new Date()) {
