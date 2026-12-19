@@ -8,6 +8,8 @@ import multer from 'multer';
 import crmAuth from '../middleware/crmAuth.middleware';
 import { ApiError } from '../utils/ApiError';
 import * as c from '../controllers/dealDesk.controller';
+import * as lenderRules from '../controllers/dealDeskLenderRules.controller';
+import * as lenderNotes from '../controllers/dealDeskLenderNotes.controller';
 import dealMeetings from '../controllers/suprahMeetDealLink.controller';
 import * as vt from '../controllers/vehicleTransfer.controller';
 import { bootDealDesk } from '../services/dealDesk/boot';
@@ -82,6 +84,24 @@ router.post('/lenders', c.createLender);
 router.post('/lenders/import-partners', c.importPartnerLenders);
 router.put('/lenders/:lenderId', c.updateLender);
 router.delete('/lenders/:lenderId', c.deleteLender);
+
+router.get('/lender-rules', lenderRules.listLenderRules);
+router.post('/lender-rules/seed', lenderNotes.seedLenderRules);
+router.post('/lender-rules/proposals', lenderRules.proposeLenderRule);
+router.post('/lender-rules', lenderRules.proposeLenderRule);
+router.get('/lender-rules/:ruleId/history', lenderRules.lenderRuleHistory);
+router.post('/lender-rules/:ruleId/approve', lenderRules.approveLenderRule);
+router.post('/lender-rules/:ruleId/reject', lenderRules.rejectLenderRule);
+router.post('/lender-rules/:ruleId/expire', lenderRules.expireLenderRule);
+router.post('/lender-rules/:ruleId/verify', lenderRules.verifyLenderRule);
+router.get('/lender-rules/:ruleId', lenderRules.getLenderRule);
+router.patch('/lender-rules/:ruleId', lenderRules.updateLenderRule);
+router.delete('/lender-rules/:ruleId', lenderRules.deleteLenderRule);
+
+router.get('/lender-notes', lenderNotes.listLenderNotes);
+router.post('/lender-notes', lenderNotes.createLenderNote);
+router.patch('/lender-notes/:noteId', lenderNotes.updateLenderNote);
+router.delete('/lender-notes/:noteId', lenderNotes.deleteLenderNote);
 
 /* Vehicle transfers — the lot "order line" (same auth, prefix and socket namespace) */
 router.get('/transfers', vt.getBoard);

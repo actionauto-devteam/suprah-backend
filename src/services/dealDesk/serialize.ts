@@ -152,7 +152,7 @@ export function toDealSummary(d: any) {
     pti: cash ? undefined : d.analysis?.pti,
     readiness: d.analysis?.readiness,
     estPayment: cash ? undefined : d.analysis?.estPayment,
-    bestLender: best && !cash ? { name: best.name, fit: best.fit, rate: best.rate } : null,
+    bestLender: best && !cash ? { name: best.name, fit: best.fit, rate: best.rate, ...(best.eligibility ? { eligibility: best.eligibility } : {}) } : null,
     selectedLender: d.selectedLender ? { name: d.selectedLender.name, rate: d.selectedLender.rate, term: d.selectedLender.term, payment: d.selectedLender.payment } : null,
     blockingFlags: flags.filter((f: any) => f.level === 'block').length,
     warningFlags: flags.filter((f: any) => f.level === 'warn').length,
@@ -192,6 +192,7 @@ export function toDealDetail(d: any) {
       ? { ...plain.analysis, extraction: undefined, hasExtraction: !!plain.analysis.extraction }
       : null,
     lenderMatches: (plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
     selectedLender: plain.selectedLender
       ? {
           ...plain.selectedLender,

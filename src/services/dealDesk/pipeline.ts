@@ -13,6 +13,8 @@ import DealDeskDeal from '../../models/DealDeskDeal.model';
 import { DealDeskLender } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
 import { analyzeDeal } from './analysis';
+import { lenderEligibilityEnabled } from './lenderEligibility';
+import { attachStoredEligibilityRules } from './lenderRuleLookup';
 import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage } from './queue';
@@ -105,11 +107,16 @@ async function runPipeline(dealId: string, actor: Actor) {
 
   /* 3–5 — rules engine + lender matrix */
   progress('analyze');
-  const lenders = await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean();
+  const lenders = await attachStoredEligibilityRules(
+    deal.organizationId,
+    await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean(),
+  );
   const result = analyzeDeal(working, lenders as any, {
     defaultTaxRate: settings.defaultTaxRate,
     defaultDocFee: settings.defaultDocFee,
     maxRateMarkup: settings.maxRateMarkup,
+    dealershipState: settings.dealershipState || 'UT',
+    staleDays: settings.lenderRuleStaleDays || 90,
   });
   for (const c of conflicts) result.flags.push({ level: 'warn', code: 'doc_conflict', message: c });
   if (conflicts.length) result.readiness = Math.max(0, result.readiness - conflicts.length * 8);
@@ -120,7 +127,14 @@ async function runPipeline(dealId: string, actor: Actor) {
     firstName: working.customer?.firstName,
     vehicle: vehicleLabel(working.vehicle),
     analysis: result,
-    lenders: result.lenderMatches.slice(0, 4).map((m) => ({ name: m.name, fit: m.fit, rate: m.rate, term: m.term, payment: m.payment, reasons: m.reasons })),
+    lenders: result.lenderMatches.slice(0, 4).map((m) => ({
+      name: m.name,
+      fit: m.fit,
+      rate: m.rate,
+      term: m.term,
+      payment: m.payment,
+      reasons: m.eligibility?.status === 'unknown' ? [...m.reasons, ...m.eligibility.reasons] : m.reasons,
+    })),
     employmentMonths: working.creditApp?.employmentMonths,
     residenceMonths: working.creditApp?.residenceMonths,
     housingStatus: working.creditApp?.housingStatus,
@@ -135,17 +149,23 @@ async function runPipeline(dealId: string, actor: Actor) {
   const fresh = await DealDeskDeal.findById(dealId);
   if (!fresh || fresh.stage !== 'processing') return;
 
-  const { lenderMatches, ...analysis } = result;
+  const { lenderMatches, doesntQualify, ...analysis } = result;
+  const rulesOn = lenderEligibilityEnabled();
+  const storeMatch = (m: (typeof lenderMatches)[number]) => ({ ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined });
+  const best = lenderMatches.find((m) => m.fit !== 'fail');
+  const blocked = doesntQualify?.length || 0;
   await transition(fresh, 'structured', null, {
     set: {
       ...mergeSet,
       analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
-      lenderMatches: lenderMatches.map((m) => ({ ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined })),
-      ...(fresh.selectedLender ? { selectedLender: refreshSelectedLender(fresh.selectedLender, lenderMatches) } : {}),
+      lenderMatches: lenderMatches.map(storeMatch),
+      ...(rulesOn ? { doesntQualify: (doesntQualify || []).map(storeMatch) } : {}),
+      ...(fresh.selectedLender ? { selectedLender: refreshSelectedLender(fresh.selectedLender, lenderMatches, doesntQualify) } : {}),
     },
+    unset: rulesOn ? [] : ['doesntQualify'],
     action: 'analysis_completed',
     meta: { readiness: result.readiness, ltv: result.ltv, dti: result.dti, pti: result.pti, provider: summary.provider },
-    systemMessage: `Deal structured — readiness ${result.readiness}/100${result.lenderMatches.find((m) => m.fit !== 'fail') ? `, best fit ${result.lenderMatches.find((m) => m.fit !== 'fail')!.name}` : ''}.`,
+    systemMessage: `Deal structured — readiness ${result.readiness}/100${best ? `, best fit ${best.name}` : ''}${blocked ? `. ${blocked} ${blocked === 1 ? "lender doesn't qualify" : "lenders don't qualify"}` : ''}.`,
   });
   progress('done');
 }
@@ -155,10 +175,11 @@ async function runPipeline(dealId: string, actor: Actor) {
  * rate/payment. If that lender no longer appears, the old snapshot stays and
  * the desk sees it marked as not matching.
  */
-export function refreshSelectedLender(selected: any, matches: any[]) {
+export function refreshSelectedLender(selected: any, matches: any[], blocked: any[] = []) {
   if (!selected) return undefined;
   const sel = typeof selected.toObject === 'function' ? selected.toObject() : selected;
-  const m = matches.find((x) => (sel.lenderId && x.lenderId && String(x.lenderId) === String(sel.lenderId)) || (sel.partnerKey && x.partnerKey === sel.partnerKey) || x.name === sel.name);
+  const same = (x: any) => (sel.lenderId && x.lenderId && String(x.lenderId) === String(sel.lenderId)) || (sel.partnerKey && x.partnerKey === sel.partnerKey) || x.name === sel.name;
+  const m = matches.find(same) || (blocked || []).find(same);
   if (!m) return sel;
   return { ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined, selectedAt: sel.selectedAt, selectedBy: sel.selectedBy, note: sel.note };
 }
@@ -168,16 +189,23 @@ export async function recomputeNumbers(dealId: string) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal) return null;
   const settings = await getSettings(String(deal.organizationId));
-  const lenders = await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean();
+  const lenders = await attachStoredEligibilityRules(
+    deal.organizationId,
+    await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean(),
+  );
   const result = analyzeDeal(deal.toObject(), lenders as any, {
     defaultTaxRate: settings.defaultTaxRate,
     defaultDocFee: settings.defaultDocFee,
     maxRateMarkup: settings.maxRateMarkup,
+    dealershipState: settings.dealershipState || 'UT',
+    staleDays: settings.lenderRuleStaleDays || 90,
   });
-  const { lenderMatches, ...analysis } = result;
+  const { lenderMatches, doesntQualify, ...analysis } = result;
+  const rulesOn = lenderEligibilityEnabled();
   deal.set('analysis', { ...analysis, aiSummary: deal.analysis?.aiSummary, aiProvider: deal.analysis?.aiProvider, extraction: deal.analysis?.extraction });
   deal.set('lenderMatches', lenderMatches);
-  if (deal.selectedLender) deal.set('selectedLender', refreshSelectedLender(deal.selectedLender, lenderMatches));
+  deal.set('doesntQualify', rulesOn ? doesntQualify || [] : undefined);
+  if (deal.selectedLender) deal.set('selectedLender', refreshSelectedLender(deal.selectedLender, lenderMatches, doesntQualify));
   await deal.save();
   return deal;
 }
