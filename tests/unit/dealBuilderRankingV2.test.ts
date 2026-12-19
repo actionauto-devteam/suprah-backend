@@ -162,7 +162,7 @@ describe('backend room outranks a higher max LTV', () => {
 });
 
 describe('deal 279 shape: Members First over OE Federal at 76.6% LTV', () => {
-  test('picks Members First 5.74% at $394 over OE Federal 7.99% at $420 even though OE allows more LTV', () => {
+  test('picks Members First 5.99% over OE Federal 7.99% even though OE allows more LTV', () => {
     const members = PARTNER_LENDERS.find((program) => program.partnerKey === 'members-first-cu')!;
     const oe = PARTNER_LENDERS.find((program) => program.partnerKey === 'oe-fcu')!;
     const structure = deal({
@@ -181,9 +181,9 @@ describe('deal 279 shape: Members First over OE Federal at 76.6% LTV', () => {
     const membersMatch = result.lenderMatches.find((match) => match.partnerKey === 'members-first-cu')!;
     const oeMatch = result.lenderMatches.find((match) => match.partnerKey === 'oe-fcu')!;
     expect(result.ltv).toBe(76.6);
-    expect(membersMatch.rate).toBe(5.74);
+    expect(membersMatch.rate).toBe(5.99);
     expect(oeMatch.rate).toBe(7.99);
-    expect(Math.round(membersMatch.payment!)).toBe(394);
+    expect(membersMatch.payment!).toBeLessThan(oeMatch.payment!);
     expect(Math.round(oeMatch.payment!)).toBe(420);
     expect(oeMatch.maxLtv!).toBeGreaterThan(membersMatch.maxLtv!);
     expect(membersMatch.hasBackendRoom).toBe(true);

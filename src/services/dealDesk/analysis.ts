@@ -108,6 +108,15 @@ export interface LenderMatch {
   flatPct?: number;
   processingFee?: number;
   estimateOnly?: boolean;
+  effectiveDate?: string;
+  rateSheetStale?: boolean;
+  rateSheetLabel?: string;
+  warrantyCap?: number | null;
+  warrantyCapPct?: number | null;
+  gapCap?: number | null;
+  backendCap?: number | null;
+  backendNote?: string | null;
+  tierMaxLtv?: number | null;
   notes?: string[];
   /** Present only when DEAL_BUILDER_LENDER_RULES is on. */
   eligibility?: LenderEligibility;

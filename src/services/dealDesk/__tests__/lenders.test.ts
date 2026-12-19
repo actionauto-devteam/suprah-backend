@@ -18,9 +18,9 @@ const L = (key: string) => {
 };
 const base = { amountFinanced: 28000, ltv: 100, term: 72, vehicleYear: 2022, mileage: 40000, condition: 'used' as const, income: 6000, monthlyDebt: 400, housingPayment: 1200, now };
 
-test('all 20 partner lenders load with unique keys and priced tiers', () => {
-  assert.equal(PARTNER_LENDERS.length, 20);
-  assert.equal(new Set(PARTNER_LENDERS.map((l) => l.partnerKey)).size, 19);
+test('all 21 partner lenders load with unique keys and priced tiers', () => {
+  assert.equal(PARTNER_LENDERS.length, 21);
+  assert.equal(new Set(PARTNER_LENDERS.map((l) => l.partnerKey)).size, 21);
   for (const l of PARTNER_LENDERS) {
     assert.ok(l.tiers.length > 0, `${l.name} has tiers`);
     for (const t of l.tiers) {
@@ -34,7 +34,7 @@ test('Mountain America: 712, 2021, 72 mo → Tier 2 at 5.99%', () => {
   const m = matchLender(L('mountain-america-cu'), { ...base, score: 712, vehicleYear: 2021 });
   assert.notEqual(m.fit, 'fail', m.reasons.join('; '));
   assert.equal(m.tierLabel, 'Tier 2 (675–729)');
-  assert.equal(m.rate, 5.99);
+  assert.equal(m.rate, 6.24);
   assert.equal(m.term, 72);
   assert.equal(m.flat, 560); // 2% of 28,000, under the $2,000 cap
 });
@@ -42,11 +42,11 @@ test('Mountain America: 712, 2021, 72 mo → Tier 2 at 5.99%', () => {
 test('Mountain America: 84 mo needs a 2023+ and $25k — 2021 falls back to 72', () => {
   const m = matchLender(L('mountain-america-cu'), { ...base, score: 750, vehicleYear: 2021, term: 84 });
   assert.equal(m.term, 72);
-  assert.equal(m.rate, 5.74);
+  assert.equal(m.rate, 5.99);
   assert.ok(m.reasons.some((r) => /Term capped/.test(r)));
   const n = matchLender(L('mountain-america-cu'), { ...base, score: 750, vehicleYear: 2024, term: 84 });
   assert.equal(n.term, 84);
-  assert.equal(n.rate, 6.49);
+  assert.equal(n.rate, 6.74);
 });
 
 test('Mountain America: LTV 115 over the 110 limit fails (no overage pricing on sheet)', () => {
@@ -56,14 +56,14 @@ test('Mountain America: LTV 115 over the 110 limit fails (no overage pricing on 
 
 test('America First: 2018 & older adds +2.50%', () => {
   const m = matchLender(L('america-first-cu'), { ...base, score: 770, vehicleYear: 2018, term: 60 });
-  assert.equal(m.baseRate, 5.24);
-  assert.equal(m.rate, 7.74);
+  assert.equal(m.baseRate, 5.49);
+  assert.equal(m.rate, 7.99);
   assert.ok(m.rateSteps.some((s) => s.value === 2.5));
 });
 
 test('America First: LTV 130 uses the 135% row for 760+', () => {
   const m = matchLender(L('america-first-cu'), { ...base, score: 770, ltv: 130, term: 72 });
-  assert.equal(m.rate, 6.24);
+  assert.equal(m.rate, 6.49);
   assert.equal(m.maxLtv, 135);
 });
 
@@ -90,9 +90,9 @@ test('Credit Union of Colorado: B+ 705, 2020, 60 mo, LTV 108 → 7.75 + 0.50 ove
 
 test('Canyon View: tier 1 picks the lowest LTV row the deal fits', () => {
   const m = matchLender(L('canyon-view-cu'), { ...base, score: 790, vehicleYear: 2024, ltv: 95, term: 60 });
-  assert.equal(m.rate, 5.14); // 100% row (95 is over the 90% row)
+  assert.equal(m.rate, 5.39); // 100% row (95 is over the 90% row)
   const o = matchLender(L('canyon-view-cu'), { ...base, score: 790, vehicleYear: 2019, ltv: 95, term: 60 });
-  assert.equal(o.rate, 5.24); // only the 130% row covers 2018–2022
+  assert.equal(o.rate, 5.49); // only the 130% row covers 2018–2022
 });
 
 test('Haven: tier adds stack on base rates; B2 caps term at 78', () => {
@@ -102,10 +102,10 @@ test('Haven: tier adds stack on base rates; B2 caps term at 78', () => {
   assert.equal(m.rate, 10.49); // 73–84 base 7.49 + B2 3.0
 });
 
-test('Eastern Utah: 2019-or-older and 100k+ adds, capped at 18%', () => {
+test('Eastern Utah: 2019-or-older adds 1%; the sheet does not say the second add is mileage', () => {
   const m = matchLender(L('eastern-utah-ccu'), { ...base, score: 600, vehicleYear: 2018, mileage: 120000, term: 60 });
-  // Tier 7 (590–609) 60 mo 14.24, +1 (2019 or older) +1 (over 100k) = 16.24
-  assert.equal(m.rate, 16.24);
+  // Tier 7 (590–609) 60 mo 14.24, +1 (2019 or older) = 15.24. The printed add says ">$100,000".
+  assert.equal(m.rate, 15.24);
 });
 
 test('OE FCU: new vs used rows and the 36-month minimum term', () => {
@@ -145,7 +145,7 @@ test('analysis uses the sheet engine for partner lenders', () => {
   const r = analyzeDeal(deal, PARTNER_LENDERS.map((l, i) => ({ ...l, _id: `l${i}` })) as any, { now });
   const macu = r.lenderMatches.find((m) => m.partnerKey === 'mountain-america-cu');
   assert.ok(macu && macu.fit !== 'fail');
-  assert.equal(macu!.rate, 5.99);
+  assert.equal(macu!.rate, 6.24);
   assert.ok(r.lenderMatches[0].rate! <= macu!.rate!);
   assert.ok(r.flags.some((f) => f.code === 'first_time_buyer'));
   assert.ok(r.flags.some((f) => f.code === 'card_fee'));

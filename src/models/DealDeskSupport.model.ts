@@ -110,6 +110,8 @@ export interface IDealDeskLender extends Document {
   effectiveDate?: string;
   scoreModel?: string;
   estimateOnly?: boolean;
+  firstTimeBuyerAllowed?: boolean;
+  dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none';
   minYear?: number;
   minTerm?: number;
   minIncome?: number;
@@ -151,6 +153,8 @@ const DealDeskLenderSchema = new Schema<IDealDeskLender>(
     effectiveDate: String,
     scoreModel: String,
     estimateOnly: Boolean,
+    firstTimeBuyerAllowed: Boolean,
+    dtiCapMode: { type: String, enum: ['hard', 'soft', 'guide', 'none'] },
     minYear: Number,
     minTerm: Number,
     minIncome: Number,

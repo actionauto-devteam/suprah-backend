@@ -59,8 +59,32 @@ export interface EngineMatch {
   flatPct?: number;
   processingFee?: number;
   estimateOnly?: boolean;
+  /** Effective date of the rate sheet used to price this match. */
+  effectiveDate?: string;
+  /** True when that sheet is about 6 months old or older. */
+  rateSheetStale?: boolean;
+  /** Shown when rateSheetStale is true. */
+  rateSheetLabel?: string;
+  warrantyCap?: number | null;
+  warrantyCapPct?: number | null;
+  gapCap?: number | null;
+  backendCap?: number | null;
+  backendNote?: string | null;
+  /** Highest front-end LTV printed for the priced tier, when the sheet has more than one column. */
+  tierMaxLtv?: number | null;
   reasons: string[];
   notes: string[];
+}
+
+/** Jul 1, 2026 is 171 days before Dec 19, 2026 — the cutoff used for "about 6 months". */
+export const RATE_SHEET_STALE_DAYS = 171;
+export const RATE_SHEET_STALE_LABEL = 'rate sheet may be stale';
+
+export function rateSheetMayBeStale(effectiveDate: string | undefined, now: Date): boolean {
+  if (!effectiveDate || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) return false;
+  const effective = Date.parse(`${effectiveDate}T00:00:00Z`);
+  if (!Number.isFinite(effective)) return false;
+  return (now.getTime() - effective) / 86400000 >= RATE_SHEET_STALE_DAYS;
 }
 
 const has = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -117,7 +141,8 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
   const score = input.score;
   const fails: string[] = [];
   const reasons: string[] = [];
-  const notes = [...(lender.notes || [])].slice(0, 6);
+  const stale = rateSheetMayBeStale(lender.effectiveDate, now);
+  const notes = [...(stale ? [RATE_SHEET_STALE_LABEL] : []), ...(lender.notes || [])].slice(0, 6);
 
   const base: EngineMatch = {
     lenderId: lender._id,
@@ -131,9 +156,12 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
     notes,
     processingFee: lender.processingFee,
     estimateOnly: lender.estimateOnly,
+    effectiveDate: lender.effectiveDate,
+    ...(stale ? { rateSheetStale: true, rateSheetLabel: RATE_SHEET_STALE_LABEL } : {}),
   };
 
   /* 1 — lender-wide hard limits */
+  if (lender.firstTimeBuyerAllowed === false && input.firstTimeBuyer) fails.push('First-time buyers are not accepted on this rate sheet');
   if (!has(score)) fails.push('Credit score needed to price this lender');
   else if (lender.minScore != null && score < lender.minScore) fails.push(`Score ${score} below ${lender.minScore} minimum`);
   if (lender.maxMileage != null && has(input.mileage) && input.mileage > lender.maxMileage)
@@ -289,6 +317,12 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
     term: best.term,
     payment,
     maxLtv: best.maxLtv,
+    warrantyCap: best.tier.warrantyCap ?? null,
+    warrantyCapPct: best.tier.warrantyCapPct ?? null,
+    gapCap: best.tier.gapCap ?? null,
+    backendCap: best.tier.backendCap ?? null,
+    backendNote: best.tier.backendNote ?? null,
+    tierMaxLtv: best.tier.maxLtv ?? best.maxLtv ?? null,
     dti,
     pti,
     flat,

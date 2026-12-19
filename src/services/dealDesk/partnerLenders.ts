@@ -1,6 +1,7 @@
 /**
  * Action Auto partner lenders — transcribed from the dealer rate sheets
- * (Nov 2026 set). Each grid below follows the sheet's own row/column order.
+ * (Dec 19, 2026 credit-union set, plus lenders whose sheets were not in that set).
+ * Each grid below follows the sheet's own row/column order.
  * Re-import from Settings → Lender matrix → "Load partner lenders"; lenders
  * are matched by partnerKey and updated in place.
  *
@@ -42,7 +43,7 @@ const alpine: LenderProgram = (() => {
     { label: 'FICO 680–719', minScore: 680, maxScore: 719, maxLtv: 120, rates: [6.24, 6.49] },
     { label: 'FICO 640–679', minScore: 640, maxScore: 679, maxLtv: 110, rates: [7.24, 7.49] },
     { label: 'FICO 600–639', minScore: 600, maxScore: 639, maxLtv: 100, rates: [9.24, 9.49] },
-    { label: 'FICO 599 & below', minScore: 0, maxScore: 599, maxLtv: 100, rates: [12.24, 12.49] },
+    { label: 'FICO 599 & below', minScore: 0, maxScore: 599, rates: [12.24, 12.49] },
   ]).map((tier): LenderTier => ({ ...tier, rates: tier.rates.map((r): RateRow => ({ ...r, minYear: 2017 })) }));
   const r84: Record<string, number> = { 'FICO 720+': 6.24, 'FICO 680–719': 7.24, 'FICO 640–679': 8.24, 'FICO 600–639': 10.24, 'FICO 599 & below': 13.24 };
   const old: Record<string, number> = { 'FICO 720+': 5.99, 'FICO 680–719': 6.99, 'FICO 640–679': 7.99, 'FICO 600–639': 9.99, 'FICO 599 & below': 12.99 };
@@ -72,12 +73,12 @@ const alpine: LenderProgram = (() => {
     notes: [
       'Income verification required below 720',
       '2 personal references in the funding packet',
-      '599 & below: LTV not printed on the sheet — 100% assumed, confirm',
+      '599 & below: LTV is not printed on the sheet, so no LTV cap is stored',
       'No rebuilt/restored/branded titles; 125k+ mi deal-by-deal',
       '0.25% discount for education employees/students',
       'Up to 6-month term extension on 60/72 mo with warranty/GAP (2017+)',
     ],
-    source: 'Alpine_Federal_Credit_Union.pdf',
+    source: 'efcb-alpinerates12-19-26.pdf (effective 2026-11-11)',
   };
 })();
 
@@ -99,17 +100,17 @@ const americaFirst: LenderProgram = (() => {
     partnerKey: 'america-first-cu',
     name: 'America First Credit Union',
     type: 'credit_union',
-    effectiveDate: '2026-10-20',
+    effectiveDate: '2026-12-17',
     scoreModel: 'FICO',
     minScore: 640,
     maxRate: 18,
     processingFee: 100,
     tiers: [
-      tier('FICO 760+', 760, undefined, [120, [5.24, 5.49, 6.24], 7.99], [135, [5.99, 6.24, 6.99]]),
-      tier('FICO 720–759', 720, 759, [120, [5.49, 5.74, 6.49], 8.24], [125, [6.24, 6.49, 7.24]]),
-      tier('FICO 680–719', 680, 719, [110, [6.49, 6.74, 7.49], 9.24], [120, [6.99, 7.24, 7.99]]),
-      tier('FICO 660–679', 660, 679, [110, [8.24, 8.49, 9.24]], [120, [8.99, 9.24, 9.99]]),
-      tier('FICO 640–659', 640, 659, [110, [9.74, 9.99, 10.74]], [120, [10.99, 11.24, 11.99]]),
+      tier('FICO 760+', 760, undefined, [120, [5.49, 5.74, 6.49], 8.24], [135, [6.24, 6.49, 7.24]]),
+      tier('FICO 720–759', 720, 759, [120, [5.74, 5.99, 6.74], 8.49], [125, [6.49, 6.74, 7.49]]),
+      tier('FICO 680–719', 680, 719, [110, [6.74, 6.99, 7.74], 9.49], [120, [7.24, 7.49, 8.24]]),
+      tier('FICO 660–679', 660, 679, [110, [8.49, 8.74, 9.49]], [120, [9.24, 9.49, 10.24]]),
+      tier('FICO 640–659', 640, 659, [110, [9.99, 10.24, 10.99]], [120, [11.24, 11.49, 12.24]]),
     ],
     rateAdds: [{ label: 'Model year 2018 & older', add: 2.5, maxYear: 2018 }],
     flats: [
@@ -122,13 +123,17 @@ const americaFirst: LenderProgram = (() => {
     contact: { phone: '801-827-8881' },
     states: ['ID', 'MT', 'UT', 'WY'],
     notes: [
-      '560–639 scores: America First Auto Connect program (submit for rate)',
+      '560–639 scores: America First Auto Connect. Rates are not printed on this sheet (submit). Flat 1.00%, scores to 560, LTV up to 115%, loan $5,000–$65,000. Term limits: ≤48 mo 11 yrs/150k; 49–60 11 yrs/125k; 61–78 9 yrs/100k; 79–84 6 yrs/80k.',
+      '0 FICO program: $20k max, 2014+, 150k miles, 60 month max, 18.00%. Membership 91+ days: 90% LTV. 90 days or less: 90% on 2019+, 80% on 2018 and older.',
       'POI required for 680 & below',
       'No fully electric vehicles; no branded titles',
-      '6-month term extension on 60/72 mo with $1,000+ products',
+      '6-month term extension on 60/72 mo with $1,000+ products; 2-month extension with GAP',
       'No flats over 100,000 miles',
+      'Backend over advance: available front-end may be used for backend. 2021+ NTE 25% of vehicle value; 2020 and older NTE 15%. 640–679 at the higher advance shows 15% backend over advance.',
+      '90 days to first payment for FICO 720+ and model year 2019+',
+      'Team guidance (unverified), not from this sheet: no separate membership check; out-of-state buyers in person only; preferred for first-time buyers with established credit.',
     ],
-    source: 'American_First_Credit_Union.pdf',
+    source: 'efcb-americafirstrates12-19-26.pdf (Utah Auto, December 17, 2026)',
   };
 })();
 
@@ -140,17 +145,17 @@ const canyonView: LenderProgram = (() => {
     partnerKey: 'canyon-view-cu',
     name: 'Canyon View Credit Union',
     type: 'credit_union',
-    effectiveDate: '2026-11-01',
+    effectiveDate: '2026-12-01',
     scoreModel: 'Experian FICO 8/9/10 or Vantage 3/4',
     minScore: 640,
     maxOtdLtv: 150,
     processingFee: 75,
     tiers: [
-      { label: 'Tier 1 (780+)', minScore: 780, rates: [...r(90, 2023, 2026, [4.99, 5.24, 5.74, 5.99]), ...r(100, 2023, 2026, [5.14, 5.39, 5.89, 6.14]), ...r(130, 2018, 2026, [5.24, 5.49, 5.99, 6.24])] },
-      { label: 'Tier 2 (740–779)', minScore: 740, maxScore: 779, rates: [...r(90, 2023, 2026, [5.24, 5.49, 5.99, 6.24]), ...r(100, 2023, 2026, [5.39, 5.64, 6.14, 6.39]), ...r(125, 2023, 2026, [5.49, 5.74, 6.24, 6.49]), ...r(125, 2020, 2022, [5.99, 6.24, 6.74, 6.99]), ...r(125, 2018, 2019, [6.49, 6.74, null, null])] },
-      { label: 'Tier 3 (700–739)', minScore: 700, maxScore: 739, rates: [...r(90, 2023, 2026, [5.74, 5.99, 6.49, 6.74]), ...r(110, 2023, 2026, [5.99, 6.24, 6.74, 6.99]), ...r(110, 2020, 2022, [6.49, 6.74, 7.24, null]), ...r(110, 2018, 2019, [6.99, 7.24, null, null])] },
-      { label: 'Tier 4 (670–699)', minScore: 670, maxScore: 699, rates: [...r(90, 2023, 2026, [6.24, 6.49, 6.99, 7.24]), ...r(105, 2023, 2026, [6.49, 6.74, 7.24, 7.49]), ...r(105, 2020, 2022, [6.99, 7.24, null, null])] },
-      { label: 'Tier 5 (640–669)', minScore: 640, maxScore: 669, rates: r(100, 2023, 2026, [8.99, 9.24, 9.74, 9.99]) },
+      { label: 'Tier 1 (780+)', minScore: 780, rates: [...r(90, 2023, 2026, [5.24, 5.49, 5.99, 6.24]), ...r(100, 2023, 2026, [5.39, 5.64, 6.14, 6.39]), ...r(130, 2018, 2026, [5.49, 5.74, 6.24, 6.49])] },
+      { label: 'Tier 2 (740–779)', minScore: 740, maxScore: 779, rates: [...r(90, 2023, 2026, [5.49, 5.74, 6.24, 6.49]), ...r(100, 2023, 2026, [5.64, 5.89, 6.39, 6.64]), ...r(125, 2023, 2026, [5.74, 5.99, 6.49, 6.74]), ...r(125, 2020, 2022, [6.24, 6.49, 6.99, 7.24]), ...r(125, 2018, 2019, [6.74, 6.99, null, null])] },
+      { label: 'Tier 3 (700–739)', minScore: 700, maxScore: 739, rates: [...r(90, 2023, 2026, [5.99, 6.24, 6.74, 6.99]), ...r(110, 2023, 2026, [6.24, 6.49, 6.99, 7.24]), ...r(110, 2020, 2022, [6.74, 6.99, 7.49, null]), ...r(110, 2018, 2019, [7.24, 7.49, null, null])] },
+      { label: 'Tier 4 (670–699)', minScore: 670, maxScore: 699, rates: [...r(90, 2023, 2026, [6.49, 6.74, 7.24, 7.49]), ...r(105, 2023, 2026, [6.74, 6.99, 7.49, 7.74]), ...r(105, 2020, 2022, [7.24, 7.49, null, null])] },
+      { label: 'Tier 5 (640–669)', minScore: 640, maxScore: 669, rates: r(100, 2023, 2026, [9.24, 9.49, 9.99, 10.24]) },
     ],
     flats: [
       { label: 'Tier 1–2', minScore: 740, minAmount: 10000, pct: 2.25 },
@@ -163,12 +168,14 @@ const canyonView: LenderProgram = (() => {
     lienholder: 'PO Box 58025, SLC UT 84158',
     states: ['UT'],
     notes: [
-      'Utah only; Salt Lake, Utah, Davis, Tooele, Summit, Wasatch counties',
+      'Utah only; Salt Lake, Utah, Davis, Tooele, Summit, Wasatch counties. Sheet: will not lend outside Utah.',
       'No new members under 640; no POA, TPO or business on title',
-      'Backend: $4k–$6k total by loan amount; MAX OTD 150%',
-      'Minimum amounts per term read from the sheet header: 75 mo $15k, 78/84 mo $20k — confirm',
+      'Backend: $4,000 up to $20,000 front end; $5,000 from $20,000.01 to $39,999.99; $6,000 at $40,000 and above. Max $1,000 CUDL GAP. MAX OTD 150%.',
+      'Minimum amounts per term read from the sheet header: 75 mo $15,000, 78/84 mo $20,000',
+      '1% flat on deals outside program parameters. Dealer score or rate match pays 1% flat. Floor rates 5.24 / 5.49 / 5.99 / 6.24.',
+      'Team guidance (unverified), not from this sheet: OK with longer job time.',
     ],
-    source: 'Canion_View_Credit_Union.pdf',
+    source: 'efcb-canyonviewrates12-19-26.pdf (effective 2026-12-01)',
   };
 })();
 
@@ -235,7 +242,7 @@ const cuColorado: LenderProgram = (() => {
     name: 'Credit Union of Colorado',
     type: 'credit_union',
     effectiveDate: '2026-10-01',
-    scoreModel: 'FICO',
+    scoreModel: 'TransUnion FICO 9',
     minScore: 640,
     minYear: 2007,
     maxRate: 18,
@@ -259,14 +266,18 @@ const cuColorado: LenderProgram = (() => {
     flatMinAmount: 7500,
     valuation: 'MSRP (new, <2,000 mi); JD Power adjusted retail (used)',
     contact: { phone: 'Underwriting (303) 812-1894', email: 'ConsLendUnderwriters@cuofco.org' },
-    states: ['ID', 'KS', 'MT', 'ND', 'NM', 'UT'],
+    states: ['AZ', 'CO', 'ID', 'IA', 'KS', 'MT', 'NE', 'NM', 'ND', 'SD', 'UT', 'WY'],
     notes: [
-      'Under 640: Boost Auto Loan program (submit for rate)',
+      'Under 640: Boost Auto Loan program. Rates are not printed (submit). Scores to 560, LTV up to 115%. Term limits: ≤48 mo 11 yrs/150k; 49–60 11 yrs/125k; 61–72 9 yrs/100k; 73–75 6 yrs/100k; 79–84 4 yrs/60k.',
       '45 days to first payment',
-      'FE LTV ≤80% discount −0.50% for 640+ (not applied here)',
+      'FE LTV ≤80% discount −0.50% for 640+ (not applied by default)',
+      'Auto Pay discount −0.25% applied at funding, not on the contract (not applied by default)',
       'Rate adds for FE LTV overage up to 15 pts (max rate 18%)',
+      'Backend: warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%; GAP $700 or 3% of amount financed, whichever is greater; anti-theft max $1,000',
+      'Rate-sheet header lists ID, KS, MT, ND, NM & UT. The addendum lists AZ, CO, ID, IA, KS, MT, NE, NM, ND, SD, UT, WY. Loaded the addendum list.',
+      'D (600–639) and E (under 600) rates are not printed — see Boost.',
     ],
-    source: 'Credit_Union_Colorado.pdf',
+    source: 'efcb-creditunionofcoloradorates12-19-26.pdf (effective 2026-10-01)',
   };
 })();
 
@@ -311,8 +322,11 @@ const cyprus: LenderProgram = (() => {
       '2007–2016 vehicles: 750+ only on this sheet (lower tiers risk-priced)',
       'Income verification waived on most 720+ deals under $75k',
       'No EIN/ITIN, refinances, cash out, POA, commercial',
+      'New-auto flat special, current model year, not applied by default: Vantage 720+ 2.50%, under 719 2.00%, max $2,000',
+      '1% flat for first-time buyer program and rate matches',
+      'Backend: extended service up to $6,000 or 15% of value; GAP up to $1,000; max OTD 150%',
     ],
-    source: 'Cyprus_Credit_Union.pdf',
+    source: 'efcb-cyprusrates12-19-26.pdf (effective 2026-11-16)',
   };
 })();
 
@@ -359,8 +373,11 @@ const deseret: LenderProgram = (() => {
       'Current members −0.25%; new members +0.25% (630+ only)',
       'Each 5% over LTV adds 1% (max +5%); +2% fragile credit',
       '10% cash down/trade waives vehicle rate adds (not applied here)',
+      'Rates are printed as "as low as"',
+      'Sheet conflict: the tier table prints B 105% and C 95% LTV; a later line says B max 100% and C max 90%. Loaded the tier-table limits.',
+      'Backend guideline: GAP up to $1,200, warranty up to $7,000, key/rim/tire up to $1,000, windshield up to $2,000. D and E: submit for backend.',
     ],
-    source: 'Deseret_First_Credit_Union.pdf',
+    source: 'efcb-deseretfirstrates12-19-26.pdf (effective 2026-11-02)',
   };
 })();
 
@@ -395,7 +412,6 @@ const easternUtah: LenderProgram = (() => {
     tiers: bands.map(([label, minScore, maxScore], i) => ({ label, minScore, maxScore, rates: rows(cols, col(i)) })),
     rateAdds: [
       { label: 'Vehicle 2019 or older', add: 1, maxYear: 2019, group: 'year' },
-      { label: 'Over 100,000 miles', add: 1, minMileage: 100001, group: 'miles' },
     ],
     flats: [
       { label: 'FICO 710+, 2019+', minScore: 710, minYear: 2019, maxMileage: 100000, pct: 2 },
@@ -405,11 +421,13 @@ const easternUtah: LenderProgram = (() => {
     flatMax: 1500,
     notes: [
       'Membership: Carbon, Emery, Grand, Duchesne, San Juan counties',
-      'No LTV limit printed on the sheet — confirm with the CU',
+      'No LTV limit printed on the sheet',
       'Income verification waived 680+',
       '$25 membership fee; no branded or rebuilt vehicles',
+      'Rate adjustment prints "vehicles with > $100,000" (dollar sign). Not applied as a mileage add. Flat table separately says > 100,000 miles pays no flat.',
+      'Flat row "FICO 600-640 / 2018 and less / 1.00%" loaded as 600+ and 2018 or older, under 100,000 miles.',
     ],
-    source: 'Eastern_Utah_Community_Credit_Union.pdf',
+    source: 'efcb-easternutahrates12-19-26.pdf (effective 2026-10-02)',
   };
 })();
 
@@ -417,18 +435,18 @@ const easternUtah: LenderProgram = (() => {
 const elevate: LenderProgram = (() => {
   const cols: TermCol[] = [{ maxTerm: 66 }, { minTerm: 67, maxTerm: 72, minAmount: 12000 }, { minTerm: 73, maxTerm: 84, minAmount: 25000 }];
   const defs: { label: string; minScore: number; maxScore?: number; maxLtv?: number; r: (number | null)[] }[] = [
-    { label: 'A+ (720+)', minScore: 720, maxLtv: 125, r: [5.24, 5.49, 6.24] },
-    { label: 'A (680–719)', minScore: 680, maxScore: 719, maxLtv: 125, r: [5.99, 6.24, 6.99] },
-    { label: 'B (660–679)', minScore: 660, maxScore: 679, maxLtv: 115, r: [7.49, 7.74, 8.49] },
-    { label: 'C (620–659)', minScore: 620, maxScore: 659, maxLtv: 110, r: [10.74, 10.99, 11.74] },
-    { label: 'D (580–619)', minScore: 580, maxScore: 619, maxLtv: 100, r: [13.49, 13.74, 14.49] },
-    { label: 'E (0–579)', minScore: 0, maxScore: 579, r: [16.24, 16.49, null] },
+    { label: 'A+ (720+)', minScore: 720, maxLtv: 125, r: [5.49, 5.74, 6.49] },
+    { label: 'A (680–719)', minScore: 680, maxScore: 719, maxLtv: 125, r: [6.24, 6.49, 7.24] },
+    { label: 'B (660–679)', minScore: 660, maxScore: 679, maxLtv: 115, r: [7.74, 7.99, 8.74] },
+    { label: 'C (620–659)', minScore: 620, maxScore: 659, maxLtv: 110, r: [10.99, 11.24, 11.99] },
+    { label: 'D (580–619)', minScore: 580, maxScore: 619, maxLtv: 100, r: [13.74, 13.99, 14.74] },
+    { label: 'E (0–579)', minScore: 0, maxScore: 579, r: [16.49, 16.74, null] },
   ];
   return {
     partnerKey: 'elevate-cu',
     name: 'Elevate Credit Union',
     type: 'credit_union',
-    effectiveDate: '2026-10-26',
+    effectiveDate: '2026-12-11',
     scoreModel: 'FICO',
     minYear: 2011,
     maxMileage: 150000,
@@ -452,8 +470,10 @@ const elevate: LenderProgram = (() => {
       'DTI cannot exceed 40%; POI required',
       'Flat reduced 0.50% on loans under 60 months; 180-day chargeback',
       '2011–2015: +1.50% and max 60 months',
+      'Advances on the sheet are OTD, not front-end only. Rebuilt/restored max LTV 80%.',
+      '72-month term needs $12,000 financed; 84-month term needs $25,000.',
     ],
-    source: 'Elevate_Credit_Union.pdf',
+    source: 'efcb-elevatecreditunionrates12-19-26.pdf (effective 2026-12-11)',
   };
 })();
 
@@ -489,14 +509,16 @@ const elko: LenderProgram = (() => {
     flatMinAmount: 5000,
     contact: { phone: 'Office 775-738-4083', rep: 'Daniela Galaviz 775-934-4853' },
     lienholder: 'EFCU, 2397 Mountain City Hwy, Elko NV 89801',
-    states: ['NV'],
     notes: [
-      'Rate sheet dated April 9, 2026 — older than the others',
-      'Sheet typo: 2016–2022 / 72 mo / A tier printed as 690.00% — entered as 6.90%, confirm',
-      'Minimum amounts read from sheet: 60 mo $20k, 72 mo $25k, 84 mo $30k',
+      'Rate sheet dated April 9, 2026 — rate sheet may be stale',
+      'Sheet prints 690.00% for 2016–2022 / 72 mo / A tier. Loaded as 6.90% to match the surrounding grid; confirm.',
+      'Minimum amounts on the sheet: 60 mo $20,000, 72 mo $25,000, 84 mo $30,000',
+      '2016–2022: max odometer 100,000. +0.50% on deals over 120% LTV.',
       'Under 600 or thin files apply in branch; no EIN/ITIN',
+      'No state footprint is printed on the sheet. The previous NV-only limit was not on this sheet and was removed.',
+      'LTV advance limits are not printed except the 120% rate-add line.',
     ],
-    source: 'ELKO_Federal.pdf',
+    source: 'efcb-efcurates12-19-26.pdf (April 9, 2026)',
   };
 })();
 
@@ -575,7 +597,7 @@ const goldenwest: LenderProgram = (() => {
       'No-FICO applicants: 9.74–10.49% at 100% (submit)',
       'No rate matching; 90-day chargeback',
     ],
-    source: 'Goldenwest_USU_and_Health_Care_Credit_Union.pdf',
+    source: 'efcb-goldenwestrates12-19-26.pdf (effective 2026-09-28)',
   };
 })();
 
@@ -605,8 +627,10 @@ const granite: LenderProgram = (() => {
       'Flats for A, B, C grades — % not printed on the sheet; 1% first-time borrowers',
       'Back-end products max $4,000',
       '+0.50% for part-time business use (rideshare, delivery)',
+      'Filename says 12-1-26; the sheet itself says Effective November 1, 2026. Loaded the printed date.',
+      'No term past 72 months is printed. No mileage cap is printed.',
     ],
-    source: 'Granite_Credit_Union.pdf',
+    source: '8e4d-graniterates12-1--26.pdf (effective 2026-11-01)',
   };
 })();
 
@@ -654,7 +678,7 @@ const haven: LenderProgram = (() => {
       'Up to $795 dealer GAP advance; add-on caps $2,000–$5,000 by tier',
       'Utah driver license only; 2 references; NADA value ≥ $3,000',
     ],
-    source: 'Haven_Credit_Union_American_United_FCU.pdf',
+    source: '8e4d-havencreditunionrates12-19-26.pdf (as of 2026-11-16)',
   };
 })();
 
@@ -666,29 +690,42 @@ const jordan: LenderProgram = (() => {
     partnerKey: 'jordan-cu',
     name: 'Jordan Credit Union',
     type: 'credit_union',
-    effectiveDate: '2026-11-04',
+    effectiveDate: '2026-12-17',
     scoreModel: 'Credit score',
     minScore: 600,
     minYear: 2007,
     maxOtdLtv: 140,
+    processingFee: 100,
     tiers: [
-      { label: '751+', minScore: 751, rates: [...rows(cols, [4.99, 5.24, 5.24, 5.99, 7.99], { minYear: 2018, maxLtv: 125 }), old(6.19)] },
-      { label: '721–750', minScore: 721, maxScore: 750, rates: [...rows(cols, [5.44, 5.49, 5.74, 6.24], { minYear: 2018, maxLtv: 125 }), old(6.44)] },
-      { label: '690–720', minScore: 690, maxScore: 720, rates: [...rows(cols, [5.64, 6.19, 6.49, 6.99], { minYear: 2018, maxLtv: 120 }), old(6.64)] },
-      { label: '660–689', minScore: 660, maxScore: 689, rates: [...rows(cols, [6.24, 6.79, 7.09, 7.79], { minYear: 2018, maxLtv: 115 }), old(7.24)] },
-      { label: '630–659', minScore: 630, maxScore: 659, rates: [...rows(cols, [9.24, 9.79, 10.09, 10.79], { minYear: 2024, maxLtv: 115 }), ...rows(cols, [10.49, 11.04, 11.34, 12.04], { minYear: 2018, maxYear: 2023, maxLtv: 105 }), old(11.49)] },
-      { label: '600–629', minScore: 600, maxScore: 629, rates: [...rows(cols, [14.34, 14.49, 14.74], { minYear: 2024, maxLtv: 115 }), ...rows(cols, [15.69, 15.74, 15.99], { minYear: 2018, maxYear: 2023, maxLtv: 105 }), old(16.69)] },
+      { label: '751+', minScore: 751, rates: [...rows(cols, [5.49, 5.74, 5.74, 6.49, 7.99], { minYear: 2018, maxLtv: 125 }), old(6.69)] },
+      { label: '721–750', minScore: 721, maxScore: 750, rates: [...rows(cols, [5.94, 5.99, 6.24, 6.74], { minYear: 2018, maxLtv: 125 }), old(6.94)] },
+      { label: '690–720', minScore: 690, maxScore: 720, rates: [...rows(cols, [6.14, 6.69, 6.99, 7.49], { minYear: 2018, maxLtv: 120 }), old(7.14)] },
+      { label: '660–689', minScore: 660, maxScore: 689, rates: [...rows(cols, [6.74, 7.29, 7.59, 8.29], { minYear: 2018, maxLtv: 115 }), old(7.74)] },
+      { label: '630–659', minScore: 630, maxScore: 659, rates: [...rows(cols, [9.74, 10.29, 10.59, 11.29], { minYear: 2024, maxLtv: 115 }), ...rows(cols, [10.99, 11.54, 11.84, 12.54], { minYear: 2018, maxYear: 2023, maxLtv: 105 }), old(11.99)] },
+      { label: '600–629', minScore: 600, maxScore: 629, rates: [...rows(cols, [14.84, 14.99, 15.24], { minYear: 2024, maxLtv: 115 }), ...rows(cols, [16.19, 16.24, 16.49], { minYear: 2018, maxYear: 2023, maxLtv: 105 }), old(17.19)] },
     ],
+    flats: [
+      { label: '751+', minScore: 751, minAmount: 10000, maxMileage: 100000, pct: 2.25 },
+      { label: '721–750', minScore: 721, minAmount: 10000, maxMileage: 100000, pct: 2 },
+      { label: '690–720', minScore: 690, minAmount: 10000, maxMileage: 100000, pct: 1.65 },
+      { label: '660–689', minScore: 660, minAmount: 10000, maxMileage: 100000, pct: 1.25 },
+      { label: '600–659', minScore: 600, minAmount: 10000, maxMileage: 100000, pct: 1 },
+    ],
+    flatMax: 1600,
+    flatMinAmount: 10000,
+    valuation: 'Pacific Northwest J.D. Power. No CPO add.',
     contact: { phone: '(801) 567-3351', rep: 'Jim Colby (801) 567-3355' },
     lienholder: 'Jordan Credit Union, 9260 S 300 E, Sandy, UT 84070',
     notes: [
+      'Special promo rates effective 12/17/26',
       'Membership: Salt Lake, Utah, Tooele, Davis, Weber or Morgan County ($5)',
-      'Loans cannot exceed 140% LTV incl. backend; warranty up to $5,000 or 15% JDP',
-      '0.25% discount with active rewards checking',
-      'Over 10 years old: max 60 mo, 105% LTV + $1,000 GAP',
-      'Column minimums read as 84 mo $20k+, 96 mo $50k+ — confirm',
+      'Loans cannot exceed 140% LTV incl. backend; warranty up to $5,000 or 15% JDP; GAP $1,000. CUDL GAP up to $995.',
+      '0.25% discount with active rewards checking (not applied by default)',
+      '2007–2017: max 60 mo, 105% LTV + $1,000 GAP',
+      '84 mo needs $20,000+; 96 mo needs $50,000+ and is printed only for 751+',
+      '100,000+ miles: no flat. Borrowers with fewer than 3 lines of credit for 1 year receive a 1% flat.',
     ],
-    source: 'Jordan_Federal_Credit_Union.pdf',
+    source: '8e4d-jordanrates12-19-26.pdf (promo effective 2026-12-17)',
   };
 })();
 
@@ -702,17 +739,17 @@ const membersFirst: LenderProgram = (() => {
     ['FICO 580–619', 580, 619, 80],
     ['FICO under 580', 0, 579, 80],
   ];
-  const r36 = [4.49, 4.74, 4.99, 7.24, 13.5, 17.5];
-  const r48 = [4.69, 4.94, 5.19, 7.44, 13.5, 17.5];
-  const r60 = [4.99, 5.24, 5.49, 7.74, 13.5, 17.5];
-  const r72 = [5.24, 5.49, 5.74, 7.99, null, null];
+  const r36 = [4.74, 4.99, 5.24, 7.49, 13.5, 17.5];
+  const r48 = [4.95, 5.2, 5.45, 7.7, 13.5, 17.5];
+  const r60 = [5.24, 5.49, 5.74, 7.99, 13.5, 17.5];
+  const r72 = [5.49, 5.74, 5.99, 8.24, null, null];
   const r84 = [5.74, 5.99, 6.24, null, null, null];
   const rOld = [6.99, 7.24, 7.49, 9.74, 14.5, 18.0];
   return {
     partnerKey: 'members-first-cu',
     name: 'Members First Credit Union',
     type: 'credit_union',
-    effectiveDate: '2026-10-19',
+    effectiveDate: '2026-12-02',
     scoreModel: 'Experian FICO (Ver 2), highest income holder',
     minYear: 2007,
     tiers: bands.map(([label, minScore, maxScore, ltv], i) => ({
@@ -744,8 +781,11 @@ const membersFirst: LenderProgram = (() => {
       'Credit history: 5 years, 6 trade lines, comparable auto credit',
       'Income verification required unless waived; 2 references',
       '84 months: $25k+, under 60,000 miles, max 110% LTV',
+      '60 months needs $10,000+; 72 months needs $20,000+. 2007–2015: 48 or 60 months, $7,500+, max 150,000 miles.',
+      '1% flat on vehicles outside program parameters. Max flat $400.',
+      'No LTV or backend dollar cap beyond the advance table is printed. Processing fee is not printed.',
     ],
-    source: 'Members_First_Credit_Union.pdf',
+    source: '8e4d-memberfirstrates12-19-26.pdf (2-Dec-26)',
   };
 })();
 
@@ -763,17 +803,17 @@ const macu: LenderProgram = (() => {
     partnerKey: 'mountain-america-cu',
     name: 'Mountain America Credit Union',
     type: 'credit_union',
-    effectiveDate: '2026-11-01',
+    effectiveDate: '2026-12-01',
     scoreModel: 'Experian V2 Risk Scoring',
     minScore: 625,
     minYear: 2017,
     maxMileage: 149999,
     processingFee: 75,
     tiers: [
-      t('Tier 1 (730+)', 730, undefined, 110, [5.49, 5.74], 6.49),
-      t('Tier 2 (675–729)', 675, 729, 110, [5.74, 5.99], 6.74),
-      t('Tier 3 (645–674)', 645, 674, 100, [7.24, 7.49], 8.24),
-      t('Tier 4 (625–644)', 625, 644, 100, [10.74, 11.74], null),
+      t('Tier 1 (730+)', 730, undefined, 110, [5.74, 5.99], 6.74),
+      t('Tier 2 (675–729)', 675, 729, 110, [5.99, 6.24], 6.99),
+      t('Tier 3 (645–674)', 645, 674, 100, [6.74, 7.74], 8.49),
+      t('Tier 4 (625–644)', 625, 644, 100, [10.99, 11.99], null),
     ],
     flats: [
       { label: 'Tier 1 & 2', minScore: 675, minAmount: 10000, pct: 2 },
@@ -782,7 +822,7 @@ const macu: LenderProgram = (() => {
     ],
     flatMax: 2000,
     flatMinAmount: 10000,
-    valuation: 'New: factory invoice (current MY). Used: JD Power clean retail or KBB retail.',
+    valuation: 'New: factory invoice (current model year only; no invoice values on 2025 units). Used: JD Power clean retail or KBB retail.',
     contact: { phone: '801-363-1949' },
     lienholder: 'Mountain America Credit Union, PO Box 18489, SLC, UT 84118',
     states: ['UT', 'AZ', 'CO', 'NM', 'NV', 'MT', 'WA', 'OR', 'WY', 'ID'],
@@ -791,8 +831,10 @@ const macu: LenderProgram = (() => {
       '6-mo term extension with GAP or warranty; 12-mo with both (max 84)',
       'Service contract up to $6,500 or 15% of value; GAP max $1,200',
       'No EIN/ITIN, trusts, POA; no cash back on dealer purchases',
+      'Sheet says the table is a general guideline and pricing is based on Experian V2.',
+      '150k miles or more is ineligible. 84 months needs $25,000 and model years 2023–2026.',
     ],
-    source: 'Mountain_America_Credit_Union.pdf',
+    source: '8e4d-mountainamericarates12-19-26.pdf (effective 2026-12-01)',
   };
 })();
 
@@ -831,8 +873,10 @@ const oe: LenderProgram = (() => {
       'Max negative trade-in $5,000; GAP max $995; service contract max $3,500',
       '14 model years or older not financed; 200k+ miles max 60 months',
       'Minimum term 36 months',
+      'Rates listed are base rates only. Dealer flat is not printed on this sheet.',
+      'rate sheet may be stale',
     ],
-    source: 'Operating_Engineers_No._3_FCU_-_AKA_OE_FCU.pdf',
+    source: '8e4d-oefederalrates12-19-26.pdf (effective 2026-07-01)',
   };
 })();
 
@@ -946,9 +990,218 @@ const uccu: LenderProgram = (() => {
       'Subprime program (rates not printed): scores to 560, 1.50% flat, backend up to $5,000, max 84 months, vehicle age 11, $60,000 before backend / $65,000 after, 150,000 miles, DTI 50%, PTI 18%. Term limits: ≤48 mo 11 yrs/150k; 49–60 11 yrs/125k; 61–72 9 yrs/100k; 73–75 6 yrs/100k; 76–84 4 yrs/60k. Apps valid 30 days, first payment within 45 days. No fully electric, motorcycles, commercial, or branded/salvage. No rate match. Modeled as limits only.',
       'College grad program: TransUnion Classic 08, max front end $35,000, max backend $3,000, 90–100% LTV, bachelor’s or master’s within 4 years. Stored as a note — the lender model has one program per lender.',
     ],
-    source: 'UCCU_Indirect_Auto_Rate_Sheet_2026-12-11',
+    source: '8e4d-UCCU_rates10-19-26.pdf (effective 2026-12-11; same sheet already loaded)',
   };
 })();
+
+/* ───────────────────────── 21. Hercules First FCU ─────────────────────────
+ * Sheet as of Feb 1, 2026. Freedom Loan rates for 599 and below are not printed.
+ */
+const hercules: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 59 }, { minTerm: 60, maxTerm: 60 }, { minTerm: 72, maxTerm: 72 }, { minTerm: 84, maxTerm: 84 }];
+  const band = (ltv: number, rates: number[]) => rows(cols, rates, { maxLtv: ltv, minYear: 2017, maxYear: 2026, maxMileage: 125000 });
+  const tier = (label: string, minScore: number, maxScore: number | undefined, low: number[], mid: number[], high: number[]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    maxLtv: 125,
+    rates: [...band(80, low), ...band(125, mid), ...rows(cols, high, { minYear: 2017, maxYear: 2026, maxMileage: 125000 })],
+  });
+  return {
+    partnerKey: 'hercules-ffcu',
+    name: 'Hercules First Federal Credit Union',
+    type: 'credit_union',
+    effectiveDate: '2026-02-01',
+    scoreModel: 'Experian FICO V9',
+    minScore: 600,
+    minYear: 2017,
+    maxMileage: 125000,
+    maxVehicleAge: 9,
+    processingFee: 39,
+    firstTimeBuyerAllowed: false,
+    tiers: [
+      tier('Platinum (750+)', 750, undefined, [4.89, 5.19, 5.69, 6.19], [5.19, 5.49, 5.99, 6.49], [5.49, 5.79, 6.24, 6.79]),
+      tier('A+ (720–749)', 720, 749, [5.19, 5.49, 5.99, 6.49], [5.49, 5.79, 6.29, 6.79], [5.79, 6.09, 6.59, 7.09]),
+      // Sheet prints 7.79 for A / >125% / under 60 months, then 6.84 at 60 months. Loaded as printed.
+      tier('A (680–719)', 680, 719, [6.19, 6.24, 6.99, 7.49], [6.49, 6.54, 7.29, 7.79], [7.79, 6.84, 7.59, 8.09]),
+      tier('B (650–679)', 650, 679, [8.19, 8.49, 8.99, 9.49], [8.49, 8.79, 9.29, 9.79], [8.79, 9.09, 9.59, 10.09]),
+      tier('C (600–649)', 600, 649, [11.19, 11.49, 11.99, 12.49], [11.49, 11.79, 12.29, 12.79], [11.79, 12.09, 12.59, 13.09]),
+    ],
+    flats: [
+      { label: 'Platinum, A+, A', minScore: 680, minAmount: 7500, pct: 2.25 },
+      { label: 'B and below', minScore: 600, minAmount: 7500, pct: 2 },
+    ],
+    flatMax: 1700,
+    flatMinAmount: 7500,
+    valuation: 'Used: JD Power Pacific Northwest retail, or KBB if not listed. No CPO add. Front end limited to 125%. New: current or previous model year through March under 15,000 miles, front end limited to 115% of invoice.',
+    lienholder: 'Hercules First Federal Credit Union, 3141 West 4700 So, Salt Lake City, UT 84129',
+    states: ['UT'],
+    notes: [
+      'rate sheet may be stale',
+      '550–599 and 549 or less: refer to Hercules Freedom Loan Program. Rates are not printed.',
+      'No first-time buyers. No vehicles older than 9 model years or over 125,000 miles.',
+      'Will not lend outside Utah. Membership: live or work in Salt Lake, Utah, Davis, or Tooele counties, or immediate family of a member.',
+      'Existing-member discounts are not applied by default: 0.50% loyalty on the header, and 0.25% for each open product.',
+      'Backend: $4,000 up to $20,000 front end; $5,000 from $20,000.01 to $29,999.99; $6,000 at $40,000 and above. The sheet does not print a band for $30,000 to $39,999.99.',
+      'A tier, over 125% LTV, under 60 months is printed as 7.79, higher than the 60-month rate of 6.84. Loaded as printed.',
+      'Columns are labeled <60 mo, 60 mo, 72 mo, and 84 mo. No rate is printed for 61–71 or 73–83.',
+      'DTI cap is not printed.',
+    ],
+    source: '8e4d-herculesrates12-19-26.pdf (as of 2026-02-01)',
+  };
+})();
+
+/** Caps printed on the Dec 19 sheets. A missing field means the sheet did not print it. */
+const TIER_CAPS: Record<string, Record<string, Partial<LenderTier>>> = {
+  'alpine-fcu': {
+    'FICO 720+': { warrantyCap: 4000, warrantyCapPct: 15, gapCap: 1000 },
+    'FICO 680–719': { warrantyCap: 3500, warrantyCapPct: 15, gapCap: 1000 },
+    'FICO 640–679': { warrantyCap: 3000, warrantyCapPct: 15, gapCap: 1000 },
+    'FICO 600–639': { gapCap: 1000, backendNote: 'Warranty cap is not printed for this tier. 2016 and older: CUDL GAP only.' },
+    'FICO 599 & below': { backendNote: 'LTV and backend caps are not printed for this tier.' },
+  },
+  'america-first-cu': {
+    'FICO 760+': { maxLtv: 135, backendNote: 'Backend over advance: 2021+ not to exceed 25% of vehicle value; 2020 and older 15%. No warranty or GAP dollar cap is printed.' },
+    'FICO 720–759': { maxLtv: 125, backendNote: 'Backend over advance: 2021+ not to exceed 25% of vehicle value; 2020 and older 15%. No warranty or GAP dollar cap is printed.' },
+    'FICO 680–719': { maxLtv: 120, backendNote: 'Backend over advance: 2021+ not to exceed 25% of vehicle value; 2020 and older 15%. No warranty or GAP dollar cap is printed.' },
+    'FICO 660–679': { maxLtv: 120, backendNote: 'Higher advance shows 15% backend over advance. No warranty or GAP dollar cap is printed.' },
+    'FICO 640–659': { maxLtv: 120, backendNote: 'Higher advance shows 15% backend over advance. No warranty or GAP dollar cap is printed.' },
+  },
+  'canyon-view-cu': {
+    'Tier 1 (780+)': { maxLtv: 130, gapCap: 1000, backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount, not by tier. Max OTD 150%.' },
+    'Tier 2 (740–779)': { maxLtv: 125, gapCap: 1000, backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount, not by tier. Max OTD 150%.' },
+    'Tier 3 (700–739)': { maxLtv: 110, gapCap: 1000, backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount, not by tier. Max OTD 150%.' },
+    'Tier 4 (670–699)': { maxLtv: 105, gapCap: 1000, backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount, not by tier. Max OTD 150%.' },
+    'Tier 5 (640–669)': { maxLtv: 100, gapCap: 1000, backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount, not by tier. Max OTD 150%.' },
+  },
+  'cu-of-colorado': {
+    'Super Tier+ (780+)': { maxOtdLtv: 140, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'Super Tier (760–779)': { maxOtdLtv: 140, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'A+ (740–759)': { maxOtdLtv: 140, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'A (720–739)': { maxOtdLtv: 140, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'B+ (700–719)': { maxOtdLtv: 120, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'B (680–699)': { maxOtdLtv: 120, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'C+ (660–679)': { maxOtdLtv: 115, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+    'C (640–659)': { maxOtdLtv: 115, backendNote: 'Warranty 2WD $3,000 or 10% of value; 4WD $4,000 or 10%. GAP $700 or 3% of amount financed, whichever is greater. Anti-theft max $1,000. Not split by tier.' },
+  },
+  'cyprus-cu': {
+    'A+ (750+)': { warrantyCap: 6000, warrantyCapPct: 15, gapCap: 1000, maxOtdLtv: 150 },
+    'A (690–749)': { warrantyCap: 6000, warrantyCapPct: 15, gapCap: 1000, maxOtdLtv: 150 },
+    'B (660–689)': { gapCap: 1000, maxOtdLtv: 150, backendNote: 'Warranty cap is not printed for this tier.' },
+    'C (620–659)': { gapCap: 1000, maxOtdLtv: 150, backendNote: 'Warranty cap is not printed for this tier.' },
+    'D (619 or less)': { gapCap: 1000, maxOtdLtv: 150, backendNote: 'Warranty cap is not printed for this tier.' },
+  },
+  'deseret-first-cu': {
+    'A+ (750+)': { gapCap: 1200, warrantyCap: 7000, backendNote: 'Also up to $1,000 key/rim/tire and $2,000 windshield. Guideline, not a hard tier split.' },
+    'A (720–749)': { gapCap: 1200, warrantyCap: 7000, backendNote: 'Also up to $1,000 key/rim/tire and $2,000 windshield. Guideline, not a hard tier split.' },
+    'B+ (690–719)': { gapCap: 1200, warrantyCap: 7000, backendNote: 'Also up to $1,000 key/rim/tire and $2,000 windshield. Guideline, not a hard tier split.' },
+    'B (660–689)': { gapCap: 1200, warrantyCap: 7000, backendNote: 'Also up to $1,000 key/rim/tire and $2,000 windshield. Guideline, not a hard tier split.' },
+    'C (630–659)': { gapCap: 1200, warrantyCap: 7000, backendNote: 'Also up to $1,000 key/rim/tire and $2,000 windshield. Guideline, not a hard tier split.' },
+  },
+  'elevate-cu': {
+    'A+ (720+)': { maxOtdLtv: 125, backendNote: 'Advance is printed as OTD. No warranty or GAP dollar cap is printed.' },
+    'A (680–719)': { maxOtdLtv: 125, backendNote: 'Advance is printed as OTD. No warranty or GAP dollar cap is printed.' },
+    'B (660–679)': { maxOtdLtv: 115, backendNote: 'Advance is printed as OTD. No warranty or GAP dollar cap is printed.' },
+    'C (620–659)': { maxOtdLtv: 110, backendNote: 'Advance is printed as OTD. No warranty or GAP dollar cap is printed.' },
+    'D (580–619)': { maxOtdLtv: 100, backendNote: 'Advance is printed as OTD. No warranty or GAP dollar cap is printed.' },
+    'E (0–579)': { backendNote: 'OTD advance and backend caps are not printed for this tier.' },
+  },
+  'goldenwest-cu': {
+    'Tier 1 (740+)': { maxLtv: 140, backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed. 140% row is underwriter discretion.' },
+    'Tier 2 (720–739, new members)': { maxLtv: 140, backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed. 140% row is underwriter discretion.' },
+    'Tier 3 (680–719)': { maxLtv: 125, backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed.' },
+    'Tier 4 (660–679)': { maxLtv: 125, backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed.' },
+    'Tier 5 (640–659)': { maxLtv: 125, backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed.' },
+    'Tier 6 (600–639)': { backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed.' },
+    'Tier 7 (599 & below)': { backendNote: 'May over-advance $995 for CUDL GAP. No warranty dollar cap is printed.' },
+  },
+  'granite-cu': {
+    'A (720+)': { maxLtv: 125, backendCap: 4000 },
+    'B (680–719)': { maxLtv: 115, backendCap: 4000 },
+    'C (650–679)': { backendCap: 4000 },
+    'D (620–649)': { backendCap: 4000 },
+    'E (619 & below)': { backendCap: 4000 },
+  },
+  'haven-cu': {
+    'A+ (740+)': { maxOtdLtv: 125, backendCap: 5000, backendNote: 'NALN max LTV 125%. Dealer GAP advance up to $795.' },
+    'A1 (700–739)': { maxOtdLtv: 125, backendCap: 4000, backendNote: 'NALN max LTV 125%. Dealer GAP advance up to $795.' },
+    'A2 (690–699)': { maxOtdLtv: 125, backendCap: 4000, backendNote: 'NALN max LTV 125%. Dealer GAP advance up to $795.' },
+    'B1 (680–689)': { maxOtdLtv: 120, backendCap: 4000, backendNote: 'NALN max LTV 120%. Dealer GAP advance up to $795.' },
+    'B2 (670–679)': { maxOtdLtv: 120, backendCap: 3000, backendNote: 'NALN max LTV 120%. Dealer GAP advance up to $795.' },
+    'B3 (660–669)': { maxOtdLtv: 120, backendCap: 3000, backendNote: 'NALN max LTV 120%. Dealer GAP advance up to $795.' },
+    'B4 (650–659)': { maxOtdLtv: 115, backendCap: 2000, backendNote: 'NALN max LTV 115%. Dealer GAP advance up to $795.' },
+  },
+  'jordan-cu': {
+    '751+': { maxLtv: 125, warrantyCap: 5000, warrantyCapPct: 15, gapCap: 1000, maxOtdLtv: 140 },
+    '721–750': { maxLtv: 125, warrantyCap: 5000, warrantyCapPct: 15, gapCap: 1000, maxOtdLtv: 140 },
+    '690–720': { maxLtv: 120, warrantyCap: 5000, warrantyCapPct: 15, gapCap: 1000, maxOtdLtv: 140 },
+    '660–689': { maxLtv: 115, warrantyCap: 3500, warrantyCapPct: 15, gapCap: 1000, maxOtdLtv: 140 },
+    '630–659': { maxLtv: 115, gapCap: 1000, maxOtdLtv: 140, backendNote: 'Warranty dollar cap is not printed for this tier. 2018–2023 is 105% LTV.' },
+    '600–629': { maxLtv: 115, gapCap: 1000, maxOtdLtv: 140, backendNote: 'Warranty dollar cap is not printed for this tier. 2018–2023 is 105% LTV.' },
+  },
+  'members-first-cu': {
+    'FICO 740+': { backendNote: 'No warranty or GAP dollar cap is printed. 84-month max LTV is 110%.' },
+    'FICO 690–739': { backendNote: 'No warranty or GAP dollar cap is printed. 84-month max LTV is 110%.' },
+    'FICO 660–689': { backendNote: 'No warranty or GAP dollar cap is printed. 84-month max LTV is 110%.' },
+    'FICO 620–659': { backendNote: 'No warranty or GAP dollar cap is printed.' },
+    'FICO 580–619': { backendNote: 'No warranty or GAP dollar cap is printed.' },
+    'FICO under 580': { backendNote: 'No warranty or GAP dollar cap is printed.' },
+  },
+  'mountain-america-cu': {
+    'Tier 1 (730+)': { warrantyCap: 6500, warrantyCapPct: 15, gapCap: 1200 },
+    'Tier 2 (675–729)': { warrantyCap: 6500, warrantyCapPct: 15, gapCap: 1200 },
+    'Tier 3 (645–674)': { warrantyCap: 6500, warrantyCapPct: 15, gapCap: 1200 },
+    'Tier 4 (625–644)': { warrantyCap: 6500, warrantyCapPct: 15, gapCap: 1200 },
+  },
+  'oe-fcu': {
+    'Tier 1 (700+)': { warrantyCap: 3500, gapCap: 995, backendNote: 'LTV includes tax, license, service contract, and GAP.' },
+    'Tier 2 (680–699)': { warrantyCap: 3500, gapCap: 995, backendNote: 'LTV includes tax, license, service contract, and GAP.' },
+    'Tier 3 (640–679)': { warrantyCap: 3500, gapCap: 995, backendNote: 'LTV includes tax, license, service contract, and GAP.' },
+    'Tier 4 (639 & below)': { warrantyCap: 3500, gapCap: 995, backendNote: 'LTV includes tax, license, service contract, and GAP.' },
+  },
+  'eastern-utah-ccu': {
+    'Tier 1 (770+)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 2 (740–769)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 3 (710–739)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 4 (680–709)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 5 (640–679)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 6 (610–639)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 7 (590–609)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 8 (550–589)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+    'Tier 9 (549 & below)': { backendNote: 'No LTV, warranty, or GAP cap is printed on the sheet.' },
+  },
+  'elko-fcu': {
+    'A+ (720+)': { backendNote: 'No LTV, warranty, or GAP dollar cap is printed. Deals over 120% LTV add 0.50%.' },
+    'A (680–719)': { backendNote: 'No LTV, warranty, or GAP dollar cap is printed. Deals over 120% LTV add 0.50%.' },
+    'B (640–679)': { backendNote: 'No LTV, warranty, or GAP dollar cap is printed. Deals over 120% LTV add 0.50%.' },
+    'C (600–639)': { backendNote: 'No LTV, warranty, or GAP dollar cap is printed. Deals over 120% LTV add 0.50%.' },
+  },
+  uccu: {
+    'A+ (760+)': { maxLtv: 130, warrantyCap: 4500, gapCap: 1000 },
+    'A (720–759)': { maxLtv: 125, warrantyCap: 4000, gapCap: 1000 },
+    'B (680–719)': { maxLtv: 120, warrantyCap: 3500, gapCap: 1000 },
+    'C (620–679)': { maxLtv: 100, warrantyCap: 3000, gapCap: 1000 },
+    'D (560–619)': { backendNote: 'Advance and backend are case-by-case.' },
+    'Q (no score)': { maxLtv: 90, backendNote: 'Advance is 80–90%. Backend cap is not printed.' },
+  },
+  'hercules-ffcu': {
+    'Platinum (750+)': { backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount. No band is printed for $30,000–$39,999.99. GAP cap is not printed separately.' },
+    'A+ (720–749)': { backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount. No band is printed for $30,000–$39,999.99. GAP cap is not printed separately.' },
+    'A (680–719)': { backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount. No band is printed for $30,000–$39,999.99. GAP cap is not printed separately.' },
+    'B (650–679)': { backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount. No band is printed for $30,000–$39,999.99. GAP cap is not printed separately.' },
+    'C (600–649)': { backendNote: 'Total backend $4,000 / $5,000 / $6,000 by front-end loan amount. No band is printed for $30,000–$39,999.99. GAP cap is not printed separately.' },
+  },
+};
+
+function stampTierCaps(program: LenderProgram): LenderProgram {
+  const caps = program.partnerKey ? TIER_CAPS[program.partnerKey] : undefined;
+  if (!caps) return program;
+  for (const tier of program.tiers) {
+    const extra = caps[tier.label];
+    if (extra) Object.assign(tier, extra);
+  }
+  return program;
+}
 
 export const PARTNER_LENDERS: LenderProgram[] = [
   alpine,
@@ -971,4 +1224,5 @@ export const PARTNER_LENDERS: LenderProgram[] = [
   oe,
   ridgeline,
   uccu,
-];
+  hercules,
+].map(stampTierCaps);

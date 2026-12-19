@@ -48,7 +48,7 @@ describe('lender classification and DTI defaults', () => {
     for (const lender of PARTNER_LENDERS) byKind[classifyLender(lender)].push(lender.name);
     expect(byKind.bank).toEqual([]);
     expect(byKind.finance_company.sort()).toEqual(['CPS — Consumer Portfolio Services', 'Global Lending Services']);
-    expect(byKind.credit_union).toHaveLength(18);
+    expect(byKind.credit_union).toHaveLength(19);
     expect(byKind.credit_union).toEqual(expect.arrayContaining(['UCCU', 'America First Credit Union', 'Canyon View Credit Union']));
     expect(classifyLender({ name: 'Capital One' })).toBe('bank');
     expect(classifyLender({ name: 'UCCU' })).toBe('credit_union');

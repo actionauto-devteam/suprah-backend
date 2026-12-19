@@ -1530,7 +1530,7 @@ export const deleteLender = asyncHandler(async (req: Request, res: Response) => 
   ok(res, null, 'Lender removed');
 });
 
-/** Load (or refresh) the 19 Action Auto partner lenders from their rate sheets. */
+/** Load (or refresh) the Action Auto partner lenders from their rate sheets. */
 export const importPartnerLenders = asyncHandler(async (req: Request, res: Response) => {
   const { actor, roles } = await contextFromRequest(req);
   assertAdmin(roles);
