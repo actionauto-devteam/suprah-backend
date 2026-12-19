@@ -14,6 +14,7 @@ import * as dc from '../controllers/dealDeskDcHandoff.controller';
 import dealMeetings from '../controllers/suprahMeetDealLink.controller';
 import * as vt from '../controllers/vehicleTransfer.controller';
 import { bootDealDesk } from '../services/dealDesk/boot';
+import approvalAccuracy from './dealDeskApprovalAccuracy.routes';
 
 bootDealDesk();
 
@@ -29,6 +30,7 @@ const upload = multer({
 
 const router = express.Router();
 router.use(crmAuth());
+router.use(approvalAccuracy);
 
 router.get('/me', c.getBootstrap);
 router.post('/quote', c.quoteHandler);

@@ -14,6 +14,7 @@ import { ApiError } from '../../utils/ApiError';
 import { assertFiAdvance } from './completeness';
 import { DealStage, STAGE_LABELS, STAGE_TRANSITIONS } from './constants';
 import { emitDealChanged, emitDealMessage } from './realtime';
+import { trackApprovalTransition } from './approvalAccuracy.service';
 import type { Actor } from './access';
 
 export interface TransitionOptions {
@@ -118,6 +119,12 @@ export async function transition(
   if (!updated) {
     if (opts.quietConflict) return null;
     throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+  }
+
+  try {
+    await trackApprovalTransition({ deal: updated, from, to, actor, override: !!opts.meta?.override });
+  } catch (err) {
+    console.error('[deal-desk] approval tracking failed', err);
   }
 
   await DealDeskEvent.create({

@@ -5,7 +5,7 @@
 import { STAGE_LABELS } from './constants';
 import { creditAppReceived, missingItems } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
-import { dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
+import { approvalTrackingEnabled, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
@@ -107,6 +107,7 @@ function flagFields(d: any): Record<string, unknown> {
       amountFinanced: finiteOrNull(d.analysis?.amountFinanced),
     };
   }
+  if (approvalTrackingEnabled()) extra.outcomePending = d.outcomePending === true;
   return extra;
 }
 
@@ -179,7 +180,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
 }
 
 /** Full deal for the workspace page. */
-export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[] }) {
+export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[]; approval?: { currentPrediction?: unknown; outcome?: unknown } | null }) {
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
@@ -233,6 +234,9 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     declineReason: plain.declineReason || undefined,
     depositRequested: !!plain.depositRequested,
     ...(showDuplicates ? { duplicateStock: options!.duplicateStock } : {}),
+    ...(approvalTrackingEnabled()
+      ? { currentPrediction: options?.approval?.currentPrediction ?? null, outcome: options?.approval?.outcome ?? null }
+      : {}),
     deposit: plain.deposit
       ? {
           amount: plain.deposit.amount ?? undefined,
