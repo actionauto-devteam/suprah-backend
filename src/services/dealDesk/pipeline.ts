@@ -38,17 +38,18 @@ function setPath(obj: any, path: string, value: unknown) {
   o[keys[keys.length - 1]] = value;
 }
 
-export async function startAnalysis(dealId: string, actor: Actor) {
+export async function startAnalysis(dealId: string, actor: Actor, opts?: { automatic?: boolean }) {
   const deal = await DealDeskDeal.findById(dealId);
-  if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
+  if (!deal || (!opts?.automatic && String(deal.organizationId) !== actor.orgId)) throw new ApiError(404, 'Deal not found');
   if (!['picked_up', 'structured'].includes(deal.stage)) {
     throw new ApiError(409, 'Pick up the deal before running the Deal Builder.');
   }
   if (running.has(dealId)) throw new ApiError(409, 'The Deal Builder is already running on this deal.');
 
-  const processing = await transition(deal, 'processing', actor, {
-    action: 'analysis_started',
-    systemMessage: `${actor.name} started the Deal Builder.`,
+  const stageActor = opts?.automatic ? { ...actor, id: 'auto', name: 'Auto', orgId: String(deal.organizationId) } : actor;
+  const processing = await transition(deal, 'processing', stageActor, {
+    action: opts?.automatic ? 'auto_analysis_started' : 'analysis_started',
+    systemMessage: opts?.automatic ? 'Auto started the Deal Builder.' : `${actor.name} started the Deal Builder.`,
   });
 
   running.add(dealId);
@@ -64,6 +65,8 @@ export async function startAnalysis(dealId: string, actor: Actor) {
             systemMessage: `The Deal Builder hit an error and stopped. The deal is back in review. (${String(err?.message || err).slice(0, 120)})`,
             quietConflict: true,
           });
+          const { noteBuilderFailed } = await import('./autoAdvance');
+          await noteBuilderFailed(dealId).catch(() => {});
         }
       })
       .finally(() => running.delete(dealId));
@@ -78,7 +81,9 @@ async function runPipeline(dealId: string, actor: Actor) {
   const orgId = String(deal.organizationId);
   const settings = await getSettings(orgId);
   const working: any = JSON.parse(JSON.stringify(deal));
-  const progress = (step: string) => emitToUser(actor.id, 'deal:progress', { dealId, step });
+  const progress = (step: string) => {
+    if (actor?.id && /^[a-f0-9]{24}$/i.test(actor.id)) emitToUser(actor.id, 'deal:progress', { dealId, step });
+  };
 
   /* 2 — extraction */
   let extraction: any = null;
@@ -156,7 +161,7 @@ async function runPipeline(dealId: string, actor: Actor) {
   const storeMatch = (m: (typeof lenderMatches)[number]) => ({ ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined });
   const best = lenderMatches.find((m) => m.fit !== 'fail');
   const blocked = doesntQualify?.length || 0;
-  await transition(fresh, 'structured', null, {
+  const structured = await transition(fresh, 'structured', null, {
     set: {
       ...mergeSet,
       analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
@@ -170,6 +175,10 @@ async function runPipeline(dealId: string, actor: Actor) {
     systemMessage: `Deal structured — readiness ${tracked.readiness}/100${best ? `, best fit ${best.name}` : ''}${blocked ? `. ${blocked} ${blocked === 1 ? "lender doesn't qualify" : "lenders don't qualify"}` : ''}.`,
   });
   progress('done');
+  if (structured) {
+    const { onDealStructured } = await import('./autoAdvance');
+    await onDealStructured(structured).catch((err) => console.error('[deal-desk] auto-advance after structure failed', (err as any)?.message || err));
+  }
 }
 
 /**

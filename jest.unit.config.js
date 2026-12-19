@@ -8,4 +8,5 @@ module.exports = {
         '^.+\\.ts$': ['ts-jest', { isolatedModules: true, diagnostics: false }],
     },
     testTimeout: 30000,
+    setupFiles: ['<rootDir>/tests/unit/setup-env.cjs'],
 };

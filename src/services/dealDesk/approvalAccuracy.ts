@@ -189,8 +189,9 @@ export function shouldRequestOutcome(input: { to?: string | null; dead?: boolean
   return input.to === 'signed' || input.to === 'funded';
 }
 
+/** No person, or the auto-advance actor, is an automatic approval. */
 export function approverTypeFor(actor: { id?: string } | null | undefined, override: boolean): ApproverType {
-  if (!actor?.id) return 'auto';
+  if (!actor?.id || actor.id === 'auto') return 'auto';
   return override ? 'manual' : 'desk';
 }
 
@@ -283,7 +284,7 @@ export function buildPrediction(deal: any, actor: { id?: string; name?: string }
     dealId: String(deal?._id || deal?.id || ''),
     dealNumber: Number(deal?.dealNumber) || 0,
     predictedAt: now.toISOString(),
-    predictedBy: actor?.id ? { id: String(actor.id), name: actor.name || 'User' } : 'auto',
+    predictedBy: actor?.id && actor.id !== 'auto' ? { id: String(actor.id), name: actor.name || 'User' } : 'auto',
     approverType: approverTypeFor(actor, override),
     lender: {
       id: match?.lenderId ? String(match.lenderId) : null,

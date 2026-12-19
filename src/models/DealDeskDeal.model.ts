@@ -330,6 +330,37 @@ export interface IDealDeskDeal extends Document {
     updatedAt?: Date;
     history?: Record<string, unknown>[];
   };
+  /** Person hold plus the immutable log of automatic stage moves. */
+  autoAdvance?: {
+    paused?: boolean;
+    pausedAt?: Date;
+    pausedBy?: IDealPersonRef;
+    resumedAt?: Date;
+    status?: string;
+    waitingOn?: string[];
+    blockers?: { code?: string; label?: string }[];
+    history?: {
+      from: string;
+      to: string;
+      at: Date;
+      by: 'auto';
+      reasons: string[];
+      readiness?: number | null;
+      lenderId?: string | null;
+    }[];
+    signingText?: { status?: 'pending' | 'sent'; body?: string; draftedAt?: Date; sentAt?: Date };
+    builderFingerprint?: string;
+    builderResult?: string;
+    lastEvaluatedAt?: Date;
+  };
+  alternatives?: {
+    generatedAt?: Date;
+    inputs?: Record<string, unknown>;
+    reasons?: string[];
+    fingerprint?: string;
+    notifiedFingerprint?: string;
+    options?: Record<string, unknown>[];
+  };
   lastActivityAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -702,6 +733,49 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
         { _id: false },
       ),
       default: undefined,
+    },
+    autoAdvance: {
+      paused: Boolean,
+      pausedAt: Date,
+      pausedBy: PersonRef,
+      resumedAt: Date,
+      status: String,
+      waitingOn: [String],
+      blockers: { type: [{ code: String, label: String, _id: false }], default: undefined },
+      history: {
+        type: [
+          new Schema(
+            {
+              from: { type: String, required: true },
+              to: { type: String, required: true },
+              at: { type: Date, required: true },
+              by: { type: String, enum: ['auto'], required: true },
+              reasons: { type: [String], default: [] },
+              readiness: Number,
+              lenderId: String,
+            },
+            { _id: false },
+          ),
+        ],
+        default: undefined,
+      },
+      signingText: {
+        status: { type: String, enum: ['pending', 'sent'] },
+        body: String,
+        draftedAt: Date,
+        sentAt: Date,
+      },
+      builderFingerprint: String,
+      builderResult: String,
+      lastEvaluatedAt: Date,
+    },
+    alternatives: {
+      generatedAt: Date,
+      inputs: Schema.Types.Mixed,
+      reasons: [String],
+      fingerprint: String,
+      notifiedFingerprint: String,
+      options: { type: [Schema.Types.Mixed], default: undefined },
     },
     lastActivityAt: { type: Date, default: Date.now },
   },

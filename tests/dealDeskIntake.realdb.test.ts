@@ -86,7 +86,8 @@ describe('Start Deal route', () => {
 
     const again = await as('rep').post(`/deals/from-lead/${lead._id}`).send({});
     expect(again.status).toBe(200);
-    expect(again.body.data).toMatchObject({ reused: true, deal: { id: created.body.data.deal.id, stage: 'submitted' } });
+    // Intake was complete, so auto-advance has already moved it to In review.
+    expect(again.body.data).toMatchObject({ reused: true, deal: { id: created.body.data.deal.id, stage: 'picked_up' } });
     expect(await DealDeskDeal.countDocuments({ 'customer.leadId': lead._id })).toBe(1);
 
     const blocked = await as('other').post(`/deals/from-lead/${lead._id}`).send({});

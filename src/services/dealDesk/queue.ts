@@ -52,6 +52,13 @@ function getPath(obj: any, path: string) {
   return path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
 }
 
+/** CRM ids are 24 hex characters. System actors such as auto-advance are not. */
+function actorObjectId(actor: { id?: string } | null | undefined): Types.ObjectId | undefined {
+  const id = actor?.id;
+  if (typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id)) return undefined;
+  return new Types.ObjectId(id);
+}
+
 export async function transition(
   dealOrId: IDealDeskDeal | string | Types.ObjectId,
   to: DealStage,
@@ -90,8 +97,8 @@ export async function transition(
   history.push({
     stage: to,
     enteredAt: now,
-    actorId: actor ? new Types.ObjectId(actor.id) : undefined,
-    actorName: actor ? actor.name : 'System',
+    actorId: actorObjectId(actor),
+    actorName: actor?.name || 'System',
   });
 
   const $set: Record<string, unknown> = {
@@ -131,7 +138,7 @@ export async function transition(
     organizationId: updated.organizationId,
     dealId: updated._id,
     action: opts.action || 'stage_changed',
-    actorId: actor ? new Types.ObjectId(actor.id) : undefined,
+    actorId: actorObjectId(actor),
     actorName: actor?.name || 'System',
     from,
     to,
@@ -166,7 +173,7 @@ export async function logEvent(deal: any, actor: Actor | null, action: string, m
     organizationId: deal.organizationId,
     dealId: deal._id,
     action,
-    actorId: actor ? new Types.ObjectId(actor.id) : undefined,
+    actorId: actorObjectId(actor),
     actorName: actor?.name || 'System',
     meta,
   }).catch((err: unknown) => console.error('[deal-desk] audit write failed', err));

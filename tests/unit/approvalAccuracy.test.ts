@@ -348,6 +348,11 @@ describe('prediction immutability', () => {
     expect(again.ltv).toBe(130);
     expect(first.ltv).toBe(108);
     expect(approverTypeFor({ id: 'user-1' }, true)).toBe('manual');
+
+    const automatic = buildPrediction(deal, { id: 'auto', name: 'Auto' }, false, new Date('2026-12-19T12:00:00.000Z'));
+    expect(automatic.predictedBy).toBe('auto');
+    expect(automatic.approverType).toBe('auto');
+    expect(approverTypeFor({ id: 'auto', name: 'Auto' }, false)).toBe('auto');
   });
 
   test('outcome history appends, and the model rejects prediction updates and deletes', () => {
