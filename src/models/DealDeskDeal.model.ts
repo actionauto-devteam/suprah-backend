@@ -63,6 +63,15 @@ export interface IDealLenderMatch {
   flatPct?: number;
   processingFee?: number;
   estimateOnly?: boolean;
+  effectiveDate?: string;
+  rateSheetStale?: boolean;
+  rateSheetLabel?: string;
+  warrantyCap?: number | null;
+  warrantyCapPct?: number | null;
+  gapCap?: number | null;
+  backendCap?: number | null;
+  backendNote?: string | null;
+  tierMaxLtv?: number | null;
   notes?: string[];
   eligibility?: { status: 'eligible' | 'ineligible' | 'unknown'; reasons: string[]; rankingAdjustment?: number; info?: string[] };
   fmNotes?: { id?: Types.ObjectId; authorName?: string; text: string; createdAt?: Date; tags?: string[] }[];
@@ -526,6 +535,15 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
     flatPct: Number,
     processingFee: Number,
     estimateOnly: Boolean,
+    effectiveDate: String,
+    rateSheetStale: Boolean,
+    rateSheetLabel: String,
+    warrantyCap: Number,
+    warrantyCapPct: Number,
+    gapCap: Number,
+    backendCap: Number,
+    backendNote: String,
+    tierMaxLtv: Number,
     notes: { type: [String], default: undefined },
     eligibility: {
       type: new Schema(

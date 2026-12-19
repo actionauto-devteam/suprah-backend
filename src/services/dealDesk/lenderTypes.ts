@@ -31,6 +31,16 @@ export interface LenderTier {
   maxLtv?: number;
   /** Out-the-door LTV incl. back-end products. */
   maxOtdLtv?: number;
+  /** Warranty / service-contract dollar cap printed for this tier. */
+  warrantyCap?: number;
+  /** Warranty is also limited to this percent of vehicle value, whichever is less. */
+  warrantyCapPct?: number;
+  /** GAP dollar cap printed for this tier. */
+  gapCap?: number;
+  /** Combined backend dollar cap when the sheet does not split warranty and GAP. */
+  backendCap?: number;
+  /** Backend rule that is not a single dollar cap. */
+  backendNote?: string;
   /** Tier-level overrides of the lender limits. */
   maxDti?: number;
   maxAmount?: number;
@@ -104,6 +114,8 @@ export interface LenderProgram {
   scoreModel?: string;
   /** Rates shown are "as low as" — the lender sets the real rate at approval. */
   estimateOnly?: boolean;
+  /** Sheet rule: this lender does not take first-time buyers. */
+  firstTimeBuyerAllowed?: boolean;
 
   minScore?: number;
   maxMileage?: number;

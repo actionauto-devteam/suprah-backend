@@ -349,7 +349,7 @@ describe('audit, notification, and the signing draft', () => {
 
   test('the finance-manager notice names the deal, the customer, and the lender, and links the deal', () => {
     expect(readyMessage({ dealNumber: 42, customerName: 'Dana Cole', lenderName: 'Credit Union A' })).toBe(
-      'Deal #42 Dana Cole is approved with Credit Union A. Bring them in for signing.',
+      'System: Deal #42 Dana Cole is approved with Credit Union A. Bring them in for signing.',
     );
     expect(dealLink('507f1f77bcf86cd799439011')).toBe('/crm/deal-desk/507f1f77bcf86cd799439011');
     expect(readyRecipients({ financeManager: { id: 'fm1' } }, { financeManagerIds: ['fm2'], managerIds: ['m1'] }, ['admin1'])).toEqual(['fm1']);

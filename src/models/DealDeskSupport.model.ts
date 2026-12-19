@@ -110,6 +110,8 @@ export interface IDealDeskLender extends Document {
   effectiveDate?: string;
   scoreModel?: string;
   estimateOnly?: boolean;
+  firstTimeBuyerAllowed?: boolean;
+  dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none';
   minYear?: number;
   minTerm?: number;
   minIncome?: number;
@@ -127,6 +129,10 @@ export interface IDealDeskLender extends Document {
   valuation?: string;
   contact?: { phone?: string; email?: string; rep?: string };
   lienholder?: string;
+  /** Set when an admin edits this lender in Settings. A newer edit wins over a sheet sync. */
+  manualEditedAt?: Date;
+  /** Last time the partner-sheet sync wrote this record. */
+  partnerSheetSyncedAt?: Date;
 }
 
 const DealDeskLenderSchema = new Schema<IDealDeskLender>(
@@ -151,6 +157,8 @@ const DealDeskLenderSchema = new Schema<IDealDeskLender>(
     effectiveDate: String,
     scoreModel: String,
     estimateOnly: Boolean,
+    firstTimeBuyerAllowed: Boolean,
+    dtiCapMode: { type: String, enum: ['hard', 'soft', 'guide', 'none'] },
     minYear: Number,
     minTerm: Number,
     minIncome: Number,
@@ -169,6 +177,8 @@ const DealDeskLenderSchema = new Schema<IDealDeskLender>(
     valuation: String,
     contact: { phone: String, email: String, rep: String },
     lienholder: String,
+    manualEditedAt: Date,
+    partnerSheetSyncedAt: Date,
   },
   { timestamps: true, collection: 'dealdesk_lenders' },
 );

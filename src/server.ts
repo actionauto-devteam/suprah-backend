@@ -241,6 +241,12 @@ if (require.main === module) {
       } catch (err) {
         logger.error({ reason: err instanceof Error ? err.name : "error" }, "PII encryption key provisioning failed");
       }
+      try {
+        const { syncPartnerLendersOnStartup } = await import("./services/dealDesk/partnerLenderSync");
+        await syncPartnerLendersOnStartup();
+      } catch (err) {
+        logger.error({ reason: err instanceof Error ? err.message : "error" }, "Partner lender sheet sync failed");
+      }
     } catch (err) {
       logger.fatal({ err }, "Failed to establish DB connection on startup");
       process.exit(1);

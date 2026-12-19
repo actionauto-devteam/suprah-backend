@@ -1513,7 +1513,7 @@ export const updateLender = asyncHandler(async (req: Request, res: Response) => 
   assertAdmin(roles);
   if (!mongoose.isValidObjectId(String(req.params.lenderId))) throw new ApiError(404, 'Lender not found');
   const body = lenderSchema.partial().parse(req.body || {});
-  const lender = await DealDeskLender.findOneAndUpdate({ _id: String(req.params.lenderId), organizationId: actor.orgId }, { $set: body }, { new: true });
+  const lender = await DealDeskLender.findOneAndUpdate({ _id: String(req.params.lenderId), organizationId: actor.orgId }, { $set: { ...body, manualEditedAt: new Date() } }, { new: true });
   if (!lender) throw new ApiError(404, 'Lender not found');
   guideCache.delete(actor.orgId);
   ok(res, { lender: { ...lender.toObject(), id: String(lender._id) } }, 'Lender updated');
@@ -1530,29 +1530,19 @@ export const deleteLender = asyncHandler(async (req: Request, res: Response) => 
   ok(res, null, 'Lender removed');
 });
 
-/** Load (or refresh) the 19 Action Auto partner lenders from their rate sheets. */
+/** Load (or refresh) the Action Auto partner lenders from their rate sheets. */
 export const importPartnerLenders = asyncHandler(async (req: Request, res: Response) => {
   const { actor, roles } = await contextFromRequest(req);
   assertAdmin(roles);
   const orgId = new Types.ObjectId(actor.orgId);
-  const ops = PARTNER_LENDERS.map(({ active, ...program }) => ({
-    updateOne: {
-      filter: { organizationId: orgId, partnerKey: program.partnerKey },
-      update: {
-        $set: { ...program, organizationId: orgId },
-        // keep an admin's on/off choice when re-importing a newer sheet
-        $setOnInsert: { active: active !== false },
-      },
-      upsert: true,
-    },
-  }));
-  const r = await DealDeskLender.bulkWrite(ops as any, { ordered: false });
+  const { syncPartnerLendersForOrg } = await import('../services/dealDesk/partnerLenderSync');
+  const synced = await syncPartnerLendersForOrg(String(orgId));
   guideCache.delete(actor.orgId);
   const lenders = await DealDeskLender.find({ organizationId: orgId }).sort({ active: -1, name: 1 }).lean();
   ok(
     res,
-    { added: r.upsertedCount, updated: r.modifiedCount, total: PARTNER_LENDERS.length, lenders: lenders.map((l: any) => ({ ...l, id: String(l._id) })) },
-    `Partner lenders loaded — ${r.upsertedCount} added, ${r.modifiedCount} updated`,
+    { added: synced.inserted.length, updated: synced.updated.length, kept: synced.kept.length, total: PARTNER_LENDERS.length, lenders: lenders.map((l: any) => ({ ...l, id: String(l._id) })) },
+    `Partner lenders loaded — ${synced.inserted.length} added, ${synced.updated.length} updated`,
   );
 });
 

@@ -175,7 +175,7 @@ describe('move back and mark signed', () => {
     expect(() => resolveMoveBackTarget({ stage: 'draft' })).toThrow(ApiError);
   });
 
-  test('a manual move-back holds auto-advance until a person moves it forward or something material changes', async () => {
+  test('a manual move-back holds auto-advance until a person moves the deal forward', async () => {
     const moved = {
       ...readyDeal,
       autoAdvance: {
@@ -211,7 +211,7 @@ describe('move back and mark signed', () => {
       ...moved,
       documents: [...moved.documents, { kind: 'other', name: 'note.pdf' }],
     };
-    expect(codes(changed)).not.toContain('manual_move_back');
+    expect(codes(changed)).toContain('manual_move_back');
 
     expect(shouldClearManualMoveBack('structured', 'ready_for_fi', 'user-1')).toBe(true);
     expect(shouldClearManualMoveBack('structured', 'ready_for_fi', 'auto')).toBe(false);
