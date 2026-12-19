@@ -17,6 +17,7 @@
  * DEAL_DESK_VEHICLE_SOLD_GUARD — flag open deals whose unit sold elsewhere.
  * DEAL_DESK_TURN_CARS — other in-stock units when the selected car does not fit.
  * DEAL_DESK_TURN_CARS_CUSTOMER_LINK — staff can mint a customer pre-qualified cars link.
+ * DEAL_DESK_LOCALITY_TAX — Utah dealer-location combined sales tax. On unless set false.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
@@ -110,6 +111,11 @@ export function turnCarsEnabled(): boolean {
 /** Customer pre-qualified turn-car link. Requires turn cars to be on. */
 export function turnCarsCustomerLinkEnabled(): boolean {
   return turnCarsEnabled() && envEnabled('DEAL_DESK_TURN_CARS_CUSTOMER_LINK');
+}
+
+/** Utah dealer-location combined sales tax. On unless DEAL_DESK_LOCALITY_TAX is false, 0, off, or no. */
+export function localityTaxEnabled(): boolean {
+  return envEnabled('DEAL_DESK_LOCALITY_TAX');
 }
 
 /** Price window for reassignment, as a percent either side of the current unit. Default 15. */

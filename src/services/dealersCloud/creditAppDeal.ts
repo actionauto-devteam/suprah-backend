@@ -202,7 +202,7 @@ export async function ensureDealersCloudCreditDeal(input: {
   const [inventory, customer] = await Promise.all([
     lead.vehicleId && mongoose.isValidObjectId(lead.vehicleId)
       ? Vehicle.findOne({ _id: lead.vehicleId, organizationId: { $in: orgIdVariants(input.organizationId) }, isDeleted: { $ne: true } })
-        .select('vin year make modelName trim exteriorColor stockNumber price mileage certified isNewVehicle')
+        .select('vin year make modelName trim exteriorColor stockNumber price mileage certified isNewVehicle dealerCity')
         .lean()
       : null,
     linkedCustomerId

@@ -19,6 +19,7 @@ import { encryptPii, ensurePiiKeysReady, normalizeSsn } from '../services/dealDe
 import { logEvent, postSystemMessage } from '../services/dealDesk/queue';
 import { emitDealChanged, emitToStaff } from '../services/dealDesk/realtime';
 import { toDealSummary } from '../services/dealDesk/serialize';
+import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
 
 /* small per-IP limiter so the public form can't be flooded */
 const hits = new Map<string, { n: number; reset: number }>();
@@ -217,6 +218,7 @@ export const submitWebDeal = asyncHandler(async (req: Request, res: Response) =>
     timestamps: { submittedAt: now },
     lastActivityAt: now,
   });
+  if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) await deal.save();
 
   await logEvent(deal, null, 'web_submitted', { origin: req.headers.origin, creditBand: body.financing.creditBand });
   await postSystemMessage(deal, `New online purchase from the website: ${body.customer.firstName} ${body.customer.lastName}${body.wantsDeposit ? ' — wants to place a deposit' : ''}.`);

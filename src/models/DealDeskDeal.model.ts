@@ -176,6 +176,8 @@ export interface IDealDeskDeal extends Document {
     stockNumber?: string;
     /** Uppercase trimmed stock number. Internal lookup key, never sent to clients. */
     stockKey?: string;
+    /** Selling-lot city from inventory, e.g. Lehi or Orem. */
+    dealerCity?: string;
     year?: number;
     make?: string;
     model?: string;
@@ -232,6 +234,10 @@ export interface IDealDeskDeal extends Document {
     docFee?: number;
     otherFees?: number;
     taxRate?: number;
+    /** Where fourSquare.taxRate came from. Staff edits stay `manual`. */
+    taxRateSource?: 'dealer-location' | 'settings-default' | 'manual';
+    /** Utah city name when taxRateSource is dealer-location, e.g. Lehi. */
+    taxLocality?: string | null;
     downPayment?: number;
     backendProducts?: number;
     desiredPayment?: number;
@@ -695,6 +701,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       vin: { type: String, trim: true, uppercase: true },
       stockNumber: { type: String, trim: true },
       stockKey: { type: String, select: false },
+      dealerCity: { type: String, trim: true },
       year: Number,
       make: String,
       model: String,
@@ -753,6 +760,8 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       docFee: Number,
       otherFees: Number,
       taxRate: Number,
+      taxRateSource: { type: String, enum: ['dealer-location', 'settings-default', 'manual'] },
+      taxLocality: { type: String, trim: true },
       downPayment: Number,
       backendProducts: Number,
       desiredPayment: Number,

@@ -27,6 +27,7 @@ import { tradeTotals } from './trades';
 import { emitToUser } from './realtime';
 import { decorateAnalysisWithTrackRecord } from './approvalAccuracy.service';
 import { applyFundingNotes, selectedLenderWithPoi } from './fundingNotes';
+import { syncDealLocalityTax } from './localityTax';
 
 const running = new Set<string>();
 /** True while this server process is running the Deal Builder for the deal. */
@@ -98,6 +99,7 @@ async function runPipeline(dealId: string, actor: Actor) {
   const orgId = String(deal.organizationId);
   const settings = await getSettings(orgId);
   const working: any = JSON.parse(JSON.stringify(deal));
+  const taxChanged = syncDealLocalityTax(working, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity });
   const progress = (step: string) => {
     if (actor?.id && /^[a-f0-9]{24}$/i.test(actor.id)) emitToUser(actor.id, 'deal:progress', { dealId, step });
   };
@@ -184,6 +186,11 @@ async function runPipeline(dealId: string, actor: Actor) {
   const blocked = doesntQualify?.length || 0;
   const heldStage = manualMoveBackActive(fresh) ? String(fresh.autoAdvance?.manualMoveBack?.to || '') : '';
   const returnStage = heldStage === 'picked_up' || heldStage === 'structured' ? heldStage : 'structured';
+  if (taxChanged) {
+    mergeSet['fourSquare.taxRate'] = working.fourSquare?.taxRate;
+    mergeSet['fourSquare.taxRateSource'] = working.fourSquare?.taxRateSource;
+    mergeSet['fourSquare.taxLocality'] = working.fourSquare?.taxLocality ?? null;
+  }
   const pendingDeal = applyPendingSet(fresh, mergeSet);
   const cashLike = isCashDeal(pendingDeal) || isPurchaseContract(pendingDeal);
   const gate = returnStage === 'structured' ? fiGateMessage(fresh, 'processing', 'structured', mergeSet) : null;
@@ -256,6 +263,7 @@ export async function recomputeNumbers(dealId: string) {
     deal.organizationId,
     await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean(),
   );
+  syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity });
   const plain = deal.toObject();
   const result = applyFundingNotes(
     await decorateAnalysisWithTrackRecord(
