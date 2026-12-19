@@ -13,6 +13,7 @@ import DriverProfile from '../models/DriverProfile.model';
 import notificationService from './notification.service';
 import { codeEmail } from '../utils/codeEmail';
 import { INVITATION_MESSAGES } from '../utils/invitationAcceptance';
+import { refreshGraceMs } from '../utils/refreshGrace';
 
 const OTP_LIFETIME_MS = 15 * 60 * 1000;
 // A code with at least this long left is emailed again instead of replaced.
@@ -460,29 +461,69 @@ class AuthService {
     }
 
     /**
-     * Refresh tokens — rotation with a 60s reuse grace window.
+     * Refresh tokens — rotation with a short reuse grace window.
      *
      * WHY THIS EXISTS:
      * Multiple tabs (or a page reload racing the 15-minute access-token
      * expiry) can fire concurrent refresh calls carrying the SAME refresh
-     * cookie. The old implementation hard-deleted the session on first use,
-     * so the losing tab's refresh got a 401 → the frontend interpreted it as
-     * "session revoked" → user was logged out mid-session.
+     * cookie. Hard-deleting the session on first use made the losing tab's
+     * refresh return 401, which the frontend treated as a revoked session.
      *
-     * NEW BEHAVIOR:
-     * - First use of a refresh token: mark it rotated (rotatedAt), shorten
-     *   its TTL so Mongo reaps it shortly after the grace window, and issue
-     *   a brand-new token pair.
-     * - Reuse WITHIN the grace window: benign multi-tab race → issue fresh
-     *   tokens without re-rotating.
-     * - Reuse AFTER the grace window: possible token theft → revoke ALL of
-     *   the user's sessions and reject.
+     * AUTH_REFRESH_GRACE_SECONDS is ON unless set to 0/false:
+     * - First use: atomically mark rotated, shorten TTL, issue a new pair.
+     * - Reuse WITHIN the window: benign multi-tab/script race → issue fresh
+     *   tokens without rotating again.
+     * - Reuse AFTER the window: possible token theft → revoke ALL of the
+     *   user's sessions and reject.
+     * - Grace 0: restore the old rotate-once behaviour (reuse is rejected).
      */
     async refreshTokens(refreshToken: string) {
-        const REUSE_GRACE_MS = 60 * 1000;
+        const graceMs = refreshGraceMs();
 
         const payload = tokenService.verifyRefreshToken(refreshToken);
         const refreshTokenHash = this.hashToken(refreshToken);
+
+        if (graceMs <= 0) {
+            const session = await Session.findOne({ refreshTokenHash, userId: payload.sub, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
+            if (!session) {
+                throw new ApiError(401, 'Invalid refresh token');
+            }
+            const user = await User.findById(payload.sub);
+            if (!user) {
+                throw new ApiError(401, 'User not found');
+            }
+            const deleted = await Session.deleteOne({ _id: session._id, refreshTokenHash, rotatedAt: { $exists: false } });
+            if (!deleted.deletedCount) {
+                throw new ApiError(401, 'Invalid refresh token');
+            }
+            return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId);
+        }
+
+        const now = new Date();
+        const claimed = await Session.findOneAndUpdate(
+            {
+                refreshTokenHash,
+                userId: payload.sub,
+                revokedAt: { $exists: false },
+                expiresAt: { $gt: now },
+                rotatedAt: { $exists: false },
+            },
+            {
+                $set: {
+                    rotatedAt: now,
+                    expiresAt: new Date(now.getTime() + graceMs + 10 * 1000),
+                },
+            },
+            { new: false }
+        );
+
+        if (claimed) {
+            const user = await User.findById(payload.sub);
+            if (!user) {
+                throw new ApiError(401, 'User not found');
+            }
+            return await this.generateAuthTokens(user, claimed.familyId || claimed._id as mongoose.Types.ObjectId);
+        }
 
         const session = await Session.findOne({ refreshTokenHash, userId: payload.sub, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
         if (!session) {
@@ -497,8 +538,8 @@ class AuthService {
         if (session.rotatedAt) {
             const sinceRotation = Date.now() - session.rotatedAt.getTime();
 
-            if (sinceRotation > REUSE_GRACE_MS) {
-                // Token was already rotated long ago and is being replayed.
+            if (sinceRotation > graceMs) {
+                // Token was already rotated and is being replayed outside grace.
                 // Treat as compromise: revoke every session for this user.
                 await Session.deleteMany({ userId: payload.sub });
                 throw new ApiError(401, 'Invalid refresh token');
@@ -509,13 +550,7 @@ class AuthService {
             return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId);
         }
 
-        // First use: mark as rotated and let the TTL index clean it up
-        // shortly after the grace window closes.
-        session.rotatedAt = new Date();
-        session.expiresAt = new Date(Date.now() + REUSE_GRACE_MS + 10 * 1000);
-        await session.save();
-
-        return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId);
+        throw new ApiError(401, 'Invalid refresh token');
     }
 
     /**
