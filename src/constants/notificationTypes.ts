@@ -64,6 +64,8 @@ export const NOTIFICATION_TYPES = [
   'location_share_requested',
   'agent_idle', 'agent_idle_escalation', 'agent_idle_stage2', 'agent_idle_stage3', 'agent_screen_recording_missing',
   'customer_call_requested',
+  'deal_desk_ready',
+  'deal_desk_options',
 ] as const;
 
 export type NotificationType = typeof NOTIFICATION_TYPES[number];

@@ -399,6 +399,12 @@ function detailOf(deal: any, duplicateStock?: DuplicateStockHit[], approval?: { 
   return toDealDetail(deal, { ...(duplicateStock === undefined ? {} : { duplicateStock }), ...(approval != null ? { approval } : {}) });
 }
 
+function queueAutoAdvance(dealId: unknown) {
+  import('../services/dealDesk/autoAdvance')
+    .then(({ kickAutoAdvance }) => kickAutoAdvance(dealId))
+    .catch((err) => console.error('[deal-desk] auto-advance queue failed', (err as any)?.message || err));
+}
+
 /* ───────────────────────── bootstrap ───────────────────────── */
 
 export const getBootstrap = asyncHandler(async (req: Request, res: Response) => {
@@ -701,6 +707,7 @@ export const startDealFromLead = asyncHandler(async (req: Request, res: Response
       action: 'submitted',
       systemMessage: `${actor.name} submitted Deal #${current.dealNumber}.`,
     });
+    queueAutoAdvance(current?._id);
   }
   ok(
     res,
@@ -739,6 +746,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   }
   emitDealChanged(fresh, 'edited');
   const duplicateStock = stockChanged ? await warnDuplicateStock(fresh) : undefined;
+  queueAutoAdvance(fresh?._id);
   ok(res, { deal: detailOf(fresh, duplicateStock) }, 'Deal updated');
 });
 
@@ -881,6 +889,7 @@ export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
       toDealSummary(updated, duplicateStock === undefined ? undefined : { hasDuplicateStock: duplicateStock.length > 0 }),
     );
   }
+  queueAutoAdvance(updated?._id);
   ok(res, { deal: detailOf(updated, duplicateStock) }, 'Deal submitted');
 });
 
@@ -1078,6 +1087,7 @@ export const uploadDocument = asyncHandler(async (req: Request, res: Response) =
   await deal.save();
   await logEvent(deal, actor, 'document_uploaded', { kind, name: file.originalname });
   emitDealChanged(deal, 'document_uploaded');
+  queueAutoAdvance(deal._id);
   ok(res, { deal: toDealDetail(deal) }, 'Document uploaded', 201);
 });
 
@@ -1110,6 +1120,7 @@ export const deleteDocument = asyncHandler(async (req: Request, res: Response) =
   deleteDealFile(key).catch(() => {});
   await logEvent(deal, actor, 'document_deleted', { kind: doc.kind, name: doc.name });
   emitDealChanged(deal, 'document_deleted');
+  queueAutoAdvance(deal._id);
   ok(res, { deal: toDealDetail(deal) }, 'Document removed');
 });
 
@@ -1575,6 +1586,7 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
     const updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $unset: { selectedLender: '' }, $set: { lastActivityAt: new Date() } }, { new: true });
     await logEvent(deal, actor, 'lender_cleared');
     emitDealChanged(updated, 'lender_selected');
+    queueAutoAdvance(updated?._id);
     return ok(res, { deal: toDealDetail(updated) }, 'Lender choice cleared');
   }
 
@@ -1594,6 +1606,7 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
     `${actor.name} chose ${match.name}${match.tierLabel ? ` (${match.tierLabel})` : ''} — ${match.rate}% for ${match.term} mo, about $${Math.round(match.payment || 0).toLocaleString()}/mo${body.note ? ` — ${body.note}` : ''}.`,
   );
   emitDealChanged(updated, 'lender_selected');
+  queueAutoAdvance(updated?._id);
   ok(res, { deal: toDealDetail(updated) }, `${match.name} selected`);
 });
 
@@ -1651,6 +1664,49 @@ export const summaryPdfHandler = asyncHandler(async (req: Request, res: Response
   res.setHeader('Content-Disposition', `${req.query.inline ? 'inline' : 'attachment'}; filename="deal-${deal.dealNumber}-summary.pdf"`);
   res.setHeader('Cache-Control', 'no-store');
   res.end(pdf);
+});
+
+function canHoldAuto(deal: any, actor: any, roles: any) {
+  if (roles.isManager || roles.isReviewer || roles.isFm) return true;
+  return String(deal.salesperson?.id || '') === actor.id || String(deal.createdBy?.id || '') === actor.id;
+}
+
+export const getAutoAdvance = asyncHandler(async (req: Request, res: Response) => {
+  const { deal } = await loadDeal(req);
+  const { autoAdvancePayload } = await import('../services/dealDesk/autoAdvance');
+  ok(res, autoAdvancePayload(deal));
+});
+
+export const pauseAutoAdvance = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!canHoldAuto(deal, actor, roles)) throw new ApiError(403, 'You can’t pause auto-advance on this deal.');
+  deal.set('autoAdvance.paused', true);
+  deal.set('autoAdvance.pausedAt', new Date());
+  deal.set('autoAdvance.pausedBy', { id: new Types.ObjectId(actor.id), name: actor.name });
+  deal.set('autoAdvance.status', 'paused');
+  deal.lastActivityAt = new Date();
+  await deal.save();
+  await logEvent(deal, actor, 'auto_advance_paused');
+  await postSystemMessage(deal, `${actor.name} paused auto-advance.`);
+  emitDealChanged(deal, 'auto_advance_paused');
+  const { autoAdvancePayload } = await import('../services/dealDesk/autoAdvance');
+  ok(res, autoAdvancePayload(deal), 'Auto-advance paused');
+});
+
+export const resumeAutoAdvance = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!canHoldAuto(deal, actor, roles)) throw new ApiError(403, 'You can’t resume auto-advance on this deal.');
+  deal.set('autoAdvance.paused', false);
+  deal.set('autoAdvance.resumedAt', new Date());
+  deal.set('autoAdvance.status', 'waiting');
+  deal.lastActivityAt = new Date();
+  await deal.save();
+  await logEvent(deal, actor, 'auto_advance_resumed');
+  await postSystemMessage(deal, `${actor.name} resumed auto-advance.`);
+  emitDealChanged(deal, 'auto_advance_resumed');
+  queueAutoAdvance(deal._id);
+  const { autoAdvancePayload } = await import('../services/dealDesk/autoAdvance');
+  ok(res, autoAdvancePayload(deal), 'Auto-advance resumed');
 });
 
 export const _internal = { buildDealSet, submitProblems, permissionsFor, postSystemMessage };

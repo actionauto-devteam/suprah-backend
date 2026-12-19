@@ -1,14 +1,20 @@
 /**
- * Deal Desk feature flags. Each one defaults ON. Set the env var to
- * `false`, `0`, `off`, or `no` to turn that feature off and restore the
- * previous API shape. Unset or blank stays on.
+ * Deal Desk feature flags. Each one defaults ON unless noted. Set the env var
+ * to `false`, `0`, `off`, or `no` to turn that feature off. Unset or blank
+ * stays on.
  *
  * DEAL_DESK_MULTI_TRADE — one deal can hold several trade-ins.
  * DEAL_DESK_PURCHASE_CONTRACT — in-house / buy-here-pay-here purchase type.
  * DEAL_DESK_DC_HANDOFF — Send to DealersCloud entry sheet. Does not call DealersCloud.
  * DEAL_DESK_APPROVAL_TRACKING — freeze F&I predictions and score outcomes.
+ * DEAL_DESK_AUTO_ADVANCE — move a qualifying deal to Ready for F&I.
+ * DEAL_DESK_ALTERNATIVES — save other structures when the deal does not qualify.
+ *
+ * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
+ * are drafted either way and are sent only when this flag is explicitly on.
+ * DEAL_DESK_AUTO_ADVANCE_MIN_READINESS defaults to 85.
  */
-import { envEnabled } from '../../utils/envFlag';
+import { envEnabled, envOptIn } from '../../utils/envFlag';
 
 export function multiTradeEnabled(): boolean {
   return envEnabled('DEAL_DESK_MULTI_TRADE');
@@ -29,4 +35,31 @@ export function approvalTrackingEnabled(): boolean {
 /** True only while the purchase-contract flag is on and the deal is that type. */
 export function isPurchaseContract(d: { fourSquare?: { purchaseType?: string } | null } | null | undefined): boolean {
   return purchaseContractEnabled() && d?.fourSquare?.purchaseType === 'purchase_contract';
+}
+
+/** Move qualifying deals forward without a person clicking each stage. */
+export function autoAdvanceEnabled(): boolean {
+  return envEnabled('DEAL_DESK_AUTO_ADVANCE');
+}
+
+/** Readiness score (0–100) required before auto-advance leaves Structured. */
+export function autoAdvanceMinReadiness(): number {
+  const raw = process.env.DEAL_DESK_AUTO_ADVANCE_MIN_READINESS;
+  if (raw == null || String(raw).trim() === '') return 85;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 85;
+  return Math.min(100, Math.max(0, n));
+}
+
+/**
+ * Customer SMS for "come in to sign". Off unless the env var is explicitly on.
+ * Drafting the text does not depend on this flag.
+ */
+export function autoSigningTextEnabled(): boolean {
+  return envOptIn('DEAL_DESK_AUTO_SIGNING_TEXT');
+}
+
+/** Other structures when the as-built deal does not qualify. */
+export function alternativesEnabled(): boolean {
+  return envEnabled('DEAL_DESK_ALTERNATIVES');
 }

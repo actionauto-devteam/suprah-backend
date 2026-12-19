@@ -5,7 +5,8 @@
 import { STAGE_LABELS } from './constants';
 import { creditAppReceived, missingItems } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
-import { approvalTrackingEnabled, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
+import { autoAdvanceStatus, historyOf, signingOf } from './autoAdvanceDecision';
+import { alternativesEnabled, approvalTrackingEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
@@ -172,10 +173,66 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
     lastActivityAt: d.lastActivityAt,
+    ...autoAdvanceFields(d),
+    ...alternativesFields(d),
     ...flagFields(d),
     ...(duplicateStockWarningEnabled() && options && 'hasDuplicateStock' in options
       ? { hasDuplicateStock: !!options.hasDuplicateStock }
       : {}),
+  };
+}
+
+function autoAdvanceFields(d: any): Record<string, unknown> {
+  if (!autoAdvanceEnabled()) return {};
+  const view = autoAdvanceStatus(d, { minReadiness: autoAdvanceMinReadiness() });
+  return {
+    autoAdvance: {
+      enabled: view.enabled,
+      paused: view.paused,
+      status: view.status,
+      label: view.label,
+      waitingOn: view.waitingOn,
+    },
+  };
+}
+
+function alternativesFields(d: any): Record<string, unknown> {
+  if (!alternativesEnabled()) return {};
+  const stored = d?.alternatives || {};
+  return {
+    alternatives: {
+      generatedAt: stored.generatedAt || null,
+      reasons: stored.reasons || [],
+      inputs: stored.inputs || null,
+      options: (stored.options || []).map((option: any) => ({
+        rank: option.rank,
+        kind: option.kind,
+        generatedAt: option.generatedAt || stored.generatedAt || null,
+        inputs: option.inputs || stored.inputs || null,
+        lenderId: option.lenderId || null,
+        lender: option.lender || null,
+        term: option.term ?? null,
+        rate: option.rate ?? null,
+        payment: option.payment ?? null,
+        down: option.down ?? null,
+        ltv: option.ltv ?? null,
+        amountFinanced: option.amountFinanced ?? null,
+        approvalOdds: option.approvalOdds ?? null,
+        gross: option.gross ?? null,
+        changed: option.changed || '',
+        needsCoSigner: !!option.needsCoSigner,
+        vehicle: option.vehicle && (option.vehicle.stockNumber || option.vehicle.year || option.vehicle.make || option.vehicle.model)
+          ? {
+              stockNumber: option.vehicle.stockNumber || null,
+              year: option.vehicle.year ?? null,
+              make: option.vehicle.make || null,
+              model: option.vehicle.model || null,
+              price: option.vehicle.price ?? null,
+              bodyStyle: option.vehicle.bodyStyle || null,
+            }
+          : null,
+      })),
+    },
   };
 }
 
@@ -186,6 +243,16 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {
     ...toDealSummary(plain, showDuplicates ? { hasDuplicateStock: options!.duplicateStock!.length > 0 } : undefined),
+    ...(autoAdvanceEnabled()
+      ? {
+          autoAdvance: {
+            ...autoAdvanceFields(plain).autoAdvance as object,
+            blockers: autoAdvanceStatus(plain, { minReadiness: autoAdvanceMinReadiness() }).blockers,
+            history: historyOf(plain),
+            signingText: signingOf(plain),
+          },
+        }
+      : {}),
     worksheet: plain.worksheet || {},
     customer: plain.customer || {},
     coBuyer: plain.coBuyer || {},

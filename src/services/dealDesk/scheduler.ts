@@ -4,13 +4,14 @@
  *   every 15s  place deals waiting in ready_for_fi with an available FM
  *   every 30s  SLA breach alerts (a deal turning red in its stage)
  *   every 60s  rescue deals stuck in "AI processing" (server restarted mid-run, AI hung)
+ *   every 10m  auto-advance deals that are ready for the next stage
  *
  * Safe with several API instances: every write is an atomic conditional
  * update, so two instances can never expire or offer the same deal twice.
  */
 import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
-import { OPEN_STAGES, STAGE_LABELS, DealStage } from './constants';
+import { AUTO_ADVANCE_SWEEP_MS, OPEN_STAGES, STAGE_LABELS, DealStage } from './constants';
 import { expireOffer, offerNext } from './assignment';
 import { getSettings, slaFor } from './access';
 import { slaStatus, postSystemMessage, transition } from './queue';
@@ -19,7 +20,9 @@ import { toDealSummary } from './serialize';
 import { isAnalysisRunning } from './pipeline';
 
 let started = false;
-const busy = { expire: false, waiting: false, sla: false, stuck: false };
+const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false };
+
+export { AUTO_ADVANCE_SWEEP_MS };
 
 /** The Deal Builder normally finishes in well under a minute. */
 export const STUCK_PROCESSING_MS = 6 * 60_000;
@@ -76,6 +79,11 @@ export async function stuckProcessingTick() {
   }
 }
 
+async function advanceTick() {
+  const { autoAdvanceSweep } = await import('./autoAdvance');
+  await autoAdvanceSweep();
+}
+
 async function slaTick() {
   const open = await DealDeskDeal.find({ stage: { $in: OPEN_STAGES.filter((s) => s !== 'offered') }, 'dead.at': null })
     .select('_id organizationId stage stageEnteredAt slaNotifiedStage dealNumber customer vehicle salesperson reviewer financeManager offer analysis offerAttempts escalatedAt documents timestamps createdAt updatedAt lastActivityAt source')
@@ -108,6 +116,7 @@ export function startDealDeskScheduler() {
     setInterval(() => guarded('waiting', waitingTick), 15000),
     setInterval(() => guarded('sla', slaTick), 30000),
     setInterval(() => guarded('stuck', stuckProcessingTick), 60000),
+    setInterval(() => guarded('advance', advanceTick), AUTO_ADVANCE_SWEEP_MS),
   ];
   timers.forEach((t) => (t as any).unref?.());
 }

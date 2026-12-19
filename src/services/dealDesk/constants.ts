@@ -151,6 +151,9 @@ export function requiredDocsFor(d: { fourSquare?: { purchaseType?: string } | nu
 
 export const DEFAULT_ACCEPT_WINDOW_SECONDS = 300;
 
+/** How often the desk looks for deals that can move themselves forward. */
+export const AUTO_ADVANCE_SWEEP_MS = 10 * 60 * 1000;
+
 export const CONSENT_TEXT =
   'I authorize the dealership and its lending partners to obtain my credit report and verify the information in this application for the purpose of evaluating my request for vehicle financing.';
 

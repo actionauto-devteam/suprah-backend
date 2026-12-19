@@ -14,7 +14,7 @@ import {
   round2,
   totalMonthlyIncome,
 } from './calc';
-import { REQUIRED_DOCUMENTS, RULES_VERSION } from './constants';
+import { requiredDocsFor, RULES_VERSION } from './constants';
 import { isPurchaseContract, multiTradeEnabled } from './flags';
 import { matchLender } from './lenderEngine';
 import type { LenderProgram } from './lenderTypes';
@@ -155,6 +155,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const multi = multiTradeEnabled();
   const totals = multi ? tradeTotals(deal) : null;
   const purchaseContract = isPurchaseContract(deal);
+  const cash = fs.purchaseType === 'cash';
   const structure = computeStructure({
     salePrice,
     docFee: has(fs.docFee) ? fs.docFee : opts.defaultDocFee,
@@ -198,6 +199,15 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     estPayment = has(fs.monthlyPayment) && Number(fs.monthlyPayment) > 0 ? round2(Number(fs.monthlyPayment)) : undefined;
     dtiVal = estPayment != null ? calcDti(income, estPayment) : undefined;
     ptiVal = estPayment != null ? calcPti(income, estPayment) : undefined;
+  } else if (cash) {
+    // Cash is not a loan. Lender matches and credit ratios are not blocking.
+    matches = [];
+    best = undefined;
+    estRate = undefined;
+    estTerm = undefined;
+    estPayment = undefined;
+    dtiVal = undefined;
+    ptiVal = undefined;
   } else {
   const sheetInput = {
     score,
@@ -212,9 +222,28 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     housingPayment: has(ca.housingPayment) ? Number(ca.housingPayment) : 0,
     now,
   };
+  const asText = (value: unknown) => (typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim());
+  const buyerState = asText((deal as { customer?: { address?: { state?: string } } }).customer?.address?.state).toUpperCase();
+  const outsideStates = (lender: LenderInput): string | null => {
+    const states = Array.isArray(lender.states) ? lender.states.map((s) => asText(s).toUpperCase()).filter(Boolean) : [];
+    if (!states.length || !buyerState || states.includes(buyerState)) return null;
+    return states.length === 1 ? `${states[0]} only` : `Only lends in ${states.join(', ')}`;
+  };
   matches = lenders
     .filter((l) => l.active !== false)
     .map((l): LenderMatch => {
+      const stateReason = outsideStates(l);
+      if (stateReason) {
+        return {
+          lenderId: l._id,
+          partnerKey: typeof l.partnerKey === 'string' ? l.partnerKey : undefined,
+          name: l.name,
+          type: typeof l.type === 'string' ? l.type : undefined,
+          fit: 'fail',
+          score: 0,
+          reasons: [stateReason],
+        };
+      }
       if (Array.isArray(l.tiers) && l.tiers.length) {
         const m = matchLender(l as unknown as LenderProgram & { _id?: unknown }, sheetInput, markup);
         return { ...m, lenderId: l._id };
@@ -308,12 +337,12 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const flags: Flag[] = [];
   const docKinds = new Set((deal.documents || []).map((d) => d.kind));
 
-  if (!purchaseContract && !ca.consent?.granted) flags.push({ level: 'block', code: 'no_consent', message: 'Credit authorization not captured' });
+  if (!purchaseContract && !cash && !ca.consent?.granted) flags.push({ level: 'block', code: 'no_consent', message: 'Credit authorization not captured' });
   if (!has(salePrice) || !(salePrice > 0)) flags.push({ level: 'block', code: 'no_price', message: 'Sale price missing' });
-  if (totalMonthlyIncome(income) <= 0) flags.push({ level: 'block', code: 'no_income', message: 'Gross monthly income missing' });
-  if (!bookValue) flags.push({ level: 'warn', code: 'no_book', message: 'Book value missing — LTV cannot be calculated' });
-  if (!purchaseContract && score == null) flags.push({ level: 'warn', code: 'no_score', message: 'Credit score missing' });
-  else if (!purchaseContract && ca.creditScoreSource !== 'bureau') flags.push({ level: 'info', code: 'score_unverified', message: 'Credit score is self-reported, not from a bureau pull' });
+  if (!cash && totalMonthlyIncome(income) <= 0) flags.push({ level: 'block', code: 'no_income', message: 'Gross monthly income missing' });
+  if (!cash && !bookValue) flags.push({ level: 'warn', code: 'no_book', message: 'Book value missing — LTV cannot be calculated' });
+  if (!purchaseContract && !cash && score == null) flags.push({ level: 'warn', code: 'no_score', message: 'Credit score missing' });
+  else if (!purchaseContract && !cash && ca.creditScoreSource !== 'bureau') flags.push({ level: 'info', code: 'score_unverified', message: 'Credit score is self-reported, not from a bureau pull' });
   if (ltvVal != null && ltvVal > 130) flags.push({ level: 'warn', code: 'ltv_high', message: `LTV ${ltvVal}% is high for most lenders` });
   if (dtiVal != null && dtiVal > 50) flags.push({ level: 'warn', code: 'dti_high', message: `DTI ${dtiVal}% is above 50%` });
   if (ptiVal != null && ptiVal > 20) flags.push({ level: 'warn', code: 'pti_high', message: `PTI ${ptiVal}% is above 20%` });
@@ -321,11 +350,10 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   if (has(ca.employmentMonths) && ca.employmentMonths < 6) flags.push({ level: 'info', code: 'short_job', message: 'Less than 6 months at current job' });
   if (has(ca.residenceMonths) && ca.residenceMonths < 6) flags.push({ level: 'info', code: 'short_residence', message: 'Less than 6 months at current address' });
   if (!docKinds.has('proof_income')) flags.push({ level: 'info', code: 'income_unverified', message: 'No proof of income uploaded' });
-  for (const kind of REQUIRED_DOCUMENTS) {
-    if (purchaseContract && kind === 'credit_app') continue;
+  for (const kind of requiredDocsFor(deal)) {
     if (!docKinds.has(kind)) flags.push({ level: 'warn', code: `missing_${kind}`, message: `Missing document: ${kind.replace(/_/g, ' ')}` });
   }
-  if (!purchaseContract && lenders.length && !best) {
+  if (!purchaseContract && !cash && lenders.length && !best) {
     flags.push({
       level: 'warn',
       code: 'no_lender',
@@ -345,6 +373,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   if (fs.downPaymentMethod === 'card' && has(fs.downPayment) && fs.downPayment > 0)
     flags.push({ level: 'info', code: 'card_fee', message: `Card down payment — 4% fee ≈ $${Math.round(fs.downPayment * 0.04).toLocaleString()}` });
   if (fs.purchaseType === 'cash') flags.push({ level: 'info', code: 'cash_deal', message: 'Marked as a cash deal — lender matches shown for reference' });
+  if ((deal as { worksheet?: { outOfState?: boolean } }).worksheet?.outOfState) flags.push({ level: 'info', code: 'out_of_state', message: 'Buyer is out of state' });
   if (has(fs.desiredPayment) && estPayment != null && estPayment > Number(fs.desiredPayment) * 1.1)
     flags.push({ level: 'info', code: 'over_target', message: `Estimated payment $${Math.round(estPayment)} is over the customer's $${fs.desiredPayment} target` });
 
