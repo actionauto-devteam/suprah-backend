@@ -186,6 +186,17 @@ export async function postSystemMessage(deal: { _id: any; organizationId: any },
   }
 }
 
+/** Skip a repeat of the same builder line already sitting at the end of the thread. */
+export async function postSystemMessageOnce(deal: { _id: any; organizationId: any }, body: string, kind: 'system' | 'ai' = 'system') {
+  try {
+    const last: any = await DealDeskMessage.findOne({ dealId: deal._id }).sort({ createdAt: -1 }).select('body kind').lean();
+    if (last && String(last.body || '') === body) return last;
+  } catch (err) {
+    console.error('[deal-desk] system message lookup failed', err);
+  }
+  return postSystemMessage(deal, body, kind);
+}
+
 export async function logEvent(deal: any, actor: Actor | null, action: string, meta?: Record<string, unknown>) {
   await DealDeskEvent.create({
     organizationId: deal.organizationId,

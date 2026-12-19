@@ -51,13 +51,17 @@ function plain(deal: any) {
 }
 
 export function autoAdvancePayload(deal: any) {
-  const view = autoAdvanceStatus(deal, { enabled: autoAdvanceEnabled(), minReadiness: autoAdvanceMinReadiness() });
-  const reasons = holdsBlockingAdvance(deal, deal?.autoAdvanceHoldContext);
+  // Hold checks must see stored fields, not empty mongoose nested objects.
+  const viewDeal = plain(deal);
+  if (deal?.autoAdvanceHoldContext) viewDeal.autoAdvanceHoldContext = deal.autoAdvanceHoldContext;
+  if (deal?.threadMessages) viewDeal.threadMessages = deal.threadMessages;
+  const view = autoAdvanceStatus(viewDeal, { enabled: autoAdvanceEnabled(), minReadiness: autoAdvanceMinReadiness() });
+  const reasons = holdsBlockingAdvance(viewDeal, viewDeal?.autoAdvanceHoldContext);
   return {
     ...view,
     minReadiness: autoAdvanceMinReadiness(),
-    history: historyOf(deal),
-    signingText: signingOf(deal),
+    history: historyOf(viewDeal),
+    signingText: signingOf(viewDeal),
     hold: holdPayload(reasons),
     autoAdvanceHold: holdPayload(reasons),
   };

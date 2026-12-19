@@ -14,12 +14,14 @@ import { DealDeskLender } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
 import { analyzeDeal } from './analysis';
 import { manualMoveBackActive } from './autoAdvanceHolds';
+import { applyPendingSet, fiAdvanceProblems, fiGateMessage } from './completeness';
+import { isCashDeal } from './constants';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
 import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
 import { getSettings, Actor } from './access';
-import { transition, postSystemMessage } from './queue';
-import { multiTradeEnabled, purchaseContractEnabled } from './flags';
+import { transition, postSystemMessage, postSystemMessageOnce } from './queue';
+import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { vehicleLabel } from './serialize';
 import { tradeTotals } from './trades';
 import { emitToUser } from './realtime';
@@ -29,6 +31,19 @@ import { applyFundingNotes, selectedLenderWithPoi } from './fundingNotes';
 const running = new Set<string>();
 /** True while this server process is running the Deal Builder for the deal. */
 export const isAnalysisRunning = (dealId: string) => running.has(dealId);
+
+/** Cash and purchase-contract packet gaps stay labeled needed items after the builder finishes. */
+export function cashBuilderNeededMessage(problems: Array<{ code?: string; label?: string }>): string {
+  if (problems.length === 1 && problems[0]?.code === 'payment_method') {
+    return 'Deal Builder finished the cash totals. Pick the payment method (cash, check, cashier\'s check, or card).';
+  }
+  const labels = problems.map((item) =>
+    item.code === 'payment_method' ? 'payment method (cash, check, cashier\'s check, or card)' : item.label || item.code || 'item',
+  );
+  return labels.length
+    ? `Deal Builder finished. Still needed: ${labels.join(', ')}.`
+    : 'Deal Builder finished. A few desk items are still needed.';
+}
 
 function setPath(obj: any, path: string, value: unknown) {
   const keys = path.split('.');
@@ -109,7 +124,7 @@ async function runPipeline(dealId: string, actor: Actor) {
       }
     } catch (err) {
       console.error('[deal-desk] extraction failed — continuing with entered data', err);
-      await postSystemMessage(deal, 'Could not read the documents automatically. Continuing with the entered data.', 'ai');
+      await postSystemMessageOnce(deal, 'Could not read the documents automatically. Continuing with the entered data.', 'ai');
     }
   }
 
@@ -169,6 +184,28 @@ async function runPipeline(dealId: string, actor: Actor) {
   const blocked = doesntQualify?.length || 0;
   const heldStage = manualMoveBackActive(fresh) ? String(fresh.autoAdvance?.manualMoveBack?.to || '') : '';
   const returnStage = heldStage === 'picked_up' || heldStage === 'structured' ? heldStage : 'structured';
+  const pendingDeal = applyPendingSet(fresh, mergeSet);
+  const cashLike = isCashDeal(pendingDeal) || isPurchaseContract(pendingDeal);
+  const gate = returnStage === 'structured' ? fiGateMessage(fresh, 'processing', 'structured', mergeSet) : null;
+  if (cashLike && gate) {
+    const problems = fiAdvanceProblems(pendingDeal);
+    const needed = cashBuilderNeededMessage(problems);
+    const held = await transition(fresh, 'picked_up', null, {
+      set: {
+        ...mergeSet,
+        analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
+        lenderMatches: [],
+        ...(rulesOn ? { doesntQualify: [] } : {}),
+      },
+      unset: rulesOn ? [] : ['doesntQualify'],
+      action: 'analysis_completed',
+      meta: { readiness: tracked.readiness, heldFor: problems.map((item) => item.code), cashDeal: isCashDeal(pendingDeal) },
+      quietConflict: true,
+    });
+    if (held) await postSystemMessageOnce(held, needed, 'ai');
+    progress('done');
+    return;
+  }
   const structured = await transition(fresh, returnStage, null, {
     set: {
       ...mergeSet,

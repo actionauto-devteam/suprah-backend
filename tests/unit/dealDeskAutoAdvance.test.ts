@@ -169,6 +169,24 @@ describe('stage decisions', () => {
     expect(second.blockers).toEqual([]);
   });
 
+  test('a cash deal waiting on a payment method does not re-run the builder after totals are in', () => {
+    const cash = {
+      ...named,
+      stage: 'picked_up',
+      vehicle: { year: 2016, make: 'Toyota', model: 'Camry', stockNumber: 'C9', price: 9000 },
+      fourSquare: { purchaseType: 'cash', salePrice: 9000 },
+      creditApp: {},
+      documents: [{ kind: 'drivers_license' }],
+      analysis: { computedAt: new Date(), readiness: 94, amountFinanced: 0 },
+      lenderMatches: [],
+    };
+    const decision = decideAdvance(cash);
+    expect(decision.action).toBe('wait');
+    expect(decision.blockers.map((item) => item.code)).toContain('payment_method');
+    expect(decision.blockers.some((item) => /payment method/i.test(item.label))).toBe(true);
+    expect(autoAdvanceStatus(cash).label).toMatch(/payment method/i);
+  });
+
   test('a cash deal can reach ready for F&I without a lender, rate, term, or payment', () => {
     const cash = {
       ...named,
