@@ -7,6 +7,8 @@ import { creditAppReceived, missingItems } from './completeness';
 import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
+import { duplicateStockWarningEnabled } from './duplicateStock';
+import type { DuplicateStockHit } from './duplicateStock';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -23,6 +25,13 @@ export function vehicleLabel(v: any): string {
 
 export function customerName(c: any): string {
   return [c?.firstName, c?.lastName].filter(Boolean).join(' ').trim() || 'Unnamed customer';
+}
+
+/** Drop the internal stock key so deal payloads stay the same shape. */
+function publicVehicle(vehicle: any) {
+  if (!vehicle || typeof vehicle !== 'object' || !('stockKey' in vehicle)) return vehicle || {};
+  const { stockKey: _hidden, ...rest } = vehicle;
+  return rest;
 }
 
 /** Compact shape for queue lists, boards and socket broadcasts. */
@@ -114,7 +123,7 @@ function exposedFourSquare(fourSquare: any) {
   return rest;
 }
 
-export function toDealSummary(d: any) {
+export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean }) {
   const best = (d.lenderMatches || []).find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
@@ -162,19 +171,23 @@ export function toDealSummary(d: any) {
     updatedAt: d.updatedAt,
     lastActivityAt: d.lastActivityAt,
     ...flagFields(d),
+    ...(duplicateStockWarningEnabled() && options && 'hasDuplicateStock' in options
+      ? { hasDuplicateStock: !!options.hasDuplicateStock }
+      : {}),
   };
 }
 
 /** Full deal for the workspace page. */
-export function toDealDetail(d: any) {
+export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[] }) {
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
+  const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {
-    ...toDealSummary(plain),
+    ...toDealSummary(plain, showDuplicates ? { hasDuplicateStock: options!.duplicateStock!.length > 0 } : undefined),
     worksheet: plain.worksheet || {},
     customer: plain.customer || {},
     coBuyer: plain.coBuyer || {},
-    vehicle: plain.vehicle || {},
+    vehicle: publicVehicle(plain.vehicle),
     tradeIn: exposedTradeIn(plain.tradeIn),
     fourSquare: exposedFourSquare(plain.fourSquare),
     creditApp: { ...creditApp, ssnMasked: maskSsn(creditApp.ssnLast4), hasFullSsn: !!_drop },
@@ -217,6 +230,7 @@ export function toDealDetail(d: any) {
     cancelReason: plain.cancelReason,
     declineReason: plain.declineReason || undefined,
     depositRequested: !!plain.depositRequested,
+    ...(showDuplicates ? { duplicateStock: options!.duplicateStock } : {}),
     deposit: plain.deposit
       ? {
           amount: plain.deposit.amount ?? undefined,

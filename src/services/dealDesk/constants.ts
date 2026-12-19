@@ -95,6 +95,15 @@ export const OPEN_STAGES: DealStage[] = [
 
 export const CLOSED_STAGES: DealStage[] = ['signed', 'funded', 'cancelled'];
 
+/**
+ * Deals that still hold a stock number. Funded and cancelled have released
+ * the car. Draft and signed still hold it, so this is wider than OPEN_STAGES.
+ * Dead is not a stage: callers also require `dead.at` to be empty.
+ */
+export const STOCK_HOLDING_STAGES: DealStage[] = DEAL_STAGES.filter(
+  (stage) => stage !== 'funded' && stage !== 'cancelled',
+);
+
 /** Default target minutes per stage (green until target, amber to 2×, red after). */
 export const DEFAULT_SLA_MINUTES: Partial<Record<DealStage, number>> = {
   submitted: 10,
