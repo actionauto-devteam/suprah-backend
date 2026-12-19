@@ -9,6 +9,7 @@
  * DEAL_DESK_APPROVAL_TRACKING — freeze F&I predictions and score outcomes.
  * DEAL_DESK_AUTO_ADVANCE — move a qualifying deal to Ready for F&I.
  * DEAL_DESK_ALTERNATIVES — save other structures when the deal does not qualify.
+ * DEAL_DESK_MENTION_PUSH — push when someone is @mentioned in a deal thread.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
@@ -30,6 +31,11 @@ export function dcHandoffEnabled(): boolean {
 
 export function approvalTrackingEnabled(): boolean {
   return envEnabled('DEAL_DESK_APPROVAL_TRACKING');
+}
+
+/** Push notification when a deal-thread message @mentions someone. On unless disabled. */
+export function dealDeskMentionPushEnabled(): boolean {
+  return envEnabled('DEAL_DESK_MENTION_PUSH');
 }
 
 /** True only while the purchase-contract flag is on and the deal is that type. */
