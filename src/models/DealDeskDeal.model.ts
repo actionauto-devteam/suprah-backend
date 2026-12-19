@@ -232,6 +232,10 @@ export interface IDealDeskDeal extends Document {
     docFee?: number;
     otherFees?: number;
     taxRate?: number;
+    /** Where fourSquare.taxRate came from. Staff edits stay `manual`. */
+    taxRateSource?: 'buyer-locality' | 'settings-default' | 'manual';
+    /** Utah city or county name when taxRateSource is buyer-locality, e.g. Lehi. */
+    taxLocality?: string | null;
     downPayment?: number;
     backendProducts?: number;
     desiredPayment?: number;
@@ -753,6 +757,8 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       docFee: Number,
       otherFees: Number,
       taxRate: Number,
+      taxRateSource: { type: String, enum: ['buyer-locality', 'settings-default', 'manual'] },
+      taxLocality: { type: String, trim: true },
       downPayment: Number,
       backendProducts: Number,
       desiredPayment: Number,

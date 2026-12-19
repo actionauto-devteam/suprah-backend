@@ -9,6 +9,7 @@ import { orgIdVariants } from '../../utils/crmStaff';
 import { canViewDeal, Actor, Roles } from './access';
 import { logEvent } from './queue';
 import { emitDealChanged } from './realtime';
+import { syncDealLocalityTax } from './localityTax';
 
 const FINISHED_STAGES = ['funded', 'cancelled'];
 const PLACEHOLDER_NAME = /^unknown$/i;
@@ -120,7 +121,7 @@ export function dealSeedFromLead(
   const email = lead?.identityEmailExcluded ? undefined : text(lead?.email, 160)?.toLowerCase();
   const dob = customer?.dateOfBirth ? new Date(customer.dateOfBirth) : null;
   const vehicle = vehicleOf(lead, inventory);
-  return {
+  const seed = {
     customer: compact({
       firstName: nameOf(lead?.firstName),
       lastName: nameOf(lead?.lastName),
@@ -138,6 +139,8 @@ export function dealSeedFromLead(
       docFee: typeof settings.defaultDocFee === 'number' ? settings.defaultDocFee : undefined,
     }),
   };
+  syncDealLocalityTax(seed, { defaultTaxRate: typeof settings.defaultTaxRate === 'number' ? settings.defaultTaxRate : 7.25 });
+  return seed;
 }
 
 export async function startDealForLead(

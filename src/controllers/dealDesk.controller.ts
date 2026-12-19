@@ -65,6 +65,7 @@ import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
 import { startDealForLead } from '../services/dealDesk/fromLead';
+import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
 import { submitProblems } from '../services/dealDesk/submit';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
@@ -573,7 +574,27 @@ export const stockCheck = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, roles, actor } = await loadDeal(req);
+  const { deal, roles, actor, settings } = await loadDeal(req);
+  if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate })) {
+    if (deal.analysis?.computedAt) {
+      await deal.save();
+      const recomputed = await recomputeNumbers(String(deal._id));
+      if (recomputed) {
+        const [messages, events] = await Promise.all([
+          DealDeskMessage.find({ dealId: recomputed._id }).sort({ createdAt: -1 }).limit(300).lean(),
+          DealDeskEvent.find({ dealId: recomputed._id }).sort({ createdAt: -1 }).limit(500).lean(),
+        ]);
+        return ok(res, {
+          deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
+          messages: messages.reverse().map(toMessageDTO),
+          events: (events as any[]).map((e) => ({ id: String(e._id), action: e.action, actorName: e.actorName, from: e.from, to: e.to, meta: e.meta, createdAt: e.createdAt })),
+          permissions: permissionsFor(recomputed, actor, roles),
+        });
+      }
+    } else {
+      await deal.save();
+    }
+  }
   const [messages, events] = await Promise.all([
     DealDeskMessage.find({ dealId: deal._id }).sort({ createdAt: -1 }).limit(300).lean(),
     // everyone who can open the deal can read its full log of changes
@@ -676,7 +697,7 @@ function basePermissions(deal: any, actor: any, roles: any) {
 /* ───────────────────────── deals: write ───────────────────────── */
 
 export const createDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { actor, roles } = await contextFromRequest(req);
+  const { actor, roles, settings } = await contextFromRequest(req);
   const input = parseDealInput(req.body || {});
   if (input.creditApp?.ssn) {
     try { await ensurePiiKeysReady(); } catch { /* last 4 digits still stored */ }
@@ -705,6 +726,11 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
     lastActivityAt: now,
   });
   deal.set(set);
+  syncDealLocalityTax(deal, {
+    defaultTaxRate: settings.defaultTaxRate,
+    incomingTaxRate: deal.fourSquare?.taxRate,
+    taxRateProvided: deal.fourSquare?.taxRate != null,
+  });
   const override = req.body?.override === true || req.body?.override === 'true';
   const { assertVehicleAssignable } = await import('../services/dealDesk/vehicleSoldGuard');
   await assertVehicleAssignable(
@@ -744,7 +770,7 @@ export const startDealFromLead = asyncHandler(async (req: Request, res: Response
 });
 
 export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, actor, roles } = await loadDeal(req);
+  const { deal, actor, roles, settings } = await loadDeal(req);
   const perms = permissionsFor(deal, actor, roles);
   if (!perms.edit) throw new ApiError(403, 'You can’t edit this deal at its current stage.');
   const input = parseDealInput(req.body || {});
@@ -752,6 +778,8 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
     try { await ensurePiiKeysReady(); } catch { /* last 4 digits still stored */ }
   }
   const beforeStock = deal.vehicle?.stockNumber;
+  const previousTaxRate = deal.fourSquare?.taxRate;
+  const previousTaxSource = deal.fourSquare?.taxRateSource;
   const { set, unset } = buildDealSet(input, req, deal);
   const stockChanged = updateChangesStock(beforeStock, set, unset);
   const vinTouched = Object.prototype.hasOwnProperty.call(set, 'vehicle.vin') || unset.includes('vehicle.vin');
@@ -782,6 +810,13 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   const changedKeys = allowed;
   for (const k of allowed) deal.set(k, set[k]);
   for (const k of unset) deal.set(k, undefined);
+  syncDealLocalityTax(deal, {
+    defaultTaxRate: settings.defaultTaxRate,
+    previousTaxRate,
+    previousSource: previousTaxSource,
+    incomingTaxRate: Object.prototype.hasOwnProperty.call(set, 'fourSquare.taxRate') ? Number(set['fourSquare.taxRate']) : undefined,
+    taxRateProvided: Object.prototype.hasOwnProperty.call(set, 'fourSquare.taxRate'),
+  });
   deal.lastActivityAt = new Date();
   await deal.save();
   if (changes.length) await logEvent(deal, actor, 'edited', { fields: changedKeys.filter((k) => !k.includes('ssn')), changes });
