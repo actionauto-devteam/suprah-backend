@@ -214,6 +214,7 @@ describe('DTI caps', () => {
     ]));
     expect(missing).toHaveLength(PARTNER_LENDERS.length - withCaps.length);
     expect(programHasDtiCap(PARTNER_LENDERS.find((program) => program.partnerKey === 'ridgeline-fcu'))).toBe(false);
+    expect(programHasDtiCap(PARTNER_LENDERS.find((program) => program.partnerKey === 'uccu'))).toBe(false);
   });
 
   test('75% DTI does not suggest Ridgeline when its cap is below 75', () => {
@@ -235,18 +236,18 @@ describe('DTI caps', () => {
     const blocked = capped.doesntQualify?.find((match) => match.partnerKey === 'ridgeline-fcu');
     expect(blocked).toBeTruthy();
     expect(blocked!.dti!).toBeGreaterThanOrEqual(75);
-    expect(blocked!.maxDti).toBeLessThan(75);
-    expect(blocked!.reasons[0]).toBe(dtiOverCapReason(blocked!.dti!, blocked!.name, blocked!.maxDti!));
+    expect(blocked!.maxDti).toBe(50);
     expect(blocked!.reasons[0]).toMatch(/^DTI [\d.]+% over Ridgeline Federal Credit Union cap 50%$/);
     expect(capped.lenderMatches.find((match) => match.partnerKey === 'ridgeline-fcu')).toBeUndefined();
     expect(capped.lenderMatches.map((match) => match.name)).toEqual(['Open CU']);
 
     const open = analyzeDeal(heavy, [{ ...ridgeline, _id: 'ridge' }, other] as any, { now, rankingV2: true, lenderRules: false });
     const suggested = open.lenderMatches.find((match) => match.partnerKey === 'ridgeline-fcu');
-    expect(suggested?.maxDti).toBeNull();
-    expect(suggested?.fit).not.toBe('fail');
+    expect(suggested?.maxDti).toBe(43);
+    expect(suggested?.reasons[0]).toBe('DTI above 43% — case-by-case exception (team guidance (unverified))');
     expect(open.doesntQualify || []).toEqual([]);
-    expect(open.warnings?.find((warning) => warning.code === 'dti_cap_unknown')?.message).toMatch(/Ridgeline Federal Credit Union/);
+    expect(open.lenderMatches.map((match) => match.partnerKey || match.name)).toEqual(['Open CU', 'ridgeline-fcu']);
+    expect(open.warnings?.find((warning) => warning.code === 'dti_cap_unknown')).toBeUndefined();
   });
 
   test('a cap that lives only on the lender rule blocks, and an unknown DTI does not', () => {

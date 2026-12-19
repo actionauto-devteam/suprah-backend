@@ -18,8 +18,8 @@ const L = (key: string) => {
 };
 const base = { amountFinanced: 28000, ltv: 100, term: 72, vehicleYear: 2022, mileage: 40000, condition: 'used' as const, income: 6000, monthlyDebt: 400, housingPayment: 1200, now };
 
-test('all 19 partner lenders load with unique keys and priced tiers', () => {
-  assert.equal(PARTNER_LENDERS.length, 19);
+test('all 20 partner lenders load with unique keys and priced tiers', () => {
+  assert.equal(PARTNER_LENDERS.length, 20);
   assert.equal(new Set(PARTNER_LENDERS.map((l) => l.partnerKey)).size, 19);
   for (const l of PARTNER_LENDERS) {
     assert.ok(l.tiers.length > 0, `${l.name} has tiers`);

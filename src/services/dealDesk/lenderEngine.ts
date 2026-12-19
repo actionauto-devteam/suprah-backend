@@ -24,6 +24,8 @@ export interface MatchInput {
   amountFinanced: number;
   ltv?: number;
   term: number;
+  /** First-time buyer, used only by flat rules that name that condition. */
+  firstTimeBuyer?: boolean;
   /** Monthly income + debts for DTI/PTI (all optional). */
   income?: number;
   monthlyDebt?: number;
@@ -96,6 +98,7 @@ function flatFor(lender: LenderProgram, input: MatchInput, amount: number, term:
     if (r.maxMileage != null && has(m) && m > r.maxMileage) return false;
     if (r.minMileage != null && !(has(m) && m >= r.minMileage)) return false;
     if (r.minTerm != null && term < r.minTerm) return false;
+    if (r.firstTimeBuyer != null && input.firstTimeBuyer !== r.firstTimeBuyer) return false;
     return true;
   });
   if (!rule) return { flat: 0, pct: 0 };
@@ -210,7 +213,9 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
           (a.maxYear == null || (has(year) && year <= a.maxYear)) &&
           (a.minAge == null || (has(age) && age >= a.minAge)) &&
           (a.minMileage == null || (has(input.mileage) && input.mileage >= a.minMileage)) &&
-          (a.minLtv == null || (has(input.ltv) && input.ltv > a.minLtv)),
+          (a.minLtv == null || (has(input.ltv) && input.ltv > a.minLtv)) &&
+          (a.minTerm == null || term >= a.minTerm) &&
+          (a.maxTerm == null || term <= a.maxTerm),
       );
       const byGroup = new Map<string, (typeof adds)[number]>();
       for (const a of adds) {

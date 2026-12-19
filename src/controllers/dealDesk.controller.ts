@@ -1664,6 +1664,7 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
       amountBeforeBackend: amount,
       dtiInputsKnown: (q.income || 0) > 0 && (q.monthlyDebt != null || q.housingPayment != null),
       useLenderRules: rulesOn,
+      creditScore: q.score ?? null,
     });
     kept = applied.matches;
     blocked = applied.doesntQualify;

@@ -8,8 +8,21 @@
  * first, and a near-tie breaks toward the lower payment.
  *
  * DTI caps come from the priced tier, the lender, or the saved lender rule.
- * Null means the cap was never documented — the lender is not blocked.
+ * A documented cap from a rate sheet, lender config, or saved rule stays a
+ * hard limit. Dillon Turner's 43% credit-union default and the bank score
+ * bands are team guidance (unverified): they never exclude a lender. They
+ * only rank it lower and add a warning. Finance companies with no cap stay
+ * uncapped.
  */
+
+/** Unverified team guidance, not a rate-sheet cap. */
+export const TEAM_GUIDANCE_SOURCE = 'team guidance (unverified)';
+/** Credit-union default used only when the sheet and the rule have no cap. */
+export const CREDIT_UNION_DTI_DEFAULT = 43;
+/** Banks have no fixed cap. Above this guide, rank lower and ask for strong credit. */
+export const BANK_DTI_GUIDE = 43;
+/** Credit-union exceptions sort after every lender with no DTI demotion. */
+export const CU_DTI_EXCEPTION_PENALTY = 100;
 import { round2 } from './calc';
 
 export const DEFAULT_BACKEND_TARGET = 4750;
@@ -65,17 +78,81 @@ export interface RankingMatch {
   rankingRoomMode?: boolean;
   backendTarget?: number;
   rankingExplain?: RankingFactor[];
+  /** Higher sorts later. 0 means DTI did not demote this lender. */
+  dtiPenalty?: number;
+  dtiCapSource?: 'rate_sheet' | 'team guidance (unverified)' | null;
 }
 
 interface CapLender {
   _id?: unknown;
   name?: string;
+  type?: string;
   partnerKey?: string;
   maxLtv?: number | null;
   maxDti?: number | null;
+  dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none' | null;
   tiers?: { label?: string; maxLtv?: number | null; maxDti?: number | null }[];
-  eligibilityRule?: { maxDti?: number | null } | null;
+  eligibilityRule?: { maxDti?: number | null; dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none' | null } | null;
 }
+
+export type LenderKind = 'credit_union' | 'bank' | 'finance_company' | 'other';
+
+/** Stored type wins. A missing type is read from the lender name. */
+export function classifyLender(lender: { type?: string | null; name?: string | null } | null | undefined): LenderKind {
+  const type = String(lender?.type || '').trim().toLowerCase();
+  if (type === 'credit_union') return 'credit_union';
+  if (type === 'bank') return 'bank';
+  if (type === 'subprime' || type === 'captive' || type === 'finance_company') return 'finance_company';
+  const name = String(lender?.name || '').toLowerCase();
+  if (/\buccu\b|credit union|\bfcu\b|\bccu\b|\bcu\b/.test(name)) return 'credit_union';
+  if (/capital one|\bbank\b/.test(name)) return 'bank';
+  if (/portfolio|lending services|finance company|financial/.test(name)) return 'finance_company';
+  return 'other';
+}
+
+/**
+ * Bank guide penalty when DTI is over 43% and the bank has no fixed cap.
+ * 760+ : 1, 720–759 : 2, 660–719 : 4, under 660 or no score : 8.
+ */
+export function bankDtiPenalty(score: number | null | undefined): number {
+  if (score == null || !Number.isFinite(score)) return 8;
+  if (score >= 760) return 1;
+  if (score >= 720) return 2;
+  if (score >= 660) return 4;
+  return 8;
+}
+
+export interface DtiPolicy {
+  cap: number | null;
+  mode: 'hard' | 'soft' | 'guide' | 'none';
+  source: 'rate_sheet' | 'team guidance (unverified)' | null;
+}
+
+export function resolveDtiPolicy(lender: CapLender | null | undefined, tierLabel?: string, useRule = true): DtiPolicy {
+  const documented = resolveMaxDti(lender, tierLabel, useRule);
+  const kind = classifyLender(lender);
+  const modeOverride = (useRule ? lender?.eligibilityRule?.dtiCapMode : undefined) || lender?.dtiCapMode || undefined;
+  if (modeOverride === 'none') return { cap: null, mode: 'none', source: null };
+  if (documented != null) {
+    // A cap written on the sheet, the lender, or the rule is a hard limit.
+    // The unverified 43% guide never replaces it and never excludes anyone.
+    const mode = modeOverride === 'hard' || modeOverride === 'soft' || modeOverride === 'guide' ? modeOverride : 'hard';
+    return { cap: documented, mode, source: 'rate_sheet' };
+  }
+  if (modeOverride === 'guide' || (kind === 'bank' && modeOverride !== 'hard' && modeOverride !== 'soft')) {
+    return { cap: null, mode: 'guide', source: TEAM_GUIDANCE_SOURCE };
+  }
+  if (kind === 'credit_union' || modeOverride === 'soft') {
+    return { cap: CREDIT_UNION_DTI_DEFAULT, mode: 'soft', source: TEAM_GUIDANCE_SOURCE };
+  }
+  return { cap: null, mode: 'none', source: null };
+}
+
+export function cuDtiExceptionReason(cap: number): string {
+  return `DTI above ${formatPct(cap)}% — case-by-case exception (${TEAM_GUIDANCE_SOURCE})`;
+}
+
+export const BANK_DTI_WARNING = `DTI above 43% — needs strong credit (${TEAM_GUIDANCE_SOURCE})`;
 
 const finite = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
 
@@ -177,6 +254,24 @@ function resolvedMaxLtv(match: RankingMatch, lender: CapLender | undefined): num
   return fromLender != null && fromLender > 0 ? fromLender : null;
 }
 
+function dtiOnlyFail(match: RankingMatch): boolean {
+  if (match.fit !== 'fail') return false;
+  const reasons = match.reasons || [];
+  return reasons.length > 0 && reasons.every((line) => /^DTI /.test(line) || /case-by-case exception|needs strong credit/.test(line));
+}
+
+function softenCreditUnionDti<T extends RankingMatch>(match: T, cap: number): T {
+  const reason = cuDtiExceptionReason(cap);
+  const reasons = [reason, ...(match.reasons || []).filter((line) => line !== reason && !/^DTI /.test(line))];
+  const fit = match.fit === 'fail' && !dtiOnlyFail(match) ? 'fail' : 'stretch';
+  return { ...match, fit, reasons, maxDti: cap, dtiPenalty: CU_DTI_EXCEPTION_PENALTY };
+}
+
+function markBankDti<T extends RankingMatch>(match: T, score: number | null | undefined): T {
+  const reasons = [BANK_DTI_WARNING, ...(match.reasons || []).filter((line) => line !== BANK_DTI_WARNING)];
+  return { ...match, reasons, dtiPenalty: bankDtiPenalty(score), dtiCapSource: TEAM_GUIDANCE_SOURCE };
+}
+
 function blockForDti<T extends RankingMatch>(match: T, reason: string): T {
   const reasons = [reason, ...(match.reasons || []).filter((line) => line !== reason && !/^DTI [\d.]+% over /.test(line))];
   const prev = match.eligibility;
@@ -261,6 +356,8 @@ function compareHeadroomFallback(a: RankingMatch, b: RankingMatch): number {
 export function compareRankingV2(a: RankingMatch, b: RankingMatch): number {
   if ((a.fit === 'fail') !== (b.fit === 'fail')) return a.fit === 'fail' ? 1 : -1;
   if (!!a.estimateOnly !== !!b.estimateOnly) return a.estimateOnly ? 1 : -1;
+  const dtiOrder = (a.dtiPenalty || 0) - (b.dtiPenalty || 0);
+  if (dtiOrder) return dtiOrder;
   const roomMode = !!(a.rankingRoomMode || b.rankingRoomMode);
   if (roomMode) {
     const leftRoom = !!a.hasBackendRoom;
@@ -291,6 +388,7 @@ export interface RankingInput<T extends RankingMatch> {
   /** When false, a cap stored only on the eligibility rule is ignored. */
   useLenderRules?: boolean;
   target?: number;
+  creditScore?: number | null;
 }
 
 /**
@@ -312,7 +410,8 @@ export function applyDealBuilderRanking<T extends RankingMatch>(input: RankingIn
   const stamp = (match: T): T => {
     const lender = findLender(input.lenders, match);
     const maxLtv = resolvedMaxLtv(match, lender);
-    const maxDti = resolveMaxDti(lender, match.tierLabel, useRules);
+    const policy = resolveDtiPolicy(lender, match.tierLabel, useRules);
+    const maxDti = policy.cap;
     const ltv = bookKnown ? input.dealLtv : null;
     const backendHeadroom = dollarBackendHeadroom(maxLtv, bookValue, input.amountBeforeBackend);
     const reasons = [...(match.reasons || [])];
@@ -320,24 +419,34 @@ export function applyDealBuilderRanking<T extends RankingMatch>(input: RankingIn
       reasons.push('LTV unknown (no book value)');
     }
     const dti = input.dtiInputsKnown && finite(match.dti) != null ? (match.dti as number) : null;
-    return { ...match, reasons, maxLtv, maxDti, ltv, dti, backendHeadroom };
+    return { ...match, reasons, maxLtv, maxDti, ltv, dti, backendHeadroom, dtiCapSource: policy.source, dtiPenalty: 0, dtiPolicy: policy };
   };
 
   const kept: T[] = [];
   const blocked: T[] = [];
+  const applyDti = (match: T, alreadyBlocked: boolean): { match: T; blocked: boolean } => {
+    const policy = (match as T & { dtiPolicy?: DtiPolicy }).dtiPolicy || resolveDtiPolicy(findLender(input.lenders, match), match.tierLabel, useRules);
+    const dti = match.dti;
+    if (!input.dtiInputsKnown || dti == null) return { match, blocked: alreadyBlocked };
+    if (policy.mode === 'hard' && policy.cap != null && dti > policy.cap) {
+      return { match: blockForDti(match, dtiOverCapReason(dti, match.name, policy.cap)), blocked: true };
+    }
+    if (policy.mode === 'soft' && policy.cap != null && dti > policy.cap) {
+      return { match: softenCreditUnionDti(match, policy.cap), blocked: alreadyBlocked };
+    }
+    if (policy.mode === 'guide' && dti > BANK_DTI_GUIDE) {
+      return { match: markBankDti(match, input.creditScore), blocked: alreadyBlocked };
+    }
+    return { match, blocked: alreadyBlocked };
+  };
   for (const match of input.matches) {
-    let next = stamp(match);
-    if (input.dtiInputsKnown && next.maxDti != null && next.dti != null && next.dti > next.maxDti) {
-      blocked.push(blockForDti(next, dtiOverCapReason(next.dti, next.name, next.maxDti)));
-    } else kept.push(next);
+    const decided = applyDti(stamp(match), false);
+    if (decided.blocked) blocked.push(decided.match);
+    else kept.push(decided.match);
   }
   for (const match of input.doesntQualify || []) {
-    let next = stamp(match);
-    if (input.dtiInputsKnown && next.maxDti != null && next.dti != null && next.dti > next.maxDti) {
-      const reason = dtiOverCapReason(next.dti, next.name, next.maxDti);
-      if (!(next.reasons || []).includes(reason)) next = blockForDti(next, reason);
-    }
-    blocked.push(next);
+    const decided = applyDti(stamp(match), true);
+    blocked.push(decided.match);
   }
 
   const pool = kept.filter((match) => match.fit !== 'fail' && !match.estimateOnly);
@@ -353,7 +462,9 @@ export function applyDealBuilderRanking<T extends RankingMatch>(input: RankingIn
     .sort((a, b) => a.name.localeCompare(b.name))
     .map((match) => ({ ...match, rankingExplain: buildRankingExplain(match, { target, roomMode }) }));
 
-  const missing = explained.filter((match) => match.fit !== 'fail' && match.maxDti == null).map((match) => match.name);
+  const missing = explained
+    .filter((match) => match.fit !== 'fail' && match.maxDti == null && match.dtiCapSource !== TEAM_GUIDANCE_SOURCE)
+    .map((match) => match.name);
   if (missing.length) {
     warnings.push({
       code: DTI_CAP_UNKNOWN_CODE,
