@@ -22,7 +22,7 @@ import { customerStatusAutoTextEnabled, customerStatusEnabled } from './flags';
 import { isWithinSendingHours } from '../../utils/sendingWindow';
 
 let started = false;
-const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false, statusText: false };
+const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false, statusText: false, sold: false };
 
 export { AUTO_ADVANCE_SWEEP_MS };
 
@@ -86,6 +86,11 @@ async function advanceTick() {
   await autoAdvanceSweep();
 }
 
+async function soldTick() {
+  const { sweepVehicleSold } = await import('./vehicleSoldGuard');
+  await sweepVehicleSold();
+}
+
 async function slaTick() {
   const open = await DealDeskDeal.find({ stage: { $in: OPEN_STAGES.filter((s) => s !== 'offered') }, 'dead.at': null })
     .select('_id organizationId stage stageEnteredAt slaNotifiedStage dealNumber customer vehicle salesperson reviewer financeManager offer analysis offerAttempts escalatedAt documents timestamps createdAt updatedAt lastActivityAt source')
@@ -127,6 +132,8 @@ export function startDealDeskScheduler() {
     setInterval(() => guarded('stuck', stuckProcessingTick), 60000),
     setInterval(() => guarded('advance', advanceTick), AUTO_ADVANCE_SWEEP_MS),
     setInterval(() => guarded('statusText', customerStatusTextTick), 60000),
+    setInterval(() => guarded('sold', soldTick), 60_000),
   ];
   timers.forEach((t) => (t as any).unref?.());
+  setImmediate(() => guarded('sold', soldTick));
 }

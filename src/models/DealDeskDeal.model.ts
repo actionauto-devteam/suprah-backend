@@ -131,7 +131,7 @@ export interface IDealDeskDeal extends Document {
     address?: { street?: string; city?: string; state?: string; zip?: string };
     leadId?: Types.ObjectId;
   };
-  coBuyer?: {
+    coBuyer?: {
     present?: boolean;
     firstName?: string;
     lastName?: string;
@@ -144,6 +144,7 @@ export interface IDealDeskDeal extends Document {
     jobTitle?: string;
     employmentMonths?: number;
     relationship?: string;
+    creditScore?: number;
   };
   vehicle: {
     vin?: string;
@@ -404,6 +405,57 @@ export interface IDealDeskDeal extends Document {
     updatedAt?: Date;
     pendingAutoText?: boolean;
   } | null;
+  /** Set when this deal's unit sold on another deal or left inventory. */
+  vehicleSold?: {
+    stockNumber?: string | null;
+    vin?: string | null;
+    soldOnDealId?: string | null;
+    soldOnDealNumber?: number | null;
+    source?: 'deal' | 'inventory' | 'dealerscloud';
+    at: Date;
+    resolvedAt?: Date | null;
+    notifiedAt?: Date | null;
+    notifyKey?: string | null;
+  } | null;
+  turnCar?: {
+    originalVehicle?: Record<string, unknown> | null;
+    chosenVehicleId?: string | null;
+    optionsCount?: number;
+    chosenAt?: Date | null;
+    chosenBy?: IDealPersonRef | null;
+    source?: 'staff' | 'customer_pick';
+    sold?: boolean | null;
+    offeredAt?: Date | null;
+    notifiedAt?: Date | null;
+    notifyKey?: string | null;
+    lowestPayment?: number | null;
+  } | null;
+  turnCarsCache?: {
+    fingerprint?: string;
+    generatedAt?: Date;
+    options?: Record<string, unknown>[];
+    facets?: { bodyType?: string[] };
+  } | null;
+  turnCarsLink?: {
+    tokenHash?: string;
+    createdAt?: Date;
+    expiresAt?: Date;
+    revokedAt?: Date | null;
+    createdBy?: IDealPersonRef;
+    showRates?: boolean;
+    showCreditDetails?: boolean;
+    views?: number;
+    firstViewedAt?: Date | null;
+    lastViewedAt?: Date | null;
+    shareMethod?: 'text' | 'copy' | 'in_person' | null;
+    sharedAt?: Date | null;
+    lastTextedAt?: Date | null;
+    tokenEncrypted?: string | null;
+    version?: number;
+    updatedAt?: Date | null;
+    lastViewedVehicleIds?: string[];
+  } | null;
+  customerPick?: { vehicleId?: string; at?: Date } | null;
   lastActivityAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -577,6 +629,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       jobTitle: String,
       employmentMonths: Number,
       relationship: String,
+      creditScore: Number,
     },
     vehicle: {
       vin: { type: String, trim: true, uppercase: true },
@@ -870,6 +923,83 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       ),
       default: undefined,
     },
+    vehicleSold: {
+      type: new Schema(
+        {
+          stockNumber: String,
+          vin: String,
+          soldOnDealId: String,
+          soldOnDealNumber: Number,
+          source: { type: String, enum: ['deal', 'inventory', 'dealerscloud'] },
+          at: Date,
+          resolvedAt: Date,
+          notifiedAt: Date,
+          notifyKey: String,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    turnCar: {
+      type: new Schema(
+        {
+          originalVehicle: Schema.Types.Mixed,
+          chosenVehicleId: String,
+          optionsCount: Number,
+          chosenAt: Date,
+          chosenBy: PersonRef,
+          source: { type: String, enum: ['staff', 'customer_pick'] },
+          sold: Boolean,
+          offeredAt: Date,
+          notifiedAt: Date,
+          notifyKey: String,
+          lowestPayment: Number,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    turnCarsCache: {
+      type: new Schema(
+        {
+          fingerprint: String,
+          generatedAt: Date,
+          options: { type: [Schema.Types.Mixed], default: undefined },
+          facets: { bodyType: [String] },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    turnCarsLink: {
+      type: new Schema(
+        {
+          tokenHash: { type: String, select: false },
+          createdAt: Date,
+          expiresAt: Date,
+          revokedAt: Date,
+          createdBy: PersonRef,
+          showRates: Boolean,
+          showCreditDetails: Boolean,
+          views: { type: Number, default: 0 },
+          firstViewedAt: Date,
+          lastViewedAt: Date,
+          shareMethod: { type: String, enum: ['text', 'copy', 'in_person'] },
+          sharedAt: Date,
+          lastTextedAt: Date,
+          tokenEncrypted: { type: String, select: false },
+          version: { type: Number, default: 1 },
+          updatedAt: Date,
+          lastViewedVehicleIds: { type: [String], default: undefined },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    customerPick: {
+      type: new Schema({ vehicleId: String, at: Date }, { _id: false }),
+      default: undefined,
+    },
     lastActivityAt: { type: Date, default: Date.now },
   },
   { timestamps: true, collection: 'dealdesk_deals' },
@@ -921,6 +1051,18 @@ DealDeskDealSchema.index(
     name: 'deal_customer_status_pending_text',
     partialFilterExpression: { 'customerStatusLink.pendingAutoText': true },
   },
+);
+DealDeskDealSchema.index(
+  { 'turnCarsLink.tokenHash': 1 },
+  { name: 'turn_cars_link_token', partialFilterExpression: { 'turnCarsLink.tokenHash': { $type: 'string' } } },
+);
+DealDeskDealSchema.index(
+  { organizationId: 1, 'vehicleSold.at': -1 },
+  { name: 'org_vehicle_sold', partialFilterExpression: { 'vehicleSold.at': { $type: 'date' } } },
+);
+DealDeskDealSchema.index(
+  { organizationId: 1, stage: 1, 'vehicle.vin': 1 },
+  { name: 'org_stage_vehicle_vin', partialFilterExpression: { 'vehicle.vin': { $type: 'string' } } },
 );
 
 export default (mongoose.models.DealDeskDeal as mongoose.Model<IDealDeskDeal>) ||

@@ -188,6 +188,11 @@ export async function startDealForLead(
     lastActivityAt: now,
     ...dealSeedFromLead(lead, inventory, customer, settings),
   });
+  const { assertVehicleAssignable } = await import('./vehicleSoldGuard');
+  await assertVehicleAssignable(
+    { organizationId: deal.organizationId, vehicle: deal.vehicle, fourSquare: deal.fourSquare },
+    { isManager: roles.isManager },
+  );
   await deal.save();
   await logEvent(deal, actor, 'created', { source: 'crm', leadId: String(lead._id) });
   emitDealChanged(deal, 'created');

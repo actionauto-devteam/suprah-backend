@@ -178,6 +178,9 @@ async function runPipeline(dealId: string, actor: Actor) {
   if (structured) {
     const { onDealStructured } = await import('./autoAdvance');
     await onDealStructured(structured).catch((err) => console.error('[deal-desk] auto-advance after structure failed', (err as any)?.message || err));
+    const { invalidateTurnCarsCache, maybeComputeTurnCarsAfterBuilder } = await import('./turnCars');
+    invalidateTurnCarsCache(dealId);
+    await maybeComputeTurnCarsAfterBuilder(structured).catch((err) => console.error('[deal-desk] turn cars after structure failed', (err as any)?.message || err));
   }
 }
 
@@ -221,5 +224,12 @@ export async function recomputeNumbers(dealId: string) {
   deal.set('doesntQualify', rulesOn ? doesntQualify || [] : undefined);
   if (deal.selectedLender) deal.set('selectedLender', refreshSelectedLender(deal.selectedLender, lenderMatches, doesntQualify));
   await deal.save();
+  try {
+    const { invalidateTurnCarsCache, maybeComputeTurnCarsAfterBuilder } = await import('./turnCars');
+    invalidateTurnCarsCache(dealId);
+    await maybeComputeTurnCarsAfterBuilder(deal);
+  } catch (err) {
+    console.error('[deal-desk] turn cars after recompute failed', err);
+  }
   return deal;
 }

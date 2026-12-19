@@ -366,6 +366,20 @@ export function evaluateAutoAdvanceHolds(deal: any, ctx?: HoldContext): HoldReas
     pushReason(reasons, 'vehicle_unavailable', ctx.vehicle.status === 'Sold' || lower(ctx.vehicle.status) === 'sold' ? 'Vehicle is sold in inventory' : 'Vehicle is pending sold in inventory');
   }
 
+  const soldFlag = deal?.vehicleSold;
+  if (soldFlag?.at && !soldFlag?.resolvedAt) {
+    if (soldFlag.source === 'deal' || soldFlag.soldOnDealNumber) {
+      pushReason(reasons, 'stock_conflict', `Stock or VIN sold on deal #${soldFlag.soldOnDealNumber || soldFlag.soldOnDealId || ''}`.trim());
+    }
+    pushReason(
+      reasons,
+      'vehicle_unavailable',
+      soldFlag.soldOnDealNumber
+        ? `Stock ${soldFlag.stockNumber || deal?.vehicle?.stockNumber || ''} sold on Deal #${soldFlag.soldOnDealNumber}`.trim()
+        : 'The vehicle is sold or pending sold',
+    );
+  }
+
   if (deal?.stage === 'needs_info' || text(deal?.needsInfoNote)) {
     pushReason(reasons, 'needs_info');
   }
