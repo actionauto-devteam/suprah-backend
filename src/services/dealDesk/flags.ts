@@ -10,6 +10,9 @@
  * DEAL_DESK_AUTO_ADVANCE — move a qualifying deal to Ready for F&I.
  * DEAL_DESK_ALTERNATIVES — save other structures when the deal does not qualify.
  * DEAL_DESK_MENTION_PUSH — push when someone is @mentioned in a deal thread.
+ * DEAL_DESK_CUSTOMER_STATUS — customer status link and the public status page.
+ * DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT — text the customer when their status changes.
+ *   This one defaults OFF. It runs only when the env var is exactly `true`.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
@@ -36,6 +39,19 @@ export function approvalTrackingEnabled(): boolean {
 /** Push notification when a deal-thread message @mentions someone. On unless disabled. */
 export function dealDeskMentionPushEnabled(): boolean {
   return envEnabled('DEAL_DESK_MENTION_PUSH');
+}
+
+/** On unless DEAL_DESK_CUSTOMER_STATUS is false, 0, off, or no. */
+export function customerStatusEnabled(): boolean {
+  return envEnabled('DEAL_DESK_CUSTOMER_STATUS');
+}
+
+/**
+ * Off unless DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT is exactly `true`.
+ * Unset, blank, `1`, and `yes` stay off.
+ */
+export function customerStatusAutoTextEnabled(): boolean {
+  return String(process.env.DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT ?? '').trim() === 'true';
 }
 
 /** True only while the purchase-contract flag is on and the deal is that type. */
