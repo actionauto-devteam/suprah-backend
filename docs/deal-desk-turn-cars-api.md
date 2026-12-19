@@ -115,7 +115,9 @@ Salesperson and FM receive a push and a deal-thread system note:
 
 `Deal #301: stock M23011 sold on Deal #323. Pick a new unit or mark the deal Dead if the customer is out.`
 
-Push opens `/crm/deal-desk/<dealId>`. Sweeps do not re-notify the same conflict (`notifyKey`).
+Push opens `/crm/deal-desk/<dealId>`. Sweeps do not re-notify the same conflict (`notifyKey`). The sold-on deal is the funded deal when one exists, otherwise the earliest signed deal, and that attribution stays put. A deal is never flagged by itself or by a deal it was duplicated or merged from. Dead and closed deals are ignored.
+
+Vehicle-sold pushes default on. Mute with `PATCH /api/crm/notifications/preferences` body `{ "vehicleSoldPush": false }` (or add `deal_desk_vehicle_sold` to `mutedTypes`). The server also sends at most one vehicle-sold push per deal per 24 hours. `GET /deals` runs the sold sweep at most once per minute.
 
 ### Create / set vehicle
 

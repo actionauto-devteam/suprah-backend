@@ -416,7 +416,11 @@ export interface IDealDeskDeal extends Document {
     resolvedAt?: Date | null;
     notifiedAt?: Date | null;
     notifyKey?: string | null;
+    notifiedKeys?: string[];
+    lastPushAt?: Date | null;
   } | null;
+  /** Last vehicle-sold push for this deal. Safety cap: one push per 24h. */
+  vehicleSoldLastPushAt?: Date | null;
   turnCar?: {
     originalVehicle?: Record<string, unknown> | null;
     chosenVehicleId?: string | null;
@@ -935,11 +939,14 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
           resolvedAt: Date,
           notifiedAt: Date,
           notifyKey: String,
+          notifiedKeys: { type: [String], default: undefined },
+          lastPushAt: Date,
         },
         { _id: false },
       ),
       default: undefined,
     },
+    vehicleSoldLastPushAt: Date,
     turnCar: {
       type: new Schema(
         {

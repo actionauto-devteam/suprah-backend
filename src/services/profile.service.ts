@@ -12,7 +12,7 @@ import { getIO as getSupraSpaceIO } from '../socket/supraspace.socket';
 import { NotificationPreferences } from '../models/notificationPreferences.schema';
 import { NOTIFICATION_CATEGORIES } from '../models/Notification.model';
 
-const VALID_PREFERENCE_KEYS = new Set<string>([...NOTIFICATION_CATEGORIES, 'mutedTypes']);
+const VALID_PREFERENCE_KEYS = new Set<string>([...NOTIFICATION_CATEGORIES, 'mutedTypes', 'vehicleSoldPush']);
 import { invalidateUserCache } from '../utils/cache.util';
 import { syncAccountPhoneToVerification } from './driverContactSync.service';
 import { isStoredUpload } from '../utils/storedUpload';

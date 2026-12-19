@@ -10,6 +10,8 @@ import { NOTIFICATION_CATEGORIES, NotificationCategory } from './Notification.mo
 // UI grouping of CRM's types specifically.a
 export type NotificationPreferences = Record<NotificationCategory, boolean> & {
   mutedTypes: string[];
+  /** Vehicle-sold Deal Desk pushes. Default on; false mutes that push only. */
+  vehicleSoldPush: boolean;
   // CrmUser ids whose messages always notify this user, even in a
   // conversation (group or DM) they've muted/set to none/foryou, and even
   // with the "Messages" category off — see pushToConversationMembers and
@@ -27,6 +29,7 @@ const defaultNotificationPreferences: NotificationPreferences = {
   ),
   mutedTypes: [],
   prioritySenders: [],
+  vehicleSoldPush: true,
 };
 
 export { defaultNotificationPreferences };
@@ -41,6 +44,7 @@ export const notificationPreferencesSchemaDefinition = {
   ),
   mutedTypes: { type: [String], default: [] },
   prioritySenders: { type: [String], default: [] },
+  vehicleSoldPush: { type: Boolean, default: true },
 };
 
 export const notificationPreferencesSchema = new Schema(notificationPreferencesSchemaDefinition, { _id: false });
