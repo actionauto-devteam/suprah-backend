@@ -140,7 +140,7 @@ test('PII: encrypts with key, refuses without', () => {
 test('PII round trip (AES-256-GCM)', () => {
   process.env.DEAL_PII_KEY = 'a'.repeat(64);
   const enc = encryptPii('123456789');
-  assert.ok(enc && enc.startsWith('v1:'));
+  assert.ok(enc && (enc.startsWith('v1:') || enc.startsWith('v2:env:')));
   assert.notEqual(enc, '123456789');
   assert.equal(decryptPii(enc), '123456789');
   assert.notEqual(encryptPii('123456789'), enc, 'random IV each time');

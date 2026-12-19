@@ -28,6 +28,15 @@ jest.mock('../../src/models/SupraSpaceAgentConfig.model', () => ({
     find: () => ({ select: () => ({ lean: async () => [] }) }),
     findOne: () => ({ lean: async () => null }),
     findOneAndUpdate: () => ({ lean: async () => null }),
+    updateOne: async () => ({}),
+  },
+}));
+jest.mock('../../src/models/SystemConfig.model', () => ({
+  __esModule: true,
+  default: {
+    findOne: () => ({ select: () => ({ lean: async () => null }) }),
+    findOneAndUpdate: async () => ({}),
+    updateOne: async () => ({}),
   },
 }));
 jest.mock('../../src/utils/logger', () => ({

@@ -76,7 +76,7 @@ import { duplicateStockWarningEnabled, normalizeStockNumber, updateChangesStock 
 import type { DuplicateStockHit } from '../services/dealDesk/duplicateStock';
 import { findOpenDuplicateStock, summarizeDeals } from '../services/dealDesk/duplicateStockQuery';
 import { emitDealChanged, emitDealMessage, emitToStaff, emitToUser } from '../services/dealDesk/realtime';
-import { decryptPii, encryptPii, normalizeSsn, piiEncryptionAvailable } from '../services/dealDesk/pii';
+import { decryptPii, encryptPii, ensurePiiKeysReady, normalizeSsn, piiEncryptionAvailable, piiNeedsReencrypt, reencryptPii } from '../services/dealDesk/pii';
 import { deleteDealFile, getDealFileStream, putDealFile } from '../services/dealDesk/storage';
 import { hasBlockingFlags } from '../services/dealDesk/analysis';
 import { aiProvider } from '../services/dealDesk/ai';
@@ -411,6 +411,11 @@ function queueAutoAdvance(dealId: unknown) {
 /* ───────────────────────── bootstrap ───────────────────────── */
 
 export const getBootstrap = asyncHandler(async (req: Request, res: Response) => {
+  try {
+    await ensurePiiKeysReady();
+  } catch {
+    // Capability flag stays false when provisioning fails.
+  }
   const { actor, roles, settings } = await contextFromRequest(req);
   const presence = roles.isFm
     ? await DealDeskFmPresence.findOne({ organizationId: actor.orgId, userId: actor.id }).lean()
@@ -673,6 +678,9 @@ function basePermissions(deal: any, actor: any, roles: any) {
 export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   const { actor, roles } = await contextFromRequest(req);
   const input = parseDealInput(req.body || {});
+  if (input.creditApp?.ssn) {
+    try { await ensurePiiKeysReady(); } catch { /* last 4 digits still stored */ }
+  }
   const { set } = buildDealSet(input, req);
 
   let salesperson = { id: new Types.ObjectId(actor.id), name: actor.name };
@@ -740,6 +748,9 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   const perms = permissionsFor(deal, actor, roles);
   if (!perms.edit) throw new ApiError(403, 'You can’t edit this deal at its current stage.');
   const input = parseDealInput(req.body || {});
+  if (input.creditApp?.ssn) {
+    try { await ensurePiiKeysReady(); } catch { /* last 4 digits still stored */ }
+  }
   const beforeStock = deal.vehicle?.stockNumber;
   const { set, unset } = buildDealSet(input, req, deal);
   const stockChanged = updateChangesStock(beforeStock, set, unset);
@@ -1160,8 +1171,24 @@ export const undoFunded = asyncHandler(async (req: Request, res: Response) => {
 export const revealSsn = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   if (!permissionsFor(deal, actor, roles).revealSsn) throw new ApiError(403, 'Not allowed');
+  try {
+    await ensurePiiKeysReady();
+  } catch {
+    throw new ApiError(404, 'Only the last 4 digits are on file.');
+  }
   const withSecret: any = await DealDeskDeal.findById(deal._id).select('+creditApp.ssnEncrypted').lean();
-  const ssn = decryptPii(withSecret?.creditApp?.ssnEncrypted);
+  const stored = withSecret?.creditApp?.ssnEncrypted;
+  const ssn = decryptPii(stored);
+  if (ssn && piiNeedsReencrypt(stored)) {
+    const next = reencryptPii(stored);
+    if (next) {
+      try {
+        await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'creditApp.ssnEncrypted': next } });
+      } catch {
+        // Reveal still succeeds if the lazy rewrite fails.
+      }
+    }
+  }
   await logEvent(deal, actor, 'ssn_revealed');
   if (!ssn) throw new ApiError(404, 'Only the last 4 digits are on file.');
   res.setHeader('Cache-Control', 'no-store');

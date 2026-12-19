@@ -3,9 +3,10 @@ import SupraSpaceAgentConfig from '../models/SupraSpaceAgentConfig.model';
 import CrmUser from '../models/CrmUser.model';
 import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
 import AuditLog from '../models/AuditLog.model';
+import SystemConfig from '../models/SystemConfig.model';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
-import { decryptPii, encryptPii } from './dealDesk/pii';
+import { decryptPii, encryptPii, ensurePiiKeysReady, reencryptPii } from './dealDesk/pii';
 import {
   agentBotTokenMatches,
   derivedAgentBotToken,
@@ -17,6 +18,8 @@ import User from '../models/User.model';
 
 export const GROK_TOGGLE_DENIED = "You can't turn Grok on or off for this dealership.";
 export const GROK_CONFIG_DENIED = "Only people who can manage this dealership's billing can change its Grok settings.";
+export const GROK_PLATFORM_CONFIG_DENIED = 'Only a platform super admin can change the default Grok webhook.';
+export const PLATFORM_AGENT_CONFIG_KEY = 'supraspaceAgentWebhook';
 
 export interface GrokToggleUser {
   id: string;
@@ -32,6 +35,12 @@ export interface PublicAgentConfig {
   grokToggleUsers: GrokToggleUser[];
   updatedBy: { id: string; name: string } | null;
   updatedAt: string | null;
+  scope: 'organization' | 'platform';
+  platformDefaultActive: boolean;
+  inheritsPlatformDefault: boolean;
+  hideWebhookFields: boolean;
+  canEditWebhook: boolean;
+  canEditPlatformDefault: boolean;
 }
 
 export interface AgentWebhookDelivery {
@@ -107,6 +116,12 @@ export function toPublicAgentConfig(doc: {
       grokToggleUsers: [],
       updatedBy: null,
       updatedAt: null,
+      scope: 'organization',
+      platformDefaultActive: false,
+      inheritsPlatformDefault: false,
+      hideWebhookFields: false,
+      canEditWebhook: true,
+      canEditPlatformDefault: false,
     };
   }
   const updatedById = idOf(doc.updatedById);
@@ -124,7 +139,17 @@ export function toPublicAgentConfig(doc: {
       ? { id: updatedById, name: typeof doc.updatedByName === 'string' ? doc.updatedByName : '' }
       : null,
     updatedAt: updatedAt && !Number.isNaN(updatedAt.getTime()) ? updatedAt.toISOString() : null,
+    scope: 'organization',
+    platformDefaultActive: false,
+    inheritsPlatformDefault: false,
+    hideWebhookFields: false,
+    canEditWebhook: true,
+    canEditPlatformDefault: false,
   };
+}
+
+function emptyPublicAgentConfig(): PublicAgentConfig {
+  return toPublicAgentConfig(null);
 }
 
 async function storedToggleIds(organizationId: string): Promise<string[]> {
@@ -261,9 +286,132 @@ function decryptStoredSecret(ciphertext: unknown): string {
   }
 }
 
-export async function getPublicAgentConfig(organizationId: string): Promise<PublicAgentConfig> {
+async function encryptSecretOrThrow(secret: string): Promise<string> {
+  try {
+    await ensurePiiKeysReady();
+  } catch (error) {
+    logger.warn({ reason: error instanceof Error ? error.name : 'error' }, '[SupraSpaceAgent] Secret storage key unavailable');
+    throw new ApiError(503, 'Webhook secret storage could not be provisioned');
+  }
+  const encrypted = encryptPii(secret);
+  if (!encrypted) throw new ApiError(503, 'Webhook secret storage could not be provisioned');
+  return encrypted;
+}
+
+interface PlatformAgentDefault {
+  webhookUrl: string;
+  webhookSecretCiphertext: string;
+  updatedById: string;
+  updatedByName: string;
+  updatedAt: Date | null;
+}
+
+function platformDefaultFromValue(value: unknown): PlatformAgentDefault | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const webhookUrl = typeof record.webhookUrl === 'string' ? record.webhookUrl : '';
+  const webhookSecretCiphertext = typeof record.webhookSecretCiphertext === 'string' ? record.webhookSecretCiphertext : '';
+  if (!webhookUrl || !webhookSecretCiphertext) return null;
+  const updatedAt = record.updatedAt ? new Date(record.updatedAt as string | number | Date) : null;
+  return {
+    webhookUrl,
+    webhookSecretCiphertext,
+    updatedById: idOf(record.updatedById),
+    updatedByName: typeof record.updatedByName === 'string' ? record.updatedByName : '',
+    updatedAt: updatedAt && !Number.isNaN(updatedAt.getTime()) ? updatedAt : null,
+  };
+}
+
+export async function loadPlatformAgentDefault(): Promise<PlatformAgentDefault | null> {
+  try {
+    const doc = await SystemConfig.findOne({ key: PLATFORM_AGENT_CONFIG_KEY }).select('value').lean();
+    return platformDefaultFromValue((doc as { value?: unknown } | null)?.value);
+  } catch (error) {
+    warnLookup(error, '[SupraSpace] Platform Grok webhook lookup failed');
+    return null;
+  }
+}
+
+export async function userIsPlatformSuperAdmin(user: any): Promise<boolean> {
+  const email = typeof user?.email === 'string' ? user.email.trim().toLowerCase() : '';
+  if (!email) return false;
+  try {
+    const account = await User.findOne({ email, role: 'super_admin' }).select('_id role').lean();
+    return Boolean(account);
+  } catch (error) {
+    warnLookup(error, '[SupraSpace] Super admin lookup failed');
+    return false;
+  }
+}
+
+function orgHasOwnWebhook(doc: { webhookUrl?: unknown; webhookSecretCiphertext?: unknown } | null): boolean {
+  return Boolean(
+    doc
+    && typeof doc.webhookUrl === 'string'
+    && doc.webhookUrl
+    && typeof doc.webhookSecretCiphertext === 'string'
+    && doc.webhookSecretCiphertext,
+  );
+}
+
+function applyPlatformFlags(
+  view: PublicAgentConfig,
+  input: {
+    platform: PlatformAgentDefault | null;
+    orgDoc: { webhookUrl?: unknown; webhookSecretCiphertext?: unknown; enabled?: unknown } | null;
+    canEditPlatformDefault: boolean;
+  },
+): PublicAgentConfig {
+  const platformDefaultActive = Boolean(input.platform);
+  const inheritsPlatformDefault = platformDefaultActive && !orgHasOwnWebhook(input.orgDoc);
+  const hideWebhookFields = inheritsPlatformDefault && !input.canEditPlatformDefault;
+  return {
+    ...view,
+    webhookUrl: hideWebhookFields ? '' : (inheritsPlatformDefault ? (input.platform?.webhookUrl || '') : view.webhookUrl),
+    hasSecret: hideWebhookFields ? true : (view.hasSecret || inheritsPlatformDefault),
+    enabled: orgHasOwnWebhook(input.orgDoc) || inheritsPlatformDefault,
+    hideWebhookFields,
+    inheritsPlatformDefault,
+    platformDefaultActive,
+    canEditPlatformDefault: input.canEditPlatformDefault,
+    canEditWebhook: !hideWebhookFields,
+    scope: 'organization',
+  };
+}
+
+export async function getPublicAgentConfig(
+  organizationId: string,
+  options: { canEditPlatformDefault?: boolean } = {},
+): Promise<PublicAgentConfig> {
   const doc = await SupraSpaceAgentConfig.findOne({ organizationId }).lean();
-  return presentStoredConfig(doc, organizationId);
+  const view = await presentStoredConfig(doc, organizationId);
+  const platform = await loadPlatformAgentDefault();
+  return applyPlatformFlags(view, {
+    platform,
+    orgDoc: doc,
+    canEditPlatformDefault: options.canEditPlatformDefault === true,
+  });
+}
+
+export async function getPublicPlatformAgentConfig(): Promise<PublicAgentConfig> {
+  const platform = await loadPlatformAgentDefault();
+  const updatedAt = platform?.updatedAt || null;
+  return {
+    ...emptyPublicAgentConfig(),
+    webhookUrl: platform?.webhookUrl || '',
+    enabled: Boolean(platform),
+    hasSecret: Boolean(platform?.webhookSecretCiphertext),
+    updatedBy: platform?.updatedById
+      ? { id: platform.updatedById, name: platform.updatedByName }
+      : null,
+    updatedAt: updatedAt ? updatedAt.toISOString() : null,
+    scope: 'platform',
+    platformDefaultActive: Boolean(platform),
+    inheritsPlatformDefault: false,
+    hideWebhookFields: false,
+    canEditWebhook: true,
+    canEditPlatformDefault: true,
+  };
 }
 
 function escapeRegex(value: string): string {
@@ -326,9 +474,7 @@ export async function saveAgentConfig(input: {
       secretChanged = Boolean(existing?.webhookSecretCiphertext);
     } else {
       if (secret.length > 512) throw new ApiError(400, 'Webhook secret is too long');
-      const encrypted = encryptPii(secret);
-      if (!encrypted) throw new ApiError(503, 'Webhook secret storage is not configured');
-      ciphertext = encrypted;
+      ciphertext = await encryptSecretOrThrow(secret);
       secretChanged = true;
     }
   }
@@ -372,7 +518,81 @@ export async function saveAgentConfig(input: {
     logger.warn({ reason: error instanceof Error ? error.name : 'error' }, '[SupraSpaceAgent] Settings audit failed');
   }
 
-  return presentStoredConfig(saved, input.organizationId);
+  const view = await presentStoredConfig(saved, input.organizationId);
+  const platform = await loadPlatformAgentDefault();
+  return applyPlatformFlags(view, {
+    platform,
+    orgDoc: saved,
+    canEditPlatformDefault: false,
+  });
+}
+
+export async function savePlatformAgentConfig(input: {
+  actorId: string;
+  actorName: string;
+  webhookUrl?: unknown;
+  webhookSecret?: unknown;
+}): Promise<PublicAgentConfig> {
+  const webhookUrl = input.webhookUrl === undefined ? undefined : httpsWebhookUrl(input.webhookUrl);
+  if (webhookUrl === null) throw new ApiError(400, 'Webhook URL must be an https URL');
+
+  const existing = await loadPlatformAgentDefault();
+  let ciphertext = existing?.webhookSecretCiphertext || '';
+  let secretChanged = false;
+  if (input.webhookSecret !== undefined) {
+    if (typeof input.webhookSecret !== 'string') throw new ApiError(400, 'Webhook secret must be a string');
+    const secret = input.webhookSecret.trim();
+    if (!secret) {
+      ciphertext = '';
+      secretChanged = Boolean(existing?.webhookSecretCiphertext);
+    } else {
+      if (secret.length > 512) throw new ApiError(400, 'Webhook secret is too long');
+      ciphertext = await encryptSecretOrThrow(secret);
+      secretChanged = true;
+    }
+  }
+
+  const nextUrl = webhookUrl === undefined ? (existing?.webhookUrl || '') : webhookUrl;
+  if ((nextUrl && !ciphertext) || (!nextUrl && ciphertext)) {
+    throw new ApiError(400, 'Platform default needs both a webhook URL and a secret');
+  }
+
+  const name = input.actorName.trim().slice(0, 200) || 'Someone';
+  const updatedAt = new Date();
+  await SystemConfig.findOneAndUpdate(
+    { key: PLATFORM_AGENT_CONFIG_KEY },
+    {
+      $set: {
+        value: {
+          webhookUrl: nextUrl,
+          webhookSecretCiphertext: ciphertext,
+          updatedById: input.actorId,
+          updatedByName: name,
+          updatedAt: updatedAt.toISOString(),
+        },
+        description: 'SupraSpace: platform-default Grok agent webhook (super admins)',
+      },
+    },
+    { upsert: true, new: true },
+  );
+
+  try {
+    await AuditLog.create({
+      entityType: 'System',
+      entityId: PLATFORM_AGENT_CONFIG_KEY,
+      action: 'UPDATE',
+      reason: 'Platform default SupraSpace agent webhook settings changed',
+      performedBy: input.actorId,
+      changes: {
+        webhookUrl: nextUrl,
+        secretChanged,
+      },
+    });
+  } catch (error) {
+    logger.warn({ reason: error instanceof Error ? error.name : 'error' }, '[SupraSpaceAgent] Platform settings audit failed');
+  }
+
+  return getPublicPlatformAgentConfig();
 }
 
 export async function channelOrganizationId(channelId: string, conversation?: any): Promise<string> {
@@ -394,7 +614,31 @@ export async function channelOrganizationId(channelId: string, conversation?: an
   return idOf((person as { organizationId?: unknown } | null)?.organizationId);
 }
 
-/** Env URL and secret win over the org record. The feature flag still disables delivery. */
+async function decryptedSecretWithRefresh(
+  ciphertext: unknown,
+  refresh?: (nextCiphertext: string) => Promise<void>,
+): Promise<string> {
+  if (typeof ciphertext !== 'string' || !ciphertext) return '';
+  try {
+    await ensurePiiKeysReady();
+  } catch {
+    return '';
+  }
+  const secret = decryptStoredSecret(ciphertext);
+  if (secret && refresh) {
+    const next = reencryptPii(ciphertext);
+    if (next && next !== ciphertext) {
+      try {
+        await refresh(next);
+      } catch (error) {
+        warnLookup(error, '[SupraSpace] Webhook secret re-encrypt failed');
+      }
+    }
+  }
+  return secret;
+}
+
+/** Env URL and secret win. Then the org webhook. Then the platform default. Channel Grok is the delivery switch. */
 export async function resolveAgentWebhookDelivery(input: {
   organizationId?: string;
   env?: NodeJS.ProcessEnv;
@@ -407,10 +651,34 @@ export async function resolveAgentWebhookDelivery(input: {
   const stored = organizationId
     ? await SupraSpaceAgentConfig.findOne({ organizationId }).lean()
     : null;
-  const url = config.url || (typeof stored?.webhookUrl === 'string' ? stored.webhookUrl : '');
-  const secret = config.secret || decryptStoredSecret(stored?.webhookSecretCiphertext);
-  const active = Boolean(url && secret && stored?.enabled === true);
-  return { url, secret, active };
+  if (orgHasOwnWebhook(stored)) {
+    const url = config.url || (typeof stored?.webhookUrl === 'string' ? stored.webhookUrl : '');
+    const secret = config.secret || await decryptedSecretWithRefresh(
+      stored?.webhookSecretCiphertext,
+      organizationId
+        ? async (nextCiphertext) => {
+          await SupraSpaceAgentConfig.updateOne(
+            { organizationId },
+            { $set: { webhookSecretCiphertext: nextCiphertext } },
+          );
+        }
+        : undefined,
+    );
+    return { url, secret, active: Boolean(url && secret) };
+  }
+
+  const platform = await loadPlatformAgentDefault();
+  const url = config.url || platform?.webhookUrl || '';
+  const secret = config.secret || await decryptedSecretWithRefresh(
+    platform?.webhookSecretCiphertext,
+    async (nextCiphertext) => {
+      await SystemConfig.updateOne(
+        { key: PLATFORM_AGENT_CONFIG_KEY },
+        { $set: { 'value.webhookSecretCiphertext': nextCiphertext } },
+      );
+    },
+  );
+  return { url, secret, active: Boolean(url && secret) };
 }
 
 export async function resolveAgentWebhookDeliveryForChannel(
@@ -433,6 +701,11 @@ export async function agentRequestIsAuthorized(authorization: unknown): Promise<
   const envSecret = getSupraSpaceAgentConfig().secret;
   if (envSecret) candidates.push(derivedAgentBotToken(envSecret));
   if (!envSecret) {
+    try {
+      await ensurePiiKeysReady();
+    } catch {
+      return 'unconfigured';
+    }
     const stored = await SupraSpaceAgentConfig.find({
       webhookSecretCiphertext: { $nin: ['', null] },
     }).select('webhookSecretCiphertext').lean();
@@ -440,6 +713,9 @@ export async function agentRequestIsAuthorized(authorization: unknown): Promise<
       const secret = decryptStoredSecret(doc.webhookSecretCiphertext);
       if (secret) candidates.push(derivedAgentBotToken(secret));
     }
+    const platform = await loadPlatformAgentDefault();
+    const platformSecret = decryptStoredSecret(platform?.webhookSecretCiphertext);
+    if (platformSecret) candidates.push(derivedAgentBotToken(platformSecret));
   }
   if (!candidates.length) return 'unconfigured';
   let accepted = false;
