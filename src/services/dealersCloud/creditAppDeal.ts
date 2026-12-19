@@ -2,6 +2,8 @@
  * Draft Deal Desk deal for a DealersCloud credit application.
  *
  * Deal creation runs unless DEALERS_CLOUD_CREDIT_APP_DEALS is false, 0, off, or no.
+ * A new draft that already meets the submit minimum is moved to submitted
+ * unless DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT is false, 0, off, or no.
  * The deal stores the DealersCloud prospect id when the ADF has one, and
  * never copies SSN, date of birth, income, or a driver's license from the email.
  */
@@ -17,8 +19,9 @@ import { LIFECYCLE_TERMINAL_STATUSES } from '../../constants/leadStatus';
 import { orgIdVariants } from '../../utils/crmStaff';
 import logger from '../../utils/logger';
 import { getSettings } from '../dealDesk/access';
+import { submitProblems } from '../dealDesk/completeness';
 import { dealSeedFromLead } from '../dealDesk/fromLead';
-import { logEvent } from '../dealDesk/queue';
+import { logEvent, transition } from '../dealDesk/queue';
 import { emitDealChanged } from '../dealDesk/realtime';
 import {
   CREDIT_APP_LABEL,
@@ -26,11 +29,14 @@ import {
   DealersCloudRef,
   StaffName,
   coApplicantNote,
+  dealersCloudCreditAppAutoSubmitEnabled,
   dealersCloudCreditAppDealsEnabled,
   matchStaffByName,
   mergeCoApplicants,
   safeCoApplicants,
 } from './creditAppDetection';
+
+const AUTO_SUBMIT_MESSAGE = 'Submitted from DealersCloud credit app';
 
 const CLOSED_DEAL_STAGES = ['funded', 'cancelled'];
 
@@ -166,8 +172,13 @@ export async function ensureDealersCloudCreditDeal(input: {
     const existing: any = await DealDeskDeal.findOne({
       organizationId,
       'externalRefs.dealersCloud.id': dcId,
-    }).select('_id').lean();
-    if (existing) return { status: 'skipped', reason: 'duplicate_dealerscloud_id', dealId: String(existing._id) };
+    }).select('_id stage').lean();
+    if (existing) {
+      // A later credit-app update may submit a leftover draft. A deal already
+      // on the desk is not moved again, and a different open deal is never submitted.
+      if (existing.stage === 'draft') await maybeAutoSubmitCreditAppDraft(existing._id);
+      return { status: 'skipped', reason: 'duplicate_dealerscloud_id', dealId: String(existing._id) };
+    }
   }
   const open: any = await DealDeskDeal.findOne({
     organizationId,
@@ -255,7 +266,41 @@ export async function ensureDealersCloudCreditDeal(input: {
   }
   await logEvent(deal, null, 'created', { source: 'dealerscloud', leadId: String(lead._id), dealersCloudId: dcId || undefined });
   emitDealChanged(deal, 'created');
+  await maybeAutoSubmitCreditAppDraft(deal);
   return { status: 'created', reason: 'created', dealId: String(deal._id) };
+}
+
+/**
+ * Move a DealersCloud credit-app draft onto the desk when it already meets
+ * the same submit minimum as the manual submit. Drafts that are still short
+ * stay drafts. Anything past draft is left alone.
+ */
+export async function maybeAutoSubmitCreditAppDraft(dealOrId: any): Promise<any> {
+  if (!dealersCloudCreditAppAutoSubmitEnabled()) return dealOrId;
+  const deal =
+    dealOrId && typeof dealOrId === 'object' && dealOrId.stage
+      ? dealOrId
+      : await DealDeskDeal.findById(dealOrId);
+  if (!deal || deal.stage !== 'draft' || deal.dead?.at) return deal || dealOrId;
+  if (submitProblems(deal, false).length) return deal;
+  try {
+    const updated = await transition(deal, 'submitted', null, {
+      action: 'submitted',
+      systemMessage: AUTO_SUBMIT_MESSAGE,
+      quietConflict: true,
+    });
+    if (!updated) return deal;
+    import('../dealDesk/autoAdvance')
+      .then(({ kickAutoAdvance }) => kickAutoAdvance(updated._id))
+      .catch((err) => logger.error({ err: (err as any)?.message || err }, '[DealersCloud] auto-advance queue failed'));
+    return updated;
+  } catch (err) {
+    logger.error(
+      { dealId: String(deal._id), err: (err as any)?.message || err },
+      '[DealersCloud] Credit app draft could not be auto-submitted',
+    );
+    return deal;
+  }
 }
 
 export async function finishDealersCloudCreditApp(input: {
