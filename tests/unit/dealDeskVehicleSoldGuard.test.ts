@@ -12,6 +12,8 @@ const mockVehicleFindOne = jest.fn();
 const mockPost = jest.fn();
 const mockNotifyCreate = jest.fn();
 const mockPush = jest.fn();
+const mockCrmPrefs = jest.fn();
+const mockUserPrefs = jest.fn();
 
 jest.mock('../../src/models/DealDeskDeal.model', () => ({
   __esModule: true,
@@ -39,6 +41,14 @@ jest.mock('../../src/services/dealDesk/queue', () => ({
   postSystemMessage: (...args: unknown[]) => mockPost(...args),
   logEvent: jest.fn(),
 }));
+jest.mock('../../src/models/CrmUser.model', () => ({
+  __esModule: true,
+  default: { findById: () => ({ select: () => ({ lean: () => mockCrmPrefs() }) }) },
+}));
+jest.mock('../../src/models/User.model', () => ({
+  __esModule: true,
+  default: { findById: () => ({ select: () => ({ lean: () => mockUserPrefs() }) }) },
+}));
 jest.mock('../../src/models/Notification.model', () => ({
   __esModule: true,
   NOTIFICATION_CATEGORIES: ['crm'],
@@ -61,10 +71,16 @@ import {
   fiBlockMessage,
   flagDealVehicleSold,
   inspectVehicleAvailability,
+  pickCanonicalSoldDeal,
   propagateSoldFromDeal,
+  resetVehicleSoldSweepThrottle,
+  shouldSkipSoldFlag,
+  sweepVehicleSold,
   unresolvedVehicleSold,
   vehicleSoldMessage,
   vehicleSoldNotifyKey,
+  vehicleSoldPushCapped,
+  vehicleSoldPushEnabled,
 } from '../../src/services/dealDesk/vehicleSoldGuard';
 import { inventorySoldSource } from '../../src/services/dealDesk/inventoryMatcher';
 import { evaluateAutoAdvanceHolds } from '../../src/services/dealDesk/autoAdvanceHolds';
@@ -79,9 +95,30 @@ beforeEach(() => {
   mockPost.mockResolvedValue({});
   mockNotifyCreate.mockResolvedValue({});
   mockPush.mockResolvedValue({});
+  mockCrmPrefs.mockResolvedValue(null);
+  mockUserPrefs.mockResolvedValue(null);
   mockVehicleFind.mockReturnValue({ select: () => ({ lean: async () => [] }) });
   mockVehicleFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+  resetVehicleSoldSweepThrottle();
 });
+
+function dealFindResult(rows: unknown[]) {
+  const chain: any = {
+    lean: async () => rows,
+    select: () => chain,
+    limit: () => chain,
+    sort: () => chain,
+  };
+  return chain;
+}
+
+function mockSoldAndOpen(soldRows: unknown[], openRows: unknown[]) {
+  mockFind.mockImplementation((filter: any) => {
+    const stages: string[] = filter?.stage?.$in || [];
+    if (stages.includes('funded') || stages.includes('signed')) return dealFindResult(soldRows);
+    return dealFindResult(openRows);
+  });
+}
 
 const soldDeal = {
   _id: 'sold1',
@@ -116,7 +153,7 @@ describe('sold-guard helpers', () => {
 
 describe('propagation and dedupe', () => {
   test('flags every other open deal on the sold stock', async () => {
-    mockFind.mockReturnValue({ lean: async () => [openDeal] });
+    mockSoldAndOpen([soldDeal], [openDeal]);
     mockFindById.mockResolvedValue({ ...openDeal, vehicleSold: { at: new Date(), source: 'deal', notifyKey: null } });
     const n = await propagateSoldFromDeal(soldDeal);
     expect(n).toBe(1);
@@ -173,11 +210,7 @@ describe('F&I block and holds', () => {
 
 describe('create check', () => {
   test('inspect reports a unit sold on another deal', async () => {
-    mockFindOne.mockReturnValue({
-      select: () => ({
-        lean: async () => ({ _id: 'sold1', dealNumber: 323, vehicle: { stockNumber: 'M23011' } }),
-      }),
-    });
+    mockSoldAndOpen([{ _id: 'sold1', dealNumber: 323, stage: 'funded', vehicle: { stockNumber: 'M23011' } }], []);
     const check = await inspectVehicleAvailability({ organizationId: 'org1', stockNumber: 'M23011' });
     expect(check.available).toBe(false);
     expect(check.source).toBe('deal');
@@ -185,7 +218,7 @@ describe('create check', () => {
   });
 
   test('a stock or VIN never in inventory is not treated as sold', async () => {
-    mockFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+    mockSoldAndOpen([], []);
     mockVehicleFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
     const check = await inspectVehicleAvailability({ organizationId: 'org1', stockNumber: 'TYPO99', vin: '1HGCM82633A004352' });
     expect(check.available).toBe(true);
@@ -198,11 +231,7 @@ describe('create check', () => {
   });
 
   test('create/set vehicle throws 409 with alternatives unless a manager overrides', async () => {
-    mockFindOne.mockReturnValue({
-      select: () => ({
-        lean: async () => ({ _id: 'sold1', dealNumber: 272, vehicle: { stockNumber: 'L23332' } }),
-      }),
-    });
+    mockSoldAndOpen([{ _id: 'sold1', dealNumber: 272, stage: 'signed', vehicle: { stockNumber: 'L23332' } }], []);
     mockVehicleFind.mockReturnValue({ select: () => ({ lean: async () => [] }) });
     await expect(
       assertVehicleAssignable({ organizationId: 'org1', vehicle: { stockNumber: 'L23332' }, fourSquare: { salePrice: 20000 } }),
@@ -257,5 +286,103 @@ describe('reassign', () => {
     expect(page.top.length).toBeLessThanOrEqual(3);
     expect(page.options.length).toBeLessThanOrEqual(2);
     expect(page.limit).toBe(2);
+  });
+});
+
+describe('stable sold-on deal, mute, and cap', () => {
+  test('funded deal wins over a later signed deal, otherwise the earliest sold deal', () => {
+    const signedEarly = { _id: 'd46', dealNumber: 46, stage: 'signed', timestamps: { signedAt: '2026-12-01T00:00:00.000Z' } };
+    const signedLate = { _id: 'd65', dealNumber: 65, stage: 'signed', timestamps: { signedAt: '2026-12-10T00:00:00.000Z' } };
+    const funded = { _id: 'd65', dealNumber: 65, stage: 'funded', timestamps: { fundedAt: '2026-12-18T00:00:00.000Z', signedAt: '2026-12-10T00:00:00.000Z' } };
+    expect(pickCanonicalSoldDeal([signedLate, signedEarly])?._id).toBe('d46');
+    expect(pickCanonicalSoldDeal([signedEarly, funded])?._id).toBe('d65');
+  });
+
+  test('a second sold deal on the same stock does not change the sold-on deal or notify again', async () => {
+    const flagged = {
+      ...openDeal,
+      vehicleSold: {
+        at: new Date(),
+        source: 'deal',
+        soldOnDealId: 'sold1',
+        soldOnDealNumber: 323,
+        stockNumber: 'M23011',
+        vin: 'VINM23011',
+        notifyKey: vehicleSoldNotifyKey({ stockNumber: 'M23011', vin: 'VINM23011', soldOnDealId: 'sold1', source: 'deal' }),
+        notifiedAt: new Date(),
+      },
+    };
+    mockFindById.mockResolvedValue(flagged);
+    await flagDealVehicleSold(flagged, {
+      stockNumber: 'M23011',
+      vin: 'VINM23011',
+      soldOnDealId: 'sold2',
+      soldOnDealNumber: 346,
+      source: 'deal',
+    });
+    expect(mockPost).not.toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockUpdateOne).not.toHaveBeenCalled();
+  });
+
+  test('does not flag a deal from itself, a duplicate source, or a dead deal', () => {
+    expect(shouldSkipSoldFlag({ _id: 'open1', stage: 'structured' }, 'open1')).toBe(true);
+    expect(shouldSkipSoldFlag({ _id: 'open1', stage: 'structured', duplicatedFrom: 'sold1' }, 'sold1')).toBe(true);
+    expect(shouldSkipSoldFlag({ _id: 'open1', stage: 'structured', mergedFrom: 'sold1' }, 'sold1')).toBe(true);
+    expect(shouldSkipSoldFlag({ _id: 'open1', stage: 'funded' }, 'sold1')).toBe(true);
+    expect(shouldSkipSoldFlag({ _id: 'open1', stage: 'structured', dead: { at: new Date() } }, 'sold1')).toBe(true);
+    expect(shouldSkipSoldFlag({ _id: 'open1', stage: 'structured' }, 'sold1')).toBe(false);
+  });
+
+  test('vehicle-sold push mute is off only when the user turns it off', () => {
+    expect(vehicleSoldPushEnabled(null)).toBe(true);
+    expect(vehicleSoldPushEnabled({})).toBe(true);
+    expect(vehicleSoldPushEnabled({ vehicleSoldPush: true })).toBe(true);
+    expect(vehicleSoldPushEnabled({ vehicleSoldPush: false })).toBe(false);
+    expect(vehicleSoldPushEnabled({ mutedTypes: ['deal_desk_vehicle_sold'] })).toBe(false);
+  });
+
+  test('muted salesperson does not get a vehicle-sold push', async () => {
+    mockCrmPrefs.mockImplementation(async () => ({ notificationPreferences: { vehicleSoldPush: false } }));
+    mockFindById.mockResolvedValue({ ...openDeal, vehicleSold: { at: new Date(), source: 'deal', notifyKey: null } });
+    await flagDealVehicleSold(openDeal, {
+      stockNumber: 'M23011',
+      vin: 'VINM23011',
+      soldOnDealId: 'sold1',
+      soldOnDealNumber: 323,
+      source: 'deal',
+    });
+    expect(mockPost).toHaveBeenCalled();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  test('hard cap blocks another vehicle-sold push inside 24 hours', async () => {
+    expect(vehicleSoldPushCapped({ vehicleSoldLastPushAt: new Date() })).toBe(true);
+    expect(vehicleSoldPushCapped({ vehicleSoldLastPushAt: new Date(Date.now() - 25 * 60 * 60 * 1000) })).toBe(false);
+    mockUpdateOne.mockResolvedValue({ modifiedCount: 0 });
+    mockFindById.mockResolvedValue({
+      ...openDeal,
+      vehicleSoldLastPushAt: new Date(),
+      vehicleSold: { at: new Date(), source: 'deal', stockNumber: 'M23011', vin: 'VINM23011', notifyKey: null, notifiedAt: null },
+    });
+    await flagDealVehicleSold(openDeal, {
+      stockNumber: 'M23011',
+      vin: 'VINM23011',
+      soldOnDealId: 'sold1',
+      soldOnDealNumber: 323,
+      source: 'deal',
+    });
+    expect(mockPush).not.toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  test('sold sweep runs at most once per minute', async () => {
+    mockFind.mockReturnValue(dealFindResult([]));
+    const first = await sweepVehicleSold('org1');
+    const calls = mockFind.mock.calls.length;
+    const second = await sweepVehicleSold('org1');
+    expect(first).toEqual({ flagged: 0 });
+    expect(second).toEqual({ flagged: 0 });
+    expect(mockFind.mock.calls.length).toBe(calls);
   });
 });

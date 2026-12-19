@@ -7,11 +7,13 @@
  */
 import DealDeskDeal from '../../models/DealDeskDeal.model';
 import Notification from '../../models/Notification.model';
+import CrmUser from '../../models/CrmUser.model';
+import User from '../../models/User.model';
 import CrmPushService from '../crmPush.service';
 import { ApiError } from '../../utils/ApiError';
 import { emitToCrmUser, emitToUser } from '../../utils/socketEmitter';
 import logger from '../../utils/logger';
-import { STOCK_HOLDING_STAGES } from './constants';
+import { CLOSED_STAGES, STOCK_HOLDING_STAGES } from './constants';
 import { normalizeStockNumber } from './duplicateStock';
 import { vehicleSoldGuardEnabled, reassignPriceBandPercent } from './flags';
 import {
@@ -40,9 +42,88 @@ export { soldVehicleDto, unresolvedVehicleSold } from './vehicleSoldFlag';
 
 const OPEN_OR_DRAFT = STOCK_HOLDING_STAGES.filter((stage) => stage !== 'signed');
 const SOLD_STAGES = ['signed', 'funded'] as const;
+const LINEAGE_FIELDS = [
+  'duplicatedFrom',
+  'duplicatedFromDealId',
+  'mergedFrom',
+  'mergedFromDealId',
+  'sourceDealId',
+  'previousDealId',
+  'reopenedFrom',
+  'copiedFrom',
+  'copiedFromDealId',
+] as const;
 
+export const VEHICLE_SOLD_PUSH_CAP_MS = 24 * 60 * 60 * 1000;
+export const VEHICLE_SOLD_PUSH_TYPE = 'deal_desk_vehicle_sold';
+
+/** Stable per affected deal + stock. Sold-on deal is recorded separately so a flip cannot re-arm the alert. */
 export function vehicleSoldNotifyKey(flag: Pick<VehicleSoldFlag, 'stockNumber' | 'vin' | 'soldOnDealId' | 'source'>): string {
+  return [normalizeStockNumber(flag.stockNumber), normalizeVin(flag.vin), flag.source].join('|');
+}
+
+export function vehicleSoldSentKey(flag: Pick<VehicleSoldFlag, 'stockNumber' | 'vin' | 'soldOnDealId' | 'source'>): string {
   return [normalizeStockNumber(flag.stockNumber), normalizeVin(flag.vin), flag.soldOnDealId || '', flag.source].join('|');
+}
+
+function soldAtMs(deal: { stage?: string; timestamps?: { fundedAt?: Date | string; signedAt?: Date | string }; stageEnteredAt?: Date | string; updatedAt?: Date | string; createdAt?: Date | string }): number {
+  const raw = deal?.timestamps?.fundedAt || deal?.timestamps?.signedAt || deal?.stageEnteredAt || deal?.updatedAt || deal?.createdAt;
+  const ms = raw ? new Date(raw).getTime() : Number.POSITIVE_INFINITY;
+  return Number.isFinite(ms) ? ms : Number.POSITIVE_INFINITY;
+}
+
+/** Funded beats signed. Otherwise the earliest sold timestamp, then the lowest deal number. */
+export function pickCanonicalSoldDeal<T extends { _id?: unknown; stage?: string; dealNumber?: number; dead?: { at?: unknown } | null }>(deals: T[]): T | null {
+  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at);
+  if (!live.length) return null;
+  return [...live].sort((a, b) => {
+    const funded = (a.stage === 'funded' ? 0 : 1) - (b.stage === 'funded' ? 0 : 1);
+    if (funded) return funded;
+    const when = soldAtMs(a as any) - soldAtMs(b as any);
+    if (when) return when;
+    return (Number(a.dealNumber) || 0) - (Number(b.dealNumber) || 0);
+  })[0];
+}
+
+export function dealLineageIds(deal: any): string[] {
+  const ids: string[] = [];
+  for (const field of LINEAGE_FIELDS) {
+    const value = deal?.[field];
+    if (!value) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) ids.push(String(item?._id || item));
+    } else {
+      ids.push(String(value?._id || value));
+    }
+  }
+  return ids.filter(Boolean);
+}
+
+export function isClosedOrDeadDeal(deal: { stage?: string; dead?: { at?: unknown } | null } | null | undefined): boolean {
+  if (!deal) return true;
+  if (deal.dead?.at) return true;
+  return CLOSED_STAGES.includes(deal.stage as (typeof CLOSED_STAGES)[number]);
+}
+
+export function shouldSkipSoldFlag(affected: any, soldDealId?: string | null): boolean {
+  if (!affected || isClosedOrDeadDeal(affected)) return true;
+  if (!soldDealId) return false;
+  if (String(affected._id) === String(soldDealId)) return true;
+  return dealLineageIds(affected).includes(String(soldDealId));
+}
+
+export function vehicleSoldPushEnabled(prefs: { vehicleSoldPush?: boolean; mutedTypes?: string[]; crm?: boolean } | null | undefined): boolean {
+  if (!prefs) return true;
+  if (prefs.vehicleSoldPush === false) return false;
+  if (Array.isArray(prefs.mutedTypes) && prefs.mutedTypes.includes(VEHICLE_SOLD_PUSH_TYPE)) return false;
+  return true;
+}
+
+export function vehicleSoldPushCapped(deal: { vehicleSoldLastPushAt?: Date | string | null; vehicleSold?: { lastPushAt?: Date | string | null } | null }, now = Date.now()): boolean {
+  const raw = deal?.vehicleSoldLastPushAt || deal?.vehicleSold?.lastPushAt;
+  if (!raw) return false;
+  const at = new Date(raw).getTime();
+  return Number.isFinite(at) && now - at < VEHICLE_SOLD_PUSH_CAP_MS;
 }
 
 export function vehicleSoldMessage(dealNumber: number, stock: string | null, soldOnDealNumber: number | null): string {
@@ -179,18 +260,7 @@ export async function inspectVehicleAvailability(input: {
   if (!stock && !vin) return empty;
 
   const unit = await findInventoryUnit(input.organizationId, { stockNumber: stock, vin });
-  const soldElsewhere = await DealDeskDeal.findOne({
-    organizationId: input.organizationId,
-    stage: { $in: [...SOLD_STAGES] },
-    'dead.at': null,
-    ...(input.excludeDealId ? { _id: { $ne: input.excludeDealId } } : {}),
-    $or: [
-      ...(stock ? [{ 'vehicle.stockKey': stock }, { 'vehicle.stockNumber': new RegExp(`^${stock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }] : []),
-      ...(vin ? [{ 'vehicle.vin': vin }] : []),
-    ],
-  })
-    .select('_id dealNumber vehicle')
-    .lean();
+  const soldElsewhere = await findCanonicalSoldDeal(input.organizationId, { stock, vin }, input.excludeDealId);
 
   if (soldElsewhere) {
     return {
@@ -257,17 +327,61 @@ export async function assertVehicleAssignable(dealLike: any, opts: { override?: 
   throw err;
 }
 
+function alreadyNotifiedForStock(deal: any, flag: VehicleSoldFlag): boolean {
+  const current = deal?.vehicleSold;
+  if (!current?.at || current.resolvedAt) return false;
+  if (!current.notifiedAt && !(current.notifiedKeys || []).length) return false;
+  const stockMatch = normalizeStockNumber(current.stockNumber) && normalizeStockNumber(current.stockNumber) === normalizeStockNumber(flag.stockNumber);
+  const vinMatch = normalizeVin(current.vin) && normalizeVin(current.vin) === normalizeVin(flag.vin);
+  if (!stockMatch && !vinMatch && (normalizeStockNumber(current.stockNumber) || normalizeVin(current.vin))) return false;
+  return true;
+}
+
+async function loadPushPreferences(userId: string) {
+  const crm = await CrmUser.findById(userId).select('notificationPreferences').lean();
+  if (crm) return (crm as any).notificationPreferences || null;
+  const user = await User.findById(userId).select('notificationPreferences').lean();
+  return (user as any)?.notificationPreferences || null;
+}
+
 async function notifyConflict(deal: any, flag: VehicleSoldFlag) {
   const key = vehicleSoldNotifyKey(flag);
-  if (deal?.vehicleSold?.notifyKey === key && deal?.vehicleSold?.notifiedAt && !deal?.vehicleSold?.resolvedAt) return;
+  const sentKey = vehicleSoldSentKey(flag);
+  if (deal?.vehicleSold?.resolvedAt) return;
+  if (alreadyNotifiedForStock(deal, flag)) return;
+  if ((deal?.vehicleSold?.notifiedKeys || []).includes(sentKey) || (deal?.vehicleSold?.notifiedKeys || []).includes(key)) return;
+  if (vehicleSoldPushCapped(deal) && deal?.vehicleSold?.notifiedAt) return;
+
+  const now = new Date();
+  const capSince = new Date(now.getTime() - VEHICLE_SOLD_PUSH_CAP_MS);
   const claimed = await DealDeskDeal.updateOne(
     {
       _id: deal._id,
-      $or: [{ 'vehicleSold.notifyKey': { $ne: key } }, { 'vehicleSold.notifiedAt': null }, { 'vehicleSold.notifiedAt': { $exists: false } }],
+      'vehicleSold.at': { $ne: null },
+      $and: [
+        { $or: [{ 'vehicleSold.resolvedAt': null }, { 'vehicleSold.resolvedAt': { $exists: false } }] },
+        { $or: [{ 'vehicleSold.notifiedAt': null }, { 'vehicleSold.notifiedAt': { $exists: false } }] },
+        {
+          $or: [
+            { vehicleSoldLastPushAt: null },
+            { vehicleSoldLastPushAt: { $exists: false } },
+            { vehicleSoldLastPushAt: { $lt: capSince } },
+          ],
+        },
+      ],
     },
-    { $set: { 'vehicleSold.notifyKey': key, 'vehicleSold.notifiedAt': new Date() } },
+    {
+      $set: {
+        'vehicleSold.notifyKey': key,
+        'vehicleSold.notifiedAt': now,
+        'vehicleSold.lastPushAt': now,
+        vehicleSoldLastPushAt: now,
+      },
+      $addToSet: { 'vehicleSold.notifiedKeys': { $each: [key, sentKey] } },
+    },
   );
-  if (!claimed.modifiedCount && deal?.vehicleSold?.notifiedAt) return;
+  if (!claimed.modifiedCount) return;
+
   const message = vehicleSoldMessage(deal.dealNumber, flag.stockNumber, flag.soldOnDealNumber);
   await postSystemMessage(deal, message);
   const recipients = [...new Set([deal.salesperson?.id, deal.financeManager?.id].filter(Boolean).map((id) => String(id)))];
@@ -280,7 +394,7 @@ async function notifyConflict(deal: any, flag: VehicleSoldFlag) {
         const notification = await Notification.create({
           userId,
           organizationId: String(deal.organizationId),
-          type: 'deal_desk_vehicle_sold',
+          type: VEHICLE_SOLD_PUSH_TYPE,
           category: 'crm',
           title: `Deal #${deal.dealNumber}: vehicle sold`,
           message,
@@ -291,6 +405,13 @@ async function notifyConflict(deal: any, flag: VehicleSoldFlag) {
       } catch (err) {
         logger.warn({ err, userId }, '[deal-desk] vehicle-sold notification failed');
       }
+      let pushOk = true;
+      try {
+        pushOk = vehicleSoldPushEnabled(await loadPushPreferences(userId));
+      } catch (err) {
+        logger.warn({ err, userId }, '[deal-desk] vehicle-sold mute lookup failed');
+      }
+      if (!pushOk) return;
       try {
         await CrmPushService.sendToUsers([userId], {
           title: `Deal #${deal.dealNumber}: vehicle sold`,
@@ -305,24 +426,46 @@ async function notifyConflict(deal: any, flag: VehicleSoldFlag) {
   );
 }
 
+async function findCanonicalSoldDeal(organizationId: unknown, keys: { stock: string; vin: string }, excludeDealId?: unknown) {
+  if (!keys.stock && !keys.vin) return null;
+  const rows = await DealDeskDeal.find({
+    organizationId,
+    stage: { $in: [...SOLD_STAGES] },
+    'dead.at': null,
+    ...(excludeDealId ? { _id: { $ne: excludeDealId } } : {}),
+    $or: [
+      ...(keys.stock ? [{ 'vehicle.stockKey': keys.stock }, { 'vehicle.stockNumber': new RegExp(`^${keys.stock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }] : []),
+      ...(keys.vin ? [{ 'vehicle.vin': keys.vin }] : []),
+    ],
+  })
+    .select('_id dealNumber stage vehicle timestamps stageEnteredAt dead createdAt updatedAt')
+    .lean();
+  return pickCanonicalSoldDeal(rows as any[]);
+}
+
 export async function flagDealVehicleSold(deal: any, flag: Omit<VehicleSoldFlag, 'at'> & { at?: Date }) {
   if (!vehicleSoldGuardEnabled()) return null;
-  if (deal?.dead?.at) return null;
-  if (deal?.stage === 'funded' || deal?.stage === 'cancelled' || deal?.stage === 'signed') return null;
+  if (shouldSkipSoldFlag(deal, flag.soldOnDealId)) return null;
+  const existing = unresolvedVehicleSold(deal);
+  const sameStock =
+    !!existing &&
+    ((normalizeStockNumber(existing.stockNumber) && normalizeStockNumber(existing.stockNumber) === normalizeStockNumber(flag.stockNumber || deal?.vehicle?.stockNumber)) ||
+      (normalizeVin(existing.vin) && normalizeVin(existing.vin) === normalizeVin(flag.vin || deal?.vehicle?.vin)));
+  const keepSoldOn = sameStock && existing?.soldOnDealId;
   const next: VehicleSoldFlag = {
     stockNumber: flag.stockNumber || deal?.vehicle?.stockNumber || null,
     vin: flag.vin || deal?.vehicle?.vin || null,
-    soldOnDealId: flag.soldOnDealId || null,
-    soldOnDealNumber: flag.soldOnDealNumber ?? null,
-    source: flag.source,
-    at: flag.at || new Date(),
+    soldOnDealId: keepSoldOn ? existing!.soldOnDealId : flag.soldOnDealId || null,
+    soldOnDealNumber: keepSoldOn ? existing!.soldOnDealNumber : flag.soldOnDealNumber ?? null,
+    source: sameStock && existing?.source === 'deal' ? 'deal' : flag.source,
+    at: sameStock && existing?.at ? (existing.at as Date) : flag.at || new Date(),
     resolvedAt: null,
-    notifiedAt: deal?.vehicleSold?.notifyKey === vehicleSoldNotifyKey(flag as VehicleSoldFlag) ? deal.vehicleSold.notifiedAt : null,
-    notifyKey: deal?.vehicleSold?.notifyKey || null,
+    notifiedAt: sameStock ? existing?.notifiedAt || null : null,
+    notifyKey: sameStock ? existing?.notifyKey || null : null,
+    notifiedKeys: sameStock ? existing?.notifiedKeys || [] : [],
+    lastPushAt: sameStock ? existing?.lastPushAt || null : deal?.vehicleSoldLastPushAt || null,
   };
-  const already =
-    unresolvedVehicleSold(deal) &&
-    vehicleSoldNotifyKey(deal.vehicleSold) === vehicleSoldNotifyKey(next);
+  const already = sameStock && existing?.soldOnDealId === next.soldOnDealId && existing?.source === next.source;
   if (!already) {
     await DealDeskDeal.updateOne(
       { _id: deal._id },
@@ -345,25 +488,29 @@ export async function flagDealVehicleSold(deal: any, flag: Omit<VehicleSoldFlag,
     );
   }
   const fresh = (await DealDeskDeal.findById(deal._id)) || deal;
-  await notifyConflict(fresh, next);
+  if (!alreadyNotifiedForStock(fresh, next) && !alreadyNotifiedForStock({ ...deal, vehicleSold: next }, next)) {
+    await notifyConflict(fresh, next);
+  }
   emitDealChanged(fresh, 'vehicle_sold');
   return next;
 }
 
 export async function propagateSoldFromDeal(soldDeal: any) {
   if (!vehicleSoldGuardEnabled()) return 0;
-  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage)) return 0;
+  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at) return 0;
   const keys = keysOf(soldDeal);
   if (!keys.stock && !keys.vin) return 0;
-  const others = await DealDeskDeal.find(otherOpenDealFilter(soldDeal.organizationId, keys, soldDeal._id)).lean();
+  const canonical = (await findCanonicalSoldDeal(soldDeal.organizationId, keys)) || soldDeal;
+  const others = await DealDeskDeal.find(otherOpenDealFilter(soldDeal.organizationId, keys, canonical._id)).lean();
   let n = 0;
   for (const other of others) {
     if (!sameKeys(keys, keysOf(other))) continue;
+    if (shouldSkipSoldFlag(other, String(canonical._id))) continue;
     await flagDealVehicleSold(other, {
       stockNumber: keys.stock || other.vehicle?.stockNumber || null,
       vin: keys.vin || other.vehicle?.vin || null,
-      soldOnDealId: String(soldDeal._id),
-      soldOnDealNumber: Number(soldDeal.dealNumber) || null,
+      soldOnDealId: String(canonical._id),
+      soldOnDealNumber: Number(canonical.dealNumber) || null,
       source: 'deal',
     });
     n += 1;
@@ -385,6 +532,11 @@ export async function resolveVehicleSold(deal: any, actor?: Actor | null) {
 let sweepInFlight: Promise<{ flagged: number }> | null = null;
 const lastSweepAt = new Map<string, number>();
 export const VEHICLE_SOLD_SWEEP_MIN_MS = 60_000;
+
+export function resetVehicleSoldSweepThrottle() {
+  sweepInFlight = null;
+  lastSweepAt.clear();
+}
 
 export async function sweepVehicleSold(organizationId?: unknown) {
   if (!vehicleSoldGuardEnabled()) return { flagged: 0 };
@@ -412,9 +564,15 @@ async function runVehicleSoldSweep(organizationId?: unknown) {
     .limit(2000)
     .lean();
 
+  const seen = new Set<string>();
   let flagged = 0;
   for (const sold of soldDeals) {
-    flagged += await propagateSoldFromDeal(sold);
+    const keys = keysOf(sold);
+    const group = `${sold.organizationId}|${keys.stock || ''}|${keys.vin || ''}`;
+    if (seen.has(group)) continue;
+    seen.add(group);
+    const canonical = pickCanonicalSoldDeal(soldDeals.filter((row) => String(row.organizationId) === String(sold.organizationId) && sameKeys(keys, keysOf(row)))) || sold;
+    flagged += await propagateSoldFromDeal(canonical);
   }
 
   const open = await DealDeskDeal.find({

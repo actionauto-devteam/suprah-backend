@@ -10,6 +10,8 @@ export interface VehicleSoldFlag {
   resolvedAt?: Date | string | null;
   notifiedAt?: Date | string | null;
   notifyKey?: string | null;
+  notifiedKeys?: string[] | null;
+  lastPushAt?: Date | string | null;
 }
 
 export function unresolvedVehicleSold(deal: { vehicleSold?: VehicleSoldFlag | null } | null | undefined): VehicleSoldFlag | null {

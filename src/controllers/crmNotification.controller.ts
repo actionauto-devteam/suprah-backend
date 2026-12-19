@@ -7,7 +7,7 @@ import CrmUser from '../models/CrmUser.model';
 import { NOTIFICATION_CATEGORIES } from '../models/Notification.model';
 import { emitToCrmUser } from '../utils/socketEmitter';
 
-const VALID_PREFERENCE_KEYS = new Set<string>([...NOTIFICATION_CATEGORIES, 'mutedTypes', 'prioritySenders']);
+const VALID_PREFERENCE_KEYS = new Set<string>([...NOTIFICATION_CATEGORIES, 'mutedTypes', 'prioritySenders', 'vehicleSoldPush']);
 const ARRAY_PREFERENCE_KEYS = new Set(['mutedTypes', 'prioritySenders']);
 
 // CRM-identity-scoped mirror of notification.controller.ts. Reuses the same
