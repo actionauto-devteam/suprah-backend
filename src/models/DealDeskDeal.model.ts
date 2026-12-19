@@ -52,6 +52,13 @@ export interface IDealLenderMatch {
   baseRate?: number;
   rateSteps?: { label: string; value: number }[];
   maxLtv?: number;
+  /** This deal's LTV. Null when book value is missing. */
+  ltv?: number | null;
+  /** Documented DTI cap. Null when unknown. */
+  maxDti?: number | null;
+  backendHeadroom?: number | null;
+  hasBackendRoom?: boolean;
+  rankingExplain?: { factor: string; value?: string | number | null; effect: string }[];
   flat?: number;
   flatPct?: number;
   processingFee?: number;
@@ -260,6 +267,9 @@ export interface IDealDeskDeal extends Document {
     estPayment?: number;
     readiness: number;
     flags: IDealFlag[];
+    warnings?: { code: string; message: string }[];
+    backendTarget?: number;
+    amountFinancedBeforeBackend?: number;
     aiSummary?: string;
     aiProvider?: string;
     extraction?: Record<string, unknown>;
@@ -451,6 +461,11 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
     baseRate: Number,
     rateSteps: { type: [{ label: String, value: Number, _id: false }], default: undefined },
     maxLtv: Number,
+    ltv: Number,
+    maxDti: Number,
+    backendHeadroom: Number,
+    hasBackendRoom: Boolean,
+    rankingExplain: { type: [{ factor: String, value: Schema.Types.Mixed, effect: String, _id: false }], default: undefined },
     flat: Number,
     flatPct: Number,
     processingFee: Number,
@@ -679,6 +694,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       estPayment: Number,
       readiness: Number,
       flags: { type: [FlagSchema], default: undefined },
+      warnings: { type: [{ code: String, message: String, _id: false }], default: undefined },
+      backendTarget: Number,
+      amountFinancedBeforeBackend: Number,
       aiSummary: String,
       aiProvider: String,
       extraction: Schema.Types.Mixed,

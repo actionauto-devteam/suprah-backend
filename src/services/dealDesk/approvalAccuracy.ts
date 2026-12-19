@@ -10,7 +10,8 @@
  * Countered, or approved as-is that misses that bar: partial.
  * Declined: miss. Customer walked: excluded from the rates, counted apart.
  */
-import { approvalTrackingEnabled } from './flags';
+import { approvalTrackingEnabled, dealBuilderRankingV2Enabled } from './flags';
+import { compareRankingV2, refreshRankingExplain, type RankingMatch } from './rankingV2';
 
 export const PAYMENT_SAME_DOLLARS = 25;
 export const TRACK_RECORD_MIN_SAMPLE = 5;
@@ -66,6 +67,7 @@ export const RULE_BODY_KEYS = [
   'minScore',
   'maxTerm',
   'maxLtv',
+  'maxDti',
   'maxMileage',
   'minModelYear',
   'version',
@@ -562,6 +564,11 @@ export function effectiveRate(match: RankableMatch): number {
  * TRACK_RECORD_RATE_NUDGE. A fail stays a fail.
  */
 export function compareRanked(a: RankableMatch, b: RankableMatch): number {
+  const left = a as RankableMatch & RankingMatch;
+  const right = b as RankableMatch & RankingMatch;
+  if (dealBuilderRankingV2Enabled() && left.rankingVersion === 2 && right.rankingVersion === 2) {
+    return compareRankingV2(left, right);
+  }
   if ((a.fit === 'fail') !== (b.fit === 'fail')) return a.fit === 'fail' ? 1 : -1;
   if (!!a.estimateOnly !== !!b.estimateOnly) return a.estimateOnly ? 1 : -1;
   const adjustment = (b.eligibility?.rankingAdjustment || 0) - (a.eligibility?.rankingAdjustment || 0);
@@ -578,8 +585,8 @@ export function applyTrackRecords<T extends RankableMatch>(matches: T[], index: 
     const copy = { ...match, trackRecord: trackRecordForMatch(match, index, ltv) };
     return copy;
   });
-  if (!rank) return next;
-  return next.sort(compareRanked);
+  if (!rank) return refreshRankingExplain(next);
+  return refreshRankingExplain(next.sort(compareRanked));
 }
 
 export function decorateMatchesIfEnabled<T extends RankableMatch>(matches: T[], index: Map<string, TrackRecord>, ltv: number | null | undefined, enabled = approvalTrackingEnabled(), rank = true): T[] {

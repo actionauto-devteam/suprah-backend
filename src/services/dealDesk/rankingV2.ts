@@ -1,0 +1,364 @@
+/**
+ * Deal Builder ranking v2.
+ *
+ * Among eligible lenders that can still hold the backend package (GAP,
+ * service contract, theft/registration), the lowest estimated payment wins.
+ * A higher max LTV is not a reason to rank a lender first. When fewer than
+ * two lenders have that room, the lender with the most dollar headroom is
+ * first, and a near-tie breaks toward the lower payment.
+ *
+ * DTI caps come from the priced tier, the lender, or the saved lender rule.
+ * Null means the cap was never documented — the lender is not blocked.
+ */
+import { round2 } from './calc';
+
+export const DEFAULT_BACKEND_TARGET = 4750;
+/**
+ * Same limits as approvalAccuracy.ts (sample of 5, nudge of 5 points,
+ * 0.25 APR). Kept here so this file does not import the tracker.
+ */
+const TRACK_MIN_SAMPLE = 5;
+const TRACK_MAX_POINTS = 5;
+const TRACK_MAX_APR = 0.25;
+/** Dollar gap treated as the same backend room, so payment can win. */
+export const NEAR_TIE_HEADROOM = 250;
+
+export const BOOK_VALUE_MISSING_CODE = 'book_value_missing';
+export const BOOK_VALUE_MISSING_MESSAGE =
+  "No book value on this vehicle, so LTV can't be calculated. Add a KBB/NADA/Carketa value.";
+export const DTI_UNKNOWN_CODE = 'dti_unknown';
+export const DTI_UNKNOWN_MESSAGE = 'DTI unknown, income/debt missing';
+export const DTI_CAP_UNKNOWN_CODE = 'dti_cap_unknown';
+
+export interface DealWarning {
+  code: string;
+  message: string;
+}
+
+export interface RankingFactor {
+  factor: 'eligibility' | 'headroom' | 'payment' | 'rate' | 'track record nudge' | 'fit';
+  value: string | number | null;
+  effect: string;
+}
+
+export interface RankingMatch {
+  name: string;
+  fit: string;
+  score: number;
+  rate?: number;
+  payment?: number;
+  term?: number;
+  dti?: number | null;
+  maxLtv?: number | null;
+  maxDti?: number | null;
+  ltv?: number | null;
+  reasons?: string[];
+  estimateOnly?: boolean;
+  lenderId?: unknown;
+  partnerKey?: string;
+  tierLabel?: string;
+  eligibility?: { status?: string; reasons?: string[]; rankingAdjustment?: number; info?: string[] } | null;
+  trackRecord?: { approvedAsIs: number; partial: number; miss: number; sampleSize: number } | null;
+  backendHeadroom?: number | null;
+  hasBackendRoom?: boolean;
+  rankingVersion?: 2;
+  rankingRoomMode?: boolean;
+  backendTarget?: number;
+  rankingExplain?: RankingFactor[];
+}
+
+interface CapLender {
+  _id?: unknown;
+  name?: string;
+  partnerKey?: string;
+  maxLtv?: number | null;
+  maxDti?: number | null;
+  tiers?: { label?: string; maxLtv?: number | null; maxDti?: number | null }[];
+  eligibilityRule?: { maxDti?: number | null } | null;
+}
+
+const finite = (value: unknown): number | undefined => (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
+
+export function backendTargetFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.DEAL_BUILDER_BACKEND_TARGET;
+  if (raw == null || String(raw).trim() === '') return DEFAULT_BACKEND_TARGET;
+  const parsed = Number(String(raw).replace(/[$,]/g, '').trim());
+  if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_BACKEND_TARGET;
+  return round2(parsed);
+}
+
+/** Dollars of advance left after the amount financed before backend products. */
+export function dollarBackendHeadroom(maxLtv: number | null | undefined, bookValue: number | null | undefined, amountBeforeBackend: number): number | null {
+  const cap = finite(maxLtv);
+  const book = finite(bookValue);
+  if (cap == null || cap <= 0 || book == null || book <= 0 || !Number.isFinite(amountBeforeBackend)) return null;
+  return round2((cap / 100) * book - amountBeforeBackend);
+}
+
+export function programHasDtiCap(program: CapLender | null | undefined): boolean {
+  if (!program) return false;
+  if (finite(program.maxDti) != null && (program.maxDti as number) > 0) return true;
+  return (program.tiers || []).some((tier) => finite(tier.maxDti) != null && (tier.maxDti as number) > 0);
+}
+
+/**
+ * Strictest documented cap. Tier, lender config, then the saved rule.
+ * A missing number stays null — it is not filled with 50 or any other default.
+ */
+export function resolveMaxDti(lender: CapLender | null | undefined, tierLabel?: string, useRule = true): number | null {
+  if (!lender) return null;
+  const tier = tierLabel ? (lender.tiers || []).find((row) => row.label === tierLabel) : undefined;
+  const caps = [tier?.maxDti, lender.maxDti, useRule ? lender.eligibilityRule?.maxDti : undefined]
+    .map(finite)
+    .filter((value): value is number => value != null && value > 0);
+  if (!caps.length) return null;
+  return Math.min(...caps);
+}
+
+export function lendersMissingDtiCaps<T extends CapLender & { name: string }>(programs: T[]): string[] {
+  return programs.filter((program) => !programHasDtiCap(program)).map((program) => program.name);
+}
+
+export function dtiOverCapReason(dti: number, lenderName: string, cap: number): string {
+  return `DTI ${formatPct(dti)}% over ${lenderName} cap ${formatPct(cap)}%`;
+}
+
+function nudgePoints(record: RankingMatch['trackRecord']): number {
+  if (!record || record.sampleSize < TRACK_MIN_SAMPLE) return 0;
+  const scored = record.approvedAsIs + record.partial + record.miss;
+  if (scored < TRACK_MIN_SAMPLE) return 0;
+  const hitRate = record.approvedAsIs / scored;
+  const raw = Math.round((hitRate - 0.5) * 2 * TRACK_MAX_POINTS);
+  return Math.max(-TRACK_MAX_POINTS, Math.min(TRACK_MAX_POINTS, raw));
+}
+
+/** APR points subtracted from the sheet rate. Full nudge is 0.25, and only at sample size >= 5. */
+export function trackRecordRateDelta(record: RankingMatch['trackRecord']): number {
+  const points = nudgePoints(record);
+  if (!points) return 0;
+  return round2((points / TRACK_MAX_POINTS) * TRACK_MAX_APR);
+}
+
+export function effectiveRankRate(match: Pick<RankingMatch, 'rate' | 'trackRecord'>): number {
+  return round2((match.rate ?? 99) - trackRecordRateDelta(match.trackRecord));
+}
+
+export function structuralDealWarnings(input: { bookKnown: boolean; dtiInputsKnown: boolean }): DealWarning[] {
+  const warnings: DealWarning[] = [];
+  if (!input.bookKnown) warnings.push({ code: BOOK_VALUE_MISSING_CODE, message: BOOK_VALUE_MISSING_MESSAGE });
+  if (!input.dtiInputsKnown) warnings.push({ code: DTI_UNKNOWN_CODE, message: DTI_UNKNOWN_MESSAGE });
+  return warnings;
+}
+
+function formatPct(value: number): string {
+  const rounded = Math.round(value * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : String(rounded);
+}
+
+function findLender(lenders: CapLender[], match: RankingMatch): CapLender | undefined {
+  if (match.lenderId != null) {
+    const byId = lenders.find((lender) => lender._id != null && String(lender._id) === String(match.lenderId));
+    if (byId) return byId;
+  }
+  if (match.partnerKey) {
+    const byKey = lenders.find((lender) => lender.partnerKey && lender.partnerKey === match.partnerKey);
+    if (byKey) return byKey;
+  }
+  return lenders.find((lender) => lender.name === match.name);
+}
+
+function resolvedMaxLtv(match: RankingMatch, lender: CapLender | undefined): number | null {
+  const onMatch = finite(match.maxLtv);
+  if (onMatch != null && onMatch > 0) return onMatch;
+  const tier = match.tierLabel ? (lender?.tiers || []).find((row) => row.label === match.tierLabel) : undefined;
+  const fromTier = finite(tier?.maxLtv);
+  if (fromTier != null && fromTier > 0) return fromTier;
+  const fromLender = finite(lender?.maxLtv);
+  return fromLender != null && fromLender > 0 ? fromLender : null;
+}
+
+function blockForDti<T extends RankingMatch>(match: T, reason: string): T {
+  const reasons = [reason, ...(match.reasons || []).filter((line) => line !== reason && !/^DTI [\d.]+% over /.test(line))];
+  const prev = match.eligibility;
+  const priorReasons = (prev?.reasons || []).filter((line) => line !== reason && !/^DTI [\d.]+% over /.test(line));
+  return {
+    ...match,
+    fit: 'fail',
+    score: 0,
+    reasons,
+    eligibility: {
+      status: 'ineligible',
+      reasons: [reason, ...priorReasons],
+      ...(prev?.rankingAdjustment != null ? { rankingAdjustment: prev.rankingAdjustment } : {}),
+      ...(prev?.info?.length ? { info: prev.info } : {}),
+    },
+  };
+}
+
+export function buildRankingExplain(match: RankingMatch, ctx: { target: number; roomMode: boolean }): RankingFactor[] {
+  const headroom = finite(match.backendHeadroom) ?? null;
+  const delta = trackRecordRateDelta(match.trackRecord);
+  const sample = match.trackRecord?.sampleSize ?? 0;
+  const status = match.eligibility?.status || (match.fit === 'fail' ? 'fail' : 'eligible');
+  const eligibilityEffect =
+    match.fit === 'fail' && match.reasons?.[0]
+      ? match.reasons[0]
+      : match.maxDti == null
+        ? 'DTI cap unknown — not blocked on DTI'
+        : `DTI cap ${formatPct(match.maxDti)}%`;
+  let headroomEffect: string;
+  if (headroom == null) headroomEffect = 'LTV unknown, so this lender was not treated as having backend room';
+  else if (headroom >= ctx.target)
+    headroomEffect = ctx.roomMode
+      ? `$${Math.round(headroom).toLocaleString('en-US')} of room — ranked with lenders that can hold the $${ctx.target.toLocaleString('en-US')} package, by payment`
+      : `$${Math.round(headroom).toLocaleString('en-US')} of room covers the $${ctx.target.toLocaleString('en-US')} package`;
+  else headroomEffect = `$${Math.round(headroom).toLocaleString('en-US')} of room is short of the $${ctx.target.toLocaleString('en-US')} package`;
+  const paymentEffect =
+    ctx.roomMode && match.hasBackendRoom
+      ? 'lower payment ranks first among lenders with backend room'
+      : 'lower payment wins a near-tie in backend room';
+  const nudgeEffect = !match.trackRecord
+    ? 'no approval track record on this match'
+    : sample < TRACK_MIN_SAMPLE
+      ? `no nudge (sample ${sample} is under ${TRACK_MIN_SAMPLE})`
+      : delta === 0
+        ? 'sample is large enough and the record is neutral'
+        : `${delta > 0 ? 'lowers' : 'raises'} the compared rate by ${Math.abs(delta)} APR (cap ${TRACK_MAX_APR})`;
+  return [
+    { factor: 'eligibility', value: status, effect: eligibilityEffect },
+    { factor: 'headroom', value: headroom, effect: headroomEffect },
+    { factor: 'payment', value: finite(match.payment) ?? null, effect: paymentEffect },
+    { factor: 'rate', value: finite(match.rate) ?? null, effect: 'tie-break after payment; a track record can move it by at most 0.25 APR' },
+    { factor: 'track record nudge', value: match.trackRecord ? (delta === 0 ? 0 : -delta) : 0, effect: nudgeEffect },
+    { factor: 'fit', value: match.fit, effect: match.fit === 'fail' ? 'fails sort after lenders that qualify' : 'qualifying fit stays in the ranking' },
+  ];
+}
+
+function comparePaymentThenRate(a: RankingMatch, b: RankingMatch): number {
+  const pay = (a.payment ?? Number.POSITIVE_INFINITY) - (b.payment ?? Number.POSITIVE_INFINITY);
+  if (pay) return pay;
+  const rate = effectiveRankRate(a) - effectiveRankRate(b);
+  if (rate) return rate;
+  const adj = (b.eligibility?.rankingAdjustment || 0) - (a.eligibility?.rankingAdjustment || 0);
+  if (adj) return adj;
+  const score = (b.score || 0) - (a.score || 0);
+  if (score) return score;
+  return a.name.localeCompare(b.name);
+}
+
+function compareHeadroomFallback(a: RankingMatch, b: RankingMatch): number {
+  const left = finite(a.backendHeadroom);
+  const right = finite(b.backendHeadroom);
+  if (left == null && right == null) return comparePaymentThenRate(a, b);
+  if (left == null) return 1;
+  if (right == null) return -1;
+  if (Math.abs(left - right) <= NEAR_TIE_HEADROOM) return comparePaymentThenRate(a, b);
+  if (left !== right) return right - left;
+  return comparePaymentThenRate(a, b);
+}
+
+/** Pairwise order. Both matches must already carry rankingRoomMode / hasBackendRoom. */
+export function compareRankingV2(a: RankingMatch, b: RankingMatch): number {
+  if ((a.fit === 'fail') !== (b.fit === 'fail')) return a.fit === 'fail' ? 1 : -1;
+  if (!!a.estimateOnly !== !!b.estimateOnly) return a.estimateOnly ? 1 : -1;
+  const roomMode = !!(a.rankingRoomMode || b.rankingRoomMode);
+  if (roomMode) {
+    const leftRoom = !!a.hasBackendRoom;
+    const rightRoom = !!b.hasBackendRoom;
+    if (leftRoom !== rightRoom) return leftRoom ? -1 : 1;
+    if (leftRoom && rightRoom) return comparePaymentThenRate(a, b);
+  }
+  return compareHeadroomFallback(a, b);
+}
+
+export function refreshRankingExplain<T>(matches: T[]): T[] {
+  if (!matches.length) return matches;
+  const first = matches[0] as RankingMatch;
+  if (first.rankingVersion !== 2) return matches;
+  const target = (matches as RankingMatch[]).find((match) => finite(match.backendTarget) != null)?.backendTarget ?? DEFAULT_BACKEND_TARGET;
+  const roomMode = (matches as RankingMatch[]).some((match) => match.rankingRoomMode);
+  return matches.map((match) => ({ ...match, rankingExplain: buildRankingExplain(match as unknown as RankingMatch, { target, roomMode }) }));
+}
+
+export interface RankingInput<T extends RankingMatch> {
+  matches: T[];
+  doesntQualify?: T[];
+  lenders: CapLender[];
+  bookValue?: number;
+  dealLtv: number | null;
+  amountBeforeBackend: number;
+  dtiInputsKnown: boolean;
+  /** When false, a cap stored only on the eligibility rule is ignored. */
+  useLenderRules?: boolean;
+  target?: number;
+}
+
+/**
+ * Stamp headroom and DTI, move over-cap lenders to doesntQualify, then sort.
+ * Callers turn this on with DEAL_BUILDER_RANKING_V2.
+ */
+export function applyDealBuilderRanking<T extends RankingMatch>(input: RankingInput<T>): {
+  matches: T[];
+  doesntQualify: T[];
+  warnings: DealWarning[];
+  backendTarget: number;
+} {
+  const target = input.target ?? backendTargetFromEnv();
+  const bookKnown = finite(input.bookValue) != null && (input.bookValue as number) > 0;
+  const bookValue = bookKnown ? (input.bookValue as number) : undefined;
+  const warnings = structuralDealWarnings({ bookKnown, dtiInputsKnown: input.dtiInputsKnown });
+  const useRules = input.useLenderRules !== false;
+
+  const stamp = (match: T): T => {
+    const lender = findLender(input.lenders, match);
+    const maxLtv = resolvedMaxLtv(match, lender);
+    const maxDti = resolveMaxDti(lender, match.tierLabel, useRules);
+    const ltv = bookKnown ? input.dealLtv : null;
+    const backendHeadroom = dollarBackendHeadroom(maxLtv, bookValue, input.amountBeforeBackend);
+    const reasons = [...(match.reasons || [])];
+    if (!bookKnown && !reasons.some((line) => /book value|LTV unknown|LTV not checked/i.test(line))) {
+      reasons.push('LTV unknown (no book value)');
+    }
+    const dti = input.dtiInputsKnown && finite(match.dti) != null ? (match.dti as number) : null;
+    return { ...match, reasons, maxLtv, maxDti, ltv, dti, backendHeadroom };
+  };
+
+  const kept: T[] = [];
+  const blocked: T[] = [];
+  for (const match of input.matches) {
+    let next = stamp(match);
+    if (input.dtiInputsKnown && next.maxDti != null && next.dti != null && next.dti > next.maxDti) {
+      blocked.push(blockForDti(next, dtiOverCapReason(next.dti, next.name, next.maxDti)));
+    } else kept.push(next);
+  }
+  for (const match of input.doesntQualify || []) {
+    let next = stamp(match);
+    if (input.dtiInputsKnown && next.maxDti != null && next.dti != null && next.dti > next.maxDti) {
+      const reason = dtiOverCapReason(next.dti, next.name, next.maxDti);
+      if (!(next.reasons || []).includes(reason)) next = blockForDti(next, reason);
+    }
+    blocked.push(next);
+  }
+
+  const pool = kept.filter((match) => match.fit !== 'fail' && !match.estimateOnly);
+  const roomMode = pool.filter((match) => finite(match.backendHeadroom) != null && (match.backendHeadroom as number) >= target).length >= 2;
+  const mark = (match: T): T => {
+    const hasBackendRoom = match.fit !== 'fail' && !match.estimateOnly && finite(match.backendHeadroom) != null && (match.backendHeadroom as number) >= target;
+    return { ...match, rankingVersion: 2, rankingRoomMode: roomMode, hasBackendRoom, backendTarget: target };
+  };
+  const ranked = kept.map(mark).sort(compareRankingV2);
+  const explained = ranked.map((match) => ({ ...match, rankingExplain: buildRankingExplain(match, { target, roomMode }) }));
+  const blockedExplained = blocked
+    .map(mark)
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((match) => ({ ...match, rankingExplain: buildRankingExplain(match, { target, roomMode }) }));
+
+  const missing = explained.filter((match) => match.fit !== 'fail' && match.maxDti == null).map((match) => match.name);
+  if (missing.length) {
+    warnings.push({
+      code: DTI_CAP_UNKNOWN_CODE,
+      message: `DTI cap unknown for ${missing.join(', ')} — not blocked on DTI`,
+    });
+  }
+  return { matches: explained, doesntQualify: blockedExplained, warnings, backendTarget: target };
+}

@@ -81,6 +81,8 @@ export interface LenderEligibilityRule {
   minScore?: number;
   maxTerm?: number;
   maxLtv?: number;
+  /** Debt-to-income cap, percent. Null or omitted means the cap is unknown. */
+  maxDti?: number | null;
   maxMileage?: number;
   /** Oldest model year the program will finance. */
   minModelYear?: number;
@@ -257,7 +259,7 @@ export function ruleHasConstraints(rule: LenderEligibilityRule | null | undefine
   }
   const boost = rule.rankingAdjustments?.ftbWithEstablishedCredit;
   if (typeof boost === 'number' && Number.isFinite(boost) && boost !== 0) return true;
-  return [rule.minEmploymentMonths, rule.minResidenceMonths, rule.minCreditHistoryMonths, rule.minScore, rule.maxTerm, rule.maxLtv, rule.maxMileage, rule.minModelYear].some(
+  return [rule.minEmploymentMonths, rule.minResidenceMonths, rule.minCreditHistoryMonths, rule.minScore, rule.maxTerm, rule.maxLtv, rule.maxDti, rule.maxMileage, rule.minModelYear].some(
     (n) => positive(n) != null,
   );
 }
@@ -587,6 +589,7 @@ export const lenderRuleBodySchema = z
     minScore: optionalNum(0, 900),
     maxTerm: optionalNum(0, 240),
     maxLtv: optionalNum(0, 500),
+    maxDti: optionalNum(0, 200),
     maxMileage: optionalNum(0, 2_000_000),
     minModelYear: optionalNum(1900, 2100),
   })
@@ -656,6 +659,7 @@ export function lenderRuleWrite(body: z.infer<typeof lenderRuleBodySchema>): Len
   assign('minScore', body.minScore);
   assign('maxTerm', body.maxTerm);
   assign('maxLtv', body.maxLtv);
+  assign('maxDti', body.maxDti);
   assign('maxMileage', body.maxMileage);
   assign('minModelYear', body.minModelYear);
 
@@ -764,6 +768,7 @@ export function toLenderRuleDTO(rule: any, lenderName?: string) {
     minScore: num(rule?.minScore),
     maxTerm: num(rule?.maxTerm),
     maxLtv: num(rule?.maxLtv),
+    maxDti: num(rule?.maxDti),
     maxMileage: num(rule?.maxMileage),
     minModelYear: num(rule?.minModelYear),
     updatedAt: rule?.updatedAt,
