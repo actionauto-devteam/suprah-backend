@@ -8,7 +8,7 @@
  *   org:<orgId>:transfers  everyone in the org — the vehicle transfer line
  */
 import { toDealSummary, toMessageDTO } from './serialize';
-import { duplicateStockWarningEnabled } from './duplicateStock';
+import { duplicateStockWarningEnabled, normalizeStockNumber } from './duplicateStock';
 import { findOpenDuplicateStock } from './duplicateStockQuery';
 
 type Nsp = {
@@ -46,6 +46,11 @@ export function emitDealChanged(deal: any, reason = 'updated') {
   const send = (summary: ReturnType<typeof toDealSummary>) => safeEmit(targets, 'deal:upsert', { reason, deal: summary });
   if (!duplicateStockWarningEnabled()) {
     send(toDealSummary(deal));
+    return;
+  }
+  // No stock number means there is nothing to match, so the card can update immediately.
+  if (!normalizeStockNumber(deal.vehicle?.stockNumber)) {
+    send(toDealSummary(deal, { hasDuplicateStock: false }));
     return;
   }
   void findOpenDuplicateStock({

@@ -280,6 +280,16 @@ describe('deal:upsert', () => {
     expect(emit.mock.calls[0][1].deal).not.toHaveProperty('hasDuplicateStock');
   });
 
+  test('a deal with no stock number emits immediately with the flag cleared', () => {
+    const emit = jest.fn();
+    const find = jest.spyOn(DealDeskDeal, 'find');
+    setDealDeskNamespace({ to: () => ({ emit }) });
+    emitDealChanged(deal({ vehicle: {} }), 'edited');
+    expect(find).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit.mock.calls[0][1].deal.hasDuplicateStock).toBe(false);
+  });
+
   test('flag on marks the card when another open deal has the stock', async () => {
     process.env[FLAG] = 'true';
     const emit = jest.fn();
