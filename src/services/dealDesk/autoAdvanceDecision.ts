@@ -402,7 +402,7 @@ export function alternativeRecipients(deal: any, settings: { financeManagerIds?:
  */
 export async function deliverSigningDraft(
   deal: any,
-  deps: { save: (draft: { status: 'pending' | 'sent'; body: string; draftedAt: Date; sentAt?: Date }) => Promise<void>; send?: (phone: string, body: string) => Promise<void> },
+  deps: { save: (draft: { status: 'pending' | 'sent'; body: string; draftedAt: Date; sentAt?: Date }) => Promise<void>; send?: (phone: string, body: string) => Promise<void | boolean> },
   env: { enabled: boolean } = { enabled: autoSigningTextEnabled() },
 ): Promise<{ status: 'pending' | 'sent'; sent: boolean; body: string }> {
   const body = draftSigningText(deal);
@@ -416,7 +416,11 @@ export async function deliverSigningDraft(
     await deps.save({ status: 'pending', body, draftedAt });
     return { status: 'pending', sent: false, body };
   }
-  await deps.send(phone, body);
+  const sent = await deps.send(phone, body);
+  if (sent === false) {
+    await deps.save({ status: 'pending', body, draftedAt });
+    return { status: 'pending', sent: false, body };
+  }
   await deps.save({ status: 'sent', body, draftedAt, sentAt: new Date() });
   return { status: 'sent', sent: true, body };
 }

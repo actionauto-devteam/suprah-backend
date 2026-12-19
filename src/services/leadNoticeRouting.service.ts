@@ -4,6 +4,8 @@ import Organization from '../models/Organization.model';
 import User from '../models/User.model';
 import CrmUser from '../models/CrmUser.model';
 import CrmLeadGroup from '../models/CrmLeadGroup.model';
+import { CLOSED_STAGES } from './dealDesk/constants';
+import { orgIdVariants } from '../utils/crmStaff';
 import { notifyOrgAdmins, notifyUsers } from '../utils/safeNotification';
 import { crmNotificationRecipients } from '../utils/crmNotificationRecipients';
 import { addLeadNoteAndNotify, resolveGroupMemberIds } from '../utils/leadNote';
@@ -55,6 +57,69 @@ async function firstActiveOwner(organizationId: string, ids: unknown[]): Promise
 async function activeSplitIds(organizationId: string, lead: any): Promise<string[]> {
   const id = lead?.splitRep?.userId ? await firstActiveOwner(organizationId, [lead.splitRep.userId]) : '';
   return id ? [id] : [];
+}
+
+function phoneKey(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : '';
+}
+
+function openDealFilter(organizationId: string) {
+  return {
+    organizationId: { $in: orgIdVariants(organizationId) },
+    stage: { $nin: CLOSED_STAGES },
+    $or: [{ 'dead.at': { $exists: false } }, { 'dead.at': null }],
+  };
+}
+
+async function dealDeskModels() {
+  const [{ default: DealDeskDeal }, { DealDeskSettings }] = await Promise.all([
+    import('../models/DealDeskDeal.model'),
+    import('../models/DealDeskSupport.model'),
+  ]);
+  return { DealDeskDeal, DealDeskSettings };
+}
+
+/** Most recent open, non-dead deal for this lead. Prefer customer.leadId, then phone. */
+export async function findOpenDealForLeadNotice(organizationId: string, lead: any) {
+  if (!lead?._id) return null;
+  const { DealDeskDeal } = await dealDeskModels();
+  const open = openDealFilter(organizationId);
+  const byLead = await DealDeskDeal.findOne({ ...open, 'customer.leadId': lead._id })
+    .sort({ updatedAt: -1, createdAt: -1 })
+    .select('salesperson financeManager customer.phone customer.leadId')
+    .lean();
+  if (byLead) return byLead;
+  const key = phoneKey(lead.phone);
+  if (!key) return null;
+  const candidates: any[] = await DealDeskDeal.find({ ...open, 'customer.phone': { $exists: true, $nin: [null, ''] } })
+    .sort({ updatedAt: -1, createdAt: -1 })
+    .select('salesperson financeManager customer.phone customer.leadId')
+    .lean();
+  return candidates.find((deal) => phoneKey(deal?.customer?.phone) === key) || null;
+}
+
+/** Deal salesperson and FM. If the deal has no active FM, the FM pool. */
+export async function dealCustomerReplyIds(organizationId: string, lead: any): Promise<string[]> {
+  const deal: any = await findOpenDealForLeadNotice(organizationId, lead);
+  if (!deal) return [];
+  const ids: string[] = [];
+  const salesperson = await firstActiveOwner(organizationId, [deal.salesperson?.id]);
+  if (salesperson) ids.push(salesperson);
+  const fm = await firstActiveOwner(organizationId, [deal.financeManager?.id]);
+  if (fm) {
+    ids.push(fm);
+  } else {
+    const { DealDeskSettings } = await dealDeskModels();
+    const settings: any = await DealDeskSettings.findOne({ organizationId: { $in: orgIdVariants(organizationId) } })
+      .select('financeManagerIds')
+      .lean();
+    for (const raw of settings?.financeManagerIds || []) {
+      const id = await firstActiveOwner(organizationId, [raw]);
+      if (id) ids.push(id);
+    }
+  }
+  return [...new Set(ids)];
 }
 
 async function teamWithMembers(organizationId: string, groupId: unknown): Promise<LeadTeam | null> {
@@ -129,17 +194,25 @@ async function pickLeadNoticePeople(
 ): Promise<{ audience: Exclude<LeadNoticeAudience, 'admins' | 'nobody'>; ids: string[] } | null> {
   const leadId = validId(input.leadId);
   const lead: any = leadId
-    ? await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo splitRep status comments notes.authorType notes.mentionedGroupIds').lean()
+    ? await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo splitRep status comments notes.authorType notes.mentionedGroupIds phone').lean()
     : null;
 
   const customerReply = input.assignedOwnerOnly || input.type === 'lead_message';
   const owner = await firstActiveOwner(organizationId, customerReply ? [lead?.assignedTo] : [...(input.ownerIds || []), lead?.assignedTo]);
   const owners = [...new Set([owner, ...(await activeSplitIds(organizationId, lead))].filter(Boolean))];
-  if (owners.length) return { audience: 'owner', ids: owners };
+  const dealReplyIds = input.type === 'lead_message' && lead && lead.status !== NOT_A_LEAD_STATUS
+    ? await dealCustomerReplyIds(organizationId, lead)
+    : [];
+  if (owners.length) {
+    const ids = input.type === 'lead_message' ? [...new Set([...owners, ...dealReplyIds])] : owners;
+    return { audience: 'owner', ids };
+  }
   if (customerReply) {
     if (!lead || lead.status === NOT_A_LEAD_STATUS) return { audience: 'owner', ids: [] };
     const found = await findLeadTeam(organizationId, lead, input);
-    return found ? { audience: 'team', ids: found.team.memberIds } : null;
+    const ids = [...new Set([...(found?.team.memberIds || []), ...dealReplyIds])];
+    if (!ids.length) return found ? { audience: 'team', ids: found.team.memberIds } : null;
+    return { audience: found ? 'team' : 'owner', ids };
   }
   if (input.ringTeamIds?.length) return { audience: 'ring_team', ids: input.ringTeamIds };
   if (!lead) return null;
