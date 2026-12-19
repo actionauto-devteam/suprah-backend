@@ -13,6 +13,8 @@
  * DEAL_DESK_CUSTOMER_STATUS — customer status link and the public status page.
  * DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT — text the customer when their status changes.
  *   This one defaults OFF. It runs only when the env var is exactly `true`.
+ * DEAL_DESK_MISSING_ITEM_AUTO_TEXT — remind the customer about missing items.
+ *   This one defaults OFF. It runs only when the env var is exactly `true`.
  * DEAL_BUILDER_RANKING_V2 — rank by backend room and payment, and enforce DTI caps.
  * DEAL_DESK_VEHICLE_SOLD_GUARD — flag open deals whose unit sold elsewhere.
  * DEAL_DESK_TURN_CARS — other in-stock units when the selected car does not fit.
@@ -59,6 +61,14 @@ export function customerStatusEnabled(): boolean {
  */
 export function customerStatusAutoTextEnabled(): boolean {
   return String(process.env.DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT ?? '').trim() === 'true';
+}
+
+/**
+ * Off unless DEAL_DESK_MISSING_ITEM_AUTO_TEXT is exactly `true`.
+ * Unset, blank, `1`, and `yes` stay off.
+ */
+export function missingItemAutoTextEnabled(): boolean {
+  return String(process.env.DEAL_DESK_MISSING_ITEM_AUTO_TEXT ?? '').trim() === 'true';
 }
 
 /** Backend-room ranking, DTI caps, and the book-value warning. On unless set off. */

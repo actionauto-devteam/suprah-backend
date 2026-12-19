@@ -28,6 +28,7 @@ import { emitToOrg } from '../utils/socketEmitter';
 import { notifyLeadPeople } from '../services/leadNoticeRouting.service';
 import { notificationTemplates } from '../utils/notificationTemplates';
 import { addLeadNoteAndNotify } from '../utils/leadNote';
+import { captureSmsConsentSafe, smsConsentPublicFields } from '../services/smsConsent';
 import { writeAiHandoff } from '../services/aiHandoffRouting.service';
 import { recordHumanTakeover } from '../utils/aiAutoPause';
 import { isWithinSendingHours } from '../utils/sendingWindow';
@@ -495,6 +496,7 @@ export const getPublicConfig = asyncHandler(async (req: Request, res: Response) 
         color: /^#[0-9a-f]{6}$/i.test(String(metadata.webchatColor || "")) ? String(metadata.webchatColor) : "",
         dealershipName: String((organization as any)?.name || '').trim(),
         locations: locations.map((row) => row.name),
+        ...smsConsentPublicFields(),
       },
       'Chat configuration',
     ),
@@ -954,6 +956,14 @@ export const startSession = asyncHandler(async (req: Request, res: Response) => 
     throw err;
   }
   const { lead, session, token, chatMessage, check } = created;
+  if (visitorPhone) {
+    await captureSmsConsentSafe(req, {
+      organizationId: orgId,
+      phone: visitorPhone,
+      source: 'webchat',
+      leadId: lead?._id,
+    });
+  }
 
   if (ownClaim) {
     const owned = await IntakeClaim.updateOne(ownClaim, { $set: { leadId: lead._id } });

@@ -221,22 +221,21 @@ async function saveSigningDraft(deal: any, draft: { status: 'pending' | 'sent'; 
   );
 }
 
-/** Automated signing text. Honors SmsOptOut. The flag still defaults off. */
+/** Automated signing text. Flag, consent, STOP, and quiet hours all apply. */
 export async function sendSigningSms(deal: any, body: string): Promise<boolean> {
-  if (!autoSigningTextEnabled()) return false;
   const phone = String(deal?.customer?.phone || '').trim();
   const salespersonId = deal?.salesperson?.id;
   if (!phone || !salespersonId) return false;
-  const { isSmsOptedOut, sendAutomatedSms } = await import('../communication.service');
-  if (await isSmsOptedOut(deal.organizationId, phone)) return false;
-  const sent = await sendAutomatedSms({
-    orgId: deal.organizationId,
-    toPhone: phone,
+  const { sendGatedAutomatedCustomerText } = await import('./automatedCustomerText');
+  const result = await sendGatedAutomatedCustomerText({
+    flagEnabled: autoSigningTextEnabled(),
+    organizationId: deal.organizationId,
+    phone,
     body,
     customerName: customerName(deal.customer),
     leadId: deal.customer?.leadId,
   });
-  return sent !== false;
+  return result.sent;
 }
 
 async function draftSigning(deal: any) {

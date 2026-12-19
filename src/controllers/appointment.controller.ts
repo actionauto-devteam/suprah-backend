@@ -23,6 +23,7 @@ import { notifyLeadPeople } from '../services/leadNoticeRouting.service';
 import { triggerAiReplyForNewInquiry } from '../services/communication.service';
 import { getLeadIntakeMode } from '../services/leadIntakeControl.service';
 import { submitLeadInquiry } from '../services/leadIntake.service';
+import { captureSmsConsentSafe } from '../services/smsConsent';
 import { startNewLeadAutomations } from '../services/leadIntakeIntegration';
 import { startDrivingSessionForAppointment, endDrivingSessionForAppointment } from './locator.controller';
 import { recordAppointmentHistory } from '../services/appointmentHistory.service';
@@ -621,6 +622,12 @@ const createPublicTestDriveBooking = asyncHandler(async (req: Request, res: Resp
         }
         if (intake.status !== 'inactive') {
             const intakeLeadId = intake.status === 'associated' || intake.status === 'duplicate' ? intake.leadId : null;
+            await captureSmsConsentSafe(req, {
+                organizationId: orgId,
+                phone,
+                source: 'test_drive',
+                leadId: intakeLeadId,
+            });
             await recordAppointmentHistory(
                 { _id: bookingAppointment._id, organizationId: orgId, leadId: intakeLeadId || bookingAppointment.leadId, type: 'test-drive', startTime: start },
                 { userId: null, name: 'Website booking' },
@@ -667,6 +674,12 @@ const createPublicTestDriveBooking = asyncHandler(async (req: Request, res: Resp
         source: LEAD_SOURCE.WEBSITE_BOOKING,
         channel: 'web',
         status: 'New',
+    });
+    await captureSmsConsentSafe(req, {
+        organizationId: orgId,
+        phone,
+        source: 'test_drive',
+        leadId: lead._id,
     });
 
     const appointment = await Appointment.create({

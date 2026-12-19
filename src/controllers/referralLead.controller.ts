@@ -11,6 +11,7 @@ import membershipService from '../services/membership.service';
 import { emitToOrg } from '../utils/socketEmitter';
 import config from '../config';
 import emailService from '../services/email.service';
+import { captureSmsConsentSafe } from '../services/smsConsent';
 
 const JAAS_APP_ID      = process.env.JAAS_APP_ID      || '';
 const JAAS_KID         = process.env.JAAS_KID         || '';
@@ -124,6 +125,11 @@ export const submitReferralRequest = asyncHandler(async (req: Request, res: Resp
     referrerId:     referrer._id,
     organizationId: referrer.organizationId,
     status:         'pending',
+  });
+  await captureSmsConsentSafe(req, {
+    organizationId: referrer.organizationId,
+    phone,
+    source: 'referral',
   });
 
   try {

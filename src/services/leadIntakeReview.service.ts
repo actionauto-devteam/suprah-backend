@@ -433,6 +433,7 @@ export async function resolveLeadReview(input: {
       organizationId,
       leadId: finalLeadId,
       leadDraft: claimed.leadDraft as Record<string, unknown>,
+      rawPayload: (claimed as any).comments || (claimed.leadDraft as any)?.body || (claimed.leadDraft as any)?.parsedContent,
     }).catch((err) => logger.warn({ err, inquiryId: input.inquiryId }, '[DealersCloud] Credit app deal was not created'));
   }
   emitToOrg(organizationId, 'lead:review', { inquiryId: String(current._id), resolved: true });

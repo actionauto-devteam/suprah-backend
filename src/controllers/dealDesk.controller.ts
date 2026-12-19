@@ -34,6 +34,7 @@ import {
   isCashDeal,
   DealStage,
 } from '../services/dealDesk/constants';
+import { lookupSmsConsentBadge, SMS_CONSENT_TEXT, SMS_CONSENT_TEXT_VERSION } from '../services/smsConsent';
 import { canMarkSignedFromStage, canMoveDealBack, manualMoveBackRecord, parseDcDealNumber, previousStageOf, resolveMoveBackTarget } from '../services/dealDesk/stageMoves';
 import {
   assertAdmin,
@@ -403,6 +404,13 @@ function detailOf(deal: any, duplicateStock?: DuplicateStockHit[], approval?: { 
   return toDealDetail(deal, { ...(duplicateStock === undefined ? {} : { duplicateStock }), ...(approval != null ? { approval } : {}) });
 }
 
+async function withLiveSmsConsent(deal: any) {
+  if (!deal) return deal;
+  const badge = await lookupSmsConsentBadge(deal.organizationId, deal.customer?.phone).catch(() => null);
+  if (badge) deal.smsConsent = badge;
+  return deal;
+}
+
 function queueAutoAdvance(dealId: unknown) {
   import('../services/dealDesk/autoAdvance')
     .then(({ kickAutoAdvance }) => kickAutoAdvance(dealId))
@@ -437,6 +445,8 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
     capabilities: { aiProvider: aiProvider(), piiEncryption: piiEncryptionAvailable() },
     myPresence: presence ? { available: !!(presence as any).available, activeDealCount: (presence as any).activeDealCount || 0 } : null,
     consentText: CONSENT_TEXT,
+    smsConsentText: SMS_CONSENT_TEXT,
+    smsConsentTextVersion: SMS_CONSENT_TEXT_VERSION,
     requiredDocuments: REQUIRED_DOCUMENTS,
     requiredDocumentsCash: REQUIRED_DOCUMENTS_CASH,
     documentKinds: DOCUMENT_KINDS,
@@ -584,6 +594,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
           DealDeskMessage.find({ dealId: recomputed._id }).sort({ createdAt: -1 }).limit(300).lean(),
           DealDeskEvent.find({ dealId: recomputed._id }).sort({ createdAt: -1 }).limit(500).lean(),
         ]);
+        await withLiveSmsConsent(recomputed);
         return ok(res, {
           deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
           messages: messages.reverse().map(toMessageDTO),
@@ -600,6 +611,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
     // everyone who can open the deal can read its full log of changes
     DealDeskEvent.find({ dealId: deal._id }).sort({ createdAt: -1 }).limit(500).lean(),
   ]);
+  await withLiveSmsConsent(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),

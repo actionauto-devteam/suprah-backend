@@ -7,6 +7,7 @@
 import DealDeskDeal from '../../models/DealDeskDeal.model';
 import { isWithinSendingHours } from '../../utils/sendingWindow';
 import { customerStatusAutoTextEnabled, customerStatusEnabled } from './flags';
+import { gateAutomatedCustomerText } from './automatedCustomerText';
 import { StatusChangePrevious } from './customerStatusNotify';
 import {
   customerPhone,
@@ -35,15 +36,22 @@ export async function deliverCustomerStatusUpdate(
     return { action: 'skip' as const, reason: 'no_phone' as const };
   }
   const orgId = String(deal.organizationId || '');
-  if (await deps.isOptedOut(orgId, phone)) {
+  const gate = await gateAutomatedCustomerText({
+    flagEnabled: customerStatusAutoTextEnabled(),
+    organizationId: orgId,
+    phone,
+    now,
+    isOptedOut: (id, to) => deps.isOptedOut(String(id), to),
+  });
+  if (!gate.allowed) {
+    if (gate.reason === 'quiet_hours') {
+      await setPending(deal, true);
+      await markStatusAutoText(deal, null, 'skipped', 'quiet_hours');
+      return { action: 'defer' as const };
+    }
     await setPending(deal, false);
-    await markStatusAutoText(deal, null, 'skipped', 'opted_out');
-    return { action: 'skip' as const, reason: 'opted_out' as const };
-  }
-  if (!isWithinSendingHours(now)) {
-    await setPending(deal, true);
-    await markStatusAutoText(deal, null, 'skipped', 'quiet_hours');
-    return { action: 'defer' as const };
+    await markStatusAutoText(deal, null, 'skipped', gate.reason);
+    return { action: 'skip' as const, reason: gate.reason };
   }
   try {
     const result = await sendAutomatedCustomerStatusText(deal, deps, now);

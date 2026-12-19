@@ -43,6 +43,11 @@ export interface ICustomer extends Document {
   lastName: string;
   email: string;
   phone: string;
+  smsConsent?: {
+    status?: 'granted' | 'declined' | 'revoked' | 'unknown';
+    at?: Date | null;
+    source?: string | null;
+  };
   alternatePhone?: string;
   normalizedEmail?: string | null;
   normalizedPhone?: string | null;
@@ -158,6 +163,11 @@ const CustomerSchema = new Schema<ICustomer>(
       index: true,
     },
     phone: { type: String, trim: true, index: true },
+    smsConsent: {
+      status: { type: String, enum: ['granted', 'declined', 'revoked', 'unknown'] },
+      at: Date,
+      source: String,
+    },
     alternatePhone: { type: String, trim: true },
     normalizedEmail: { type: String },
     normalizedPhone: { type: String },

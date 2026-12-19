@@ -35,6 +35,7 @@ import {
   mergeCoApplicants,
   safeCoApplicants,
 } from './creditAppDetection';
+import { applyImportedSmsConsent, lookupSmsConsentBadge } from '../smsConsent';
 
 const AUTO_SUBMIT_MESSAGE = 'Submitted from DealersCloud credit app';
 
@@ -264,6 +265,11 @@ export async function ensureDealersCloudCreditDeal(input: {
     }
     throw err;
   }
+  const consent = await lookupSmsConsentBadge(input.organizationId, lead.phone).catch(() => null);
+  if (consent) {
+    deal.smsConsent = consent;
+    await deal.save().catch(() => undefined);
+  }
   await logEvent(deal, null, 'created', { source: 'dealerscloud', leadId: String(lead._id), dealersCloudId: dcId || undefined });
   emitDealChanged(deal, 'created');
   await maybeAutoSubmitCreditAppDraft(deal);
@@ -308,12 +314,21 @@ export async function finishDealersCloudCreditApp(input: {
   leadId: string | null;
   leadDraft?: Record<string, unknown> | null;
   salespersonName?: string;
+  rawPayload?: unknown;
 }): Promise<CreditAppDealResult> {
   if (!dealersCloudCreditAppDealsEnabled()) return { status: 'skipped', reason: 'flag_off' };
   if (!input.leadDraft?.dealersCloudCreditApp || !input.leadId) return { status: 'skipped', reason: 'not_credit_app' };
   const ref = refFromDraft(input.leadDraft);
   const coApplicants = safeCoApplicants(input.leadDraft.coApplicants);
   await stampLead(input.organizationId, input.leadId, ref, coApplicants);
+  const leadPhone: any = await Lead.findOne({ _id: input.leadId }).select('phone').lean();
+  await applyImportedSmsConsent({
+    organizationId: input.organizationId,
+    phone: leadPhone?.phone,
+    rawPayload: input.rawPayload,
+    source: 'dealerscloud_credit_app',
+    leadId: input.leadId,
+  }).catch((err) => logger.warn({ err, organizationId: input.organizationId }, '[DealersCloud] SMS consent was not recorded'));
   const salespersonName = input.salespersonName
     || (typeof input.leadDraft.dealersCloudSalespersonName === 'string' ? input.leadDraft.dealersCloudSalespersonName : undefined);
   return ensureDealersCloudCreditDeal({

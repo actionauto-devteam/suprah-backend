@@ -158,6 +158,9 @@ export async function transition(
 
   emitDealChanged(updated, opts.action || 'stage_changed');
   noteCustomerStatusChange(updated, { stage: from, dead: (deal as any).dead || null });
+  import('./missingItemAutoText')
+    .then(({ scheduleMissingItemReminders }) => scheduleMissingItemReminders(updated))
+    .catch((err) => console.error('[deal-desk] missing-item reminder schedule failed', err));
   if (to === 'signed' || to === 'funded') {
     import('./vehicleSoldGuard')
       .then(({ propagateSoldFromDeal }) => propagateSoldFromDeal(updated))

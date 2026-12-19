@@ -56,6 +56,16 @@ export function stageLabelOf(stage: string, closedAs?: string | null): string {
   return STAGE_LABELS[stage as keyof typeof STAGE_LABELS] || stage || '';
 }
 
+function smsConsentBadge(d: any) {
+  const stored = d?.smsConsent || {};
+  const status = stored.status || 'unknown';
+  return {
+    status,
+    at: stored.at || null,
+    source: stored.source || null,
+  };
+}
+
 function finiteOrNull(value: unknown): number | null {
   const n = typeof value === 'string' ? Number(value) : (value as number);
   return Number.isFinite(n) ? n : null;
@@ -204,6 +214,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
     lastActivityAt: d.lastActivityAt,
+    smsConsent: smsConsentBadge(d),
     ...autoAdvanceFields(d),
     ...autoAdvanceHoldFields(d),
     ...alternativesFields(d),

@@ -26,6 +26,11 @@ export interface ILead extends Document {
   lastName: string;
   email: string;
   phone: string;
+  smsConsent?: {
+    status?: 'granted' | 'declined' | 'revoked' | 'unknown';
+    at?: Date | null;
+    source?: string | null;
+  };
   senderEmail?: string;
   senderName?: string;
   sourceProvider?: string;
@@ -261,6 +266,12 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
 
     phone: {
       type: String,
+    },
+
+    smsConsent: {
+      status: { type: String, enum: ['granted', 'declined', 'revoked', 'unknown'] },
+      at: Date,
+      source: String,
     },
 
     senderEmail: {

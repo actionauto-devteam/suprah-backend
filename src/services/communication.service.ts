@@ -728,6 +728,15 @@ async function handleSmsOptCommand(orgId: any, from: string, body: string): Prom
     { upsert: true }
   );
 
+  if (isOptOut) {
+    try {
+      const { revokeSmsConsentOnStop } = await import("./smsConsent");
+      await revokeSmsConsentOnStop(orgId, from, command);
+    } catch (err) {
+      console.error("[comm] SMS consent revoke failed:", err);
+    }
+  }
+
   if (!isOptOut) return true;
 
   const lead = await findLeadByPhone(orgId, from);
@@ -1859,6 +1868,14 @@ export async function restoreInboundSmsFromInquiry(event: any): Promise<boolean>
     ).catch((err: any) => {
       if (err?.code !== 11000) throw err;
     });
+    if (OPT_OUT_KEYWORDS.has(command)) {
+      try {
+        const { revokeSmsConsentOnStop } = await import("./smsConsent");
+        await revokeSmsConsentOnStop(orgId, from, command);
+      } catch (err) {
+        console.error("[comm] SMS consent revoke failed:", err);
+      }
+    }
   }
   if (await CommunicationMessage.exists({ _id: messageId })) return false;
   const existing = await Conversation.findOne({ orgId: { $in: attentionOrgIds(orgId) }, customerPhone: from });
