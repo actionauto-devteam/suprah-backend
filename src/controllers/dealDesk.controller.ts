@@ -69,7 +69,7 @@ import { submitProblems } from '../services/dealDesk/submit';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
-import { startAnalysis, recomputeNumbers } from '../services/dealDesk/pipeline';
+import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes } from '../services/dealDesk/pipeline';
 import { getQueueMetrics, MetricsRange } from '../services/dealDesk/metrics';
 import { toDealDetail, toDealSummary, toMessageDTO } from '../services/dealDesk/serialize';
 import { duplicateStockWarningEnabled, normalizeStockNumber, updateChangesStock } from '../services/dealDesk/duplicateStock';
@@ -1224,9 +1224,10 @@ export const uploadDocument = asyncHandler(async (req: Request, res: Response) =
   deal.lastActivityAt = new Date();
   await deal.save();
   await logEvent(deal, actor, 'document_uploaded', { kind, name: file.originalname });
-  emitDealChanged(deal, 'document_uploaded');
-  queueAutoAdvance(deal._id);
-  ok(res, { deal: toDealDetail(deal) }, 'Document uploaded', 201);
+  const noted = (await refreshStoredFundingNotes(String(deal._id)).catch(() => null)) || deal;
+  emitDealChanged(noted, 'document_uploaded');
+  queueAutoAdvance(noted._id);
+  ok(res, { deal: toDealDetail(noted) }, 'Document uploaded', 201);
 });
 
 export const getDocument = asyncHandler(async (req: Request, res: Response) => {
@@ -1257,9 +1258,10 @@ export const deleteDocument = asyncHandler(async (req: Request, res: Response) =
   await deal.save();
   deleteDealFile(key).catch(() => {});
   await logEvent(deal, actor, 'document_deleted', { kind: doc.kind, name: doc.name });
-  emitDealChanged(deal, 'document_deleted');
-  queueAutoAdvance(deal._id);
-  ok(res, { deal: toDealDetail(deal) }, 'Document removed');
+  const noted = (await refreshStoredFundingNotes(String(deal._id)).catch(() => null)) || deal;
+  emitDealChanged(noted, 'document_deleted');
+  queueAutoAdvance(noted._id);
+  ok(res, { deal: toDealDetail(noted) }, 'Document removed');
 });
 
 /* ───────────────────────── delete draft ───────────────────────── */
@@ -1757,9 +1759,10 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   if (body.clear) {
     const updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $unset: { selectedLender: '' }, $set: { lastActivityAt: new Date() } }, { new: true });
     await logEvent(deal, actor, 'lender_cleared');
-    emitDealChanged(updated, 'lender_selected');
-    queueAutoAdvance(updated?._id);
-    return ok(res, { deal: toDealDetail(updated) }, 'Lender choice cleared');
+    const noted = updated ? (await refreshStoredFundingNotes(String(updated._id)).catch(() => null)) || updated : updated;
+    emitDealChanged(noted, 'lender_selected');
+    queueAutoAdvance(noted?._id);
+    return ok(res, { deal: toDealDetail(noted) }, 'Lender choice cleared');
   }
 
   const plain: any = deal.toObject();
@@ -1777,9 +1780,10 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
     deal,
     `${actor.name} chose ${match.name}${match.tierLabel ? ` (${match.tierLabel})` : ''} — ${match.rate}% for ${match.term} mo, about $${Math.round(match.payment || 0).toLocaleString()}/mo${body.note ? ` — ${body.note}` : ''}.`,
   );
-  emitDealChanged(updated, 'lender_selected');
-  queueAutoAdvance(updated?._id);
-  ok(res, { deal: toDealDetail(updated) }, `${match.name} selected`);
+  const noted = updated ? (await refreshStoredFundingNotes(String(updated._id)).catch(() => null)) || updated : updated;
+  emitDealChanged(noted, 'lender_selected');
+  queueAutoAdvance(noted?._id);
+  ok(res, { deal: toDealDetail(noted) }, `${match.name} selected`);
 });
 
 /** Move a deal back one stage so an earlier step can be corrected. */

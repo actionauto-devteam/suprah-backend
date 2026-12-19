@@ -73,6 +73,22 @@ export interface IDealLenderMatch {
   backendNote?: string | null;
   tierMaxLtv?: number | null;
   notes?: string[];
+  /** Structured proof-of-income score rule for this lender. Not parsed from note text. */
+  poiRequirement?: {
+    lenderKey: string;
+    lenderName: string;
+    partnerKey?: string;
+    source: string;
+    sheet?: string;
+    rule: string;
+    threshold: number;
+    score: number;
+    amountFinanced?: number | null;
+    selfEmployed?: boolean;
+    waivedByScore: boolean;
+    likelyRequired: boolean;
+    message: string;
+  };
   eligibility?: { status: 'eligible' | 'ineligible' | 'unknown'; reasons: string[]; rankingAdjustment?: number; info?: string[] };
   fmNotes?: { id?: Types.ObjectId; authorName?: string; text: string; createdAt?: Date; tags?: string[] }[];
   appliedRules?: {
@@ -277,6 +293,7 @@ export interface IDealDeskDeal extends Document {
     estPayment?: number;
     readiness: number;
     flags: IDealFlag[];
+    lenderPoiNote?: IDealLenderMatch['poiRequirement'] | null;
     warnings?: { code: string; message: string }[];
     backendTarget?: number;
     amountFinancedBeforeBackend?: number;
@@ -545,6 +562,27 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
     backendNote: String,
     tierMaxLtv: Number,
     notes: { type: [String], default: undefined },
+    poiRequirement: {
+      type: new Schema(
+        {
+          lenderKey: String,
+          lenderName: String,
+          partnerKey: String,
+          source: String,
+          sheet: String,
+          rule: String,
+          threshold: Number,
+          score: Number,
+          amountFinanced: Number,
+          selfEmployed: Boolean,
+          waivedByScore: Boolean,
+          likelyRequired: Boolean,
+          message: String,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     eligibility: {
       type: new Schema(
         {
@@ -769,6 +807,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       estPayment: Number,
       readiness: Number,
       flags: { type: [FlagSchema], default: undefined },
+      lenderPoiNote: { type: Schema.Types.Mixed, default: undefined },
       warnings: { type: [{ code: String, message: String, _id: false }], default: undefined },
       backendTarget: Number,
       amountFinancedBeforeBackend: Number,

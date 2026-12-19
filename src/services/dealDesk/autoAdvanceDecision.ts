@@ -166,6 +166,13 @@ export function holdBlockers(deal: any, ctx?: HoldContext): HoldReason[] {
   return evaluateAutoAdvanceHolds(deal, ctx || deal?.autoAdvanceHoldContext);
 }
 
+/** Missing proof of income, residence, or insurance does not stop the builder at pickup. */
+export function holdsBlockingAdvance(deal: any, ctx?: HoldContext): HoldReason[] {
+  const holds = holdBlockers(deal, ctx);
+  if (String(deal?.stage || '') !== 'picked_up') return holds;
+  return holds.filter((hold) => hold.code !== 'missing_documents');
+}
+
 function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): AdvanceDecision {
   const stage = String(deal?.stage || '');
   const min = opts?.minReadiness ?? autoAdvanceMinReadiness();
@@ -229,7 +236,7 @@ export function decideAdvance(deal: any, opts?: { minReadiness?: number; holdCon
   if (deal?.dead?.at) return stop('stopped');
   const decision = decideAdvanceCore(deal, opts);
   const stage = String(deal?.stage || '');
-  const holds = holdBlockers(deal, opts?.holdContext);
+  const holds = holdsBlockingAdvance(deal, opts?.holdContext);
   if (holds.length && ['submitted', 'picked_up', 'structured'].includes(stage) && decision.action !== 'stop') {
     const extra = decision.blockers.filter((item) => !holds.some((hold) => hold.code === item.code && hold.label === item.label));
     return wait([...holds.map((item) => ({ code: item.code, label: item.label })), ...extra]);
@@ -374,7 +381,7 @@ const HOLD_STATUS_CODES = new Set([
 ]);
 
 export function currentHold(deal: any, ctx?: HoldContext) {
-  return holdPayload(evaluateAutoAdvanceHolds(deal, ctx || deal?.autoAdvanceHoldContext));
+  return holdPayload(holdsBlockingAdvance(deal, ctx || deal?.autoAdvanceHoldContext));
 }
 
 export function readyRecipients(deal: any, settings: { financeManagerIds?: unknown[]; managerIds?: unknown[] } | null | undefined, managerUserIds: string[] = []): string[] {

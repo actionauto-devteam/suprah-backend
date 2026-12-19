@@ -321,6 +321,33 @@ describe('one run', () => {
     expect(later.calls.notify).toBe(0);
   });
 
+  test('missing funding documents still start the Deal Builder at picked_up', async () => {
+    const missing = {
+      ...financePacket,
+      stage: 'picked_up',
+      documents: financePacket.documents.filter((doc) => !['proof_income', 'proof_residence', 'insurance'].includes(doc.kind)),
+    };
+    const { deps, calls } = harness(missing);
+    await runAutoAdvanceLoop(missing, deps);
+    expect(calls.builder).toBe(1);
+    expect(decideAdvance(missing)).toMatchObject({ action: 'run_builder' });
+  });
+
+  test('missing funding documents wait at structured and do not move to Ready for F&I', async () => {
+    const missing = {
+      ...financePacket,
+      stage: 'structured',
+      selectedLender: financePacket.lenderMatches[0],
+      documents: financePacket.documents.filter((doc) => doc.kind !== 'proof_income'),
+    };
+    const { deps, moves, calls } = harness(missing);
+    await runAutoAdvanceLoop(missing, deps);
+    expect(moves).toEqual([]);
+    expect(calls.notify).toBe(0);
+    expect(decideAdvance(missing).action).toBe('wait');
+    expect(decideAdvance(missing).blockers.map((item) => item.code)).toContain('missing_documents');
+  });
+
   test('the flag off performs no moves', async () => {
     process.env.DEAL_DESK_AUTO_ADVANCE = 'false';
     const { deps, moves, calls } = harness({ ...financePacket, stage: 'submitted' });

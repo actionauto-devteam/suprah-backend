@@ -34,7 +34,7 @@ export interface HoldContext {
 
 export const HOLD_LABELS: Record<string, string> = {
   customer_undecided: 'Customer is still shopping or has not decided',
-  missing_documents: 'Required documents are missing',
+  missing_documents: 'Auto-advance held: required documents are missing',
   documents_pending: 'A thread message says documents are missing or pending',
   lender_stips: 'Lender stipulations are still outstanding',
   price_request_open: 'An open price request is pending',
@@ -180,7 +180,7 @@ export function missingHoldDocuments(deal: any): HoldReason[] {
   const missing: HoldReason[] = [];
   for (const kind of requiredHoldDocuments(deal)) {
     const present = kind === 'references' ? hasReferences(deal) : hasDoc(deal, kind);
-    if (!present) missing.push({ code: 'missing_documents', label: `${DOC_LABELS[kind] || kind.replace(/_/g, ' ')} is missing` });
+    if (!present) missing.push({ code: 'missing_documents', label: `Auto-advance held: ${DOC_LABELS[kind] || kind.replace(/_/g, ' ')} is missing` });
   }
   const stipItems = outstandingStipItems(deal);
   for (const item of stipItems) missing.push(item);

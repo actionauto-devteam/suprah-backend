@@ -76,6 +76,7 @@ describe('auto-advance hold reasons', () => {
     const noStubs = { ...readyDeal, documents: readyDeal.documents.filter((doc) => doc.kind !== 'proof_income') };
     expect(codes(noStubs)).toContain('missing_documents');
     expect(evaluateAutoAdvanceHolds(noStubs).some((row) => /pay stubs|income/i.test(row.label))).toBe(true);
+    expect(evaluateAutoAdvanceHolds(noStubs).some((row) => /auto-advance held/i.test(row.label))).toBe(true);
 
     for (const kind of ['proof_residence', 'drivers_license', 'insurance', 'credit_app']) {
       const deal = { ...readyDeal, documents: readyDeal.documents.filter((doc) => doc.kind !== kind) };
@@ -84,6 +85,53 @@ describe('auto-advance hold reasons', () => {
 
     const needsRefs = { ...readyDeal, checklist: { requiredDocuments: ['references'] } };
     expect(codes(needsRefs)).toContain('missing_documents');
+  });
+
+  test('missing documents run the builder at picked_up but wait at structured', () => {
+    for (const kind of ['proof_income', 'proof_residence', 'insurance']) {
+      const picked = {
+        ...readyDeal,
+        stage: 'picked_up',
+        documents: readyDeal.documents.filter((doc) => doc.kind !== kind),
+      };
+      expect(codes(picked)).toContain('missing_documents');
+      expect(decideAdvance(picked)).toMatchObject({ action: 'run_builder' });
+
+      const structured = { ...picked, stage: 'structured' };
+      expect(decideAdvance(structured).action).toBe('wait');
+      expect(decideAdvance(structured).blockers.map((item) => item.code)).toContain('missing_documents');
+    }
+  });
+
+  test('other holds still block the builder at picked_up', () => {
+    const base = { ...readyDeal, stage: 'picked_up' };
+    const cases = [
+      { ...base, threadMessages: [{ body: 'Customer is still shopping', createdAt: new Date() }] },
+      { ...base, lenderStips: [{ label: 'Proof of income', status: 'outstanding' }] },
+      { ...base, priceRequest: { status: 'open', amount: 2000 } },
+      { ...base, needsInfoNote: 'Need updated address' },
+      {
+        ...base,
+        autoAdvance: {
+          manualMoveBack: {
+            at: new Date(),
+            from: 'structured',
+            to: 'picked_up',
+            materialFingerprint: materialFingerprint(base),
+          },
+        },
+      },
+      { ...base, threadMessages: [{ body: 'Pay stubs missing', createdAt: new Date() }] },
+    ];
+    for (const deal of cases) {
+      expect(decideAdvance(deal).action).toBe('wait');
+    }
+    expect(decideAdvance(base, { holdContext: { vehicle: { status: 'Sold' } } }).action).toBe('wait');
+    expect(
+      decideAdvance(base, {
+        holdContext: { otherDeals: [{ _id: 'deal-2', dealNumber: 88, stage: 'working', vehicle: { stockNumber: 'H1', vin: '1HGCM82633A004352' } }] },
+      }).action,
+    ).toBe('wait');
   });
 
   test('a thread message that docs or stubs are missing holds auto-advance', () => {
