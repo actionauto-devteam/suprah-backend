@@ -19,6 +19,8 @@ import User from '../src/models/User.model';
 import CrmUser from '../src/models/CrmUser.model';
 import CrmLeadGroup from '../src/models/CrmLeadGroup.model';
 import Lead from '../src/models/lead.model';
+import DealDeskDeal from '../src/models/DealDeskDeal.model';
+import { DealDeskSettings } from '../src/models/DealDeskSupport.model';
 import { notifyLeadPeople } from '../src/services/leadNoticeRouting.service';
 
 const orgId = new mongoose.Types.ObjectId();
@@ -30,6 +32,9 @@ const olive = new mongoose.Types.ObjectId();
 const owen = new mongoose.Types.ObjectId();
 const sam = new mongoose.Types.ObjectId();
 const fran = new mongoose.Types.ObjectId();
+const finn = new mongoose.Types.ObjectId();
+const fay = new mongoose.Types.ObjectId();
+const drew = new mongoose.Types.ObjectId();
 const maryCrm = new mongoose.Types.ObjectId();
 const oliveCrm = new mongoose.Types.ObjectId();
 const onlineTeam = new mongoose.Types.ObjectId();
@@ -62,6 +67,8 @@ async function cleanup() {
     CrmUser.collection.deleteMany({ organizationId: { $in: [orgId, bareOrgId] } }),
     CrmLeadGroup.collection.deleteMany({ organizationId: { $in: [orgId, bareOrgId] } }),
     Lead.collection.deleteMany({ organizationId: { $in: [orgId, bareOrgId] } }),
+    DealDeskDeal.collection.deleteMany({ organizationId: { $in: [orgId, bareOrgId] } }),
+    DealDeskSettings.collection.deleteMany({ organizationId: { $in: [orgId, bareOrgId] } }),
   ]);
 }
 
@@ -89,7 +96,16 @@ describe('Real-DB: who gets a lead notice (local test DB only)', () => {
       { _id: owen, organizationId: orgId, name: 'Owen Gone', email: 'owen@notice.test', role: 'employee', isActive: false },
       { _id: sam, organizationId: orgId, name: 'Sam Sales', email: 'sam@notice.test', role: 'employee', isActive: true },
       { _id: fran, organizationId: orgId, name: 'Fran Fallback', email: 'fran@notice.test', role: 'employee', isActive: true },
+      { _id: finn, organizationId: orgId, name: 'Finn Finance', email: 'finn@notice.test', role: 'employee', isActive: true },
+      { _id: fay, organizationId: orgId, name: 'Fay Finance', email: 'fay@notice.test', role: 'employee', isActive: true },
+      { _id: drew, organizationId: orgId, name: 'Drew Desk', email: 'drew@notice.test', role: 'employee', isActive: true },
     ] as any[]);
+    await DealDeskSettings.collection.insertOne({
+      organizationId: orgId,
+      financeManagerIds: [finn, fay],
+      managerIds: [],
+      reviewerIds: [],
+    } as any);
     await CrmUser.collection.insertMany([
       { _id: maryCrm, organizationId: orgId, username: `mary-${maryCrm}`, fullName: 'Mary Cruz', email: 'mary@notice.test', isActive: true },
       { _id: oliveCrm, organizationId: orgId, username: `olive-${oliveCrm}`, fullName: 'Olive Online', email: 'olive@notice.test', isActive: true },
@@ -250,6 +266,91 @@ describe('Real-DB: who gets a lead notice (local test DB only)', () => {
     }
     expect(mockNotifyUsers).not.toHaveBeenCalled();
     expect(mockNotifyOrgAdmins).not.toHaveBeenCalled();
+  });
+
+  it('a customer reply also notifies the deal salesperson and the deal FM', async () => {
+    const dealLead = new mongoose.Types.ObjectId();
+    await Lead.collection.insertOne({
+      _id: dealLead, organizationId: orgId, createdBy: mary, status: 'New', source: 'Website', channel: 'sms',
+      firstName: 'Dana', lastName: 'Deal', phone: '+18015556111', assignedTo: mary, createdAt: new Date(), updatedAt: new Date(),
+    } as any);
+    await DealDeskDeal.collection.insertOne({
+      organizationId: orgId, dealNumber: 11, stage: 'working',
+      customer: { leadId: dealLead, phone: '8015556111' },
+      salesperson: { id: drew, name: 'Drew Desk' },
+      financeManager: { id: finn, name: 'Finn Finance' },
+      createdAt: new Date(), updatedAt: new Date(),
+    } as any);
+    expect(await notifyLeadPeople(notice('lead_message', { leadId: dealLead, topicText: 'On my way' }))).toBe('owner');
+    const recipients = mockNotifyUsers.mock.calls[0][0].map(String).sort();
+    expect(recipients).toEqual([String(maryCrm), String(drew), String(finn)].sort());
+    expect(mockNotifyOrgAdmins).not.toHaveBeenCalled();
+  });
+
+  it('a customer reply uses the FM pool when the open deal has no FM, and ignores a closed or other-org deal', async () => {
+    const poolLead = new mongoose.Types.ObjectId();
+    await Lead.collection.insertOne({
+      _id: poolLead, organizationId: orgId, createdBy: mary, status: 'New', source: 'Website', channel: 'sms',
+      firstName: 'Pat', lastName: 'Pool', phone: '8015556122', assignedTo: sam, createdAt: new Date(), updatedAt: new Date(),
+    } as any);
+    const older = new Date('2026-01-01T00:00:00Z');
+    const newer = new Date('2026-06-01T00:00:00Z');
+    await DealDeskDeal.collection.insertMany([
+      {
+        organizationId: orgId, dealNumber: 12, stage: 'funded',
+        customer: { leadId: poolLead, phone: '8015556122' },
+        salesperson: { id: drew }, financeManager: { id: finn },
+        updatedAt: newer, createdAt: newer,
+      },
+      {
+        organizationId: bareOrgId, dealNumber: 1, stage: 'working',
+        customer: { phone: '8015556122' },
+        salesperson: { id: drew }, financeManager: { id: fay },
+        updatedAt: newer, createdAt: newer,
+      },
+      {
+        organizationId: orgId, dealNumber: 13, stage: 'working',
+        customer: { phone: '(801) 555-6122' },
+        salesperson: { id: drew },
+        dead: { at: newer, reason: 'duplicate', fromStage: 'working' },
+        updatedAt: newer, createdAt: newer,
+      },
+      {
+        organizationId: orgId, dealNumber: 14, stage: 'processing',
+        customer: { phone: '801-555-6122' },
+        salesperson: { id: drew },
+        updatedAt: older, createdAt: older,
+      },
+    ] as any[]);
+    expect(await notifyLeadPeople(notice('lead_message', { leadId: poolLead }))).toBe('owner');
+    const recipients = mockNotifyUsers.mock.calls[0][0].map(String).sort();
+    expect(recipients).toEqual([String(sam), String(drew), String(finn), String(fay)].sort());
+  });
+
+  it('prefers the deal tied by lead id over a newer deal that only matches the phone', async () => {
+    const preferLead = new mongoose.Types.ObjectId();
+    await Lead.collection.insertOne({
+      _id: preferLead, organizationId: orgId, createdBy: mary, status: 'New', source: 'Website', channel: 'sms',
+      firstName: 'Lee', lastName: 'Lead', phone: '+1801556133', assignedTo: mary, createdAt: new Date(), updatedAt: new Date(),
+    } as any);
+    await DealDeskDeal.collection.insertMany([
+      {
+        organizationId: orgId, dealNumber: 15, stage: 'working',
+        customer: { leadId: preferLead, phone: '8015556133' },
+        salesperson: { id: drew }, financeManager: { id: finn },
+        updatedAt: new Date('2026-02-01T00:00:00Z'), createdAt: new Date('2026-02-01T00:00:00Z'),
+      },
+      {
+        organizationId: orgId, dealNumber: 16, stage: 'working',
+        customer: { phone: '8015556133' },
+        salesperson: { id: sam }, financeManager: { id: fay },
+        updatedAt: new Date('2026-08-01T00:00:00Z'), createdAt: new Date('2026-08-01T00:00:00Z'),
+      },
+    ] as any[]);
+    await notifyLeadPeople(notice('lead_message', { leadId: preferLead }));
+    const recipients = mockNotifyUsers.mock.calls[0][0].map(String);
+    expect(recipients).toEqual(expect.arrayContaining([String(maryCrm), String(drew), String(finn)]));
+    expect(recipients).not.toContain(String(fay));
   });
 
   it('recipient lookup failure never broadcasts customer replies to administrators', async () => {

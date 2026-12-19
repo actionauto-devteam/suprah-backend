@@ -1039,6 +1039,8 @@ DealDeskDealSchema.index(
   },
 );
 DealDeskDealSchema.index({ organizationId: 1, createdAt: -1 });
+DealDeskDealSchema.index({ organizationId: 1, 'customer.leadId': 1, updatedAt: -1 }, { name: 'org_customer_lead' });
+DealDeskDealSchema.index({ organizationId: 1, 'customer.phone': 1, updatedAt: -1 }, { name: 'org_customer_phone' });
 // Case-insensitive stock checks use the stored uppercase key. Partial so empty stocks are not indexed.
 DealDeskDealSchema.index(
   { organizationId: 1, 'vehicle.stockKey': 1 },

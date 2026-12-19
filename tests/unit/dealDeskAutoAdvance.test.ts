@@ -388,6 +388,17 @@ describe('audit, notification, and the signing draft', () => {
     expect(send.mock.calls[0][1]).not.toMatch(/6789|1990/);
   });
 
+  test('a sender that returns false leaves the signing draft pending', async () => {
+    const saved: any[] = [];
+    const result = await deliverSigningDraft(
+      { ...financePacket, customer: { firstName: 'Dana', phone: '8015550142' } },
+      { save: async (draft) => void saved.push(draft), send: async () => false },
+      { enabled: true },
+    );
+    expect(result).toMatchObject({ status: 'pending', sent: false });
+    expect(saved[0].status).toBe('pending');
+  });
+
   test('the board payload shows what auto-advance is waiting on', () => {
     const summary = toDealSummary({
       _id: '507f1f77bcf86cd799439011',
