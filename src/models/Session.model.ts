@@ -13,10 +13,10 @@ export interface ISession extends Document {
     expiresAt: Date;
     /**
      * Set the first time this refresh token is used (rotated).
-     * While `Date.now() - rotatedAt` is within the reuse grace window,
-     * concurrent reuse (multi-tab race) is treated as benign and fresh
-     * tokens are issued. Outside the window, reuse is treated as theft
-     * and all of the user's sessions are revoked.
+     * While `Date.now() - rotatedAt` is within AUTH_REFRESH_GRACE_SECONDS
+     * (default 60, 0 disables), concurrent reuse is treated as benign and
+     * fresh tokens are issued. Outside the window, reuse is treated as
+     * theft and all of the user's sessions are revoked.
      */
     rotatedAt?: Date;
     createdAt: Date;
