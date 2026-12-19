@@ -34,6 +34,7 @@ import {
   isCashDeal,
   DealStage,
 } from '../services/dealDesk/constants';
+import { canMarkSignedFromStage, canMoveDealBack, manualMoveBackRecord, parseDcDealNumber, previousStageOf, resolveMoveBackTarget } from '../services/dealDesk/stageMoves';
 import {
   assertAdmin,
   assertCanView,
@@ -630,7 +631,8 @@ function basePermissions(deal: any, actor: any, roles: any) {
     acceptOffer: isOfferedToMe,
     declineOffer: isOfferedToMe,
     release: (isMyFi || roles.isManager) && (stage === 'working' || stage === 'in_fi'),
-    markSigned: (isMyFi || roles.isManager) && stage === 'in_fi',
+    markSigned: (isMyFi || roles.isManager) && canMarkSignedFromStage(stage),
+    moveBack: (roles.isReviewer || roles.isManager || roles.isAdmin) && !!previousStageOf(deal),
     markFunded: (isMyFi || roles.isManager) && stage === 'signed',
     // admins only: put a deal marked funded by mistake back to Signed
     undoFunded: roles.isAdmin && stage === 'funded',
@@ -998,31 +1000,92 @@ export const releaseHandler = asyncHandler(async (req: Request, res: Response) =
 
 export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
-  const { to, reason } = z
-    .object({ to: z.enum(['signed', 'funded', 'cancelled', 'structured']), reason: z.string().max(500).optional() })
+  const body = z
+    .object({
+      to: z.enum(['signed', 'funded', 'cancelled', 'structured']),
+      reason: z.string().max(500).optional(),
+      dcDealNumber: z.union([z.string(), z.number()]).optional(),
+      dcDealId: z.union([z.string(), z.number()]).optional(),
+    })
     .parse(req.body || {});
+  const { to, reason } = body;
   const perms = permissionsFor(deal, actor, roles);
   const allowed = (to === 'signed' && perms.markSigned) || (to === 'funded' && perms.markFunded) || (to === 'cancelled' && perms.cancel) || (to === 'structured' && perms.backToStructured);
   if (!allowed) throw new ApiError(403, 'You can’t make that change.');
   if (to === 'cancelled' && !reason) throw new ApiError(400, 'Add a reason for cancelling.');
 
+  const signedSet: Record<string, unknown> = {};
+  let dcDealNumber: number | undefined;
+  if (to === 'signed') {
+    dcDealNumber = parseDcDealNumber(body.dcDealNumber ?? body.dcDealId);
+    signedSet.dcDealNumber = dcDealNumber;
+    signedSet['externalRefs.dealersCloud.dealId'] = String(dcDealNumber);
+    if (deal.dcHandoff) signedSet['dcHandoff.dcDealId'] = String(dcDealNumber);
+  }
+
   const wasInFi = deal.stage === 'in_fi' || deal.stage === 'working';
   const wasOffered = deal.stage === 'offered' ? String(deal.offer?.fmId || '') : '';
   const messages: Record<string, string> = {
-    signed: `${actor.name} marked the deal signed.`,
+    signed: `${actor.name} marked the deal signed${dcDealNumber != null ? ` (DealersCloud #${dcDealNumber})` : ''}.`,
     funded: `${actor.name} marked the deal funded.`,
     cancelled: `${actor.name} cancelled the deal: ${reason}`,
     structured: `${actor.name} pulled the deal back from the F&I queue.`,
   };
   const updated = await transition(deal, to, actor, {
-    set: to === 'cancelled' ? { cancelReason: reason, offer: { round: 1 } } : to === 'structured' ? { offer: { round: 1 }, escalatedAt: null } : {},
+    force: to === 'signed',
+    set: to === 'cancelled' ? { cancelReason: reason, offer: { round: 1 } } : to === 'structured' ? { offer: { round: 1 }, escalatedAt: null } : signedSet,
     action: to,
-    meta: { reason },
+    meta: { reason, ...(dcDealNumber != null ? { dcDealNumber } : {}) },
     systemMessage: messages[to],
   });
   if (wasInFi && (to === 'signed' || to === 'cancelled')) await onLeaveFi(deal);
   if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   ok(res, { deal: toDealDetail(updated) }, 'Deal updated');
+});
+
+/** Desk reviewers, managers, and admins can move a deal to an earlier stage. */
+export const moveStageBack = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!canMoveDealBack(roles)) throw new ApiError(403, 'Only a desk reviewer, manager, or admin can move a deal back.');
+  const { reason, to } = z
+    .object({
+      reason: z.string().trim().min(3, 'Say why this deal is moving back.').max(500),
+      to: z.string().trim().optional(),
+    })
+    .parse(req.body || {});
+  const from = deal.stage as DealStage;
+  const target = resolveMoveBackTarget(deal, to);
+  const now = new Date();
+  const set: Record<string, unknown> = {
+    'autoAdvance.manualMoveBack': manualMoveBackRecord({ from, to: target, reason, actor, deal, at: now }),
+  };
+  const unset: string[] = [];
+  let push: Record<string, unknown> | undefined;
+  const offerHolder = from === 'offered' ? String(deal.offer?.fmId || '') : '';
+  if (from === 'picked_up' && target === 'submitted') unset.push('reviewer');
+  if (['ready_for_fi', 'offered', 'working', 'in_fi'].includes(from)) Object.assign(set, { offer: { round: 1 }, escalatedAt: null });
+  if (from === 'offered' && offerHolder) {
+    push = { offerAttempts: { fmId: new Types.ObjectId(offerHolder), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } };
+  }
+  if ((from === 'in_fi' || from === 'working') && !['in_fi', 'working'].includes(target)) unset.push('financeManager');
+
+  const updated = await transition(deal, target, actor, {
+    force: true,
+    set,
+    unset,
+    push,
+    action: 'stepped_back',
+    meta: { reason, from, to: target },
+    systemMessage: `${actor.name} moved the deal back to “${STAGE_LABELS[target]}”: ${reason}`,
+  });
+  if ((from === 'in_fi' || from === 'working') && deal.financeManager?.id && !['in_fi', 'working'].includes(target)) {
+    await decrementFm(String(deal.organizationId), String(deal.financeManager.id));
+    if (String(deal.financeManager.id) !== actor.id) emitToUser(String(deal.financeManager.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'fm' });
+  }
+  if (from === 'signed') await reattachFm(deal);
+  if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
+  queueAutoAdvance(updated?._id);
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, `Moved back to ${STAGE_LABELS[target]}`);
 });
 
 /**
@@ -1171,6 +1234,7 @@ export const postMessage = asyncHandler(async (req: Request, res: Response) => {
   });
   await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { lastActivityAt: new Date() } });
   emitDealMessage(msg);
+  queueAutoAdvance(deal._id);
   // ping the other people on the deal who may not have it open
   const notify = new Set([deal.salesperson?.id, deal.reviewer?.id, deal.financeManager?.id].filter(Boolean).map(String));
   notify.delete(actor.id);
@@ -1643,7 +1707,10 @@ export const backStepHandler = asyncHandler(async (req: Request, res: Response) 
   if (from === 'in_fi' || from === 'working') unset.push('financeManager');
 
   const updated = await transition(deal, to, actor, {
-    set,
+    set: {
+      ...set,
+      'autoAdvance.manualMoveBack': manualMoveBackRecord({ from, to, reason, actor, deal }),
+    },
     unset,
     push,
     action: 'stepped_back',
@@ -1657,6 +1724,7 @@ export const backStepHandler = asyncHandler(async (req: Request, res: Response) 
   if (from === 'signed') await reattachFm(deal);
   if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   if (from === 'picked_up' && deal.reviewer?.id && String(deal.reviewer.id) !== actor.id) emitToUser(String(deal.reviewer.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'reviewer' });
+  queueAutoAdvance(updated?._id);
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, `Moved back to ${STAGE_LABELS[to]}`);
 });
 

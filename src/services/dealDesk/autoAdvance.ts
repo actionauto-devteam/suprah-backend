@@ -5,8 +5,11 @@
 import { Types } from 'mongoose';
 import CrmUser from '../../models/CrmUser.model';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
-import { DealDeskLender } from '../../models/DealDeskSupport.model';
+import { DealDeskLender, DealDeskMessage } from '../../models/DealDeskSupport.model';
 import Vehicle from '../../models/Vehicle.model';
+import { evaluateAutoAdvanceHolds, holdPayload, type HoldContext } from './autoAdvanceHolds';
+import { isCashDeal, STOCK_HOLDING_STAGES } from './constants';
+import { normalizeStockNumber } from './duplicateStock';
 import notificationService from '../notification.service';
 import { orgIdVariants } from '../../utils/crmStaff';
 import { announceReadyForFi } from './assignment';
@@ -35,7 +38,6 @@ import {
 } from './autoAdvanceDecision';
 import { runAutoAdvanceLoop } from './autoAdvanceRun';
 import { customerName, toDealSummary } from './serialize';
-import { isCashDeal } from './constants';
 import { alternativesEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, autoSigningTextEnabled, isPurchaseContract } from './flags';
 import { startAnalysis } from './pipeline';
 import { logEvent, postSystemMessage, transition } from './queue';
@@ -49,12 +51,74 @@ function plain(deal: any) {
 
 export function autoAdvancePayload(deal: any) {
   const view = autoAdvanceStatus(deal, { enabled: autoAdvanceEnabled(), minReadiness: autoAdvanceMinReadiness() });
+  const reasons = evaluateAutoAdvanceHolds(deal, deal?.autoAdvanceHoldContext);
   return {
     ...view,
     minReadiness: autoAdvanceMinReadiness(),
     history: historyOf(deal),
     signingText: signingOf(deal),
+    hold: holdPayload(reasons) || deal?.autoAdvanceHold || deal?.autoAdvance?.hold || null,
+    autoAdvanceHold: holdPayload(reasons) || deal?.autoAdvanceHold || null,
   };
+}
+
+async function loadHoldContext(deal: any): Promise<HoldContext> {
+  const messages = await DealDeskMessage.find({ dealId: deal._id }).sort({ createdAt: -1 }).limit(200).lean();
+  const stock = normalizeStockNumber(deal?.vehicle?.stockNumber);
+  const vin = String(deal?.vehicle?.vin || '').trim().toUpperCase();
+  const or: Record<string, unknown>[] = [];
+  if (stock) {
+    or.push({ 'vehicle.stockKey': stock });
+    or.push({ 'vehicle.stockNumber': new RegExp(`^${stock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') });
+  }
+  if (vin) or.push({ 'vehicle.vin': vin });
+  const otherDeals = or.length
+    ? await DealDeskDeal.find({
+        organizationId: deal.organizationId,
+        _id: { $ne: deal._id },
+        stage: { $in: STOCK_HOLDING_STAGES },
+        'dead.at': null,
+        $or: or,
+      })
+        .select('dealNumber stage dead vehicle.stockNumber vehicle.vin')
+        .lean()
+    : [];
+  let vehicle: HoldContext['vehicle'] = null;
+  if (stock || vin) {
+    const found: any = await Vehicle.findOne({
+      organizationId: { $in: orgIdVariants(String(deal.organizationId)) },
+      isDeleted: { $ne: true },
+      $or: [...(vin ? [{ vin }] : []), ...(stock ? [{ stockNumber: new RegExp(`^${stock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }] : [])],
+    })
+      .select('status stockNumber vin isDeleted')
+      .lean();
+    vehicle = found || null;
+  }
+  return { messages, otherDeals, vehicle };
+}
+
+async function withHoldContext(deal: any) {
+  const ctx = await loadHoldContext(deal);
+  const plainDeal = plain(deal);
+  plainDeal.autoAdvanceHoldContext = ctx;
+  plainDeal.threadMessages = ctx.messages;
+  if (typeof deal.set === 'function') {
+    deal.autoAdvanceHoldContext = ctx;
+    deal.threadMessages = ctx.messages;
+  }
+  return typeof deal.toObject === 'function' ? Object.assign(deal, { autoAdvanceHoldContext: ctx, threadMessages: ctx.messages }) : plainDeal;
+}
+
+async function persistHold(deal: any) {
+  const reasons = evaluateAutoAdvanceHolds(deal, deal?.autoAdvanceHoldContext);
+  const hold = holdPayload(reasons);
+  await DealDeskDeal.updateOne(
+    { _id: deal._id },
+    hold
+      ? { $set: { autoAdvanceHold: hold, 'autoAdvance.hold': hold } }
+      : { $unset: { autoAdvanceHold: '', 'autoAdvance.hold': '' } },
+  );
+  return hold;
 }
 
 export function alternativesPayload(deal: any) {
@@ -196,6 +260,8 @@ async function moveDeal(deal: any, to: 'picked_up' | 'ready_for_fi', entry: any,
       'autoAdvance.waitingOn': [],
       'autoAdvance.blockers': [],
       'autoAdvance.lastEvaluatedAt': new Date(),
+      autoAdvanceHold: null,
+      'autoAdvance.hold': null,
     },
     quietConflict: true,
   });
@@ -241,6 +307,8 @@ async function runBuilder(deal: any) {
 }
 
 async function saveStatus(deal: any, decision: AdvanceDecision) {
+  const reasons = evaluateAutoAdvanceHolds(deal, deal?.autoAdvanceHoldContext);
+  const hold = holdPayload(reasons);
   await DealDeskDeal.updateOne(
     { _id: deal._id, stage: deal.stage },
     {
@@ -249,7 +317,9 @@ async function saveStatus(deal: any, decision: AdvanceDecision) {
         'autoAdvance.waitingOn': decision.blockers.map((item) => item.label),
         'autoAdvance.blockers': decision.blockers,
         'autoAdvance.lastEvaluatedAt': new Date(),
+        ...(hold ? { autoAdvanceHold: hold, 'autoAdvance.hold': hold } : {}),
       },
+      ...(hold ? {} : { $unset: { autoAdvanceHold: '', 'autoAdvance.hold': '' } }),
     },
   );
 }
@@ -371,6 +441,8 @@ export async function advanceDeal(dealOrId: any) {
   const id = dealOrId?._id || dealOrId;
   let deal = await DealDeskDeal.findById(id);
   if (!deal) return null;
+  deal = await withHoldContext(deal);
+  await persistHold(deal);
   return runAutoAdvanceLoop(deal, {
     enabled: autoAdvanceEnabled,
     minReadiness: autoAdvanceMinReadiness,

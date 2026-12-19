@@ -124,6 +124,7 @@ export const DOCUMENT_KINDS = [
   'proof_income',
   'proof_residence',
   'insurance',
+  'references',
   'trade_title',
   'other',
 ] as const;

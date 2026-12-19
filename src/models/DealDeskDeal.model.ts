@@ -291,6 +291,16 @@ export interface IDealDeskDeal extends Document {
     cancelledAt?: Date;
   };
   needsInfoNote?: string;
+  /** Optional structured needs-info items. Unresolved rows block auto-advance. */
+  needsInfoItems?: { label?: string; status?: string; resolved?: boolean; done?: boolean }[];
+  /** Open price / discount / pricing-approval request. Open status blocks auto-advance. */
+  priceRequest?: { status?: string; amount?: number; note?: string; requestedAt?: Date } | null;
+  pricingApproval?: { status?: string; amount?: number; note?: string } | null;
+  discountRequest?: { status?: string; amount?: number; note?: string } | null;
+  /** Numeric DealersCloud deal number recorded when the deal is marked signed. */
+  dcDealNumber?: number | null;
+  /** Visible auto-advance hold. Cleared when a later evaluation finds no reasons. */
+  autoAdvanceHold?: { reasons: { code: string; label: string }[]; at: Date } | null;
   cancelReason?: string;
   /** Set while the deal is marked Dead (archived). Cleared on restore. */
   dead?: { at: Date; by?: { id?: Types.ObjectId; name?: string }; reason: string; fromStage: DealStage } | null;
@@ -352,6 +362,16 @@ export interface IDealDeskDeal extends Document {
     builderFingerprint?: string;
     builderResult?: string;
     lastEvaluatedAt?: Date;
+    hold?: { reasons: { code: string; label: string }[]; at: Date } | null;
+    manualMoveBack?: {
+      at: Date;
+      from: string;
+      to: string;
+      reason: string;
+      by?: IDealPersonRef;
+      materialFingerprint?: string;
+      clearedAt?: Date;
+    } | null;
   };
   alternatives?: {
     generatedAt?: Date;
@@ -676,6 +696,20 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       cancelledAt: Date,
     },
     needsInfoNote: String,
+    needsInfoItems: { type: [{ label: String, status: String, resolved: Boolean, done: Boolean, _id: false }], default: undefined },
+    priceRequest: {
+      status: String,
+      amount: Number,
+      note: String,
+      requestedAt: Date,
+    },
+    pricingApproval: { status: String, amount: Number, note: String },
+    discountRequest: { status: String, amount: Number, note: String },
+    dcDealNumber: { type: Number, default: undefined },
+    autoAdvanceHold: {
+      reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },
+      at: Date,
+    },
     cancelReason: String,
     outcomePending: Boolean,
     dead: {
@@ -768,6 +802,19 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       builderFingerprint: String,
       builderResult: String,
       lastEvaluatedAt: Date,
+      hold: {
+        reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },
+        at: Date,
+      },
+      manualMoveBack: {
+        at: Date,
+        from: String,
+        to: String,
+        reason: String,
+        by: PersonRef,
+        materialFingerprint: String,
+        clearedAt: Date,
+      },
     },
     alternatives: {
       generatedAt: Date,

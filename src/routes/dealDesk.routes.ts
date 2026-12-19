@@ -65,6 +65,7 @@ router.post('/deals/:id/offer/accept', c.acceptOfferHandler);
 router.post('/deals/:id/offer/decline', c.declineOfferHandler);
 router.post('/deals/:id/release', c.releaseHandler);
 router.post('/deals/:id/stage', c.changeStage);
+router.post('/deals/:id/stage/back', c.moveStageBack);
 router.post('/deals/:id/undo-funded', c.undoFunded);
 router.post('/deals/:id/start-fi', c.startFi);
 router.post('/deals/:id/dead', c.markDead);

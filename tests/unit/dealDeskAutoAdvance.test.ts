@@ -52,7 +52,13 @@ const financePacket = {
   vehicle: { year: 2020, make: 'Honda', model: 'Civic', stockNumber: 'H1', price: 18000, bookValue: 17000 },
   fourSquare: { salePrice: 18000, purchaseType: 'finance', downPayment: 1000, desiredTerm: 72 },
   creditApp: { grossMonthlyIncome: 5000, consent: { granted: true }, creditScore: 720, creditScoreSource: 'bureau' },
-  documents: [{ kind: 'credit_app' }, { kind: 'drivers_license' }, { kind: 'proof_income' }],
+  documents: [
+    { kind: 'credit_app' },
+    { kind: 'drivers_license' },
+    { kind: 'proof_income' },
+    { kind: 'proof_residence' },
+    { kind: 'insurance' },
+  ],
   analysis: { readiness: 92, amountFinanced: 17500, estRate: 6.9, estTerm: 72, estPayment: 290, ltv: 103 },
   lenderMatches: [{ lenderId: 'len1', name: 'Credit Union A', fit: 'strong', score: 80, rate: 6.9, term: 72, payment: 290 }],
 };
@@ -170,7 +176,7 @@ describe('stage decisions', () => {
       vehicle: { year: 2016, make: 'Toyota', model: 'Camry', stockNumber: 'C9', price: 9000 },
       fourSquare: { purchaseType: 'cash', salePrice: 9000, downPaymentMethod: 'cashiers_check' },
       creditApp: {},
-      documents: [{ kind: 'drivers_license' }],
+      documents: [{ kind: 'drivers_license' }, { kind: 'proof_residence' }, { kind: 'insurance' }],
       analysis: { readiness: 94, amountFinanced: 0 },
       lenderMatches: [],
     };
@@ -392,7 +398,7 @@ describe('audit, notification, and the signing draft', () => {
       fourSquare: { purchaseType: 'finance' },
       documents: [],
     });
-    expect(summary.autoAdvance.label).toMatch(/^Auto: waiting on /);
+    expect(summary.autoAdvance.label).toMatch(/^Auto: (waiting on |held — )/);
     expect(summary.autoAdvance.waitingOn.length).toBeGreaterThan(0);
     expect(summary.autoAdvance.paused).toBe(false);
     expect(summary.alternatives.options).toEqual([]);
@@ -410,7 +416,13 @@ describe('alternative structures', () => {
     vehicle: { year: 2019, make: 'Honda', model: 'CR-V', stockNumber: 'A100', price: 25000, bookValue: 15000, mileage: 40000, bodyStyle: 'SUV' },
     fourSquare: { salePrice: 25000, downPayment: 500, desiredTerm: 72, desiredPayment: 350, taxRate: 0, docFee: 0, purchaseType: 'finance' },
     creditApp: { grossMonthlyIncome: 5000, monthlyDebt: 200, housingPayment: 1000, creditScore: 640, creditScoreSource: 'bureau', consent: { granted: true }, ssnLast4: '6789' },
-    documents: [{ kind: 'credit_app' }, { kind: 'drivers_license' }, { kind: 'proof_income' }],
+    documents: [
+    { kind: 'credit_app' },
+    { kind: 'drivers_license' },
+    { kind: 'proof_income' },
+    { kind: 'proof_residence' },
+    { kind: 'insurance' },
+  ],
     tradeIn: { present: false },
     customer: { ...named.customer, dob: new Date('1990-04-02') },
   };

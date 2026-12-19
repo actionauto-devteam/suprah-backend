@@ -5,7 +5,8 @@
 import { STAGE_LABELS } from './constants';
 import { creditAppReceived, missingItems } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
-import { autoAdvanceStatus, historyOf, signingOf } from './autoAdvanceDecision';
+import { autoAdvanceStatus, currentHold, historyOf, signingOf } from './autoAdvanceDecision';
+import { storedHold } from './autoAdvanceHolds';
 import { alternativesEnabled, approvalTrackingEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
@@ -174,6 +175,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     updatedAt: d.updatedAt,
     lastActivityAt: d.lastActivityAt,
     ...autoAdvanceFields(d),
+    ...autoAdvanceHoldFields(d),
     ...alternativesFields(d),
     ...flagFields(d),
     ...(duplicateStockWarningEnabled() && options && 'hasDuplicateStock' in options
@@ -194,6 +196,17 @@ function autoAdvanceFields(d: any): Record<string, unknown> {
       waitingOn: view.waitingOn,
     },
   };
+}
+
+function autoAdvanceHoldFields(d: any): Record<string, unknown> {
+  const live = autoAdvanceEnabled() ? currentHold(d) : storedHold(d);
+  const hold = live || storedHold(d);
+  const extra: Record<string, unknown> = { autoAdvanceHold: hold };
+  if (d?.dcDealNumber != null) extra.dcDealNumber = d.dcDealNumber;
+  else if (d?.externalRefs?.dealersCloud?.dealId && /^\d+$/.test(String(d.externalRefs.dealersCloud.dealId))) {
+    extra.dcDealNumber = Number(d.externalRefs.dealersCloud.dealId);
+  } else extra.dcDealNumber = d?.dcDealNumber ?? null;
+  return extra;
 }
 
 function alternativesFields(d: any): Record<string, unknown> {
@@ -250,6 +263,8 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
             blockers: autoAdvanceStatus(plain, { minReadiness: autoAdvanceMinReadiness() }).blockers,
             history: historyOf(plain),
             signingText: signingOf(plain),
+            hold: currentHold(plain) || storedHold(plain),
+            manualMoveBack: plain.autoAdvance?.manualMoveBack || null,
           },
         }
       : {}),
@@ -297,6 +312,10 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     offerAttempts: (plain.offerAttempts || []).map((a: any) => ({ ...a, fmId: idOf(a.fmId) })),
     timestamps: plain.timestamps || {},
     needsInfoNote: plain.needsInfoNote,
+    needsInfoItems: plain.needsInfoItems || [],
+    priceRequest: plain.priceRequest || null,
+    dcDealNumber: plain.dcDealNumber ?? (plain.externalRefs?.dealersCloud?.dealId && /^\d+$/.test(String(plain.externalRefs.dealersCloud.dealId)) ? Number(plain.externalRefs.dealersCloud.dealId) : null),
+    autoAdvanceHold: currentHold(plain) || storedHold(plain),
     cancelReason: plain.cancelReason,
     declineReason: plain.declineReason || undefined,
     depositRequested: !!plain.depositRequested,
