@@ -72,6 +72,8 @@ import { deleteDealFile, getDealFileStream, putDealFile } from '../services/deal
 import { hasBlockingFlags } from '../services/dealDesk/analysis';
 import { aiProvider } from '../services/dealDesk/ai';
 import { DealDeskFmPresence } from '../models/DealDeskSupport.model';
+import { multiTradeEnabled, purchaseContractEnabled } from '../services/dealDesk/flags';
+import { applyMultiTradeWrite, MAX_TRADES } from '../services/dealDesk/trades';
 
 /* ───────────────────────── validation ───────────────────────── */
 
@@ -82,7 +84,10 @@ const num = z.preprocess(
 const str = (max = 200) => z.preprocess((v) => (v === null || v === undefined ? undefined : String(v).trim()), z.string().max(max).optional());
 const bool = z.preprocess((v) => (v === '' || v === null || v === undefined ? undefined : v === true || v === 'true'), z.boolean().optional());
 
-const dealInputSchema = z.object({
+function dealInputSchema() {
+  const purchase = purchaseContractEnabled();
+  const multi = multiTradeEnabled();
+  return z.object({
   customer: z
     .object({
       firstName: str(80),
@@ -159,9 +164,38 @@ const dealInputSchema = z.object({
       payoffPerDiem: num,
       payoffGoodThrough: str(30),
       lienholder: str(120),
+      ...(multi ? { acv: num } : {}),
     })
     .partial()
     .optional(),
+  ...(multi
+    ? {
+        trades: z
+          .array(
+            z
+              .object({
+                vin: str(20),
+                year: num,
+                make: str(60),
+                model: str(60),
+                trim: str(80),
+                color: str(40),
+                mileage: num,
+                miles: num,
+                acv: num,
+                allowance: num,
+                desiredValue: num,
+                payoff: num,
+                payoffPerDiem: num,
+                payoffGoodThrough: str(30),
+                lienholder: str(120),
+              })
+              .partial(),
+          )
+          .max(MAX_TRADES)
+          .optional(),
+      }
+    : {}),
   fourSquare: z
     .object({
       salePrice: num,
@@ -172,7 +206,8 @@ const dealInputSchema = z.object({
       backendProducts: num,
       desiredPayment: num,
       desiredTerm: num,
-      purchaseType: z.enum(['cash', 'finance']).optional(),
+      purchaseType: (purchase ? z.enum(['cash', 'finance', 'purchase_contract']) : z.enum(['cash', 'finance'])).optional(),
+      ...(purchase ? { rate: num, term: num, monthlyPayment: num } : {}),
       downPaymentWhen: str(80),
       downPaymentMethod: z.enum(['cash', 'personal_check', 'cashiers_check', 'card']).optional(),
       priceComments: str(500),
@@ -212,11 +247,28 @@ const dealInputSchema = z.object({
   salespersonId: str(40),
   source: z.enum(['supra', 'crm']).optional(),
 });
+}
 
-type DealInput = z.infer<typeof dealInputSchema>;
+type DealInput = {
+  customer?: any;
+  worksheet?: any;
+  coBuyer?: any;
+  vehicle?: any;
+  tradeIn?: any;
+  trades?: any[];
+  fourSquare?: any;
+  creditApp?: any;
+  deposit?: any;
+  salespersonId?: string;
+  source?: 'supra' | 'crm';
+};
+
+export function parseDealInput(body: unknown): DealInput {
+  return dealInputSchema().parse(body || {}) as DealInput;
+}
 
 /** Flatten validated input into dotted $set paths, applying PII rules. */
-function buildDealSet(input: DealInput, req: Request): { set: Record<string, unknown>; unset: string[] } {
+function buildDealSet(input: DealInput, req: Request, existing?: any): { set: Record<string, unknown>; unset: string[] } {
   const set: Record<string, unknown> = {};
   const unset: string[] = [];
   const sections = ['worksheet', 'customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'] as const;
@@ -292,6 +344,7 @@ function buildDealSet(input: DealInput, req: Request): { set: Record<string, unk
     delete set[k];
     unset.push(k);
   }
+  applyMultiTradeWrite(input, set, existing, unset);
   return { set, unset };
 }
 
@@ -338,6 +391,20 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
     requiredDocuments: REQUIRED_DOCUMENTS,
     requiredDocumentsCash: REQUIRED_DOCUMENTS_CASH,
     documentKinds: DOCUMENT_KINDS,
+    ...(multiTradeEnabled() || purchaseContractEnabled()
+      ? {
+          features: {
+            ...(multiTradeEnabled() ? { multiTrade: true } : {}),
+            ...(purchaseContractEnabled()
+              ? {
+                  purchaseContract: true,
+                  purchaseTypes: ['cash', 'finance', 'purchase_contract'],
+                  purchaseContractDocuments: REQUIRED_DOCUMENTS_CASH,
+                }
+              : {}),
+          },
+        }
+      : {}),
   });
 });
 
@@ -530,7 +597,7 @@ function basePermissions(deal: any, actor: any, roles: any) {
 
 export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   const { actor, roles } = await contextFromRequest(req);
-  const input = dealInputSchema.parse(req.body || {});
+  const input = parseDealInput(req.body || {});
   const { set } = buildDealSet(input, req);
 
   let salesperson = { id: new Types.ObjectId(actor.id), name: actor.name };
@@ -590,8 +657,8 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   const perms = permissionsFor(deal, actor, roles);
   if (!perms.edit) throw new ApiError(403, 'You can’t edit this deal at its current stage.');
-  const input = dealInputSchema.parse(req.body || {});
-  const { set, unset } = buildDealSet(input, req);
+  const input = parseDealInput(req.body || {});
+  const { set, unset } = buildDealSet(input, req, deal);
 
   // The FM working the deal can correct anything on it (trade-in, co-signer, vehicle…).
   // This used to keep only Four Square fields, which silently dropped trade-in edits.
@@ -619,7 +686,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
 
 const SECTION_LABEL: Record<string, string> = {
   customer: 'Customer', coBuyer: 'Co-signer', worksheet: 'Deal sheet', vehicle: 'Vehicle', tradeIn: 'Trade-in',
-  fourSquare: 'Four Square', creditApp: 'Credit app', deposit: 'Deposit',
+  trades: 'Trade-ins', fourSquare: 'Four Square', creditApp: 'Credit app', deposit: 'Deposit',
 };
 const FIELD_LABEL: Record<string, string> = {
   salePrice: 'Selling price', docFee: 'Doc fee', taxRate: 'Tax rate', downPayment: 'Down payment', backendProducts: 'Products',
@@ -627,7 +694,8 @@ const FIELD_LABEL: Record<string, string> = {
   downPaymentMethod: 'Paid by', priceComments: 'Price comments', firstTimeBuyer: 'First-time buyer', grossMonthlyIncome: 'Monthly income',
   otherMonthlyIncome: 'Other income', employmentMonths: 'Time at job', residenceMonths: 'Time at address', housingPayment: 'Housing payment',
   monthlyDebt: 'Monthly debt', creditScore: 'Credit score', stockNumber: 'Stock #', vin: 'VIN', vtrNumber: 'VTR #', mileage: 'Mileage',
-  allowance: 'Trade allowance', desiredValue: 'Desired trade value', payoff: 'Payoff', payoffPerDiem: 'Payoff per diem',
+  allowance: 'Trade allowance', acv: 'ACV', desiredValue: 'Desired trade value', payoff: 'Payoff', payoffPerDiem: 'Payoff per diem',
+  rate: 'Rate', term: 'Term', monthlyPayment: 'Monthly payment',
   payoffGoodThrough: 'Payoff good through', leadSource: 'Lead source', salesRepName: 'Sales rep', dealDate: 'Deal date',
   deliveryToday: 'Delivery today', outOfState: 'Out of state', appointmentSet: 'Appointment set', walkaroundVideoSent: 'Walkaround video sent',
   receivedAt: 'Received', receivedBy: 'Received by', ssnLast4: 'SSN', consent: 'Credit authorization',

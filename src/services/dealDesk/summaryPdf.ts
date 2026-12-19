@@ -18,7 +18,9 @@ function loadPdfKit(): PdfKitCtor {
   return pdfKit;
 }
 import { computeStructure, monthlyPayment, round1, round2, totalMonthlyIncome } from './calc';
+import { multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { vehicleLabel, customerName, stageLabelOf } from './serialize';
+import { tradeTotals } from './trades';
 
 export interface SummaryPdfInput {
   deal: any;
@@ -98,8 +100,13 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
   const otherFees = Number(fs.otherFees) || 0;
   const backend = Number(fs.backendProducts) || 0;
   const down = Number(fs.downPayment) || 0;
-  const allowance = t.present ? Number(t.allowance) || 0 : 0;
-  const payoff = t.present ? Number(t.payoff) || 0 : 0;
+  const multi = multiTradeEnabled();
+  const totals = multi ? tradeTotals(d) : null;
+  const allowance = totals ? totals.allowance : t.present ? Number(t.allowance) || 0 : 0;
+  const payoff = totals ? totals.payoff : t.present ? Number(t.payoff) || 0 : 0;
+  const showTrade = totals ? totals.count > 0 : !!t.present;
+  const tradeRows = totals ? totals.trades : t.present ? [t] : [];
+  const primary = tradeRows[0] || t;
   const st = computeStructure({ salePrice, docFee, otherFees, taxRate, downPayment: down, backendProducts: backend, tradeAllowance: allowance, tradePayoff: payoff });
   const amount = st.amountFinanced;
   const book = Number(v.bookValue) || 0;
@@ -110,7 +117,10 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
   const rate = chosen?.rate ?? a.estRate;
   const term = chosen?.term ?? a.estTerm ?? fs.desiredTerm ?? 72;
   const cash = fs.purchaseType === 'cash';
-  const payment = !cash && has(rate) ? monthlyPayment(amount, Number(rate), Number(term)) : undefined;
+  const purchaseContract = purchaseContractEnabled() && fs.purchaseType === 'purchase_contract';
+  const payment = purchaseContract
+    ? (has(fs.monthlyPayment) ? Number(fs.monthlyPayment) : undefined)
+    : !cash && has(rate) ? monthlyPayment(amount, Number(rate), Number(term)) : undefined;
 
   const income = totalMonthlyIncome({
     grossMonthlyIncome: ca.grossMonthlyIncome,
@@ -203,10 +213,19 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       ['Vehicle', [vehicleLabel(v), v.color].filter(Boolean).join(' · ')],
       ['VIN / stock', [v.vin, v.stockNumber].filter(Boolean).join(' · ')],
       ['Miles / condition', `${has(v.mileage) ? Number(v.mileage).toLocaleString() : '—'} · ${v.condition || '—'}`],
-      ['Trade-in', t.present ? [vehicleLabel(t), t.color].filter(Boolean).join(' · ') : 'No trade'],
-      ['Trade miles / lienholder', t.present ? `${has(t.mileage) ? Number(t.mileage).toLocaleString() : '—'} · ${t.lienholder || '—'}` : '—'],
-      ['10-day payoff / per diem', t.present ? `${money(t.payoff)} · ${has(t.payoffPerDiem) ? money(t.payoffPerDiem) + '/day' : '—'}` : '—'],
+      ['Trade-in', showTrade ? [vehicleLabel(primary), primary.color].filter(Boolean).join(' · ') || (tradeRows.length > 1 ? `${tradeRows.length} trades` : 'Trade') : 'No trade'],
+      ['Trade miles / lienholder', showTrade ? `${has(primary.mileage) ? Number(primary.mileage).toLocaleString() : '—'} · ${primary.lienholder || '—'}` : '—'],
+      ['10-day payoff / per diem', showTrade ? `${money(tradeRows.length > 1 ? payoff : primary.payoff)} · ${tradeRows.length > 1 ? `${tradeRows.length} trades combined` : has(primary.payoffPerDiem) ? money(primary.payoffPerDiem) + '/day' : '—'}` : '—'],
     ]);
+    if (tradeRows.length > 1) {
+      fields(
+        tradeRows.map((row, i) => [
+          `Trade ${i + 1}`,
+          [vehicleLabel(row) || row.vin || 'Trade', has(row.mileage) ? `${Number(row.mileage).toLocaleString()} mi` : '', `ACV ${money(row.acv, false)}`, `value ${money(row.allowance ?? row.acv, false)}`, `payoff ${money(row.payoff, false)}`].filter(Boolean).join(' · '),
+        ]),
+        1,
+      );
+    }
 
     /* ── four square ── */
     section('Four square');
@@ -222,10 +241,12 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
         text(small, x + bw / 2 - 10, yy + 9, { size: 7.5, color: C.sub, width: bw / 2, align: 'right' });
       };
       const method = { cash: 'Cash', personal_check: 'Personal check', cashiers_check: "Cashier's check", card: 'Card (4% fee)' } as Record<string, string>;
+      const typeLabel = fs.purchaseType === 'purchase_contract' ? 'PURCHASE CONTRACT' : String(fs.purchaseType).toUpperCase();
       box(L, y, 'PRICE', money(salePrice, false), [fs.firstTimeBuyer ? '1st-time buyer' : '', fs.preApproval?.has ? `Pre-approved: ${fs.preApproval.where || 'yes'}` : '', fs.priceComments || ''].filter(Boolean).join('\n') || ' ');
-      box(L + bw + 10, y, 'TRADE-IN', t.present ? money(allowance, false) : 'No trade', t.present ? `Desired ${money(t.desiredValue, false)}\nPayoff ${money(payoff, false)}` : ' ');
-      box(L, y + bh + 8, `DOWN PAYMENT${fs.purchaseType ? ` · ${String(fs.purchaseType).toUpperCase()}` : ''}`, money(down, false), [fs.downPaymentMethod ? method[fs.downPaymentMethod] : '', fs.downPaymentWhen ? `When: ${fs.downPaymentWhen}` : ''].filter(Boolean).join('\n') || ' ');
+      box(L + bw + 10, y, 'TRADE-IN', showTrade ? money(allowance, false) : 'No trade', showTrade ? (tradeRows.length > 1 ? `${tradeRows.length} trades\nPayoff ${money(payoff, false)}` : `Desired ${money(primary.desiredValue, false)}\nPayoff ${money(payoff, false)}`) : ' ');
+      box(L, y + bh + 8, `DOWN PAYMENT${fs.purchaseType ? ` · ${typeLabel}` : ''}`, money(down, false), [fs.downPaymentMethod ? method[fs.downPaymentMethod] : '', fs.downPaymentWhen ? `When: ${fs.downPaymentWhen}` : ''].filter(Boolean).join('\n') || ' ');
       if (cash) box(L + bw + 10, y + bh + 8, 'CASH DEAL · BALANCE DUE', money(amount), 'No financing');
+      else if (purchaseContract) box(L + bw + 10, y + bh + 8, 'MONTHLY PAYMENT', payment != null ? `${money(payment)}/mo` : '—', `In-house${has(fs.rate) ? ` · ${pct(fs.rate)}` : ''}\n${has(fs.term) ? `${fs.term} months` : 'Term not set'}`);
       else box(L + bw + 10, y + bh + 8, 'MONTHLY PAYMENT', payment != null ? `${money(payment)}/mo` : '—', `Customer wants ${has(fs.desiredPayment) ? money(fs.desiredPayment, false) : '—'}\n${term} months`);
       doc.y = y + bh * 2 + 16;
     }
@@ -242,7 +263,7 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
         ['+ Sales tax', `${money(st.taxableAmount)} × ${pct(taxRate, 3)}`, money(st.taxAmount)],
         ...(backend ? ([['+ Back-end products (warranty, GAP…)', '', money(backend)]] as [string, string, string][]) : []),
         ['− Cash down', '', money(-down)],
-        ...(t.present
+        ...(showTrade
           ? ([
               st.netTrade < 0
                 ? ['+ Negative equity rolled in', `${money(payoff)} payoff − ${money(allowance)} allowance`, money(-st.netTrade)]
@@ -268,7 +289,16 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       if (st.netTrade < 0) text(`Includes ${money(-st.netTrade)} negative equity from the trade-in.`, L, doc.y, { size: 8, color: C.warn });
     }
 
-    if (!cash) {
+    if (!cash && purchaseContract) {
+      section('Purchase contract');
+      fields([
+        ['Rate', has(fs.rate) ? pct(fs.rate) : '—'],
+        ['Term', has(fs.term) ? `${fs.term} months` : '—'],
+        ['Monthly payment', payment != null ? `${money(payment)}/mo` : '—'],
+        ['Down payment', money(down)],
+        ['Amount financed', money(amount)],
+      ]);
+    } else if (!cash) {
     /* ── lender & payment ── */
     section(isSelected ? 'Lender chosen by the desk' : 'Best matching lender', chosen?.tierLabel ? clean(`${chosen.tierLabel}${chosen.estimateOnly ? ' · "as low as" estimate' : ''}`) : undefined);
     if (!chosen || !has(rate)) {
@@ -318,7 +348,9 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
         text(`Lender rules: ${chosen.notes.slice(0, 3).join(' · ')}`, L, doc.y + 2, { size: 7.5, color: C.mute, width: W });
       }
     }
+    }
 
+    if (!cash) {
     /* ── ratios ── */
     section('Ratios lenders check');
     {
@@ -340,7 +372,7 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
     }
 
     /* ── lender comparison ── */
-    const fits = matches.filter((m) => m.fit !== 'fail').slice(0, 8);
+    const fits = purchaseContract ? [] : matches.filter((m) => m.fit !== 'fail').slice(0, 8);
     if (fits.length) {
       section('Lender comparison', `${fits.length} of ${matches.length} lenders fit`);
       const cols = [
@@ -418,7 +450,9 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       const fy = doc.page.height - 34;
       doc.page.margins.bottom = 0;
       text(
-        `Estimate only — final rate, term and approval are set by the lender. Rates from lender rate sheets on file (see effective dates in Deal Desk). Generated ${now.toLocaleString('en-US')} by ${generatedBy}.`,
+        purchaseContract
+          ? `In-house purchase contract. Rate, term, and payment are the dealership's contract. Generated ${now.toLocaleString('en-US')} by ${generatedBy}.`
+          : `Estimate only — final rate, term and approval are set by the lender. Rates from lender rate sheets on file (see effective dates in Deal Desk). Generated ${now.toLocaleString('en-US')} by ${generatedBy}.`,
         L,
         fy,
         { size: 6.5, color: C.mute, width: W - 60 },

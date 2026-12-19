@@ -149,6 +149,8 @@ export interface IDealDeskDeal extends Document {
     trim?: string;
     color?: string;
     mileage?: number;
+    /** First trade's appraised value. Written only while multi-trade is on. */
+    acv?: number;
     allowance?: number;
     desiredValue?: number;
     payoff?: number;
@@ -156,6 +158,27 @@ export interface IDealDeskDeal extends Document {
     payoffGoodThrough?: Date;
     lienholder?: string;
   };
+  /**
+   * Extra trade-ins. Absent on older deals — those still use `tradeIn`.
+   * No default, so a missing array is not stored as [] and cannot hide a
+   * legacy trade. Written only while DEAL_DESK_MULTI_TRADE is on.
+   */
+  trades?: {
+    vin?: string;
+    year?: number;
+    make?: string;
+    model?: string;
+    trim?: string;
+    color?: string;
+    mileage?: number;
+    acv?: number;
+    allowance?: number;
+    desiredValue?: number;
+    payoff?: number;
+    payoffPerDiem?: number;
+    payoffGoodThrough?: Date;
+    lienholder?: string;
+  }[];
   fourSquare: {
     salePrice?: number;
     docFee?: number;
@@ -165,7 +188,13 @@ export interface IDealDeskDeal extends Document {
     backendProducts?: number;
     desiredPayment?: number;
     desiredTerm?: number;
-    purchaseType?: 'cash' | 'finance';
+    purchaseType?: 'cash' | 'finance' | 'purchase_contract';
+    /** In-house contract APR (percent). Used when purchase type is purchase_contract. */
+    rate?: number;
+    /** In-house contract term in months. */
+    term?: number;
+    /** In-house contract monthly payment. */
+    monthlyPayment?: number;
     downPaymentWhen?: string;
     downPaymentMethod?: 'cash' | 'personal_check' | 'cashiers_check' | 'card';
     priceComments?: string;
@@ -410,12 +439,37 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       trim: String,
       color: String,
       mileage: Number,
+      acv: Number,
       allowance: Number,
       desiredValue: Number,
       payoff: Number,
       payoffPerDiem: Number,
       payoffGoodThrough: Date,
       lienholder: String,
+    },
+    trades: {
+      type: [
+        new Schema(
+          {
+            vin: { type: String, trim: true, uppercase: true },
+            year: Number,
+            make: String,
+            model: String,
+            trim: String,
+            color: String,
+            mileage: Number,
+            acv: Number,
+            allowance: Number,
+            desiredValue: Number,
+            payoff: Number,
+            payoffPerDiem: Number,
+            payoffGoodThrough: Date,
+            lienholder: String,
+          },
+          { _id: true },
+        ),
+      ],
+      default: undefined,
     },
     fourSquare: {
       salePrice: Number,
@@ -426,7 +480,10 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       backendProducts: Number,
       desiredPayment: Number,
       desiredTerm: Number,
-      purchaseType: { type: String, enum: ['cash', 'finance'] },
+      purchaseType: { type: String, enum: ['cash', 'finance', 'purchase_contract'] },
+      rate: Number,
+      term: Number,
+      monthlyPayment: Number,
       downPaymentWhen: String,
       downPaymentMethod: { type: String, enum: ['cash', 'personal_check', 'cashiers_check', 'card'] },
       priceComments: String,

@@ -12,9 +12,20 @@
  * a manager can still hand a deal to an FM to collect a deposit; Start F&I
  * is. Cash deals ask for a payment method and a license instead of the
  * finance packet.
+ *
+ * Purchase contracts (DEAL_DESK_PURCHASE_CONTRACT, default off) are in-house
+ * buy-here-pay-here financing. The deal still records rate, term, monthly
+ * payment, down payment, and amount financed. A third-party credit application
+ * and credit authorization are not required, so those items are omitted.
+ * Gross monthly income still blocks F&I: the store is the lender and
+ * underwrites the payment itself, so income is how payment-to-income is
+ * judged. It does not block submit. Rate, term, and monthly payment block
+ * F&I until they are entered. The driver's license stays required. With the
+ * flag off, a purchase_contract value is treated like any other non-cash deal.
  */
 import { ApiError } from '../../utils/ApiError';
 import { DealStage, STAGE_LABELS, isCashDeal } from './constants';
+import { isPurchaseContract } from './flags';
 
 export interface MissingItem {
   code: string;
@@ -58,6 +69,13 @@ export function missingItems(deal: any): MissingItem[] {
   if (isCashDeal(d)) {
     if (!d.fourSquare?.downPaymentMethod) push(items, 'payment_method', 'Payment method', false, true);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
+  } else if (isPurchaseContract(d)) {
+    // Income stays: the dealership is the lender. Credit app and authorization do not.
+    if (!(d.creditApp?.grossMonthlyIncome > 0)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
+    if (!hasRate(d.fourSquare?.rate)) push(items, 'rate', 'Rate', false, true);
+    if (!hasTerm(d.fourSquare?.term)) push(items, 'term', 'Term', false, true);
+    if (!hasPayment(d.fourSquare?.monthlyPayment)) push(items, 'monthly_payment', 'Monthly payment', false, true);
+    if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   } else {
     if (!(d.creditApp?.grossMonthlyIncome > 0)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
     if (!d.creditApp?.consent?.granted) push(items, 'credit_authorization', 'Credit authorization', false, true);
@@ -65,6 +83,19 @@ export function missingItems(deal: any): MissingItem[] {
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   }
   return items;
+}
+
+/** 0% is a real contract rate. Missing means the field was not entered. */
+function hasRate(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+function hasTerm(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 1;
+}
+
+function hasPayment(value: unknown): boolean {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
 /**
@@ -86,6 +117,10 @@ export function fiAdvanceProblems(d: any): MissingItem[] {
  * counts, as does the lead provider copied onto the worksheet.
  */
 export function creditAppReceived(deal: any): boolean {
+  // In-house contracts do not carry a credit-app badge. The source text is
+  // ignored so the desk does not treat the deal as waiting on a credit app.
+  // With the flag off this returns to the source check below.
+  if (isPurchaseContract(deal)) return false;
   const source = text(deal?.source).toLowerCase();
   const leadSource = text(deal?.worksheet?.leadSource).toLowerCase();
   const provider = text(deal?.worksheet?.sourceProvider).toLowerCase();

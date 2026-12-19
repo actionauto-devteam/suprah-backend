@@ -1,3 +1,5 @@
+import { isPurchaseContract } from './flags';
+
 /**
  * Deal Desk — shared constants.
  *
@@ -131,7 +133,11 @@ export function isCashDeal(d: { fourSquare?: { purchaseType?: string } | null } 
   return d?.fourSquare?.purchaseType === 'cash';
 }
 export function requiredDocsFor(d: { fourSquare?: { purchaseType?: string } | null } | null | undefined): DealDocumentKind[] {
-  return isCashDeal(d) ? REQUIRED_DOCUMENTS_CASH : REQUIRED_DOCUMENTS;
+  // Purchase contracts need the license only, same as cash, and only while
+  // DEAL_DESK_PURCHASE_CONTRACT is on. With the flag off that type is not
+  // recognized and the finance packet stays required.
+  if (isCashDeal(d) || isPurchaseContract(d)) return REQUIRED_DOCUMENTS_CASH;
+  return REQUIRED_DOCUMENTS;
 }
 
 export const DEFAULT_ACCEPT_WINDOW_SECONDS = 300;

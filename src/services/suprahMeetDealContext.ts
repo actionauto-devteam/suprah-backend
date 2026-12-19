@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { purchaseContractEnabled } from './dealDesk/flags';
 import { customerName, stageLabelOf, vehicleLabel } from './dealDesk/serialize';
 
 /** 32 bytes, base64url, no padding. 256 bits, unguessable. */
@@ -11,7 +12,12 @@ export function isShareToken(raw: string): boolean {
 }
 
 export function snapshotDeal(deal: any) {
-  const purchaseType = deal?.fourSquare?.purchaseType === 'cash' ? 'cash' : 'finance';
+  const purchaseType =
+    purchaseContractEnabled() && deal?.fourSquare?.purchaseType === 'purchase_contract'
+      ? 'purchase_contract'
+      : deal?.fourSquare?.purchaseType === 'cash'
+        ? 'cash'
+        : 'finance';
   return {
     dealId: deal._id,
     dealNumber: deal.dealNumber,

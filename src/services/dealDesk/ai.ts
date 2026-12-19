@@ -217,6 +217,18 @@ export function templateSummary(input: SummaryInput): string {
   const best = input.lenders.filter((l) => l.fit !== 'fail').slice(0, 2);
   const money = (v?: number) => (v != null ? `$${Math.round(v).toLocaleString()}` : '—');
   const pct = (v?: number) => (v != null ? `${v}%` : 'unknown');
+  if (input.purchaseContract) {
+    const attention = a.flags.filter((f) => f.level !== 'info').map((f) => f.message);
+    return [
+      `${input.firstName || 'The customer'} is buying the ${input.vehicle || 'vehicle'} on an in-house purchase contract — ${money(a.amountFinanced)} financed.`,
+      a.estPayment != null
+        ? `Contract payment ${money(a.estPayment)}/mo${a.estRate != null ? ` at ${a.estRate}%` : ''}${a.estTerm != null ? ` for ${a.estTerm} months` : ''}.`
+        : 'Contract rate, term, and payment are not all entered yet.',
+      attention.length ? `Needs attention: ${attention.slice(0, 3).join('; ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
   if (input.cashDeal) {
     const attention = a.flags.filter((f) => f.level !== 'info').map((f) => f.message);
     return [
@@ -251,6 +263,8 @@ export interface SummaryInput {
   desiredPayment?: number;
   /** Cash deal: no lender — the summary talks about the balance due instead. */
   cashDeal?: boolean;
+  /** In-house purchase contract: the recorded rate, term, and payment, not a lender. */
+  purchaseContract?: boolean;
   paymentMethod?: string;
 }
 
