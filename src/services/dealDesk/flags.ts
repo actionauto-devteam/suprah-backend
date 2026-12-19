@@ -6,6 +6,7 @@
  * DEAL_DESK_MULTI_TRADE — one deal can hold several trade-ins.
  * DEAL_DESK_PURCHASE_CONTRACT — in-house / buy-here-pay-here purchase type.
  * DEAL_DESK_DC_HANDOFF — Send to DealersCloud entry sheet. Does not call DealersCloud.
+ * DEAL_DESK_APPROVAL_TRACKING — freeze F&I predictions and score outcomes.
  */
 import { envEnabled } from '../../utils/envFlag';
 
@@ -19,6 +20,10 @@ export function purchaseContractEnabled(): boolean {
 
 export function dcHandoffEnabled(): boolean {
   return envEnabled('DEAL_DESK_DC_HANDOFF');
+}
+
+export function approvalTrackingEnabled(): boolean {
+  return envEnabled('DEAL_DESK_APPROVAL_TRACKING');
 }
 
 /** True only while the purchase-contract flag is on and the deal is that type. */

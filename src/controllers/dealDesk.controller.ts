@@ -80,6 +80,7 @@ import { hasBlockingFlags } from '../services/dealDesk/analysis';
 import { aiProvider } from '../services/dealDesk/ai';
 import { DealDeskFmPresence } from '../models/DealDeskSupport.model';
 import { multiTradeEnabled, purchaseContractEnabled } from '../services/dealDesk/flags';
+import { loadDealApprovalView, orderMatchesByTrackRecord, trackDealDead, trackDealRestored } from '../services/dealDesk/approvalAccuracy.service';
 import { applyMultiTradeWrite, MAX_TRADES } from '../services/dealDesk/trades';
 
 /* ───────────────────────── validation ───────────────────────── */
@@ -393,8 +394,9 @@ async function warnDuplicateStock(deal: { _id?: unknown; organizationId?: unknow
   }
 }
 
-function detailOf(deal: any, duplicateStock?: DuplicateStockHit[]) {
-  return duplicateStock === undefined ? toDealDetail(deal) : toDealDetail(deal, { duplicateStock });
+function detailOf(deal: any, duplicateStock?: DuplicateStockHit[], approval?: { currentPrediction?: unknown; outcome?: unknown } | null) {
+  if (duplicateStock === undefined && approval == null) return toDealDetail(deal);
+  return toDealDetail(deal, { ...(duplicateStock === undefined ? {} : { duplicateStock }), ...(approval != null ? { approval } : {}) });
 }
 
 /* ───────────────────────── bootstrap ───────────────────────── */
@@ -556,7 +558,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
     DealDeskEvent.find({ dealId: deal._id }).sort({ createdAt: -1 }).limit(500).lean(),
   ]);
   ok(res, {
-    deal: detailOf(deal, await warnDuplicateStock(deal)),
+    deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),
     events: (events as any[]).map((e) => ({ id: String(e._id), action: e.action, actorName: e.actorName, from: e.from, to: e.to, meta: e.meta, createdAt: e.createdAt })),
     permissions: permissionsFor(deal, actor, roles),
@@ -834,6 +836,7 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
     { new: true },
   );
   if (!updated) throw new ApiError(409, 'The deal just changed — refresh and try again.');
+  try { await trackDealDead(updated); } catch (err) { console.error('[deal-desk] approval tracking failed', err); }
   await logEvent(updated, actor, 'marked_dead', { reason, stage: deal.stage });
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');
@@ -851,6 +854,7 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
     { new: true },
   );
   if (!updated) throw new ApiError(409, 'The deal just changed — refresh and try again.');
+  try { await trackDealRestored(updated); } catch (err) { console.error('[deal-desk] approval tracking failed', err); }
   await logEvent(updated, actor, 'restored', { note, deadSince: was.at, deadReason: was.reason, stage: updated.stage });
   await postSystemMessage(updated, `${actor.name} restored the deal to ${STAGE_LABELS[updated.stage as DealStage]}${note ? `. ${note}` : '.'}`);
   emitDealChanged(updated, 'restored');
@@ -1447,7 +1451,7 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     settings.maxRateMarkup ?? 2,
   );
   if (!lenderEligibilityEnabled()) {
-    const fits = ranked.filter((m) => m.fit !== 'fail');
+    const fits = await orderMatchesByTrackRecord(actor.orgId, ranked.filter((m) => m.fit !== 'fail'), ltv);
     return ok(res, {
       matches: fits.slice(0, 6).map((m) => ({ ...m, lenderId: m.lenderId ? String(m.lenderId) : undefined, notes: undefined })),
       fitCount: fits.length,
@@ -1475,12 +1479,14 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     dealershipState: settings.dealershipState || 'UT',
     staleDays: settings.lenderRuleStaleDays || 90,
   });
-  const fits = split.kept.filter((m) => m.fit !== 'fail');
+  const kept = await orderMatchesByTrackRecord(actor.orgId, split.kept, ltv);
+  const blocked = await orderMatchesByTrackRecord(actor.orgId, split.doesntQualify, ltv, false);
+  const fits = kept.filter((m) => m.fit !== 'fail');
   ok(res, {
     matches: fits.slice(0, 6).map(presentQuote),
     fitCount: fits.length,
     total: lenders.length,
-    doesntQualify: split.doesntQualify.map(presentQuote),
+    doesntQualify: blocked.map(presentQuote),
     topReasons: fits.length
       ? []
       : [...new Set([...split.kept.flatMap((m) => m.reasons.slice(0, 1)), ...split.doesntQualify.flatMap((m) => (m.eligibility?.reasons || []).slice(0, 1))])].slice(0, 4),

@@ -27,6 +27,8 @@ import {
   rejectProposedRule,
   verifyRule,
 } from '../services/dealDesk/lenderRuleGovernance';
+import { approvalTrackingEnabled } from '../services/dealDesk/flags';
+import { lenderRuleListFields, reviewedRuleAfterVerify } from '../services/dealDesk/approvalAccuracy';
 
 const ok = (res: Response, data: unknown, message = 'OK', status = 200) => res.status(status).json(new ApiResponse(status, data, message));
 
@@ -50,9 +52,11 @@ export const listLenderRules = asyncHandler(async (req: Request, res: Response) 
   const { actor, roles, settings } = await contextFromRequest(req);
   if (!roles.isStaff && !isLenderRuleApprover(actor, settings)) throw new ApiError(403, 'Not allowed');
   await seedFmLenderRules(actor.orgId);
-  const rules = await DealDeskLenderRule.find({ organizationId: actor.orgId }).sort({ updatedAt: -1 }).lean();
+  const filter: Record<string, unknown> = { organizationId: actor.orgId };
+  if (approvalTrackingEnabled() && ['1', 'true', 'yes'].includes(String(req.query.needsReview || '').toLowerCase())) filter.needsReview = true;
+  const rules = await DealDeskLenderRule.find(filter).sort({ updatedAt: -1 }).lean();
   const names = await lenderNames(actor.orgId, rules.map((r) => r.lenderId));
-  ok(res, { rules: rules.map((r) => toLenderRuleDTO(r, names.get(String(r.lenderId)))) });
+  ok(res, { rules: rules.map((r) => ({ ...toLenderRuleDTO(r, names.get(String(r.lenderId))), ...lenderRuleListFields(r) })) });
 });
 
 export const getLenderRule = asyncHandler(async (req: Request, res: Response) => {
@@ -63,7 +67,7 @@ export const getLenderRule = asyncHandler(async (req: Request, res: Response) =>
   const rule = await DealDeskLenderRule.findOne({ _id: ruleId, organizationId: actor.orgId }).lean();
   if (!rule) throw new ApiError(404, 'Lender rule not found');
   const names = await lenderNames(actor.orgId, [rule.lenderId]);
-  ok(res, { rule: toLenderRuleDTO(rule, names.get(String(rule.lenderId))) });
+  ok(res, { rule: { ...toLenderRuleDTO(rule, names.get(String(rule.lenderId))), ...lenderRuleListFields(rule) } });
 });
 
 async function openProposal(lenderId: unknown) {
@@ -232,10 +236,10 @@ export const verifyLenderRule = asyncHandler(async (req: Request, res: Response)
   if (rule.status !== 'active') throw new ApiError(409, 'Only an active rule can be verified.');
   const reason = reasonSchema.partial().parse(req.body ?? {}).reason;
   const before = rule.toObject();
-  const verified = verifyRule({ rule: before as any, actor: { id: actor.id, name: actor.name }, reason });
+  const verified = reviewedRuleAfterVerify(verifyRule({ rule: before as any, actor: { id: actor.id, name: actor.name }, reason }) as any, { id: actor.id, name: actor.name }, reason);
   rule.set(verified);
   await rule.save();
-  ok(res, { rule: toLenderRuleDTO(rule.toObject()) }, 'Rule verified');
+  ok(res, { rule: { ...toLenderRuleDTO(rule.toObject()), ...lenderRuleListFields(rule.toObject()) } }, 'Rule verified');
 });
 
 export const lenderRuleHistory = asyncHandler(async (req: Request, res: Response) => {

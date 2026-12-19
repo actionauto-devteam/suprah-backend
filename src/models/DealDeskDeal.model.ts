@@ -294,6 +294,8 @@ export interface IDealDeskDeal extends Document {
   cancelReason?: string;
   /** Set while the deal is marked Dead (archived). Cleared on restore. */
   dead?: { at: Date; by?: { id?: Types.ObjectId; name?: string }; reason: string; fromStage: DealStage } | null;
+  /** True once a deal is signed, funded, or dead and nobody has recorded an F&I outcome. */
+  outcomePending?: boolean;
   /** Deposit taken during Working / Deposit. */
   deposit?: { amount?: number; method?: string; receivedAt?: Date | null; receivedBy?: { id?: Types.ObjectId; name?: string } | null; note?: string };
   depositRequested?: boolean;
@@ -644,6 +646,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     },
     needsInfoNote: String,
     cancelReason: String,
+    outcomePending: Boolean,
     dead: {
       type: new Schema(
         {
