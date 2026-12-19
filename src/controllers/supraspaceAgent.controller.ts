@@ -8,10 +8,14 @@ import { prepareAgentPost, readAgentChannelMessages } from '../services/supraspa
 import {
   assertOrganizationId,
   getPublicAgentConfig,
+  getPublicPlatformAgentConfig,
   GROK_CONFIG_DENIED,
+  GROK_PLATFORM_CONFIG_DENIED,
   saveAgentConfig,
+  savePlatformAgentConfig,
   searchOrgUsers,
   userCanManageOrgBilling,
+  userIsPlatformSuperAdmin,
 } from '../services/supraspaceAgentSettings.service';
 
 function idOf(value: unknown): string {
@@ -91,15 +95,44 @@ async function requireBillingManager(req: Request): Promise<string> {
   return assertOrganizationId(req.crmUser!.organizationId);
 }
 
+function wantsPlatformScope(req: Request): boolean {
+  const scope = req.query?.scope ?? req.body?.scope;
+  return String(scope || '').trim().toLowerCase() === 'platform';
+}
+
+async function requirePlatformSuperAdmin(req: Request): Promise<void> {
+  if (!(await userIsPlatformSuperAdmin(req.crmUser))) throw new ApiError(403, GROK_PLATFORM_CONFIG_DENIED);
+}
+
 /** GET /api/integrations/agent/config */
 const getConfig = asyncHandler(async (req: Request, res: Response) => {
-  const organizationId = await requireBillingManager(req);
-  const data = await getPublicAgentConfig(organizationId);
+  if (wantsPlatformScope(req)) {
+    await requirePlatformSuperAdmin(req);
+    const data = await getPublicPlatformAgentConfig();
+    res.json(new ApiResponse(200, data, 'Agent integration'));
+    return;
+  }
+  const canEditPlatformDefault = await userIsPlatformSuperAdmin(req.crmUser);
+  const organizationId = canEditPlatformDefault
+    ? assertOrganizationId(req.crmUser!.organizationId)
+    : await requireBillingManager(req);
+  const data = await getPublicAgentConfig(organizationId, { canEditPlatformDefault });
   res.json(new ApiResponse(200, data, 'Agent integration'));
 });
 
 /** PUT /api/integrations/agent/config */
 const putConfig = asyncHandler(async (req: Request, res: Response) => {
+  if (wantsPlatformScope(req)) {
+    await requirePlatformSuperAdmin(req);
+    const data = await savePlatformAgentConfig({
+      actorId: String(req.crmUser!._id),
+      actorName: req.crmUser?.fullName || 'Someone',
+      webhookUrl: req.body?.webhookUrl,
+      webhookSecret: req.body?.webhookSecret,
+    });
+    res.json(new ApiResponse(200, data, 'Agent integration saved'));
+    return;
+  }
   const organizationId = await requireBillingManager(req);
   const data = await saveAgentConfig({
     organizationId,

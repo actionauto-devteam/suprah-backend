@@ -1,9 +1,10 @@
 # SupraSpace agent webhook and bot
 
 An outside agent can listen to selected SupraSpace channels and reply in them.
-Nothing is delivered unless `SUPRASPACE_AGENT_WEBHOOK_URL` and
-`SUPRASPACE_AGENT_WEBHOOK_SECRET` are both set. The bot HTTP endpoints stay
-unavailable (HTTP 503) until `SUPRASPACE_AGENT_BOT_TOKEN` is set.
+Delivery uses the env webhook when both `SUPRASPACE_AGENT_WEBHOOK_URL` and
+`SUPRASPACE_AGENT_WEBHOOK_SECRET` are set, otherwise the organization webhook,
+otherwise the platform default saved by a super admin. The bot HTTP endpoints
+stay unavailable (HTTP 503) until a bot token or webhook secret is available.
 
 A channel is watched when `grokEnabled` is true on that channel, or when its
 id or exact name is listed in `SUPRASPACE_AGENT_WEBHOOK_CHANNELS`. The env
@@ -33,10 +34,15 @@ that organization's channels. Channel lists include `grokEnabled` and
 
 Leave the values empty in example env files. Set them only in the real environment.
 
-Org admins can also save the webhook in Suprah (`PUT /api/integrations/agent/config`).
-`SUPRASPACE_AGENT_WEBHOOK_URL` and `SUPRASPACE_AGENT_WEBHOOK_SECRET`, when set,
-override the saved URL and secret. The saved secret is encrypted with
-`DEAL_PII_KEY` and is never returned by the API.
+A platform super admin can save a default webhook with
+`PUT /api/integrations/agent/config?scope=platform`. Organizations with no
+webhook of their own inherit that default. Channel Grok on/off is the only
+switch a dealership needs. Org admins can still save an organization webhook
+in Suprah (`PUT /api/integrations/agent/config`); that override wins over the
+platform default. `SUPRASPACE_AGENT_WEBHOOK_URL` and
+`SUPRASPACE_AGENT_WEBHOOK_SECRET`, when set, override both. Saved secrets are
+encrypted with `DEAL_PII_KEY` when that variable is set, otherwise with an
+automatically provisioned key, and are never returned by the API.
 
 When `SUPRASPACE_AGENT_BOT_TOKEN` is unset, the bot bearer token is
 
@@ -111,8 +117,10 @@ Use that id, or the exact channel name, in `SUPRASPACE_AGENT_WEBHOOK_CHANNELS`.
 
 People who can manage that dealership's billing (`canManagePlan`: the organization owner and its admins, not a Suprah super admin). The organization id is the signed-in user's organization. Another organization's config is never readable or writable from this session.
 
-- `GET /api/integrations/agent/config` returns `webhookUrl`, `enabled`, `hasSecret`, `grokToggleUserIds`, `grokToggleUsers` (`id`, `name`, `email`), `updatedBy`, and `updatedAt`. It never returns the secret or its ciphertext.
+- `GET /api/integrations/agent/config` returns `webhookUrl`, `enabled`, `hasSecret`, `grokToggleUserIds`, `grokToggleUsers` (`id`, `name`, `email`), `updatedBy`, `updatedAt`, `platformDefaultActive`, `inheritsPlatformDefault`, `hideWebhookFields`, `canEditWebhook`, and `canEditPlatformDefault`. It never returns the secret or its ciphertext. When `hideWebhookFields` is true, organization users should not see URL or secret inputs.
+- `GET /api/integrations/agent/config?scope=platform` is limited to platform super admins and returns the platform default.
 - `PUT /api/integrations/agent/config` accepts `webhookUrl` (https only), `webhookSecret` (omit to keep the saved secret; empty clears it), `enabled`, and `grokToggleUserIds` (omit to keep the saved list; an array of this organization's user ids, at most 50). The audit entry records that the secret changed, not the secret itself, and records the user ids, not their emails.
+- `PUT /api/integrations/agent/config?scope=platform` is limited to platform super admins and saves the default URL and secret.
 - `GET /api/integrations/agent/users?q=` searches this organization's users by name or email so the list can be edited.
 
 ## Bot endpoints

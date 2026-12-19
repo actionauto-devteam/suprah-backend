@@ -15,7 +15,7 @@ import { nextDealNumber } from '../models/DealDeskSupport.model';
 import { getSettings } from '../services/dealDesk/access';
 import { CONSENT_TEXT } from '../services/dealDesk/constants';
 import { computeStructure, monthlyPayment, rateForScore, CREDIT_BANDS } from '../services/dealDesk/calc';
-import { encryptPii, normalizeSsn } from '../services/dealDesk/pii';
+import { encryptPii, ensurePiiKeysReady, normalizeSsn } from '../services/dealDesk/pii';
 import { logEvent, postSystemMessage } from '../services/dealDesk/queue';
 import { emitDealChanged, emitToStaff } from '../services/dealDesk/realtime';
 import { toDealSummary } from '../services/dealDesk/serialize';
@@ -160,6 +160,9 @@ export const submitWebDeal = asyncHandler(async (req: Request, res: Response) =>
   const body = webDealSchema.parse(req.body || {});
   const ssn = normalizeSsn(body.creditApp.ssn);
   if (body.creditApp.ssn && !ssn) throw new ApiError(400, 'SSN must be 9 digits.');
+  if (ssn) {
+    try { await ensurePiiKeysReady(); } catch { /* last 4 digits still stored */ }
+  }
   const dob = body.creditApp.dob ? new Date(body.creditApp.dob) : undefined;
 
   const now = new Date();

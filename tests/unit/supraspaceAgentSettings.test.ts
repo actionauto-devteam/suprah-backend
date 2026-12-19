@@ -9,6 +9,7 @@ jest.mock('../../src/models/SupraSpaceAgentConfig.model', () => ({
     findOne: (...args: unknown[]) => mockFindOne(...args),
     find: (...args: unknown[]) => mockFind(...args),
     findOneAndUpdate: (...args: unknown[]) => mockFindOneAndUpdate(...args),
+    updateOne: async () => ({}),
   },
 }));
 jest.mock('../../src/models/AuditLog.model', () => ({
@@ -40,17 +41,34 @@ jest.mock('../../src/models/SupraSpaceConversation.model', () => ({
   __esModule: true,
   default: { findById: jest.fn() },
 }));
+const mockSystemFindOne = jest.fn();
+const mockSystemFindOneAndUpdate = jest.fn();
+const mockSystemUpdateOne = jest.fn();
+jest.mock('../../src/models/SystemConfig.model', () => ({
+  __esModule: true,
+  default: {
+    findOne: (...args: unknown[]) => mockSystemFindOne(...args),
+    findOneAndUpdate: (...args: unknown[]) => mockSystemFindOneAndUpdate(...args),
+    updateOne: (...args: unknown[]) => mockSystemUpdateOne(...args),
+  },
+}));
 jest.mock('../../src/utils/logger', () => ({
   __esModule: true,
   default: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
 import mongoose from 'mongoose';
-import { encryptPii } from '../../src/services/dealDesk/pii';
+import { encryptPii, ensurePiiKeysReady } from '../../src/services/dealDesk/pii';
+import {
+  createMemoryPiiKeyStoreForTests,
+  resetPiiKeyProviderForTests,
+  setPiiKeyStoreForTests,
+} from '../../src/services/dealDesk/piiKeyProvider';
 import {
   getPublicAgentConfig,
   resolveAgentWebhookDelivery,
   saveAgentConfig,
+  savePlatformAgentConfig,
   searchOrgUsers,
   toPublicAgentConfig,
   userCanEditAgentConfig,
@@ -70,6 +88,9 @@ describe('SupraSpace agent settings', () => {
     jest.clearAllMocks();
     mockAuditCreate.mockResolvedValue({});
     mockFind.mockReturnValue({ select: () => ({ lean: async () => [] }) });
+    mockSystemFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+    mockSystemFindOneAndUpdate.mockResolvedValue({});
+    mockSystemUpdateOne.mockResolvedValue({});
   });
 
   it('never returns the webhook secret or its ciphertext', async () => {
@@ -95,6 +116,12 @@ describe('SupraSpace agent settings', () => {
       grokToggleUsers: [],
       updatedBy: { id: '665f0c0c0c0c0c0c0c0c0c0c', name: 'Ada Lovelace' },
       updatedAt: '2026-12-19T03:00:00.000Z',
+      scope: 'organization',
+      platformDefaultActive: false,
+      inheritsPlatformDefault: false,
+      hideWebhookFields: false,
+      canEditWebhook: true,
+      canEditPlatformDefault: false,
     });
 
     mockFindOne.mockResolvedValue(null);
@@ -113,7 +140,7 @@ describe('SupraSpace agent settings', () => {
     const savedJson = JSON.stringify(saved);
     expect(savedJson).not.toContain(PLAINTEXT);
     const written = mockFindOneAndUpdate.mock.calls[0][1].$set.webhookSecretCiphertext as string;
-    expect(written.startsWith('v1:')).toBe(true);
+    expect(written.startsWith('v2:env:') || written.startsWith('v1:')).toBe(true);
     expect(written).not.toBe(PLAINTEXT);
     expect(savedJson).not.toContain(written);
     const audit = mockAuditCreate.mock.calls[0][0];
@@ -270,5 +297,103 @@ describe('SupraSpace agent settings', () => {
     };
     await expect(userCanToggleGrok(crmUser)).resolves.toBe(false);
     await expect(userCanManageOrgBilling({ ...crmUser, role: 'admin' })).resolves.toBe(true);
+  });
+
+  it('saves a webhook secret when DEAL_PII_KEY is unset', async () => {
+    const previous = process.env.DEAL_PII_KEY;
+    delete process.env.DEAL_PII_KEY;
+    const store = createMemoryPiiKeyStoreForTests();
+    setPiiKeyStoreForTests(store);
+    resetPiiKeyProviderForTests();
+    mockFindOne.mockResolvedValue(null);
+    mockFindOneAndUpdate.mockImplementation((_query: unknown, update: { $set: Record<string, unknown> }) => ({
+      lean: async () => ({ ...update.$set, updatedAt: new Date('2026-12-19T03:00:00.000Z') }),
+    }));
+
+    const saved = await saveAgentConfig({
+      organizationId: ORG_ID,
+      actorId: '665f0c0c0c0c0c0c0c0c0c0c',
+      actorName: 'Ada Lovelace',
+      webhookUrl: 'https://hooks.example.test/grok',
+      webhookSecret: PLAINTEXT,
+      enabled: true,
+    });
+    expect(saved.hasSecret).toBe(true);
+    const written = mockFindOneAndUpdate.mock.calls[0][1].$set.webhookSecretCiphertext as string;
+    expect(written.startsWith('v2:auto:')).toBe(true);
+    expect(JSON.stringify(saved)).not.toContain(PLAINTEXT);
+
+    setPiiKeyStoreForTests(null);
+    resetPiiKeyProviderForTests();
+    if (previous === undefined) delete process.env.DEAL_PII_KEY;
+    else process.env.DEAL_PII_KEY = previous;
+  });
+
+  it('lets an organization inherit the platform default webhook', async () => {
+    await ensurePiiKeysReady();
+    const ciphertext = encryptPii('platform-secret');
+    mockSystemFindOne.mockReturnValue({
+      select: () => ({
+        lean: async () => ({
+          value: {
+            webhookUrl: 'https://platform.example.test/grok',
+            webhookSecretCiphertext: ciphertext,
+          },
+        }),
+      }),
+    });
+    mockFindOne.mockReturnValue({ lean: async () => null });
+
+    const view = await getPublicAgentConfig(ORG_ID);
+    expect(view.platformDefaultActive).toBe(true);
+    expect(view.inheritsPlatformDefault).toBe(true);
+    expect(view.hideWebhookFields).toBe(true);
+    expect(view.enabled).toBe(true);
+    expect(view.webhookUrl).toBe('');
+    expect(view.hasSecret).toBe(true);
+    expect(JSON.stringify(view)).not.toContain('platform-secret');
+    expect(JSON.stringify(view)).not.toContain(String(ciphertext));
+
+    const delivery = await resolveAgentWebhookDelivery({
+      organizationId: ORG_ID,
+      env: {},
+    });
+    expect(delivery).toEqual({
+      url: 'https://platform.example.test/grok',
+      secret: 'platform-secret',
+      active: true,
+    });
+  });
+
+  it('lets a previously Grok-on channel deliver after the platform default is saved', async () => {
+    await ensurePiiKeysReady();
+    mockFindOne.mockReturnValue({ lean: async () => null });
+    mockSystemFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+    await expect(resolveAgentWebhookDelivery({ organizationId: ORG_ID, env: {} })).resolves.toEqual({
+      url: '',
+      secret: '',
+      active: false,
+    });
+
+    mockSystemFindOneAndUpdate.mockImplementation(async (_query: unknown, update: { $set: { value: Record<string, unknown> } }) => {
+      mockSystemFindOne.mockReturnValue({
+        select: () => ({ lean: async () => ({ value: update.$set.value }) }),
+      });
+      return {};
+    });
+    await savePlatformAgentConfig({
+      actorId: '665f0c0c0c0c0c0c0c0c0c0c',
+      actorName: 'Platform Admin',
+      webhookUrl: 'https://platform.example.test/grok',
+      webhookSecret: 'platform-secret',
+    });
+
+    const delivery = await resolveAgentWebhookDelivery({
+      organizationId: ORG_ID,
+      env: {},
+    });
+    expect(delivery.active).toBe(true);
+    expect(delivery.url).toBe('https://platform.example.test/grok');
+    expect(delivery.secret).toBe('platform-secret');
   });
 });

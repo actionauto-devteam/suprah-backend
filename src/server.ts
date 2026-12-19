@@ -235,6 +235,12 @@ if (require.main === module) {
     try {
       await waitForDbConnection();
       logger.info("✓ Database connected. Starting schedulers...");
+      try {
+        const { ensurePiiKeysReady } = await import("./services/dealDesk/pii");
+        await ensurePiiKeysReady();
+      } catch (err) {
+        logger.error({ reason: err instanceof Error ? err.name : "error" }, "PII encryption key provisioning failed");
+      }
     } catch (err) {
       logger.fatal({ err }, "Failed to establish DB connection on startup");
       process.exit(1);
