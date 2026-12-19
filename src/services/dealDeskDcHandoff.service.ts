@@ -19,6 +19,8 @@
 import { Types } from 'mongoose';
 import DealDeskDeal from '../models/DealDeskDeal.model';
 import { ApiError } from '../utils/ApiError';
+import { isCashDeal } from './dealDesk/constants';
+import { isPurchaseContract } from './dealDesk/flags';
 import { resolveTrades, type DealTrade } from './dealDesk/trades';
 
 export const DC_HANDOFF_FIELD_ORDER = [
@@ -111,6 +113,7 @@ export interface DcHandoffSnapshot {
   term: number | null;
   payment: number | null;
   amountFinanced: number | null;
+  cashDeal: boolean;
   backendProducts: DcProduct[];
 }
 
@@ -313,10 +316,15 @@ function assertSnapshotSafe(value: unknown, path = 'snapshot'): void {
   }
 }
 
+function lenderRequired(deal: any): boolean {
+  return !isCashDeal(deal) && !isPurchaseContract(deal);
+}
+
 export function buildSnapshot(deal: any): DcHandoffSnapshot {
   const fs = deal?.fourSquare || {};
   const selected = deal?.selectedLender || {};
   const analysis = deal?.analysis || {};
+  const cash = isCashDeal(deal);
   const snapshot: DcHandoffSnapshot = {
     buyer: partyOf(deal?.customer),
     coBuyer: coBuyerOf(deal?.coBuyer),
@@ -335,11 +343,12 @@ export function buildSnapshot(deal: any): DcHandoffSnapshot {
     fees: { docFee: finite(fs.docFee), otherFees: finite(fs.otherFees) },
     cashDown: finite(fs.downPayment),
     rebates: rebatesOf(deal),
-    lender: lenderOf(deal),
-    rate: firstFinite([selected.rate, fs.rate, analysis.estRate]),
-    term: firstFinite([selected.term, fs.term, analysis.estTerm]),
-    payment: firstFinite([selected.payment, fs.monthlyPayment, analysis.estPayment]),
-    amountFinanced: finite(analysis.amountFinanced),
+    lender: cash ? 'Cash' : lenderOf(deal),
+    rate: cash ? null : firstFinite([selected.rate, fs.rate, analysis.estRate]),
+    term: cash ? null : firstFinite([selected.term, fs.term, analysis.estTerm]),
+    payment: cash ? null : firstFinite([selected.payment, fs.monthlyPayment, analysis.estPayment]),
+    amountFinanced: cash ? null : finite(analysis.amountFinanced),
+    cashDeal: cash,
     backendProducts: productsOf(deal),
   };
   assertSnapshotSafe(snapshot);
@@ -450,12 +459,16 @@ export function buildEntrySheet(snapshot: DcHandoffSnapshot | null | undefined, 
     `Cash down: ${money(snapshot?.cashDown)}`,
     ...rebateLines(snapshot?.rebates),
     '',
-    'Finance',
-    `Lender: ${show(snapshot?.lender)}`,
-    `Rate: ${show(snapshot?.rate)}`,
-    `Term: ${show(snapshot?.term)}`,
-    `Payment: ${money(snapshot?.payment)}`,
-    `Amount financed: ${money(snapshot?.amountFinanced)}`,
+    ...(snapshot?.cashDeal
+      ? ['Finance: Cash deal, no lender', 'Lender: Cash']
+      : [
+          'Finance',
+          `Lender: ${show(snapshot?.lender)}`,
+          `Rate: ${show(snapshot?.rate)}`,
+          `Term: ${show(snapshot?.term)}`,
+          `Payment: ${money(snapshot?.payment)}`,
+          `Amount financed: ${money(snapshot?.amountFinanced)}`,
+        ]),
     '',
     'Backend products',
     ...productLines(snapshot?.backendProducts),
@@ -470,7 +483,7 @@ export function missingHandoffFields(deal: any): string[] {
   const missing: string[] = [];
   if (!partyOf(deal?.customer).name) missing.push('buyer name');
   if (!stockOf(deal)) missing.push('stock number');
-  if (!lenderOf(deal)) missing.push('lender');
+  if (lenderRequired(deal) && !lenderOf(deal)) missing.push('lender');
   return missing;
 }
 

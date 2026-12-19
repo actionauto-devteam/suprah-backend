@@ -11,10 +11,16 @@ import { envEnabled } from '../../utils/envFlag';
 export const CREDIT_APP_LABEL = 'Credit Application';
 
 export const DEALERS_CLOUD_CREDIT_APP_DEALS_ENV = 'DEALERS_CLOUD_CREDIT_APP_DEALS';
+export const DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT_ENV = 'DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT';
 
 /** On unless DEALERS_CLOUD_CREDIT_APP_DEALS is false, 0, off, or no. */
 export function dealersCloudCreditAppDealsEnabled(): boolean {
   return envEnabled(DEALERS_CLOUD_CREDIT_APP_DEALS_ENV);
+}
+
+/** On unless DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT is false, 0, off, or no. */
+export function dealersCloudCreditAppAutoSubmitEnabled(): boolean {
+  return envEnabled(DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT_ENV);
 }
 
 export interface CreditAppDetectionInput {

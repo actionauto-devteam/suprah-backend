@@ -18,6 +18,7 @@ import {
 } from '../../src/services/dealDeskDcHandoff.service';
 
 const FLAG = 'DEAL_DESK_DC_HANDOFF';
+const CONTRACT = 'DEAL_DESK_PURCHASE_CONTRACT';
 const ACTOR = { id: '507f1f77bcf86cd799439011', name: 'Riley Desk' };
 const SSN = '111-22-9012';
 const SSN_DIGITS = '111229012';
@@ -32,6 +33,7 @@ const EMPLOYER = 'Secret Employer LLC';
 
 afterEach(() => {
   delete process.env[FLAG];
+  delete process.env[CONTRACT];
 });
 
 function expectApi(run: () => unknown, status: number, message?: RegExp) {
@@ -172,7 +174,7 @@ describe('snapshot', () => {
     const sheet = planned.entrySheet;
 
     expect(Object.keys(snapshot).sort()).toEqual([
-      'amountFinanced', 'backendProducts', 'buyer', 'cashDown', 'coBuyer', 'fees', 'leadSource',
+      'amountFinanced', 'backendProducts', 'buyer', 'cashDeal', 'cashDown', 'coBuyer', 'fees', 'leadSource',
       'lender', 'payment', 'rate', 'rebates', 'salesperson', 'sellingPrice', 'term', 'trades', 'vehicle',
     ]);
     expect(Object.keys(snapshot.buyer).sort()).toEqual(['address', 'cell', 'email', 'name']);
@@ -211,6 +213,7 @@ describe('snapshot', () => {
     expect(snapshot.term).toBe(72);
     expect(snapshot.payment).toBe(347.18);
     expect(snapshot.amountFinanced).toBe(19640);
+    expect(snapshot.cashDeal).toBe(false);
     expect(snapshot.backendProducts).toEqual([{ name: 'GAP', price: 895, cost: 310 }]);
 
     const packed = `${JSON.stringify(snapshot)}\n${sheet}\n${JSON.stringify(planned.dcHandoff)}`;
@@ -291,6 +294,83 @@ describe('validation', () => {
   test('names only the lender when the buyer and stock are present', () => {
     const err = expectApi(() => planDcHandoffRequest(readyDeal({ selectedLender: { rate: 6.49 } }), ACTOR), 400, /Missing lender/);
     expect(err.errors).toEqual(['lender']);
+  });
+
+  test('a cash deal with no lender passes and the sheet shows cash with no rate, term, or payment', () => {
+    const deal = readyDeal({
+      selectedLender: null,
+      fourSquare: {
+        ...readyDeal().fourSquare,
+        purchaseType: 'cash',
+        rate: 9.9,
+        term: 60,
+        monthlyPayment: 400,
+      },
+      analysis: {
+        ...readyDeal().analysis,
+        amountFinanced: 19640,
+        estRate: 9.9,
+        estTerm: 60,
+        estPayment: 400,
+      },
+    });
+    expect(missingHandoffFields(deal)).toEqual([]);
+    const planned = planDcHandoffRequest(deal, ACTOR);
+    expect(planned.dcHandoff.status).toBe('requested');
+    expect(planned.dcHandoff.snapshot.cashDeal).toBe(true);
+    expect(planned.dcHandoff.snapshot.lender).toBe('Cash');
+    expect(planned.dcHandoff.snapshot.rate).toBeNull();
+    expect(planned.dcHandoff.snapshot.term).toBeNull();
+    expect(planned.dcHandoff.snapshot.payment).toBeNull();
+    expect(planned.dcHandoff.snapshot.amountFinanced).toBeNull();
+    expect(planned.entrySheet).toContain('Finance: Cash deal, no lender');
+    expect(planned.entrySheet).toContain('Lender: Cash');
+    expect(planned.entrySheet).not.toMatch(/^Rate:/m);
+    expect(planned.entrySheet).not.toMatch(/^Term:/m);
+    expect(planned.entrySheet).not.toMatch(/^Payment:/m);
+    expect(planned.entrySheet).not.toContain('9.9');
+    expect(planned.entrySheet).not.toContain('400');
+  });
+
+  test('a finance deal with no lender is still blocked', () => {
+    const deal = readyDeal({
+      selectedLender: null,
+      fourSquare: { ...readyDeal().fourSquare, purchaseType: 'finance' },
+    });
+    expect(missingHandoffFields(deal)).toEqual(['lender']);
+    const err = expectApi(() => planDcHandoffRequest(deal, ACTOR), 400, /Missing lender/);
+    expect(err.errors).toEqual(['lender']);
+  });
+
+  test('a purchase contract passes without a lender', () => {
+    delete process.env[CONTRACT];
+    const deal = readyDeal({
+      selectedLender: null,
+      fourSquare: {
+        ...readyDeal().fourSquare,
+        purchaseType: 'purchase_contract',
+        rate: 15,
+        term: 48,
+        monthlyPayment: 360,
+      },
+    });
+    expect(missingHandoffFields(deal)).toEqual([]);
+    const planned = planDcHandoffRequest(deal, ACTOR);
+    expect(planned.dcHandoff.status).toBe('requested');
+    expect(planned.dcHandoff.snapshot.cashDeal).toBe(false);
+    expect(planned.dcHandoff.snapshot.rate).toBe(15);
+    expect(planned.dcHandoff.snapshot.term).toBe(48);
+    expect(planned.dcHandoff.snapshot.payment).toBe(360);
+  });
+
+  test('a purchase contract still needs a lender when the flag is off', () => {
+    process.env[CONTRACT] = 'off';
+    const deal = readyDeal({
+      selectedLender: null,
+      fourSquare: { ...readyDeal().fourSquare, purchaseType: 'purchase_contract' },
+    });
+    expect(missingHandoffFields(deal)).toEqual(['lender']);
+    expectApi(() => planDcHandoffRequest(deal, ACTOR), 400, /Missing lender/);
   });
 
   test('Ready for F&I is allowed, and a waiting offer is not', () => {

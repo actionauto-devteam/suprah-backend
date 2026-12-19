@@ -107,6 +107,13 @@ const envVarsSchema = Joi.object()
       .falsy('false', '0', 'no', 'off')
       .empty('')
       .default(true),
+    // Auto-submit a DealersCloud credit-app draft that already meets the desk minimum.
+    // On unless set to false, 0, off, or no.
+    DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT: Joi.boolean()
+      .truthy('true', '1', 'yes', 'on')
+      .falsy('false', '0', 'no', 'off')
+      .empty('')
+      .default(true),
   })
   .unknown();
 

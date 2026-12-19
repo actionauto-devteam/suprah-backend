@@ -1,4 +1,7 @@
 const mockFindOne = jest.fn();
+const mockFindById = jest.fn();
+const mockTransition = jest.fn();
+const mockKickAutoAdvance = jest.fn();
 const mockLeadFindOne = jest.fn();
 const mockLeadUpdate = jest.fn();
 const mockCrmFind = jest.fn();
@@ -22,7 +25,10 @@ jest.mock('../../src/models/DealDeskDeal.model', () => ({
       this.save = () => mockSave(this);
       mockSaved.push(this);
     },
-    { findOne: (...args: unknown[]) => mockFindOne(...args) },
+    {
+      findOne: (...args: unknown[]) => mockFindOne(...args),
+      findById: (...args: unknown[]) => mockFindById(...args),
+    },
   ),
 }));
 
@@ -65,6 +71,11 @@ jest.mock('../../src/services/dealDesk/access', () => ({
 
 jest.mock('../../src/services/dealDesk/queue', () => ({
   logEvent: (...args: unknown[]) => mockLogEvent(...args),
+  transition: (...args: unknown[]) => mockTransition(...args),
+}));
+
+jest.mock('../../src/services/dealDesk/autoAdvance', () => ({
+  kickAutoAdvance: (...args: unknown[]) => mockKickAutoAdvance(...args),
 }));
 
 jest.mock('../../src/services/dealDesk/realtime', () => ({
@@ -76,7 +87,8 @@ jest.mock('../../src/utils/logger', () => ({
   default: mockLogger,
 }));
 
-import { ensureDealersCloudCreditDeal, finishDealersCloudCreditApp } from '../../src/services/dealersCloud/creditAppDeal';
+import { ensureDealersCloudCreditDeal, finishDealersCloudCreditApp, maybeAutoSubmitCreditAppDraft } from '../../src/services/dealersCloud/creditAppDeal';
+import { dealersCloudCreditAppAutoSubmitEnabled } from '../../src/services/dealersCloud/creditAppDetection';
 import { toDealSummary } from '../../src/services/dealDesk/serialize';
 
 const ORG = '507f1f77bcf86cd799439011';
@@ -101,11 +113,13 @@ const leadDoc = {
 
 describe('DealersCloud credit app deal creation', () => {
   const savedFlag = process.env.DEALERS_CLOUD_CREDIT_APP_DEALS;
+  const savedAutoSubmit = process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockSaved.length = 0;
     process.env.DEALERS_CLOUD_CREDIT_APP_DEALS = 'true';
+    delete process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
     mockSave.mockResolvedValue(undefined);
     mockNextDealNumber.mockResolvedValue(17);
     mockGetSettings.mockResolvedValue({ defaultTaxRate: 7.25, defaultDocFee: 399 });
@@ -115,12 +129,16 @@ describe('DealersCloud credit app deal creation', () => {
       select: () => ({ limit: () => ({ lean: async () => [{ _id: USER, fullName: 'Leonardo Filadoro', email: 'lj@example.com' }] }) }),
     });
     mockFindOne.mockReturnValue(query(null));
+    mockFindById.mockResolvedValue(null);
+    mockTransition.mockImplementation(async (deal: any) => ({ ...deal, stage: 'submitted' }));
     mockUserFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
   });
 
   afterAll(() => {
     if (savedFlag === undefined) delete process.env.DEALERS_CLOUD_CREDIT_APP_DEALS;
     else process.env.DEALERS_CLOUD_CREDIT_APP_DEALS = savedFlag;
+    if (savedAutoSubmit === undefined) delete process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
+    else process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT = savedAutoSubmit;
   });
 
   it('does nothing while the feature flag is off', async () => {
@@ -174,6 +192,10 @@ describe('DealersCloud credit app deal creation', () => {
     expect(stored).not.toContain('4,200');
     expect(mockEmit).toHaveBeenCalledWith(deal, 'created');
     expect(mockLogEvent).toHaveBeenCalledWith(deal, null, 'created', expect.objectContaining({ source: 'dealerscloud', dealersCloudId: '6366807' }));
+    expect(mockTransition).toHaveBeenCalledWith(deal, 'submitted', null, expect.objectContaining({
+      action: 'submitted',
+      systemMessage: 'Submitted from DealersCloud credit app',
+    }));
   });
 
   it('does not create a second deal for the same DealersCloud credit app', async () => {
@@ -188,6 +210,7 @@ describe('DealersCloud credit app deal creation', () => {
     })).resolves.toEqual({ status: 'skipped', reason: 'duplicate_dealerscloud_id', dealId: 'existing-deal' });
     expect(mockSave).not.toHaveBeenCalled();
     expect(mockEmit).not.toHaveBeenCalled();
+    expect(mockTransition).not.toHaveBeenCalled();
   });
 
   it('does not create a second open deal for the same lead', async () => {
@@ -201,6 +224,7 @@ describe('DealersCloud credit app deal creation', () => {
       dealersCloud: { id: '6366808', source: 'DealersCloud' },
     })).resolves.toEqual({ status: 'skipped', reason: 'open_deal_exists', dealId: 'open-deal' });
     expect(mockSave).not.toHaveBeenCalled();
+    expect(mockTransition).not.toHaveBeenCalled();
   });
 
   it('treats a unique-index collision as the same credit app', async () => {
@@ -227,6 +251,8 @@ describe('DealersCloud credit app deal creation', () => {
     });
     expect(result.status).toBe('created');
     expect(mockSaved[0].salesperson).toBeUndefined();
+    expect(mockSaved[0].stage).toBe('draft');
+    expect(mockTransition).not.toHaveBeenCalled();
     expect(mockSaved[0].financeManager).toBeUndefined();
     expect(mockLogger.info).toHaveBeenCalledWith(
       expect.objectContaining({ salesperson: 'Not On The Roster', reason: 'no_match' }),
@@ -293,5 +319,157 @@ describe('DealersCloud credit app deal creation', () => {
       dealersCloud: { id: '6366812', source: 'DealersCloud' },
     })).resolves.toEqual({ status: 'skipped', reason: 'lead_closed' });
     expect(mockSave).not.toHaveBeenCalled();
+  });
+});
+
+describe('DealersCloud credit app auto-submit', () => {
+  const savedFlag = process.env.DEALERS_CLOUD_CREDIT_APP_DEALS;
+  const savedAutoSubmit = process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSaved.length = 0;
+    process.env.DEALERS_CLOUD_CREDIT_APP_DEALS = 'true';
+    delete process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
+    mockSave.mockResolvedValue(undefined);
+    mockNextDealNumber.mockResolvedValue(17);
+    mockGetSettings.mockResolvedValue({ defaultTaxRate: 7.25, defaultDocFee: 399 });
+    mockLeadFindOne.mockReturnValue({ select: () => ({ lean: async () => leadDoc }) });
+    mockCrmFind.mockReturnValue({
+      select: () => ({ limit: () => ({ lean: async () => [{ _id: USER, fullName: 'Leonardo Filadoro', email: 'lj@example.com' }] }) }),
+    });
+    mockFindOne.mockReturnValue(query(null));
+    mockFindById.mockResolvedValue(null);
+    mockTransition.mockImplementation(async (deal: any) => ({ ...deal, stage: 'submitted' }));
+    mockUserFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+  });
+
+  afterAll(() => {
+    if (savedFlag === undefined) delete process.env.DEALERS_CLOUD_CREDIT_APP_DEALS;
+    else process.env.DEALERS_CLOUD_CREDIT_APP_DEALS = savedFlag;
+    if (savedAutoSubmit === undefined) delete process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
+    else process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT = savedAutoSubmit;
+  });
+
+  it('is on unless set to false, 0, off, or no', () => {
+    delete process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT;
+    expect(dealersCloudCreditAppAutoSubmitEnabled()).toBe(true);
+    process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT = 'false';
+    expect(dealersCloudCreditAppAutoSubmitEnabled()).toBe(false);
+  });
+
+  it('auto-submits a complete draft with a System note', async () => {
+    const result = await ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366807', source: 'DealersCloud' },
+      salespersonName: 'LJ',
+    });
+    expect(result.status).toBe('created');
+    expect(mockTransition).toHaveBeenCalledTimes(1);
+    expect(mockTransition).toHaveBeenCalledWith(
+      mockSaved[0],
+      'submitted',
+      null,
+      expect.objectContaining({
+        action: 'submitted',
+        systemMessage: 'Submitted from DealersCloud credit app',
+      }),
+    );
+  });
+
+  it('leaves an incomplete draft as a draft', async () => {
+    mockLeadFindOne.mockReturnValue({
+      select: () => ({ lean: async () => ({ ...leadDoc, lastName: '', email: '', phone: '' }) }),
+    });
+    const result = await ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366807', source: 'DealersCloud' },
+      salespersonName: 'LJ',
+    });
+    expect(result.status).toBe('created');
+    expect(mockSaved[0].stage).toBe('draft');
+    expect(mockTransition).not.toHaveBeenCalled();
+  });
+
+  it('does not submit a duplicate open deal for the lead', async () => {
+    mockFindOne.mockImplementation((filter: any) => {
+      if (filter['customer.leadId']) return query({ _id: 'open-deal', stage: 'draft' });
+      return query(null);
+    });
+    await expect(ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366808', source: 'DealersCloud' },
+      salespersonName: 'LJ',
+    })).resolves.toEqual({ status: 'skipped', reason: 'open_deal_exists', dealId: 'open-deal' });
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockTransition).not.toHaveBeenCalled();
+    expect(mockFindById).not.toHaveBeenCalled();
+  });
+
+  it('submits a leftover complete draft when the same credit app is seen again', async () => {
+    const draft = {
+      _id: 'existing-deal',
+      stage: 'draft',
+      customer: { firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com', phone: '801-555-0148' },
+      salesperson: { id: USER, name: 'Leonardo Filadoro' },
+    };
+    mockFindOne.mockImplementation((filter: any) => {
+      if (filter['externalRefs.dealersCloud.id']) return query({ _id: 'existing-deal', stage: 'draft' });
+      return query(null);
+    });
+    mockFindById.mockResolvedValue(draft);
+    await expect(ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366807', source: 'DealersCloud' },
+      salespersonName: 'LJ',
+    })).resolves.toEqual({ status: 'skipped', reason: 'duplicate_dealerscloud_id', dealId: 'existing-deal' });
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockTransition).toHaveBeenCalledWith(draft, 'submitted', null, expect.objectContaining({
+      systemMessage: 'Submitted from DealersCloud credit app',
+    }));
+  });
+
+  it('does not re-submit an already-submitted deal on update', async () => {
+    mockFindOne.mockImplementation((filter: any) => {
+      if (filter['externalRefs.dealersCloud.id']) return query({ _id: 'existing-deal', stage: 'submitted' });
+      return query(null);
+    });
+    await expect(ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366807', source: 'DealersCloud' },
+      salespersonName: 'LJ',
+    })).resolves.toEqual({ status: 'skipped', reason: 'duplicate_dealerscloud_id', dealId: 'existing-deal' });
+    expect(mockSave).not.toHaveBeenCalled();
+    expect(mockTransition).not.toHaveBeenCalled();
+    expect(mockFindById).not.toHaveBeenCalled();
+  });
+
+  it('turns auto-submit off when the flag is false', async () => {
+    process.env.DEALERS_CLOUD_CREDIT_APP_AUTO_SUBMIT = 'false';
+    const result = await ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366807', source: 'DealersCloud' },
+      salespersonName: 'LJ',
+    });
+    expect(result.status).toBe('created');
+    expect(mockSaved[0].stage).toBe('draft');
+    expect(mockTransition).not.toHaveBeenCalled();
+  });
+
+  it('does not re-submit a deal that is already past draft', async () => {
+    const submitted = {
+      _id: 'deal-1',
+      stage: 'submitted',
+      customer: { firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com' },
+      salesperson: { id: USER, name: 'Leonardo Filadoro' },
+    };
+    await expect(maybeAutoSubmitCreditAppDraft(submitted)).resolves.toBe(submitted);
+    expect(mockTransition).not.toHaveBeenCalled();
   });
 });
