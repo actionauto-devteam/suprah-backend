@@ -18,6 +18,8 @@ export interface IDealDeskSettings extends Document {
   slaMinutes: Record<string, number>;
   defaultTaxRate: number;
   defaultDocFee: number;
+  /** Selling-lot city used when a deal has no stock prefix or inventory city. Defaults to Lehi. */
+  dealerTaxCity?: string;
   maxRateMarkup: number;
   aiEnabled: boolean;
   requireDocsToSubmit: boolean;
@@ -55,6 +57,7 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     slaMinutes: { type: Schema.Types.Mixed, default: () => ({ ...DEFAULT_SLA_MINUTES }) },
     defaultTaxRate: { type: Number, default: 7.25 },
     defaultDocFee: { type: Number, default: 399 },
+    dealerTaxCity: { type: String, default: 'Lehi', trim: true },
     maxRateMarkup: { type: Number, default: 2 },
     aiEnabled: { type: Boolean, default: true },
     requireDocsToSubmit: { type: Boolean, default: true },

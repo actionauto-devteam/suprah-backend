@@ -575,7 +575,7 @@ export const stockCheck = asyncHandler(async (req: Request, res: Response) => {
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, roles, actor, settings } = await loadDeal(req);
-  if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate })) {
+  if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) {
     if (deal.analysis?.computedAt) {
       await deal.save();
       const recomputed = await recomputeNumbers(String(deal._id));
@@ -728,6 +728,7 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   deal.set(set);
   syncDealLocalityTax(deal, {
     defaultTaxRate: settings.defaultTaxRate,
+    dealerTaxCity: settings.dealerTaxCity,
     incomingTaxRate: deal.fourSquare?.taxRate,
     taxRateProvided: deal.fourSquare?.taxRate != null,
   });
@@ -812,6 +813,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   for (const k of unset) deal.set(k, undefined);
   syncDealLocalityTax(deal, {
     defaultTaxRate: settings.defaultTaxRate,
+    dealerTaxCity: settings.dealerTaxCity,
     previousTaxRate,
     previousSource: previousTaxSource,
     incomingTaxRate: Object.prototype.hasOwnProperty.call(set, 'fourSquare.taxRate') ? Number(set['fourSquare.taxRate']) : undefined,
@@ -1404,6 +1406,7 @@ const settingsSchema = z
     slaMinutes: z.record(z.string(), z.number().min(1).max(10080)),
     defaultTaxRate: z.number().min(0).max(20),
     defaultDocFee: z.number().min(0).max(5000),
+    dealerTaxCity: z.string().trim().min(2).max(80).optional(),
     maxRateMarkup: z.number().min(0).max(5),
     aiEnabled: z.boolean(),
     requireDocsToSubmit: z.boolean(),

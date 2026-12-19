@@ -40,7 +40,7 @@ describe('Start Deal seed from a CRM lead', () => {
       leadId,
     });
     expect(seed.vehicle).toEqual({ vin: '1HGCM82633A004352', stockNumber: 'M1234', year: 2022, make: 'Toyota', model: 'Tacoma', trim: 'TRD Off-Road', color: 'Lunar Rock', mileage: 21000, price: 38995, condition: 'cpo' });
-    expect(seed.fourSquare).toEqual({ salePrice: 38995, taxRate: 7.45, docFee: 399, taxRateSource: 'buyer-locality', taxLocality: 'Orem' });
+    expect(seed.fourSquare).toEqual({ salePrice: 38995, taxRate: 7.45, docFee: 399, taxRateSource: 'dealer-location', taxLocality: 'Orem' });
     expect(seed.worksheet).toEqual({ leadSource: 'Cars.com' });
   });
 
@@ -53,7 +53,7 @@ describe('Start Deal seed from a CRM lead', () => {
     );
     expect(seed.customer).toEqual({ firstName: 'Jo', address: { street: '55 W Center St, Lehi UT' }, leadId: expect.any(Types.ObjectId) });
     expect(seed.vehicle).toEqual({ stockNumber: 'L889', year: 2021, make: 'Ford', model: 'F-150', trim: 'XLT', mileage: 45000, price: 24995, condition: 'cpo' });
-    expect(seed.fourSquare).toEqual({ salePrice: 24995, taxRate: 7.45, taxRateSource: 'buyer-locality', taxLocality: 'Lehi' });
+    expect(seed.fourSquare).toEqual({ salePrice: 24995, taxRate: 7.45, taxRateSource: 'dealer-location', taxLocality: 'Lehi' });
     expect(seed.worksheet).toEqual({});
   });
 
@@ -67,7 +67,7 @@ describe('Start Deal seed from a CRM lead', () => {
     expect(seed.customer.firstName).toBeUndefined();
     expect(seed.customer.lastName).toBeUndefined();
     expect(seed.vehicle).toEqual({ make: 'Kia', model: 'Soul' });
-    expect(seed.fourSquare).toEqual({ taxRate: 0, docFee: 0, taxRateSource: 'settings-default', taxLocality: null });
+    expect(seed.fourSquare).toEqual({ taxRate: 7.45, docFee: 0, taxRateSource: 'dealer-location', taxLocality: 'Lehi' });
   });
 
   test('leaves out an email that belongs to the lead provider, not the customer', () => {
@@ -82,7 +82,7 @@ describe('Start Deal seed from a CRM lead', () => {
     expect(byStock.vehicle).toMatchObject({ vin: '1HGCM82633A004352', stockNumber: 'L5501', price: 27995 });
     const guessed = dealSeedFromLead({ _id: new Types.ObjectId(), vehicle: { year: '2023', make: 'Toyota', model: 'Camry' } }, car, null, {});
     expect(guessed.vehicle).toEqual({ year: 2023, make: 'Toyota', model: 'Camry' });
-    expect(guessed.fourSquare).toEqual({ taxRate: 7.25, taxRateSource: 'settings-default', taxLocality: null });
+    expect(guessed.fourSquare).toEqual({ taxRate: 7.45, taxRateSource: 'dealer-location', taxLocality: 'Lehi' });
     const otherVin = dealSeedFromLead({ _id: new Types.ObjectId(), vehicle: { vin: '2T1BURHE5JC123456', stock: 'L5501', year: '2018', make: 'Toyota', model: 'Corolla' } }, car, null, {});
     expect(otherVin.vehicle).toMatchObject({ vin: '2T1BURHE5JC123456', model: 'Corolla' });
   });

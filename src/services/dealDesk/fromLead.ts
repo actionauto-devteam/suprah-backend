@@ -88,6 +88,7 @@ function vehicleOf(lead: any, inventory: any) {
     return compact({
       vin: vinOf(inventory.vin),
       stockNumber: text(inventory.stockNumber, 40),
+      dealerCity: text(inventory.dealerCity, 80),
       year: yearOf(inventory.year),
       make: text(inventory.make, 60),
       model: text(inventory.modelName, 60),
@@ -116,7 +117,7 @@ export function dealSeedFromLead(
   lead: any,
   inventory: any,
   customer: any,
-  settings: Partial<Pick<IDealDeskSettings, 'defaultTaxRate' | 'defaultDocFee'>>,
+  settings: Partial<Pick<IDealDeskSettings, 'defaultTaxRate' | 'defaultDocFee' | 'dealerTaxCity'>>,
 ) {
   const email = lead?.identityEmailExcluded ? undefined : text(lead?.email, 160)?.toLowerCase();
   const dob = customer?.dateOfBirth ? new Date(customer.dateOfBirth) : null;
@@ -139,7 +140,10 @@ export function dealSeedFromLead(
       docFee: typeof settings.defaultDocFee === 'number' ? settings.defaultDocFee : undefined,
     }),
   };
-  syncDealLocalityTax(seed, { defaultTaxRate: typeof settings.defaultTaxRate === 'number' ? settings.defaultTaxRate : 7.25 });
+  syncDealLocalityTax(seed, {
+    defaultTaxRate: typeof settings.defaultTaxRate === 'number' ? settings.defaultTaxRate : 7.25,
+    dealerTaxCity: settings.dealerTaxCity,
+  });
   return seed;
 }
 
@@ -169,7 +173,7 @@ export async function startDealForLead(
   const [inventory, customer] = await Promise.all([
     lead.vehicleId && mongoose.isValidObjectId(lead.vehicleId)
       ? Vehicle.findOne({ _id: lead.vehicleId, organizationId: { $in: orgIds }, isDeleted: { $ne: true } })
-          .select('vin year make modelName trim exteriorColor stockNumber price mileage certified isNewVehicle')
+          .select('vin year make modelName trim exteriorColor stockNumber price mileage certified isNewVehicle dealerCity')
           .lean()
       : null,
     linkedCustomerId

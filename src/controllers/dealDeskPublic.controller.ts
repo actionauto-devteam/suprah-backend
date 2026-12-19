@@ -218,7 +218,7 @@ export const submitWebDeal = asyncHandler(async (req: Request, res: Response) =>
     timestamps: { submittedAt: now },
     lastActivityAt: now,
   });
-  if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate })) await deal.save();
+  if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) await deal.save();
 
   await logEvent(deal, null, 'web_submitted', { origin: req.headers.origin, creditBand: body.financing.creditBand });
   await postSystemMessage(deal, `New online purchase from the website: ${body.customer.firstName} ${body.customer.lastName}${body.wantsDeposit ? ' — wants to place a deposit' : ''}.`);
