@@ -57,6 +57,18 @@ export interface IDealLenderMatch {
   processingFee?: number;
   estimateOnly?: boolean;
   notes?: string[];
+  eligibility?: { status: 'eligible' | 'ineligible' | 'unknown'; reasons: string[]; rankingAdjustment?: number; info?: string[] };
+  fmNotes?: { id?: Types.ObjectId; authorName?: string; text: string; createdAt?: Date; tags?: string[] }[];
+  appliedRules?: {
+    id?: Types.ObjectId;
+    version?: number;
+    status?: string;
+    source?: { kind?: string; reference?: string; attachmentUrl?: string };
+    lastVerifiedAt?: Date | string | null;
+    stale?: boolean;
+    effectiveFrom?: Date | string;
+    effectiveTo?: Date | string | null;
+  }[];
 }
 
 /** The lender the desk chose — a frozen copy of the match at the time it was picked. */
@@ -202,6 +214,12 @@ export interface IDealDeskDeal extends Document {
     downPaymentMethod?: 'cash' | 'personal_check' | 'cashiers_check' | 'card';
     priceComments?: string;
     firstTimeBuyer?: boolean;
+    /** Same fact as firstTimeBuyer. Either name is accepted. */
+    isFirstTimeBuyer?: boolean;
+    /** Indirect means the dealership submits the loan. Direct is the buyer applying with the lender. */
+    isIndirect?: boolean;
+    /** Buyer will sign at the dealership. Used when a lender allows out-of-state buyers only in person. */
+    signingInPerson?: boolean;
     preApproval?: { has?: boolean; where?: string; amount?: number; rate?: number; term?: number; ltv?: number };
   };
   creditApp: {
@@ -216,6 +234,11 @@ export interface IDealDeskDeal extends Document {
     monthlyDebt?: number;
     creditScore?: number;
     creditScoreSource?: 'self_reported' | 'bureau' | 'lender';
+    isFirstTimeBuyer?: boolean;
+    /** Age of the credit file, in months. */
+    creditHistoryMonths?: number;
+    /** Buyer already belongs to the credit union, when the desk has confirmed it. */
+    creditUnionMember?: boolean;
     ssnLast4?: string;
     ssnEncrypted?: string;
     consent?: { granted: boolean; at?: Date; ip?: string; text?: string };
@@ -242,6 +265,8 @@ export interface IDealDeskDeal extends Document {
     extraction?: Record<string, unknown>;
   };
   lenderMatches: IDealLenderMatch[];
+  /** Lenders that hard-failed eligibility. Absent when the rules flag is off. */
+  doesntQualify?: IDealLenderMatch[];
   selectedLender?: IDealSelectedLender;
 
   offer?: {
@@ -343,6 +368,38 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
     processingFee: Number,
     estimateOnly: Boolean,
     notes: { type: [String], default: undefined },
+    eligibility: {
+      type: new Schema(
+        {
+          status: { type: String, enum: ['eligible', 'ineligible', 'unknown'] },
+          reasons: [String],
+          rankingAdjustment: Number,
+          info: [String],
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    fmNotes: {
+      type: [{ id: Schema.Types.ObjectId, authorName: String, text: String, createdAt: Date, tags: [String], _id: false }],
+      default: undefined,
+    },
+    appliedRules: {
+      type: [
+        {
+          id: Schema.Types.ObjectId,
+          version: Number,
+          status: String,
+          source: { kind: String, reference: String, attachmentUrl: String },
+          lastVerifiedAt: Date,
+          stale: Boolean,
+          effectiveFrom: Date,
+          effectiveTo: Date,
+          _id: false,
+        },
+      ],
+      default: undefined,
+    },
   },
   { _id: false },
 );
@@ -492,6 +549,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       downPaymentMethod: { type: String, enum: ['cash', 'personal_check', 'cashiers_check', 'card'] },
       priceComments: String,
       firstTimeBuyer: Boolean,
+      isFirstTimeBuyer: Boolean,
+      isIndirect: Boolean,
+      signingInPerson: Boolean,
       preApproval: { has: Boolean, where: String, amount: Number, rate: Number, term: Number, ltv: Number },
     },
     creditApp: {
@@ -506,6 +566,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       monthlyDebt: Number,
       creditScore: Number,
       creditScoreSource: { type: String, enum: ['self_reported', 'bureau', 'lender'] },
+      isFirstTimeBuyer: Boolean,
+      creditHistoryMonths: Number,
+      creditUnionMember: Boolean,
       ssnLast4: String,
       // AES-256-GCM ciphertext — never returned by default (see serialize.ts)
       ssnEncrypted: { type: String, select: false },
@@ -533,6 +596,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       extraction: Schema.Types.Mixed,
     },
     lenderMatches: { type: [LenderMatchSchema], default: [] },
+    doesntQualify: { type: [LenderMatchSchema], default: undefined },
     selectedLender: { type: SelectedLenderSchema, default: undefined },
 
     offer: {

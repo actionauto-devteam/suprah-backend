@@ -342,6 +342,12 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
         text(`Total of payments ${money(totalPaid)} · finance charge ${money(totalPaid - amount)}${has(chosen.rateMax) ? ` · dealer may quote up to ${pct(chosen.rateMax)}` : ''}`, L, doc.y, { size: 8, color: C.sub });
         doc.moveDown(0.4);
       }
+      if (chosen.eligibility?.status === 'ineligible' && chosen.eligibility.reasons?.length)
+        text(`Doesn't qualify: ${chosen.eligibility.reasons.join(' · ')}`, L, doc.y, { size: 8, color: C.bad, width: W });
+      else if (chosen.eligibility?.status === 'unknown' && chosen.eligibility.reasons?.length)
+        text(`Confirm before submitting: ${chosen.eligibility.reasons.join(' · ')}`, L, doc.y, { size: 8, color: C.warn, width: W });
+      if (chosen.eligibility?.info?.length) text(chosen.eligibility.info.join(' · '), L, doc.y, { size: 8, color: C.sub, width: W });
+      if (chosen.fmNotes?.length) text(`FM note: ${chosen.fmNotes[0].text}`, L, doc.y, { size: 8, color: C.sub, width: W });
       if (chosen.reasons?.length) text(`Notes: ${chosen.reasons.join(' · ')}`, L, doc.y, { size: 8, color: C.sub, width: W });
       if (chosen.notes?.length) {
         ensure(22);
@@ -414,6 +420,17 @@ export function buildSummaryPdf(input: SummaryPdfInput): Promise<Buffer> {
       }
       if (fits.some((m) => m.estimateOnly)) text('* "As low as" program rate — the lender sets the final rate at approval.', L, doc.y + 2, { size: 7.5, color: C.mute });
       doc.moveDown(0.4);
+    }
+    const blocked: any[] = Array.isArray(d.doesntQualify) ? d.doesntQualify : [];
+    if (blocked.length) {
+      section("Doesn't qualify", `${blocked.length} excluded by lender rules`);
+      for (const m of blocked.slice(0, 12)) {
+        ensure(28);
+        const y = doc.y;
+        text(m.name, L, y, { size: 9, bold: true, width: W });
+        text((m.eligibility?.reasons || ['Does not meet this lender’s program rules']).join(' '), L, y + 12, { size: 8, color: C.bad, width: W });
+        doc.y = y + 26;
+      }
     }
 
     }

@@ -25,6 +25,14 @@ export interface IDealDeskSettings extends Document {
   assignmentMode: 'manual' | 'auto';
   /** Show the live payment / likely-lenders panel while a deal is being entered. */
   showLiveEstimate: boolean;
+  /** Home state for out-of-state lender rules. Defaults to Utah. */
+  dealershipState?: string;
+  /** CRM roles that may approve lender rules. Defaults to admin when unset. */
+  lenderRuleApproverRoles?: string[];
+  /** Extra people who may approve lender rules, besides the roles above. */
+  lenderRuleApproverIds?: Types.ObjectId[];
+  /** Flag a rule that has not been verified in this many days. */
+  lenderRuleStaleDays?: number;
   widget: {
     enabled: boolean;
     allowedOrigins: string[];
@@ -52,6 +60,10 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     requireDocsToSubmit: { type: Boolean, default: true },
     assignmentMode: { type: String, enum: ['manual', 'auto'], default: 'manual' },
     showLiveEstimate: { type: Boolean, default: true },
+    dealershipState: { type: String, default: 'UT', uppercase: true, trim: true },
+    lenderRuleApproverRoles: { type: [String], default: undefined },
+    lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },
+    lenderRuleStaleDays: { type: Number, default: 90, min: 1, max: 3650 },
     widget: {
       enabled: { type: Boolean, default: false },
       allowedOrigins: [{ type: String }],
@@ -165,6 +177,215 @@ DealDeskLenderSchema.index({ organizationId: 1, partnerKey: 1 }, { unique: true,
 export const DealDeskLender =
   (mongoose.models.DealDeskLender as mongoose.Model<IDealDeskLender>) ||
   mongoose.model<IDealDeskLender>('DealDeskLender', DealDeskLenderSchema);
+
+/**
+ * Per-lender eligibility the org edits. Empty until an admin creates one —
+ * nothing is seeded from partner rate sheets.
+ */
+export interface IDealDeskLenderRule extends Document {
+  organizationId: Types.ObjectId;
+  lenderId: Types.ObjectId;
+  active: boolean;
+  shortName?: string;
+  membershipRequired?: boolean;
+  membershipRequirement?: string;
+  geographicEligibility?: string;
+  states?: string[];
+  employerEligibility?: string;
+  employers?: string[];
+  requirement?: string;
+  membershipHow?: string;
+  outOfState?: 'allowed' | 'not_allowed' | 'in_person_only';
+  establishedCreditRequired?: boolean;
+  rankingAdjustments?: { ftbWithEstablishedCredit?: number | null };
+  version?: number;
+  status?: 'active' | 'proposed' | 'expired' | 'rejected';
+  owner?: Types.ObjectId | null;
+  effectiveFrom?: Date | null;
+  effectiveTo?: Date | null;
+  source?: { kind: 'fm_note' | 'rate_sheet' | 'lender_rep'; reference?: string; attachmentUrl?: string };
+  lastVerifiedAt?: Date | null;
+  lastVerifiedBy?: Types.ObjectId | null;
+  supersedes?: Types.ObjectId | null;
+  history?: {
+    at: Date;
+    actorId?: Types.ObjectId | null;
+    actorName?: string | null;
+    action: 'seeded' | 'proposed' | 'approved' | 'rejected' | 'expired' | 'verified';
+    reason: string;
+    before?: Record<string, unknown> | null;
+    after?: Record<string, unknown> | null;
+  }[];
+  firstTimeBuyer?: {
+    allowed?: boolean | null;
+    direct?: boolean | null;
+    indirect?: boolean | null;
+    establishedCreditRequired?: boolean | null;
+    minEmploymentMonths?: number | null;
+  };
+  minEmploymentMonths?: number;
+  minResidenceMonths?: number;
+  minCreditHistoryMonths?: number;
+  minScore?: number;
+  maxTerm?: number;
+  maxLtv?: number;
+  maxMileage?: number;
+  minModelYear?: number;
+  updatedBy?: Types.ObjectId;
+}
+
+const DealDeskLenderRuleSchema = new Schema<IDealDeskLenderRule>(
+  {
+    organizationId: { type: Schema.Types.ObjectId, required: true, index: true },
+    lenderId: { type: Schema.Types.ObjectId, required: true },
+    active: { type: Boolean, default: true },
+    shortName: String,
+    membershipRequired: Boolean,
+    membershipRequirement: String,
+    geographicEligibility: String,
+    states: { type: [String], default: undefined },
+    employerEligibility: String,
+    employers: { type: [String], default: undefined },
+    requirement: String,
+    membershipHow: String,
+    outOfState: { type: String, enum: ['allowed', 'not_allowed', 'in_person_only'] },
+    establishedCreditRequired: Boolean,
+    rankingAdjustments: {
+      type: new Schema({ ftbWithEstablishedCredit: Number }, { _id: false }),
+      default: undefined,
+    },
+    version: { type: Number, default: 1 },
+    status: { type: String, enum: ['active', 'proposed', 'expired', 'rejected'], default: 'active' },
+    owner: { type: Schema.Types.ObjectId, default: null },
+    effectiveFrom: Date,
+    effectiveTo: Date,
+    source: {
+      type: new Schema({ kind: { type: String, enum: ['fm_note', 'rate_sheet', 'lender_rep'] }, reference: String, attachmentUrl: String }, { _id: false }),
+      default: undefined,
+    },
+    lastVerifiedAt: Date,
+    lastVerifiedBy: { type: Schema.Types.ObjectId, default: null },
+    supersedes: Schema.Types.ObjectId,
+    history: {
+      type: [
+        new Schema(
+          {
+            at: { type: Date, required: true },
+            actorId: Schema.Types.ObjectId,
+            actorName: String,
+            action: { type: String, enum: ['seeded', 'proposed', 'approved', 'rejected', 'expired', 'verified'], required: true },
+            reason: { type: String, required: true },
+            before: Schema.Types.Mixed,
+            after: Schema.Types.Mixed,
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    firstTimeBuyer: {
+      type: new Schema(
+        {
+          allowed: Boolean,
+          direct: Boolean,
+          indirect: Boolean,
+          establishedCreditRequired: Boolean,
+          minEmploymentMonths: Number,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    minEmploymentMonths: Number,
+    minResidenceMonths: Number,
+    minCreditHistoryMonths: Number,
+    minScore: Number,
+    maxTerm: Number,
+    maxLtv: Number,
+    maxMileage: Number,
+    minModelYear: Number,
+    updatedBy: Schema.Types.ObjectId,
+  },
+  { timestamps: true, collection: 'dealdesk_lender_rules' },
+);
+DealDeskLenderRuleSchema.index({ organizationId: 1, lenderId: 1, version: 1 }, { unique: true });
+DealDeskLenderRuleSchema.index({ organizationId: 1, lenderId: 1, status: 1 });
+
+export const DealDeskLenderRule =
+  (mongoose.models.DealDeskLenderRule as mongoose.Model<IDealDeskLenderRule>) ||
+  mongoose.model<IDealDeskLenderRule>('DealDeskLenderRule', DealDeskLenderRuleSchema);
+
+/**
+ * Notes finance managers leave on a lender. A later step can turn these,
+ * plus an uploaded rate sheet, into a pending DealDeskLenderRuleSuggestion
+ * that an admin approves. This collection does not parse rate sheets.
+ */
+export interface IDealDeskLenderNote extends Document {
+  organizationId: Types.ObjectId;
+  lenderId: Types.ObjectId;
+  authorId?: Types.ObjectId;
+  authorName: string;
+  text: string;
+  tags: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const DealDeskLenderNoteSchema = new Schema<IDealDeskLenderNote>(
+  {
+    organizationId: { type: Schema.Types.ObjectId, required: true, index: true },
+    lenderId: { type: Schema.Types.ObjectId, required: true, index: true },
+    authorId: Schema.Types.ObjectId,
+    authorName: { type: String, default: '' },
+    text: { type: String, required: true, maxlength: 2000 },
+    tags: { type: [String], default: [] },
+  },
+  { timestamps: true, collection: 'dealdesk_lender_notes' },
+);
+DealDeskLenderNoteSchema.index({ organizationId: 1, lenderId: 1, createdAt: -1 });
+
+export const DealDeskLenderNote =
+  (mongoose.models.DealDeskLenderNote as mongoose.Model<IDealDeskLenderNote>) ||
+  mongoose.model<IDealDeskLenderNote>('DealDeskLenderNote', DealDeskLenderNoteSchema);
+
+/**
+ * Hook for a later approval step. Nothing in this build creates these from a
+ * rate sheet. Callers pass notes and an optional sheet reference; an admin
+ * would later copy `proposedPatch` onto the lender rule.
+ */
+export interface IDealDeskLenderRuleSuggestion extends Document {
+  organizationId: Types.ObjectId;
+  lenderId: Types.ObjectId;
+  status: 'pending' | 'approved' | 'rejected';
+  source: 'fm_note' | 'rate_sheet';
+  noteIds: Types.ObjectId[];
+  rateSheet?: { storageKey?: string; fileName?: string } | null;
+  proposedPatch: Record<string, unknown>;
+  reviewedBy?: Types.ObjectId;
+  reviewNote?: string;
+}
+
+const DealDeskLenderRuleSuggestionSchema = new Schema<IDealDeskLenderRuleSuggestion>(
+  {
+    organizationId: { type: Schema.Types.ObjectId, required: true, index: true },
+    lenderId: { type: Schema.Types.ObjectId, required: true, index: true },
+    status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+    source: { type: String, enum: ['fm_note', 'rate_sheet'], required: true },
+    noteIds: { type: [Schema.Types.ObjectId], default: [] },
+    rateSheet: {
+      type: new Schema({ storageKey: String, fileName: String }, { _id: false }),
+      default: undefined,
+    },
+    proposedPatch: { type: Schema.Types.Mixed, default: {} },
+    reviewedBy: Schema.Types.ObjectId,
+    reviewNote: String,
+  },
+  { timestamps: true, collection: 'dealdesk_lender_rule_suggestions' },
+);
+
+export const DealDeskLenderRuleSuggestion =
+  (mongoose.models.DealDeskLenderRuleSuggestion as mongoose.Model<IDealDeskLenderRuleSuggestion>) ||
+  mongoose.model<IDealDeskLenderRuleSuggestion>('DealDeskLenderRuleSuggestion', DealDeskLenderRuleSuggestionSchema);
 
 /* ───────────────────────── FM presence ───────────────────────── */
 
