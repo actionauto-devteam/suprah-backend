@@ -13,6 +13,7 @@ import DealDeskDeal from '../../models/DealDeskDeal.model';
 import { DealDeskLender } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
 import { analyzeDeal } from './analysis';
+import { manualMoveBackActive } from './autoAdvanceHolds';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
 import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
@@ -49,7 +50,7 @@ export async function startAnalysis(dealId: string, actor: Actor, opts?: { autom
   const stageActor = opts?.automatic ? { ...actor, id: 'auto', name: 'Auto', orgId: String(deal.organizationId) } : actor;
   const processing = await transition(deal, 'processing', stageActor, {
     action: opts?.automatic ? 'auto_analysis_started' : 'analysis_started',
-    systemMessage: opts?.automatic ? 'Auto started the Deal Builder.' : `${actor.name} started the Deal Builder.`,
+    systemMessage: opts?.automatic ? 'System: Auto started the Deal Builder.' : `System: ${actor.name} started the Deal Builder.`,
   });
 
   running.add(dealId);
@@ -161,7 +162,9 @@ async function runPipeline(dealId: string, actor: Actor) {
   const storeMatch = (m: (typeof lenderMatches)[number]) => ({ ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined });
   const best = lenderMatches.find((m) => m.fit !== 'fail');
   const blocked = doesntQualify?.length || 0;
-  const structured = await transition(fresh, 'structured', null, {
+  const heldStage = manualMoveBackActive(fresh) ? String(fresh.autoAdvance?.manualMoveBack?.to || '') : '';
+  const returnStage = heldStage === 'picked_up' || heldStage === 'structured' ? heldStage : 'structured';
+  const structured = await transition(fresh, returnStage, null, {
     set: {
       ...mergeSet,
       analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
@@ -171,11 +174,13 @@ async function runPipeline(dealId: string, actor: Actor) {
     },
     unset: rulesOn ? [] : ['doesntQualify'],
     action: 'analysis_completed',
-    meta: { readiness: tracked.readiness, ltv: tracked.ltv, dti: tracked.dti, pti: tracked.pti, provider: summary.provider },
-    systemMessage: `Deal structured — readiness ${tracked.readiness}/100${best ? `, best fit ${best.name}` : ''}${blocked ? `. ${blocked} ${blocked === 1 ? "lender doesn't qualify" : "lenders don't qualify"}` : ''}.`,
+    meta: { readiness: tracked.readiness, ltv: tracked.ltv, dti: tracked.dti, pti: tracked.pti, provider: summary.provider, heldStage: returnStage !== 'structured' ? returnStage : undefined },
+    systemMessage: returnStage === 'structured'
+      ? `Deal structured — readiness ${tracked.readiness}/100${best ? `, best fit ${best.name}` : ''}${blocked ? `. ${blocked} ${blocked === 1 ? "lender doesn't qualify" : "lenders don't qualify"}` : ''}.`
+      : `System: Deal Builder finished — readiness ${tracked.readiness}/100. The deal stays in ${returnStage === 'picked_up' ? 'In review' : 'Structured'} because staff moved it back.`,
   });
   progress('done');
-  if (structured) {
+  if (structured && returnStage === 'structured') {
     const { onDealStructured } = await import('./autoAdvance');
     await onDealStructured(structured).catch((err) => console.error('[deal-desk] auto-advance after structure failed', (err as any)?.message || err));
     const { invalidateTurnCarsCache, maybeComputeTurnCarsAfterBuilder } = await import('./turnCars');

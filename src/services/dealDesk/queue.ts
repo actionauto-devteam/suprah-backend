@@ -175,7 +175,7 @@ export async function postSystemMessage(deal: { _id: any; organizationId: any },
       organizationId: deal.organizationId,
       dealId: deal._id,
       kind,
-      authorName: kind === 'ai' ? 'Deal Builder AI' : 'Deal Desk',
+      authorName: kind === 'ai' ? 'System · Deal Builder' : 'System',
       body,
     });
     emitDealMessage(msg);

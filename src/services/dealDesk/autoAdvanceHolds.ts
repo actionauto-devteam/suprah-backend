@@ -309,8 +309,8 @@ export function manualMoveBackActive(deal: any, ctx?: HoldContext): boolean {
   const lock = deal?.autoAdvance?.manualMoveBack;
   if (!lock?.at) return false;
   if (lock.clearedAt) return false;
-  const stored = text(lock.materialFingerprint);
-  if (stored && stored !== materialFingerprint(deal, ctx)) return false;
+  // A send-back holds until a person moves the deal forward. A Deal Builder
+  // re-run, a new document, or a system thread entry must not release it.
   return true;
 }
 

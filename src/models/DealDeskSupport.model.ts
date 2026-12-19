@@ -129,6 +129,10 @@ export interface IDealDeskLender extends Document {
   valuation?: string;
   contact?: { phone?: string; email?: string; rep?: string };
   lienholder?: string;
+  /** Set when an admin edits this lender in Settings. A newer edit wins over a sheet sync. */
+  manualEditedAt?: Date;
+  /** Last time the partner-sheet sync wrote this record. */
+  partnerSheetSyncedAt?: Date;
 }
 
 const DealDeskLenderSchema = new Schema<IDealDeskLender>(
@@ -173,6 +177,8 @@ const DealDeskLenderSchema = new Schema<IDealDeskLender>(
     valuation: String,
     contact: { phone: String, email: String, rep: String },
     lienholder: String,
+    manualEditedAt: Date,
+    partnerSheetSyncedAt: Date,
   },
   { timestamps: true, collection: 'dealdesk_lenders' },
 );

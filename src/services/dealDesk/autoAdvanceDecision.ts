@@ -289,7 +289,7 @@ export function draftSigningText(deal: any): string {
 }
 
 export function readyMessage(input: { dealNumber: number | string; customerName: string; lenderName: string }): string {
-  return `Deal #${input.dealNumber} ${input.customerName} is approved with ${input.lenderName}. Bring them in for signing.`;
+  return `System: Deal #${input.dealNumber} ${input.customerName} is approved with ${input.lenderName}. Bring them in for signing.`;
 }
 
 export function dealLink(dealId: string): string {
