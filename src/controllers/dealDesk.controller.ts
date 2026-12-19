@@ -45,6 +45,7 @@ import {
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
+import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
   declineOffer,
@@ -850,6 +851,7 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   await logEvent(updated, actor, 'marked_dead', { reason, stage: deal.stage });
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');
+  noteCustomerStatusChange(updated, { stage: deal.stage, dead: null });
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Marked Dead');
 });
 
@@ -868,6 +870,7 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
   await logEvent(updated, actor, 'restored', { note, deadSince: was.at, deadReason: was.reason, stage: updated.stage });
   await postSystemMessage(updated, `${actor.name} restored the deal to ${STAGE_LABELS[updated.stage as DealStage]}${note ? `. ${note}` : '.'}`);
   emitDealChanged(updated, 'restored');
+  noteCustomerStatusChange(updated, { stage: deal.stage, dead: was });
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Restored');
 });
 

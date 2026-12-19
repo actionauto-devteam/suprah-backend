@@ -381,6 +381,19 @@ export interface IDealDeskDeal extends Document {
     notifiedFingerprint?: string;
     options?: Record<string, unknown>[];
   };
+  /**
+   * Customer status link. The raw token is never stored — only its SHA-256.
+   * `tokenHash` is excluded from ordinary reads.
+   */
+  customerStatusLink?: {
+    tokenHash?: string;
+    expiresAt?: Date;
+    revokedAt?: Date | null;
+    createdAt?: Date;
+    createdBy?: IDealPersonRef;
+    updatedAt?: Date;
+    pendingAutoText?: boolean;
+  } | null;
   lastActivityAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -824,6 +837,21 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       notifiedFingerprint: String,
       options: { type: [Schema.Types.Mixed], default: undefined },
     },
+    customerStatusLink: {
+      type: new Schema(
+        {
+          tokenHash: { type: String, select: false },
+          expiresAt: Date,
+          revokedAt: { type: Date, default: null },
+          createdAt: Date,
+          createdBy: PersonRef,
+          updatedAt: Date,
+          pendingAutoText: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     lastActivityAt: { type: Date, default: Date.now },
   },
   { timestamps: true, collection: 'dealdesk_deals' },
@@ -860,6 +888,21 @@ DealDeskDealSchema.index({ organizationId: 1, createdAt: -1 });
 DealDeskDealSchema.index(
   { organizationId: 1, 'vehicle.stockKey': 1 },
   { name: 'org_vehicle_stockKey', partialFilterExpression: { 'vehicle.stockKey': { $gt: '' } } },
+);
+DealDeskDealSchema.index(
+  { 'customerStatusLink.tokenHash': 1 },
+  {
+    unique: true,
+    name: 'deal_customer_status_token_hash',
+    partialFilterExpression: { 'customerStatusLink.tokenHash': { $type: 'string' } },
+  },
+);
+DealDeskDealSchema.index(
+  { 'customerStatusLink.pendingAutoText': 1 },
+  {
+    name: 'deal_customer_status_pending_text',
+    partialFilterExpression: { 'customerStatusLink.pendingAutoText': true },
+  },
 );
 
 export default (mongoose.models.DealDeskDeal as mongoose.Model<IDealDeskDeal>) ||

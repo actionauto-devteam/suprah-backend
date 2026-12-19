@@ -16,6 +16,7 @@ import { DealStage, STAGE_LABELS, STAGE_TRANSITIONS } from './constants';
 import { emitDealChanged, emitDealMessage } from './realtime';
 import { trackApprovalTransition } from './approvalAccuracy.service';
 import { shouldClearManualMoveBack } from './stageMoves';
+import { noteCustomerStatusChange } from './customerStatusNotify';
 import type { Actor } from './access';
 
 export interface TransitionOptions {
@@ -152,6 +153,7 @@ export async function transition(
   if (opts.systemMessage) await postSystemMessage(updated, opts.systemMessage);
 
   emitDealChanged(updated, opts.action || 'stage_changed');
+  noteCustomerStatusChange(updated, { stage: from, dead: (deal as any).dead || null });
   return updated;
 }
 

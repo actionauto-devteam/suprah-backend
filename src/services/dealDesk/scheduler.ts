@@ -18,9 +18,11 @@ import { slaStatus, postSystemMessage, transition } from './queue';
 import { emitToStaff, emitToUser } from './realtime';
 import { toDealSummary } from './serialize';
 import { isAnalysisRunning } from './pipeline';
+import { customerStatusAutoTextEnabled, customerStatusEnabled } from './flags';
+import { isWithinSendingHours } from '../../utils/sendingWindow';
 
 let started = false;
-const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false };
+const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false, statusText: false };
 
 export { AUTO_ADVANCE_SWEEP_MS };
 
@@ -108,6 +110,13 @@ async function slaTick() {
   }
 }
 
+async function customerStatusTextTick() {
+  if (!customerStatusEnabled() || !customerStatusAutoTextEnabled()) return;
+  if (!isWithinSendingHours()) return;
+  const mod = await import('./customerStatusAutoText');
+  await mod.flushPendingCustomerStatusTexts();
+}
+
 export function startDealDeskScheduler() {
   if (started || process.env.DEAL_DESK_SCHEDULER === 'off') return;
   started = true;
@@ -117,6 +126,7 @@ export function startDealDeskScheduler() {
     setInterval(() => guarded('sla', slaTick), 30000),
     setInterval(() => guarded('stuck', stuckProcessingTick), 60000),
     setInterval(() => guarded('advance', advanceTick), AUTO_ADVANCE_SWEEP_MS),
+    setInterval(() => guarded('statusText', customerStatusTextTick), 60000),
   ];
   timers.forEach((t) => (t as any).unref?.());
 }
