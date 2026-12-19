@@ -304,7 +304,29 @@ export interface IDealDeskDeal extends Document {
       source?: string;
       provider?: string;
       leadType?: string;
+      /** Deal id a clerk saved after typing the handoff into DealersCloud. */
+      dealId?: string;
+      /** https link on dealerscloud.com or autodealerscloud.com. */
+      dealUrl?: string;
     };
+  };
+  /**
+   * Frozen "send to DealersCloud" packet. Phase A stores it for a person to
+   * type in. Nothing here is written to DealersCloud by the server.
+   */
+  dcHandoff?: {
+    status?: 'requested' | 'entered' | 'failed';
+    requestedBy?: IDealPersonRef;
+    requestedAt?: Date;
+    snapshot?: Record<string, unknown>;
+    fieldOrder?: string[];
+    entrySheet?: string;
+    dcDealId?: string;
+    dcUrl?: string;
+    note?: string;
+    updatedBy?: IDealPersonRef;
+    updatedAt?: Date;
+    history?: Record<string, unknown>[];
   };
   lastActivityAt: Date;
   createdAt: Date;
@@ -654,7 +676,29 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
         source: { type: String, trim: true },
         provider: { type: String, trim: true },
         leadType: { type: String, trim: true },
+        dealId: { type: String, trim: true },
+        dealUrl: { type: String, trim: true },
       },
+    },
+    dcHandoff: {
+      type: new Schema(
+        {
+          status: { type: String, enum: ['requested', 'entered', 'failed'] },
+          requestedBy: PersonRef,
+          requestedAt: Date,
+          snapshot: Schema.Types.Mixed,
+          fieldOrder: { type: [String], default: undefined },
+          entrySheet: { type: String, maxlength: 50000 },
+          dcDealId: { type: String, trim: true, maxlength: 64 },
+          dcUrl: { type: String, trim: true, maxlength: 2000 },
+          note: { type: String, trim: true, maxlength: 1000 },
+          updatedBy: PersonRef,
+          updatedAt: Date,
+          history: { type: [Schema.Types.Mixed], default: undefined },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
     lastActivityAt: { type: Date, default: Date.now },
   },
@@ -680,6 +724,13 @@ DealDeskDealSchema.index({ organizationId: 1, stage: 1, stageEnteredAt: 1 });
 DealDeskDealSchema.index({ organizationId: 1, 'dead.at': -1 });
 DealDeskDealSchema.index({ organizationId: 1, 'salesperson.id': 1, createdAt: -1 });
 DealDeskDealSchema.index({ stage: 1, 'offer.expiresAt': 1 });
+DealDeskDealSchema.index(
+  { organizationId: 1, 'dcHandoff.status': 1, 'dcHandoff.requestedAt': 1 },
+  {
+    partialFilterExpression: { 'dcHandoff.status': { $type: 'string' } },
+    name: 'deal_org_dc_handoff_status',
+  },
+);
 DealDeskDealSchema.index({ organizationId: 1, createdAt: -1 });
 // Case-insensitive stock checks use the stored uppercase key. Partial so empty stocks are not indexed.
 DealDeskDealSchema.index(
