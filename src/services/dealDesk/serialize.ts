@@ -6,7 +6,7 @@ import { STAGE_LABELS } from './constants';
 import { creditAppReceived, missingItems } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
 import { autoAdvanceStatus, currentHold, historyOf, signingOf } from './autoAdvanceDecision';
-import { holdPayload, storedHold } from './autoAdvanceHolds';
+import { hasOpenPriceRequest, holdPayload, storedHold } from './autoAdvanceHolds';
 import { alternativesEnabled, approvalTrackingEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled, turnCarsCustomerLinkEnabled, turnCarsEnabled, vehicleSoldGuardEnabled } from './flags';
 import { soldVehicleDto, unresolvedVehicleSold } from './vehicleSoldFlag';
 import { maskSsn } from './pii';
@@ -231,8 +231,13 @@ function autoAdvanceFields(d: any): Record<string, unknown> {
 function visibleStoredHold(d: any) {
   const stored = storedHold(d);
   if (!stored) return null;
-  if (String(d?.stage || '') !== 'picked_up') return stored;
-  return holdPayload(stored.reasons.filter((row) => row.code !== 'missing_documents'));
+  const reasons = stored.reasons.filter((row) => {
+    if (String(d?.stage || '') === 'picked_up' && row.code === 'missing_documents') return false;
+    // Drop a stale stored price-request hold when no real open request remains.
+    if (row.code === 'price_request_open' && !hasOpenPriceRequest(d)) return false;
+    return true;
+  });
+  return holdPayload(reasons);
 }
 
 function visibleHold(d: any) {

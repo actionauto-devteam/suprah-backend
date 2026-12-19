@@ -193,8 +193,15 @@ function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): Advance
     }
     const gate = fiGateMessage(deal, 'picked_up', 'structured');
     const hasDocs = (deal?.documents || []).length > 0;
-    if (gate && !hasDocs) {
-      const blocks = fiAdvanceProblems(deal).map((item) => ({ code: item.code, label: item.label }));
+    const cashLike = isCashDeal(deal) || isPurchaseContract(deal);
+    const analyzed = !!deal?.analysis?.computedAt;
+    // Cash / purchase-contract: once totals are in, a missing payment method
+    // or other packet gap stays a needed item until the desk fills it.
+    if (gate && (!hasDocs || (cashLike && analyzed))) {
+      const blocks = fiAdvanceProblems(deal).map((item) => ({
+        code: item.code,
+        label: item.code === 'payment_method' ? 'Pick the payment method (cash, check, cashier\'s check, or card)' : item.label,
+      }));
       return wait(blocks.length ? blocks : [{ code: 'packet', label: 'F&I packet' }]);
     }
     return { action: 'run_builder', reasons: ['Run the Deal Builder'], blockers: [], status: 'advancing' };

@@ -15,6 +15,7 @@ jest.mock('../../src/models/DealDeskSupport.model', () => ({
 jest.mock('../../src/services/dealDesk/queue', () => ({
   transition: jest.fn(),
   postSystemMessage: jest.fn(),
+  postSystemMessageOnce: jest.fn(),
 }));
 jest.mock('../../src/services/dealDesk/access', () => ({
   getSettings: jest.fn(),

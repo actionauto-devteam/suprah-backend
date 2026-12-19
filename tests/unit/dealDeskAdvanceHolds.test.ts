@@ -1,11 +1,15 @@
 /**
  * Auto-advance holds, move-back lock, and mark-signed DealersCloud validation.
  */
+import DealDeskDeal from '../../src/models/DealDeskDeal.model';
 import {
   evaluateAutoAdvanceHolds,
+  hasOpenPriceRequest,
   HOLD_LABELS,
   materialFingerprint,
 } from '../../src/services/dealDesk/autoAdvanceHolds';
+import { autoAdvanceStatus } from '../../src/services/dealDesk/autoAdvanceDecision';
+import { toDealSummary } from '../../src/services/dealDesk/serialize';
 import { decideAdvance } from '../../src/services/dealDesk/autoAdvanceDecision';
 import { runAutoAdvanceLoop } from '../../src/services/dealDesk/autoAdvanceRun';
 import {
@@ -154,6 +158,66 @@ describe('auto-advance hold reasons', () => {
 
     const cleared = { ...readyDeal, priceRequest: { status: 'approved', amount: 2000 } };
     expect(codes(cleared)).not.toContain('price_request_open');
+  });
+
+  test('an empty or default price-request object is not an open request', () => {
+    expect(codes({ ...readyDeal, priceRequest: {} })).not.toContain('price_request_open');
+    expect(codes({ ...readyDeal, priceRequest: { status: '', amount: undefined, note: '' } })).not.toContain('price_request_open');
+    expect(codes({ ...readyDeal, pricingApproval: {} })).not.toContain('price_request_open');
+    expect(codes({ ...readyDeal, discountRequest: {} })).not.toContain('price_request_open');
+    expect(codes({ ...readyDeal, priceRequests: [{}, { status: '' }] })).not.toContain('price_request_open');
+    expect(hasOpenPriceRequest({ ...readyDeal, priceRequest: {} })).toBe(false);
+
+    const answered = { ...readyDeal, priceRequest: { status: 'answered', amount: 2000 } };
+    expect(codes(answered)).not.toContain('price_request_open');
+    const closed = { ...readyDeal, priceRequest: { status: 'closed', amount: 1500 } };
+    expect(codes(closed)).not.toContain('price_request_open');
+  });
+
+  test('a selling price equal to or above the listed price is not a price request', () => {
+    const same = {
+      ...readyDeal,
+      vehicle: { ...readyDeal.vehicle, price: 18000 },
+      fourSquare: { ...readyDeal.fourSquare, salePrice: 18000, docFee: 399, taxRate: 7.25 },
+    };
+    const above = {
+      ...readyDeal,
+      vehicle: { ...readyDeal.vehicle, price: 18000 },
+      fourSquare: { ...readyDeal.fourSquare, salePrice: 18500 },
+    };
+    const missingListed = {
+      ...readyDeal,
+      vehicle: { ...readyDeal.vehicle, price: undefined },
+      fourSquare: { ...readyDeal.fourSquare, salePrice: 18000 },
+    };
+    expect(codes(same)).not.toContain('price_request_open');
+    expect(codes(above)).not.toContain('price_request_open');
+    expect(codes(missingListed)).not.toContain('price_request_open');
+    expect(hasOpenPriceRequest(same)).toBe(false);
+  });
+
+  test('a hydrated deal with no stored price request does not hold auto-advance', () => {
+    const doc = new DealDeskDeal({
+      organizationId: '507f1f77bcf86cd799439011',
+      dealNumber: 344,
+      stage: 'picked_up',
+      customer: readyDeal.customer,
+      salesperson: readyDeal.salesperson,
+      vehicle: readyDeal.vehicle,
+      fourSquare: { ...readyDeal.fourSquare, purchaseType: 'cash', downPaymentMethod: 'cash' },
+      documents: [{ kind: 'drivers_license' }, { kind: 'proof_residence' }, { kind: 'insurance' }],
+    });
+    expect(doc.priceRequest).toEqual({});
+    expect(codes(doc)).not.toContain('price_request_open');
+    expect(autoAdvanceStatus(doc).label).not.toMatch(/price request/i);
+
+    process.env.DEAL_DESK_AUTO_ADVANCE = 'on';
+    const stale = {
+      ...readyDeal,
+      autoAdvanceHold: { reasons: [{ code: 'price_request_open', label: 'An open price request is pending' }], at: new Date() },
+    };
+    expect(toDealSummary(stale).autoAdvanceHold).toBeNull();
+    delete process.env.DEAL_DESK_AUTO_ADVANCE;
   });
 
   test('stock or VIN on another active deal holds auto-advance', () => {

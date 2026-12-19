@@ -141,7 +141,20 @@ const DOC_LABELS: Record<string, string> = {
 };
 
 const OPEN_PRICE_STATUSES = new Set(['open', 'pending', 'requested', 'waiting', 'submitted']);
-const CLOSED_PRICE_STATUSES = new Set(['approved', 'denied', 'rejected', 'closed', 'cancelled', 'canceled', 'resolved']);
+const CLOSED_PRICE_STATUSES = new Set([
+  'approved',
+  'denied',
+  'rejected',
+  'closed',
+  'cancelled',
+  'canceled',
+  'resolved',
+  'answered',
+  'accepted',
+  'declined',
+  'complete',
+  'completed',
+]);
 
 const text = (value: unknown) => String(value ?? '').trim();
 const lower = (value: unknown) => text(value).toLowerCase();
@@ -261,19 +274,55 @@ function matchesAny(haystack: string, phrases: string[]): boolean {
   return phrases.some((phrase) => blob.includes(phrase));
 }
 
+/** Nested mongoose paths read as {} when nothing was stored. */
+function requestRecord(item: any): any {
+  if (!item || item === true || typeof item !== 'object') return item;
+  if (typeof item.toObject === 'function') {
+    try {
+      return item.toObject();
+    } catch {
+      return item;
+    }
+  }
+  return item;
+}
+
+function realPriceRequest(item: any): boolean {
+  if (item === true) return true;
+  const rec = requestRecord(item);
+  if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return false;
+  if (lower(rec.status || rec.state)) return true;
+  if (rec.pending === true || rec.open === true) return true;
+  if (typeof rec.amount === 'number' && Number.isFinite(rec.amount)) return true;
+  if (text(rec.note)) return true;
+  if (rec.requestedAt) return true;
+  return false;
+}
+
+function recordIsOpen(item: any): boolean {
+  if (item === true) return true;
+  if (!realPriceRequest(item)) return false;
+  const rec = requestRecord(item);
+  if (rec.resolved === true || rec.answered === true || rec.closed === true || rec.cleared === true) return false;
+  const status = lower(rec.status || rec.state);
+  if (status && CLOSED_PRICE_STATUSES.has(status)) return false;
+  if (!status || OPEN_PRICE_STATUSES.has(status) || rec.pending === true || rec.open === true) return true;
+  // A real request with an unknown status is still unresolved.
+  return true;
+}
+
 function priceRequestOpen(deal: any, texts: string[]): boolean {
   const candidates = [deal?.priceRequest, deal?.pricingApproval, deal?.discountRequest, deal?.openPriceRequest];
   for (const item of candidates) {
-    if (!item) continue;
-    if (item === true) return true;
-    const status = lower(item.status || item.state);
-    if (status && CLOSED_PRICE_STATUSES.has(status)) continue;
-    if (!status || OPEN_PRICE_STATUSES.has(status) || item.pending === true || item.open === true) return true;
+    if (recordIsOpen(item)) return true;
   }
-  if (Array.isArray(deal?.priceRequests)) {
-    if (deal.priceRequests.some((item: any) => priceRequestOpen({ priceRequest: item }, []))) return true;
-  }
-  return texts.some((body) => matchesAny(body, PRICE_REQUEST_PHRASES) && !/\b(approved|cleared|resolved|denied)\b/i.test(body));
+  if (Array.isArray(deal?.priceRequests) && deal.priceRequests.some((item: any) => recordIsOpen(item))) return true;
+  return texts.some((body) => matchesAny(body, PRICE_REQUEST_PHRASES) && !/\b(approved|cleared|resolved|denied|answered|closed)\b/i.test(body));
+}
+
+/** True only when a real unresolved price request exists on the deal or in recent thread text. */
+export function hasOpenPriceRequest(deal: any, ctx?: HoldContext): boolean {
+  return priceRequestOpen(deal, recentTexts(deal, ctx || deal?.autoAdvanceHoldContext));
 }
 
 function normalizeVin(value: unknown): string {
