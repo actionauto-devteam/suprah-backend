@@ -66,7 +66,8 @@ function idOf(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'object') {
     const record = value as { _id?: unknown; toString?: () => string };
-    if (record._id) return idOf(record._id);
+    // Mongoose/bson ObjectId._id returns itself; recursing would overflow the stack.
+    if (record._id && record._id !== value) return idOf(record._id);
     if (typeof record.toString === 'function') {
       const text = record.toString();
       if (text && text !== '[object Object]') return text;

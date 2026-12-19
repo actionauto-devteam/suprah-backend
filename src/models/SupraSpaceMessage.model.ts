@@ -260,9 +260,13 @@ SupraSpaceMessageSchema.pre('save', function (next) {
 });
 
 SupraSpaceMessageSchema.post('save', function (doc) {
-  const locals = this.$locals as Record<string, unknown>;
-  if (!locals.agentWebhookWasNew && !locals.agentWebhookRelease) return;
-  queueAgentWebhookForMessage(doc);
+  try {
+    const locals = this.$locals as Record<string, unknown>;
+    if (!locals.agentWebhookWasNew && !locals.agentWebhookRelease) return;
+    queueAgentWebhookForMessage(doc);
+  } catch {
+    // Saving the message must not fail because webhook queueing failed.
+  }
 });
 
 

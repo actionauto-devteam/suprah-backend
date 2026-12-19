@@ -617,7 +617,12 @@ function withMemberNicknames(conv: any): any {
 
 function omitMemberSettings(conv: any, canToggleGrok = false): any {
   const { memberSettings, ...rest } = conv || {};
-  return presentChannelGrok(rest, canToggleGrok);
+  try {
+    return presentChannelGrok(rest, canToggleGrok);
+  } catch (error) {
+    logger.warn({ error }, '[SupraSpace] Channel Grok flags failed');
+    return { ...rest, grokEnabled: rest?.grokEnabled === true, canToggleGrok: false };
+  }
 }
 
 function getConversationNotificationPref(conv: any, userId: string): SupraSpaceNotifPref {
@@ -1466,7 +1471,12 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
       unreadMentionCounts.set(convId, unreadMentions);
     }));
 
-  const viewerCanToggleGrok = await userCanToggleGrok(req.crmUser);
+  let viewerCanToggleGrok = false;
+  try {
+    viewerCanToggleGrok = await userCanToggleGrok(req.crmUser);
+  } catch (error) {
+    logger.warn({ error }, '[SupraSpace] Grok toggle permission check failed');
+  }
   const filtered = historySafe.map((safeConv: any) => {
     const convId = safeConv._id.toString();
     const clearedAt = safeConv.clearedAt?.[userIdStr];

@@ -161,4 +161,23 @@ describe('SupraSpace conversation list counts', () => {
     }
     expect(response.data[0]).toMatchObject({ unreadCount: 4, unreadMentionCount: 0, mentionCount: 0 });
   });
+
+  it('still returns the conversation list when the Grok permission check throws', async () => {
+    const conversation = { _id: id('conv-1'), members: [], lastMessage: { isDeleted: false, scheduledStatus: 'sent' }, lastMessageAt: new Date('2026-12-16T15:00:00Z') };
+    const { aggregate } = aggregateModel(() => []);
+    const warn = jest.fn();
+    const handler = loadGetConversations({
+      SupraSpaceConversation: conversationModel(conversation),
+      SupraSpaceMessage: { aggregate, countDocuments: jest.fn() },
+      logger: { warn },
+      userCanToggleGrok: async () => {
+        throw new Error('grok permission lookup failed');
+      },
+    });
+
+    const response = await run(handler);
+
+    expect(response.data).toHaveLength(1);
+    expect(warn).toHaveBeenCalled();
+  });
 });

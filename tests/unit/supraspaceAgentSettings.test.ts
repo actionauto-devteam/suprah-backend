@@ -45,6 +45,7 @@ jest.mock('../../src/utils/logger', () => ({
   default: { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 
+import mongoose from 'mongoose';
 import { encryptPii } from '../../src/services/dealDesk/pii';
 import {
   getPublicAgentConfig,
@@ -53,6 +54,7 @@ import {
   searchOrgUsers,
   toPublicAgentConfig,
   userCanEditAgentConfig,
+  userCanManageOrgBilling,
   userCanToggleGrok,
 } from '../../src/services/supraspaceAgentSettings.service';
 
@@ -194,5 +196,79 @@ describe('SupraSpace agent settings', () => {
     const matches = await searchOrgUsers(orgA, 'Ada');
     expect(mockCrmFind).toHaveBeenCalledWith(expect.objectContaining({ organizationId: orgA }));
     expect(matches).toEqual([]);
+  });
+
+  it('returns false from the conversation-list Grok helper when a lookup throws', async () => {
+    mockFindOne.mockImplementation(() => {
+      throw new Error('toggle list lookup failed');
+    });
+    mockCrmFind.mockImplementation(() => {
+      throw new Error('env toggle lookup failed');
+    });
+    mockOrgFindById.mockImplementation(() => {
+      throw new Error('organization lookup failed');
+    });
+
+    await expect(userCanToggleGrok({
+      _id: '665f0c0c0c0c0c0c0c0c0c0c',
+      organizationId: ORG_ID,
+      role: 'employee',
+      email: 'staff@example.test',
+    })).resolves.toBe(false);
+  });
+
+  it('still treats a CRM admin as a billing manager when a lookup throws', async () => {
+    mockOrgFindById.mockImplementation(() => {
+      throw new Error('organization lookup failed');
+    });
+    await expect(userCanManageOrgBilling({
+      _id: 'admin-a',
+      organizationId: ORG_ID,
+      role: 'admin',
+      email: 'admin@example.test',
+    })).resolves.toBe(true);
+
+    mockOrgFindById.mockReturnValue({ select: () => ({ lean: async () => ({ ownerId: 'owner-user' }) }) });
+    mockUserFindOne.mockImplementation(() => {
+      throw new Error('website account lookup failed');
+    });
+    await expect(userCanManageOrgBilling({
+      _id: 'admin-a',
+      organizationId: ORG_ID,
+      role: 'admin',
+      email: 'admin@example.test',
+    })).resolves.toBe(true);
+    await expect(userCanManageOrgBilling({
+      _id: 'owner-user',
+      organizationId: ORG_ID,
+      role: 'employee',
+      email: 'owner@example.test',
+    })).resolves.toBe(true);
+    await expect(userCanManageOrgBilling({
+      _id: 'staff-a',
+      organizationId: ORG_ID,
+      role: 'employee',
+      email: 'staff@example.test',
+    })).resolves.toBe(false);
+  });
+
+  it('accepts crmAuth ObjectId fields without throwing', async () => {
+    mockFindOne.mockReturnValue({
+      select: () => ({ lean: async () => ({ grokToggleUserIds: [] }) }),
+    });
+    mockCrmFind.mockReturnValue({
+      select: () => ({ lean: async () => [] }),
+    });
+    mockOrgFindById.mockReturnValue({ select: () => ({ lean: async () => ({ ownerId: 'owner-user' }) }) });
+    mockUserFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+
+    const crmUser = {
+      _id: new mongoose.Types.ObjectId('665f0c0c0c0c0c0c0c0c0c0c'),
+      organizationId: new mongoose.Types.ObjectId(ORG_ID),
+      role: 'employee',
+      email: 'staff@example.test',
+    };
+    await expect(userCanToggleGrok(crmUser)).resolves.toBe(false);
+    await expect(userCanManageOrgBilling({ ...crmUser, role: 'admin' })).resolves.toBe(true);
   });
 });

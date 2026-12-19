@@ -23,7 +23,11 @@ export async function createSupraSpaceMessageOnce(data: Record<string, unknown>,
   if (existing) return existing;
   try {
     const message = await SupraSpaceMessage.create({ ...data, ...(clientMessageId ? { _id: clientMessageId } : {}) });
-    queueAgentWebhookForMessage(message);
+    try {
+      queueAgentWebhookForMessage(message);
+    } catch {
+      // Delivery must succeed even if webhook queueing fails.
+    }
     return { message, created: true };
   } catch (error) {
     if (clientMessageId && (error as { code?: number }).code === 11000) {

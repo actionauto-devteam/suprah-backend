@@ -87,7 +87,11 @@ async function emitScheduledMessage(messageId: string) {
     );
   }
 
-  queueAgentWebhookForMessage(message, conversation);
+  try {
+    queueAgentWebhookForMessage(message, conversation);
+  } catch (error) {
+    logger.warn({ error }, '[SupraSpaceSchedule] Agent webhook skipped');
+  }
 }
 
 export async function releaseDueSupraSpaceMessages(): Promise<void> {

@@ -45,13 +45,26 @@ function idOf(value: unknown): string {
   if (typeof value === 'string') return value;
   if (typeof value === 'object') {
     const record = value as { _id?: unknown; toString?: () => string };
-    if (record._id) return idOf(record._id);
+    // Mongoose/bson ObjectId._id returns itself; recursing would overflow the stack.
+    if (record._id && record._id !== value) return idOf(record._id);
     if (typeof record.toString === 'function') {
       const text = record.toString();
       if (text && text !== '[object Object]') return text;
     }
   }
   return '';
+}
+
+function warnLookup(error: unknown, message: string): void {
+  logger.warn({ error }, message);
+}
+
+/** When a billing lookup fails, still allow a CRM admin or the org owner. */
+function billingLookupFallback(user: any, org?: { ownerId?: unknown } | null): boolean {
+  if (user?.role === 'admin') return true;
+  const userId = idOf(user?._id);
+  const ownerId = idOf(org?.ownerId);
+  return Boolean(userId && ownerId && userId === ownerId);
 }
 
 /** https URL for storage. Empty string clears it. null means the value is not a usable https URL. */
@@ -143,17 +156,34 @@ async function envToggleIds(organizationId: string, env: NodeJS.ProcessEnv = pro
  */
 export async function userCanManageOrgBilling(user: any): Promise<boolean> {
   const organizationId = idOf(user?.organizationId);
-  if (!organizationId) return false;
-  const org = await Organization.findById(organizationId).select('ownerId').lean();
+  if (!organizationId || !mongoose.isValidObjectId(organizationId)) return false;
+
+  let org: { ownerId?: unknown } | null = null;
+  try {
+    org = await Organization.findById(organizationId).select('ownerId').lean();
+  } catch (error) {
+    warnLookup(error, '[SupraSpace] Organization billing lookup failed');
+    return billingLookupFallback(user, null);
+  }
   if (!org) return false;
+
   const email = typeof user?.email === 'string' ? user.email.trim().toLowerCase() : '';
-  const account = email
-    ? await User.findOne({ email, organizationId }).select('_id role').lean()
-    : null;
-  const accountRole = (account as { role?: string } | null)?.role;
+  let account: { _id?: unknown; role?: string } | null = null;
+  if (email) {
+    try {
+      account = await User.findOne({ email, organizationId }).select('_id role').lean() as {
+        _id?: unknown;
+        role?: string;
+      } | null;
+    } catch (error) {
+      warnLookup(error, '[SupraSpace] Website account billing lookup failed');
+      return billingLookupFallback(user, org);
+    }
+  }
+  const accountRole = account?.role;
   return canManagePlan(
     {
-      _id: (account as { _id?: unknown } | null)?._id || user?._id,
+      _id: account?._id || user?._id,
       role: accountRole || (user?.role === 'admin' ? 'admin' : 'employee'),
     },
     user?.role === 'admin' ? 'admin' : undefined,
@@ -163,13 +193,29 @@ export async function userCanManageOrgBilling(user: any): Promise<boolean> {
 
 /** Saved ids for this organization win. An empty list falls back to billing managers and the env bootstrap. */
 export async function userCanToggleGrok(user: any, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  const userId = idOf(user?._id);
-  const organizationId = idOf(user?.organizationId);
-  if (!userId || !organizationId) return false;
-  const stored = await storedToggleIds(organizationId);
-  if (stored.length) return stored.includes(userId);
-  if ((await envToggleIds(organizationId, env)).includes(userId)) return true;
-  return userCanManageOrgBilling(user);
+  try {
+    const userId = idOf(user?._id);
+    const organizationId = idOf(user?.organizationId);
+    if (!userId || !organizationId) return false;
+
+    let stored: string[] = [];
+    try {
+      stored = await storedToggleIds(organizationId);
+    } catch (error) {
+      warnLookup(error, '[SupraSpace] Grok toggle list lookup failed');
+    }
+    if (stored.length) return stored.includes(userId);
+
+    try {
+      if ((await envToggleIds(organizationId, env)).includes(userId)) return true;
+    } catch (error) {
+      warnLookup(error, '[SupraSpace] Grok env toggle lookup failed');
+    }
+    return await userCanManageOrgBilling(user);
+  } catch (error) {
+    warnLookup(error, '[SupraSpace] Grok toggle permission failed');
+    return false;
+  }
 }
 
 /** Billing managers of this organization edit its agent config. The request org is the user's org. */
