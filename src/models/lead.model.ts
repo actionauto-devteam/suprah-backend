@@ -856,6 +856,7 @@ LeadSchema.index({
   createdAt: -1,
 });
 
+// Same partial unique index as deals: leads without a string id are not in it.
 LeadSchema.index(
   { organizationId: 1, 'externalRefs.dealersCloud.id': 1 },
   {

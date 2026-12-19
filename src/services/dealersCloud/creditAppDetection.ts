@@ -6,15 +6,15 @@
  * above the ADF. They do not treat a normal vehicle lead as a credit app
  * just because the shopper mentioned financing.
  */
+import { envEnabled } from '../../utils/envFlag';
 
 export const CREDIT_APP_LABEL = 'Credit Application';
 
 export const DEALERS_CLOUD_CREDIT_APP_DEALS_ENV = 'DEALERS_CLOUD_CREDIT_APP_DEALS';
 
-const ENABLED = new Set(['1', 'true', 'yes', 'on']);
-
+/** On unless DEALERS_CLOUD_CREDIT_APP_DEALS is false, 0, off, or no. */
 export function dealersCloudCreditAppDealsEnabled(): boolean {
-  return ENABLED.has(String(process.env[DEALERS_CLOUD_CREDIT_APP_DEALS_ENV] || '').trim().toLowerCase());
+  return envEnabled(DEALERS_CLOUD_CREDIT_APP_DEALS_ENV);
 }
 
 export interface CreditAppDetectionInput {

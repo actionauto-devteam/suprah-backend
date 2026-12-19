@@ -1,7 +1,7 @@
 /**
  * Multi-trade and purchase-contract Deal Desk behavior.
- * Both flags default off. With them off, summaries and the rules engine
- * match the single-trade finance deal they do today.
+ * Both flags default on. `false`, `0`, `off`, and `no` turn one off and
+ * restore the previous payload for that feature.
  */
 import { _internal, parseDealInput } from '../../src/controllers/dealDesk.controller';
 import { analyzeDeal } from '../../src/services/dealDesk/analysis';
@@ -42,6 +42,11 @@ const baseSummary = () => ({
 });
 
 describe('flags off leave the API unchanged', () => {
+  beforeEach(() => {
+    process.env[MULTI] = 'false';
+    process.env[CONTRACT] = 'off';
+  });
+
   test('summary keys do not gain trade totals, a trades array, or a contract', () => {
     const keys = summaryKeys(baseSummary());
     expect(keys).not.toEqual(expect.arrayContaining(['trades', 'tradeCount', 'tradeValue', 'tradePayoff', 'netTradeEquity', 'contract']));
@@ -318,7 +323,7 @@ describe('purchase contract', () => {
     expect(summary.estPayment).toBe(455.25);
     expect(summary.bestLender).toBeNull();
 
-    delete process.env[CONTRACT];
+    process.env[CONTRACT] = 'false';
     const hidden = toDealDetail({ ...deal, analysis });
     expect(hidden.contract).toBeUndefined();
     expect(hidden.fourSquare.rate).toBeUndefined();

@@ -101,11 +101,12 @@ const envVarsSchema = Joi.object()
       .description('Default APNs environment; a device environment overrides this'),
 
     // Draft Deal Desk deals for DealersCloud credit applications received by ADF email.
-    // Off until explicitly enabled. Sensitive credit fields from the email are never stored.
+    // On unless set to false, 0, off, or no. Sensitive credit fields from the email are never stored.
     DEALERS_CLOUD_CREDIT_APP_DEALS: Joi.boolean()
       .truthy('true', '1', 'yes', 'on')
-      .falsy('false', '0', 'no', 'off', '')
-      .default(false),
+      .falsy('false', '0', 'no', 'off')
+      .empty('')
+      .default(true),
   })
   .unknown();
 

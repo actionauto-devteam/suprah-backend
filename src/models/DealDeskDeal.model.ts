@@ -594,6 +594,8 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
 );
 
 DealDeskDealSchema.index({ organizationId: 1, dealNumber: 1 }, { unique: true });
+// Partial unique index: only documents that already store a string id are included.
+// Existing deals have no dealersCloud id, so building this index does not reject them.
 DealDeskDealSchema.index(
   { organizationId: 1, 'externalRefs.dealersCloud.id': 1 },
   {

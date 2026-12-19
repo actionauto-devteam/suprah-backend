@@ -77,6 +77,7 @@ jest.mock('../../src/utils/logger', () => ({
 }));
 
 import { ensureDealersCloudCreditDeal, finishDealersCloudCreditApp } from '../../src/services/dealersCloud/creditAppDeal';
+import { toDealSummary } from '../../src/services/dealDesk/serialize';
 
 const ORG = '507f1f77bcf86cd799439011';
 const LEAD = '507f1f77bcf86cd799439012';
@@ -152,10 +153,18 @@ describe('DealersCloud credit app deal creation', () => {
       dealNumber: 17,
       salesperson: { name: 'Leonardo Filadoro' },
       externalRefs: { dealersCloud: { id: '6366807', source: 'DealersCloud', provider: 'Credit Application' } },
-      worksheet: { leadSource: 'DealersCloud' },
+      worksheet: { leadSource: 'DealersCloud', sourceProvider: 'DealersCloud' },
       fourSquare: expect.objectContaining({ purchaseType: 'finance' }),
-      customer: expect.objectContaining({ firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com' }),
+      customer: expect.objectContaining({ firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com', leadId: LEAD }),
     });
+    const summary = toDealSummary(deal);
+    expect(summary.creditAppReceived).toBe(true);
+    expect(summary.missingItems.map((item) => item.code)).toEqual(
+      expect.arrayContaining(['sale_price', 'gross_monthly_income', 'credit_app', 'drivers_license']),
+    );
+    expect(summary.missingItems.map((item) => item.code)).not.toEqual(
+      expect.arrayContaining(['customer_name', 'customer_contact', 'salesperson']),
+    );
     expect(deal.financeManager).toBeUndefined();
     expect(deal.creditApp).toBeUndefined();
     expect(deal.coBuyer).toBeUndefined();

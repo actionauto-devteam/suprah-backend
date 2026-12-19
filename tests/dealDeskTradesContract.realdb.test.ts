@@ -69,12 +69,8 @@ describe('multi-trade persistence', () => {
       lastActivityAt: at,
     });
 
-    const before = toDealDetail(created);
-    expect(before.trades).toBeUndefined();
-    expect(before.tradeIn).toMatchObject({ present: true, allowance: 4000, payoff: 1500 });
-
-    process.env[MULTI] = 'true';
-    const projected = toDealDetail(created);
+    const projected = toDealDetail(created) as any;
+    expect(projected.tradeIn).toMatchObject({ present: true, allowance: 4000, payoff: 1500 });
     expect(projected.trades).toHaveLength(1);
     expect(projected.tradeValue).toBe(4000);
     expect(projected.netTradeEquity).toBe(2500);
@@ -122,7 +118,7 @@ describe('purchase contract gate', () => {
       lastActivityAt: at,
     });
 
-    const detail = toDealDetail(deal);
+    const detail = toDealDetail(deal) as any;
     expect(detail.purchaseType).toBe('purchase_contract');
     expect(detail.creditAppReceived).toBe(false);
     expect(detail.missingItems.map((item: { code: string }) => item.code)).toEqual(['rate', 'term', 'monthly_payment']);
@@ -138,7 +134,8 @@ describe('purchase contract gate', () => {
     await deal.save();
     const moved = await transition(deal, 'structured', { id: String(rep._id), name: rep.fullName, role: 'employee', orgId: ORG });
     expect(moved?.stage).toBe('structured');
-    expect(toDealDetail(moved).missingItems).toEqual([]);
-    expect(toDealDetail(moved).contract).toMatchObject({ rate: 15, term: 48, monthlyPayment: 360, downPayment: 500 });
+    const movedDetail = toDealDetail(moved) as any;
+    expect(movedDetail.missingItems).toEqual([]);
+    expect(movedDetail.contract).toMatchObject({ rate: 15, term: 48, monthlyPayment: 360, downPayment: 500 });
   });
 });

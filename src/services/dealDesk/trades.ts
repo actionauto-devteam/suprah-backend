@@ -2,9 +2,10 @@
  * Multiple trade-ins on one deal.
  *
  * No migration runs. Existing deals keep a single `tradeIn` subdocument and
- * are never rewritten until someone saves them with DEAL_DESK_MULTI_TRADE on.
- * While the flag is off this module is not consulted by the API, and the
- * deal math keeps reading `tradeIn` exactly as it does today.
+ * are not rewritten until the next save. Multi-trade is on unless
+ * DEAL_DESK_MULTI_TRADE is `false`, `0`, `off`, or `no`. While it is off
+ * this module is not consulted by the API, and the deal math keeps reading
+ * `tradeIn` exactly as it did before multi-trade.
  *
  * While the flag is on:
  *   - `trades` (an array) is the source of truth when it is stored.

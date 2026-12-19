@@ -114,8 +114,12 @@ describe('DealersCloud credit app detection', () => {
     const parsed = await parseADF(fixture('credit-application.adf.xml'));
     expect(parsed).toBeTruthy();
     delete process.env.DEALERS_CLOUD_CREDIT_APP_DEALS;
-    expect(dealersCloudCreditAppDealsEnabled()).toBe(false);
-    expect(prepareDealersCloudCreditApp({ adf: parsed!, body: fixture('credit-application.adf.xml') })).toBeNull();
+    expect(dealersCloudCreditAppDealsEnabled()).toBe(true);
+    for (const off of ['false', '0', 'off', 'no']) {
+      process.env.DEALERS_CLOUD_CREDIT_APP_DEALS = off;
+      expect(dealersCloudCreditAppDealsEnabled()).toBe(false);
+      expect(prepareDealersCloudCreditApp({ adf: parsed!, body: fixture('credit-application.adf.xml') })).toBeNull();
+    }
 
     process.env.DEALERS_CLOUD_CREDIT_APP_DEALS = 'true';
     const prepared = prepareDealersCloudCreditApp({

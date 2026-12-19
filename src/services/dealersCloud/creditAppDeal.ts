@@ -1,7 +1,7 @@
 /**
  * Draft Deal Desk deal for a DealersCloud credit application.
  *
- * Deal creation is gated by DEALERS_CLOUD_CREDIT_APP_DEALS (default off).
+ * Deal creation runs unless DEALERS_CLOUD_CREDIT_APP_DEALS is false, 0, off, or no.
  * The deal stores the DealersCloud prospect id when the ADF has one, and
  * never copies SSN, date of birth, income, or a driver's license from the email.
  */
@@ -221,7 +221,11 @@ export async function ensureDealersCloudCreditDeal(input: {
     ...(person ? { salesperson: person, createdBy: person } : {}),
     lastActivityAt: now,
     ...seed,
-    worksheet: { ...(seed.worksheet || {}), leadSource: 'DealersCloud' },
+    worksheet: {
+      ...(seed.worksheet || {}),
+      leadSource: 'DealersCloud',
+      sourceProvider: seed.worksheet?.sourceProvider || 'DealersCloud',
+    },
     fourSquare: { ...(seed.fourSquare || {}), purchaseType: 'finance' as const },
     externalRefs,
     ...(input.coApplicants?.length
