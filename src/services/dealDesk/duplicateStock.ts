@@ -1,11 +1,12 @@
 /**
  * Duplicate stock warning for Deal Desk.
  *
- * Off unless DEAL_DESK_DUPLICATE_STOCK_WARNING is the string "true".
- * While it is off, API responses stay exactly as they are today.
- * A match never blocks create, update, submit, or Start Deal.
+ * On unless DEAL_DESK_DUPLICATE_STOCK_WARNING is false, 0, off, or no.
+ * Unset or blank stays on. While it is off, API responses stay as they are
+ * today. A match never blocks create, update, submit, or Start Deal.
  */
 import { STOCK_HOLDING_STAGES } from './constants';
+import { envEnabled } from '../../utils/envFlag';
 
 const HOLDING = new Set<string>(STOCK_HOLDING_STAGES);
 
@@ -38,8 +39,8 @@ type StockDeal = {
   stockNumber?: string | null;
 };
 
-export function duplicateStockWarningEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.DEAL_DESK_DUPLICATE_STOCK_WARNING === 'true';
+export function duplicateStockWarningEnabled(): boolean {
+  return envEnabled('DEAL_DESK_DUPLICATE_STOCK_WARNING');
 }
 
 /** Trimmed, uppercase stock number. Empty, blank, and non-text values do not match anything. */

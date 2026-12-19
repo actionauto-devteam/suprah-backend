@@ -1,6 +1,7 @@
 /**
- * Duplicate stock warning. Off unless DEAL_DESK_DUPLICATE_STOCK_WARNING is "true".
- * While it is off, summary and detail payloads do not grow new fields.
+ * Duplicate stock warning. On unless DEAL_DESK_DUPLICATE_STOCK_WARNING is
+ * false, 0, off, or no. While it is off, summary and detail payloads do not
+ * grow new fields.
  */
 jest.mock('../../src/services/dealDesk/boot', () => ({ bootDealDesk: jest.fn() }));
 
@@ -93,15 +94,19 @@ describe('stock number matching', () => {
     expect(updateChangesStock('', {}, ['vehicle.stockNumber'])).toBe(false);
   });
 
-  test('the warning flag is off unless it is the string true', () => {
+  test('the warning is on unless it is false, 0, off, or no', () => {
     delete process.env[FLAG];
-    expect(duplicateStockWarningEnabled()).toBe(false);
-    process.env[FLAG] = '1';
-    expect(duplicateStockWarningEnabled()).toBe(false);
-    process.env[FLAG] = 'TRUE';
-    expect(duplicateStockWarningEnabled()).toBe(false);
+    expect(duplicateStockWarningEnabled()).toBe(true);
+    process.env[FLAG] = '';
+    expect(duplicateStockWarningEnabled()).toBe(true);
+    process.env[FLAG] = '   ';
+    expect(duplicateStockWarningEnabled()).toBe(true);
     process.env[FLAG] = 'true';
     expect(duplicateStockWarningEnabled()).toBe(true);
+    for (const off of ['false', 'FALSE', '0', 'off', 'OFF', 'no', 'No']) {
+      process.env[FLAG] = off;
+      expect(duplicateStockWarningEnabled()).toBe(false);
+    }
   });
 });
 
@@ -156,6 +161,7 @@ describe('current duplicate groups', () => {
 
 describe('payload shape', () => {
   test('flag off leaves summaries, details, and the socket payload unchanged', () => {
+    process.env[FLAG] = 'false';
     const summary = toDealSummary(deal(), { hasDuplicateStock: true });
     const detail = toDealDetail({ ...deal(), vehicle: { stockNumber: 'M21690', stockKey: 'M21690', year: 2021, make: 'Ford', model: 'F-150' } }, {
       duplicateStock: [{ dealId: DEAL_B, dealNumber: 279, customerName: 'Bo Ng', salespersonName: 'Pat Desk', stage: 'in_fi' }],
@@ -243,6 +249,7 @@ describe('lookups', () => {
   });
 
   test('flag off does not count and does not add the boolean', async () => {
+    process.env[FLAG] = '0';
     const aggregate = jest.spyOn(DealDeskDeal, 'aggregate');
     const summaries = await summarizeDeals(ORG, [deal(), deal({ _id: DEAL_B, dealNumber: 279 })]);
     expect(aggregate).not.toHaveBeenCalled();
@@ -261,6 +268,7 @@ describe('lookups', () => {
 
 describe('deal:upsert', () => {
   test('flag off emits the summary with no extra field and no lookup', () => {
+    process.env[FLAG] = 'off';
     const emit = jest.fn();
     const find = jest.spyOn(DealDeskDeal, 'find');
     setDealDeskNamespace({ to: () => ({ emit }) });
