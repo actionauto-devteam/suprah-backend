@@ -15,6 +15,7 @@ import { assertFiAdvance } from './completeness';
 import { DealStage, STAGE_LABELS, STAGE_TRANSITIONS } from './constants';
 import { emitDealChanged, emitDealMessage } from './realtime';
 import { trackApprovalTransition } from './approvalAccuracy.service';
+import { shouldClearManualMoveBack } from './stageMoves';
 import type { Actor } from './access';
 
 export interface TransitionOptions {
@@ -110,6 +111,9 @@ export async function transition(
   };
   const milestone = MILESTONE[to];
   if (milestone && (!milestone.firstOnly || !getPath(deal, milestone.field))) $set[milestone.field] = now;
+  if (shouldClearManualMoveBack(from, to, actor?.id) && (deal as any).autoAdvance?.manualMoveBack?.at && !(deal as any).autoAdvance?.manualMoveBack?.clearedAt) {
+    $set['autoAdvance.manualMoveBack.clearedAt'] = now;
+  }
 
   const update: Record<string, unknown> = { $set };
   const $unset: Record<string, ''> = { slaNotifiedStage: '' };

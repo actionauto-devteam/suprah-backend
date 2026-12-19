@@ -8,6 +8,7 @@
 import { fiAdvanceProblems, fiGateMessage, missingItems } from './completeness';
 import { isCashDeal, STAGE_LABELS } from './constants';
 import { autoAdvanceMinReadiness, autoSigningTextEnabled, isPurchaseContract } from './flags';
+import { evaluateAutoAdvanceHolds, holdPayload, type HoldContext, type HoldReason } from './autoAdvanceHolds';
 
 export interface Blocker {
   code: string;
@@ -161,9 +162,11 @@ function stop(status: AdvanceDecision['status']): AdvanceDecision {
   return { action: 'stop', reasons: [], blockers: [], status };
 }
 
-export function decideAdvance(deal: any, opts?: { minReadiness?: number }): AdvanceDecision {
-  if (deal?.autoAdvance?.paused) return { action: 'stop', reasons: ['Paused by a person'], blockers: [], status: 'paused' };
-  if (deal?.dead?.at) return stop('stopped');
+export function holdBlockers(deal: any, ctx?: HoldContext): HoldReason[] {
+  return evaluateAutoAdvanceHolds(deal, ctx || deal?.autoAdvanceHoldContext);
+}
+
+function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): AdvanceDecision {
   const stage = String(deal?.stage || '');
   const min = opts?.minReadiness ?? autoAdvanceMinReadiness();
 
@@ -219,6 +222,19 @@ export function decideAdvance(deal: any, opts?: { minReadiness?: number }): Adva
   ];
   if (cash) reasons[2] = 'Price and amount financed are set';
   return { action: 'move', to: 'ready_for_fi', reasons, blockers: [], status: 'advancing' };
+}
+
+export function decideAdvance(deal: any, opts?: { minReadiness?: number; holdContext?: HoldContext }): AdvanceDecision {
+  if (deal?.autoAdvance?.paused) return { action: 'stop', reasons: ['Paused by a person'], blockers: [], status: 'paused' };
+  if (deal?.dead?.at) return stop('stopped');
+  const decision = decideAdvanceCore(deal, opts);
+  const stage = String(deal?.stage || '');
+  const holds = holdBlockers(deal, opts?.holdContext);
+  if (holds.length && ['submitted', 'picked_up', 'structured'].includes(stage) && decision.action !== 'stop') {
+    const extra = decision.blockers.filter((item) => !holds.some((hold) => hold.code === item.code && hold.label === item.label));
+    return wait([...holds.map((item) => ({ code: item.code, label: item.label })), ...extra]);
+  }
+  return decision;
 }
 
 export function makeAutoHistory(input: {
@@ -327,6 +343,7 @@ export function autoAdvanceStatus(deal: any, opts?: { enabled?: boolean; minRead
   const decision = decideAdvance(deal, { minReadiness: opts?.minReadiness });
   const waitingOn = decision.blockers.map((item) => item.label);
   const status = decision.status;
+  const held = decision.blockers.some((item) => HOLD_STATUS_CODES.has(item.code));
   const label =
     status === 'ready'
       ? 'Auto: Ready for F&I'
@@ -336,10 +353,28 @@ export function autoAdvanceStatus(deal: any, opts?: { enabled?: boolean; minRead
           ? deal?.stage === 'processing'
             ? 'Auto: structuring'
             : 'Auto: moving forward'
-          : waitingOn[0]
-            ? `Auto: waiting on ${waitingOn[0]}`
-            : 'Auto: checking';
+          : held && waitingOn[0]
+            ? `Auto: held — ${waitingOn[0]}`
+            : waitingOn[0]
+              ? `Auto: waiting on ${waitingOn[0]}`
+              : 'Auto: checking';
   return { enabled: true, paused: false, status, label, waitingOn, blockers: decision.blockers, lastMove };
+}
+
+const HOLD_STATUS_CODES = new Set([
+  'customer_undecided',
+  'missing_documents',
+  'documents_pending',
+  'lender_stips',
+  'price_request_open',
+  'stock_conflict',
+  'vehicle_unavailable',
+  'needs_info',
+  'manual_move_back',
+]);
+
+export function currentHold(deal: any, ctx?: HoldContext) {
+  return holdPayload(evaluateAutoAdvanceHolds(deal, ctx || deal?.autoAdvanceHoldContext));
 }
 
 export function readyRecipients(deal: any, settings: { financeManagerIds?: unknown[]; managerIds?: unknown[] } | null | undefined, managerUserIds: string[] = []): string[] {

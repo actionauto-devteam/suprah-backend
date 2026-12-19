@@ -4,6 +4,13 @@
  */
 import { autoAdvanceNote, decideAdvance, isAutoForward, makeAutoHistory, type AdvanceDecision } from './autoAdvanceDecision';
 
+function withContext(from: any, to: any) {
+  if (!to) return to;
+  if (from?.autoAdvanceHoldContext) to.autoAdvanceHoldContext = from.autoAdvanceHoldContext;
+  if (from?.threadMessages) to.threadMessages = from.threadMessages;
+  return to;
+}
+
 export interface AutoAdvanceDeps {
   enabled: () => boolean;
   minReadiness: () => number;
@@ -30,7 +37,7 @@ export async function runAutoAdvanceLoop(deal: any, deps: AutoAdvanceDeps, steps
       lenderId,
     });
     const note = autoAdvanceNote(entry, deal);
-    const updated = await deps.move(deal, decision.to, entry, note);
+    const updated = withContext(deal, await deps.move(deal, decision.to, entry, note));
     if (!updated) return deal;
     if (decision.to === 'ready_for_fi') {
       await deps.notifyReady(updated);
@@ -40,7 +47,7 @@ export async function runAutoAdvanceLoop(deal: any, deps: AutoAdvanceDeps, steps
     return runAutoAdvanceLoop(updated, deps, steps + 1);
   }
   if (decision.action === 'select_lender' && decision.lender) {
-    const updated = await deps.selectLender(deal, decision.lender);
+    const updated = withContext(deal, await deps.selectLender(deal, decision.lender));
     if (!updated) return deal;
     return runAutoAdvanceLoop(updated, deps, steps + 1);
   }
