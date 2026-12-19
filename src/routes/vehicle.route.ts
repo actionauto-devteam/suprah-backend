@@ -1,5 +1,6 @@
 import express from 'express';
 import vehicleController from '../controllers/vehicle.controller';
+import { getVehicleLeadSummaries, getVehicleLeads } from '../controllers/vehicleLeads.controller';
 import auth from '../middleware/auth.middleware';
 import { requireOrg } from '../middleware/org.middleware';
 import { marketplaceLimiter } from '../middleware/rate-limit.middleware';
@@ -39,6 +40,8 @@ router.get('/dashboard', staffOnly, vehicleController.getDashboard);
 // Before /:id so it isn't read as a car's id.
 router.get('/inventory-version', staffOnly, vehicleController.getInventoryVersion);
 router.get('/export', staffOnly, vehicleController.exportVehicles);
+// Before /:id so it isn't read as a car's id.
+router.get('/lead-summaries', staffOnly, getVehicleLeadSummaries);
 
 router.get('/search/autocomplete', staffOnly, vehicleController.autocomplete);
 
@@ -48,6 +51,7 @@ router
     .get(staffOnly, vehicleController.getVehicles);
 
 router.get('/:id/price-history', staffOnly, vehicleController.getVehiclePriceHistory);
+router.get('/:id/leads', staffOnly, getVehicleLeads);
 
 router
     .route('/:id')

@@ -944,6 +944,18 @@ LeadSchema.index(
   { organizationId: 1, 'combinedInto.leadId': 1 },
   { partialFilterExpression: { 'combinedInto.leadId': { $exists: true } }, name: 'lead_org_combined_into' },
 );
+LeadSchema.index(
+  { organizationId: 1, vehicleId: 1 },
+  { partialFilterExpression: { vehicleId: { $type: 'objectId' } }, name: 'lead_org_vehicle_id' },
+);
+LeadSchema.index(
+  { organizationId: 1, 'vehicle.vin': 1 },
+  { name: 'lead_org_vehicle_vin' },
+);
+LeadSchema.index(
+  { organizationId: 1, 'vehicle.stock': 1 },
+  { name: 'lead_org_vehicle_stock' },
+);
 
 for (const { collection, key, name } of CUSTOMER_IDENTITY_INDEXES) {
   if (collection === 'leads') LeadSchema.index(key, { name });
