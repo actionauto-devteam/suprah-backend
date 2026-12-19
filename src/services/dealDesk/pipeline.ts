@@ -23,6 +23,7 @@ import { vehicleLabel } from './serialize';
 import { tradeTotals } from './trades';
 import { emitToUser } from './realtime';
 import { decorateAnalysisWithTrackRecord } from './approvalAccuracy.service';
+import { applyFundingNotes, selectedLenderWithPoi } from './fundingNotes';
 
 const running = new Set<string>();
 /** True while this server process is running the Deal Builder for the deal. */
@@ -126,7 +127,11 @@ async function runPipeline(dealId: string, actor: Actor) {
   });
   for (const c of conflicts) result.flags.push({ level: 'warn', code: 'doc_conflict', message: c });
   if (conflicts.length) result.readiness = Math.max(0, result.readiness - conflicts.length * 8);
-  const tracked = await decorateAnalysisWithTrackRecord(orgId, result);
+  const tracked = applyFundingNotes(await decorateAnalysisWithTrackRecord(orgId, result), {
+    ...working,
+    documents: working.documents,
+    selectedLender: deal.selectedLender,
+  });
 
   /* 6 — summary */
   progress('summarize');
@@ -167,7 +172,9 @@ async function runPipeline(dealId: string, actor: Actor) {
       analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
       lenderMatches: lenderMatches.map(storeMatch),
       ...(rulesOn ? { doesntQualify: (doesntQualify || []).map(storeMatch) } : {}),
-      ...(fresh.selectedLender ? { selectedLender: refreshSelectedLender(fresh.selectedLender, lenderMatches, doesntQualify) } : {}),
+      ...(fresh.selectedLender
+        ? { selectedLender: selectedLenderWithPoi(refreshSelectedLender(fresh.selectedLender, lenderMatches, doesntQualify), { ...working, selectedLender: fresh.selectedLender, analysis: tracked }, tracked) }
+        : {}),
     },
     unset: rulesOn ? [] : ['doesntQualify'],
     action: 'analysis_completed',
@@ -207,22 +214,26 @@ export async function recomputeNumbers(dealId: string) {
     deal.organizationId,
     await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean(),
   );
-  const result = await decorateAnalysisWithTrackRecord(
-    String(deal.organizationId),
-    analyzeDeal(deal.toObject(), lenders as any, {
-      defaultTaxRate: settings.defaultTaxRate,
-      defaultDocFee: settings.defaultDocFee,
-      maxRateMarkup: settings.maxRateMarkup,
-      dealershipState: settings.dealershipState || 'UT',
-      staleDays: settings.lenderRuleStaleDays || 90,
-    }),
+  const plain = deal.toObject();
+  const result = applyFundingNotes(
+    await decorateAnalysisWithTrackRecord(
+      String(deal.organizationId),
+      analyzeDeal(plain, lenders as any, {
+        defaultTaxRate: settings.defaultTaxRate,
+        defaultDocFee: settings.defaultDocFee,
+        maxRateMarkup: settings.maxRateMarkup,
+        dealershipState: settings.dealershipState || 'UT',
+        staleDays: settings.lenderRuleStaleDays || 90,
+      }),
+    ),
+    plain,
   );
   const { lenderMatches, doesntQualify, ...analysis } = result;
   const rulesOn = lenderEligibilityEnabled();
   deal.set('analysis', { ...analysis, aiSummary: deal.analysis?.aiSummary, aiProvider: deal.analysis?.aiProvider, extraction: deal.analysis?.extraction });
   deal.set('lenderMatches', lenderMatches);
   deal.set('doesntQualify', rulesOn ? doesntQualify || [] : undefined);
-  if (deal.selectedLender) deal.set('selectedLender', refreshSelectedLender(deal.selectedLender, lenderMatches, doesntQualify));
+  if (deal.selectedLender) deal.set('selectedLender', selectedLenderWithPoi(refreshSelectedLender(deal.selectedLender, lenderMatches, doesntQualify), { ...plain, analysis }, analysis));
   await deal.save();
   try {
     const { invalidateTurnCarsCache, maybeComputeTurnCarsAfterBuilder } = await import('./turnCars');
@@ -231,5 +242,30 @@ export async function recomputeNumbers(dealId: string) {
   } catch (err) {
     console.error('[deal-desk] turn cars after recompute failed', err);
   }
+  return deal;
+}
+
+/** Refresh stored funding notes after a document or lender change, without a full rebuild. */
+export async function refreshStoredFundingNotes(dealId: string) {
+  const deal = await DealDeskDeal.findById(dealId);
+  if (!deal?.analysis?.computedAt) return deal;
+  const plain = deal.toObject();
+  const noted = applyFundingNotes(
+    {
+      ...(plain.analysis || {}),
+      flags: plain.analysis?.flags || [],
+      lenderMatches: plain.lenderMatches || [],
+      doesntQualify: plain.doesntQualify,
+      amountFinanced: plain.analysis?.amountFinanced,
+    },
+    plain,
+  );
+  const { lenderMatches, doesntQualify, ...analysis } = noted as any;
+  deal.set('analysis', { ...plain.analysis, flags: analysis.flags, lenderPoiNote: analysis.lenderPoiNote || undefined });
+  deal.set('lenderMatches', lenderMatches);
+  if (plain.doesntQualify) deal.set('doesntQualify', doesntQualify);
+  if (deal.selectedLender) deal.set('selectedLender', selectedLenderWithPoi(plain.selectedLender, { ...plain, analysis }, analysis));
+  else if (plain.analysis?.lenderPoiNote) deal.set('analysis.lenderPoiNote', undefined);
+  await deal.save();
   return deal;
 }

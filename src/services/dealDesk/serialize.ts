@@ -6,7 +6,7 @@ import { STAGE_LABELS } from './constants';
 import { creditAppReceived, missingItems } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
 import { autoAdvanceStatus, currentHold, historyOf, signingOf } from './autoAdvanceDecision';
-import { storedHold } from './autoAdvanceHolds';
+import { holdPayload, storedHold } from './autoAdvanceHolds';
 import { alternativesEnabled, approvalTrackingEnabled, autoAdvanceEnabled, autoAdvanceMinReadiness, dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled, turnCarsCustomerLinkEnabled, turnCarsEnabled, vehicleSoldGuardEnabled } from './flags';
 import { soldVehicleDto, unresolvedVehicleSold } from './vehicleSoldFlag';
 import { maskSsn } from './pii';
@@ -228,9 +228,20 @@ function autoAdvanceFields(d: any): Record<string, unknown> {
   };
 }
 
+function visibleStoredHold(d: any) {
+  const stored = storedHold(d);
+  if (!stored) return null;
+  if (String(d?.stage || '') !== 'picked_up') return stored;
+  return holdPayload(stored.reasons.filter((row) => row.code !== 'missing_documents'));
+}
+
+function visibleHold(d: any) {
+  const live = autoAdvanceEnabled() ? currentHold(d) : visibleStoredHold(d);
+  return live || visibleStoredHold(d);
+}
+
 function autoAdvanceHoldFields(d: any): Record<string, unknown> {
-  const live = autoAdvanceEnabled() ? currentHold(d) : storedHold(d);
-  const hold = live || storedHold(d);
+  const hold = visibleHold(d);
   const extra: Record<string, unknown> = { autoAdvanceHold: hold };
   if (d?.dcDealNumber != null) extra.dcDealNumber = d.dcDealNumber;
   else if (d?.externalRefs?.dealersCloud?.dealId && /^\d+$/.test(String(d.externalRefs.dealersCloud.dealId))) {
@@ -293,7 +304,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
             blockers: autoAdvanceStatus(plain, { minReadiness: autoAdvanceMinReadiness() }).blockers,
             history: historyOf(plain),
             signingText: signingOf(plain),
-            hold: currentHold(plain) || storedHold(plain),
+            hold: visibleHold(plain),
             manualMoveBack: plain.autoAdvance?.manualMoveBack || null,
           },
         }
@@ -345,7 +356,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     needsInfoItems: plain.needsInfoItems || [],
     priceRequest: plain.priceRequest || null,
     dcDealNumber: plain.dcDealNumber ?? (plain.externalRefs?.dealersCloud?.dealId && /^\d+$/.test(String(plain.externalRefs.dealersCloud.dealId)) ? Number(plain.externalRefs.dealersCloud.dealId) : null),
-    autoAdvanceHold: currentHold(plain) || storedHold(plain),
+    autoAdvanceHold: visibleHold(plain),
     cancelReason: plain.cancelReason,
     declineReason: plain.declineReason || undefined,
     depositRequested: !!plain.depositRequested,

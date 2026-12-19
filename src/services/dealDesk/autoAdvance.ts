@@ -7,7 +7,8 @@ import CrmUser from '../../models/CrmUser.model';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
 import { DealDeskLender, DealDeskMessage } from '../../models/DealDeskSupport.model';
 import Vehicle from '../../models/Vehicle.model';
-import { evaluateAutoAdvanceHolds, holdPayload, type HoldContext } from './autoAdvanceHolds';
+import { holdPayload, type HoldContext } from './autoAdvanceHolds';
+import { holdsBlockingAdvance } from './autoAdvanceDecision';
 import { isCashDeal, STOCK_HOLDING_STAGES } from './constants';
 import { normalizeStockNumber } from './duplicateStock';
 import notificationService from '../notification.service';
@@ -51,14 +52,14 @@ function plain(deal: any) {
 
 export function autoAdvancePayload(deal: any) {
   const view = autoAdvanceStatus(deal, { enabled: autoAdvanceEnabled(), minReadiness: autoAdvanceMinReadiness() });
-  const reasons = evaluateAutoAdvanceHolds(deal, deal?.autoAdvanceHoldContext);
+  const reasons = holdsBlockingAdvance(deal, deal?.autoAdvanceHoldContext);
   return {
     ...view,
     minReadiness: autoAdvanceMinReadiness(),
     history: historyOf(deal),
     signingText: signingOf(deal),
-    hold: holdPayload(reasons) || deal?.autoAdvanceHold || deal?.autoAdvance?.hold || null,
-    autoAdvanceHold: holdPayload(reasons) || deal?.autoAdvanceHold || null,
+    hold: holdPayload(reasons),
+    autoAdvanceHold: holdPayload(reasons),
   };
 }
 
@@ -110,7 +111,7 @@ async function withHoldContext(deal: any) {
 }
 
 async function persistHold(deal: any) {
-  const reasons = evaluateAutoAdvanceHolds(deal, deal?.autoAdvanceHoldContext);
+  const reasons = holdsBlockingAdvance(deal, deal?.autoAdvanceHoldContext);
   const hold = holdPayload(reasons);
   await DealDeskDeal.updateOne(
     { _id: deal._id },
@@ -293,8 +294,10 @@ async function selectLender(deal: any, match: any) {
     fit: match.fit,
   });
   await postSystemMessage(updated, `Auto-selected ${match.name}${match.rate != null ? ` — ${match.rate}% for ${match.term} mo` : ''}.`);
-  emitDealChanged(updated, 'lender_selected');
-  return updated;
+  const { refreshStoredFundingNotes } = await import('./pipeline');
+  const noted = (await refreshStoredFundingNotes(String(updated._id)).catch(() => null)) || updated;
+  emitDealChanged(noted, 'lender_selected');
+  return noted;
 }
 
 async function runBuilder(deal: any) {
@@ -308,7 +311,7 @@ async function runBuilder(deal: any) {
 }
 
 async function saveStatus(deal: any, decision: AdvanceDecision) {
-  const reasons = evaluateAutoAdvanceHolds(deal, deal?.autoAdvanceHoldContext);
+  const reasons = holdsBlockingAdvance(deal, deal?.autoAdvanceHoldContext);
   const hold = holdPayload(reasons);
   await DealDeskDeal.updateOne(
     { _id: deal._id, stage: deal.stage },

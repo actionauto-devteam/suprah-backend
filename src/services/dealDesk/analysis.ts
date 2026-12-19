@@ -109,6 +109,21 @@ export interface LenderMatch {
   processingFee?: number;
   estimateOnly?: boolean;
   notes?: string[];
+  poiRequirement?: {
+    lenderKey: string;
+    lenderName: string;
+    partnerKey?: string;
+    source: string;
+    sheet?: string;
+    rule: string;
+    threshold: number;
+    score: number;
+    amountFinanced?: number | null;
+    selfEmployed?: boolean;
+    waivedByScore: boolean;
+    likelyRequired: boolean;
+    message: string;
+  } | null;
   /** Present only when DEAL_BUILDER_LENDER_RULES is on. */
   eligibility?: LenderEligibility;
   /** The in-force rule used for this lender, including source and last verification. */
@@ -132,6 +147,22 @@ export interface AnalysisResult {
   estPayment?: number;
   readiness: number;
   flags: Flag[];
+  /** Selected-lender proof-of-income score note. Present only when a lender and score exist. */
+  lenderPoiNote?: {
+    lenderKey: string;
+    lenderName: string;
+    partnerKey?: string;
+    source: string;
+    sheet?: string;
+    rule: string;
+    threshold: number;
+    score: number;
+    amountFinanced?: number | null;
+    selfEmployed?: boolean;
+    waivedByScore: boolean;
+    likelyRequired: boolean;
+    message: string;
+  } | null;
   lenderMatches: LenderMatch[];
   /**
    * Lenders removed from the ranking because they hard-fail an eligibility
