@@ -378,11 +378,14 @@ describe('finance manager defaults', () => {
       { ...alpine, name: 'Alpine', rateTiers: [{ minScore: 600, rate: 5.24 }] },
       { ...other, _id: 'af', name: 'America First Credit Union', eligibilityRule: rule, rateTiers: [{ minScore: 600, rate: 6.5 }] },
     ];
-    const boosted = analyzeDeal(deal(), priced, { now, lenderRules: true, dealershipState: 'UT' });
-    expect(boosted.lenderMatches.map((m) => m.name)).toEqual(['America First Credit Union', 'Alpine']);
-    expect(boosted.lenderMatches[0].eligibility?.rankingAdjustment).toBe(rule.rankingAdjustments?.ftbWithEstablishedCredit);
-    expect(boosted.lenderMatches[0].eligibility?.info?.join(' ')).toMatch(/prefers first-time buyers with established credit/);
-    expect(boosted.lenderMatches[0].eligibility?.info?.join(' ')).toMatch(/no separate membership check/);
+    const boosted = analyzeDeal(deal(), priced, { now, lenderRules: true, dealershipState: 'UT', rankingV2: true });
+    // Both lenders can hold the backend package, so the lower payment (Alpine at 5.24%)
+    // ranks first. The America First preference is still recorded and breaks a tie.
+    expect(boosted.lenderMatches.map((m) => m.name)).toEqual(['Alpine', 'America First Credit Union']);
+    const americaBoost = boosted.lenderMatches.find((m) => m.name === 'America First Credit Union');
+    expect(americaBoost?.eligibility?.rankingAdjustment).toBe(rule.rankingAdjustments?.ftbWithEstablishedCredit);
+    expect(americaBoost?.eligibility?.info?.join(' ')).toMatch(/prefers first-time buyers with established credit/);
+    expect(americaBoost?.eligibility?.info?.join(' ')).toMatch(/no separate membership check/);
 
     const off = analyzeDeal(deal(), priced, { now, lenderRules: false });
     expect(off.lenderMatches.map((m) => m.name)).toEqual(['Alpine', 'America First Credit Union']);

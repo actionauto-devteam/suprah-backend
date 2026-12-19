@@ -262,8 +262,10 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
   /* fit: how much room under the limits */
   const headroom: number[] = [];
   if (has(input.ltv) && best.maxLtv) headroom.push((best.maxLtv - input.ltv) / best.maxLtv);
-  const maxDti = best.tier.maxDti ?? lender.maxDti ?? 50;
-  if (dti != null) headroom.push((maxDti - dti) / maxDti);
+  // An unknown DTI cap is not 50%. Inventing one made lenders with no
+  // published cap look tighter or looser than the sheet and moved the fit score.
+  const maxDti = best.tier.maxDti ?? lender.maxDti;
+  if (maxDti != null && dti != null) headroom.push((maxDti - dti) / maxDti);
   const room = headroom.length ? headroom.reduce((a, b) => a + b, 0) / headroom.length : 0.15;
   const score100 = Math.max(1, Math.round(room * 100) - (best.overLtv ? 10 : 0) - (lender.estimateOnly ? 15 : 0));
   const fit: EngineMatch['fit'] = lender.estimateOnly || best.overLtv ? 'stretch' : score100 >= 25 ? 'strong' : score100 >= 10 ? 'good' : 'stretch';

@@ -81,7 +81,8 @@ import { deleteDealFile, getDealFileStream, putDealFile } from '../services/deal
 import { hasBlockingFlags } from '../services/dealDesk/analysis';
 import { aiProvider } from '../services/dealDesk/ai';
 import { DealDeskFmPresence } from '../models/DealDeskSupport.model';
-import { multiTradeEnabled, purchaseContractEnabled } from '../services/dealDesk/flags';
+import { dealBuilderRankingV2Enabled, multiTradeEnabled, purchaseContractEnabled } from '../services/dealDesk/flags';
+import { applyDealBuilderRanking, structuralDealWarnings } from '../services/dealDesk/rankingV2';
 import { loadDealApprovalView, orderMatchesByTrackRecord, trackDealDead, trackDealRestored } from '../services/dealDesk/approvalAccuracy.service';
 import { applyMultiTradeWrite, MAX_TRADES } from '../services/dealDesk/trades';
 
@@ -1512,7 +1513,10 @@ async function activeLenders(orgId: string) {
   return (await DealDeskLender.find({ organizationId: new Types.ObjectId(orgId), active: true }).lean()) as any[];
 }
 
-const presentQuote = (m: { lenderId?: unknown; notes?: unknown }) => ({ ...m, lenderId: m.lenderId ? String(m.lenderId) : undefined, notes: undefined });
+const presentQuote = (m: { lenderId?: unknown; notes?: unknown; rankingVersion?: unknown; rankingRoomMode?: unknown }) => {
+  const { rankingVersion: _version, rankingRoomMode: _mode, ...rest } = m;
+  return { ...rest, lenderId: m.lenderId ? String(m.lenderId) : undefined, notes: undefined };
+};
 
 /** Which lenders would take this deal right now — shown live while the deal is being entered. */
 export const quoteHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -1523,8 +1527,17 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     actor.orgId,
     (await activeLenders(actor.orgId)).filter((l) => Array.isArray(l.tiers) && l.tiers.length),
   );
-  if (!amount || !lenders.length) return ok(res, { matches: [], fitCount: 0, total: lenders.length });
-  const ltv = q.bookValue && q.bookValue > 0 ? Math.round((amount / q.bookValue) * 1000) / 10 : undefined;
+  const bookValue = q.bookValue && q.bookValue > 0 ? q.bookValue : undefined;
+  const ltv = bookValue ? Math.round((amount / bookValue) * 1000) / 10 : undefined;
+  if (!amount || !lenders.length) {
+    const warnings = dealBuilderRankingV2Enabled()
+      ? structuralDealWarnings({
+          bookKnown: !!bookValue,
+          dtiInputsKnown: (q.income || 0) > 0 && (q.monthlyDebt != null || q.housingPayment != null),
+        })
+      : [];
+    return ok(res, { matches: [], fitCount: 0, total: lenders.length, ...(warnings.length ? { warnings } : {}) });
+  }
   const ranked = rankLenders(
     lenders,
     {
@@ -1541,46 +1554,63 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     },
     settings.maxRateMarkup ?? 2,
   );
-  if (!lenderEligibilityEnabled()) {
-    const fits = await orderMatchesByTrackRecord(actor.orgId, ranked.filter((m) => m.fit !== 'fail'), ltv);
-    return ok(res, {
-      matches: fits.slice(0, 6).map((m) => ({ ...m, lenderId: m.lenderId ? String(m.lenderId) : undefined, notes: undefined })),
-      fitCount: fits.length,
-      total: lenders.length,
-      topReasons: fits.length ? [] : [...new Set(ranked.flatMap((m) => m.reasons.slice(0, 1)))].slice(0, 4),
-    });
-  }
-  const facts = readDealFacts(
-    {
-      customer: { address: { state: q.state } },
-      fourSquare: { isFirstTimeBuyer: q.isFirstTimeBuyer, isIndirect: q.isIndirect, signingInPerson: q.signingInPerson, desiredTerm: q.term },
-      creditApp: {
-        employer: q.employer,
-        employmentMonths: q.employmentMonths,
-        residenceMonths: q.residenceMonths,
-        creditHistoryMonths: q.creditHistoryMonths,
-        creditUnionMember: q.creditUnionMember,
-        creditScore: q.score,
+  type QuotedMatch = (typeof ranked)[number] & { eligibility?: { reasons?: string[] }; rankingVersion?: 2 };
+  let kept: QuotedMatch[] = ranked;
+  let blocked: QuotedMatch[] = [];
+  const rulesOn = lenderEligibilityEnabled();
+  if (rulesOn) {
+    const facts = readDealFacts(
+      {
+        customer: { address: { state: q.state } },
+        fourSquare: { isFirstTimeBuyer: q.isFirstTimeBuyer, isIndirect: q.isIndirect, signingInPerson: q.signingInPerson, desiredTerm: q.term },
+        creditApp: {
+          employer: q.employer,
+          employmentMonths: q.employmentMonths,
+          residenceMonths: q.residenceMonths,
+          creditHistoryMonths: q.creditHistoryMonths,
+          creditUnionMember: q.creditUnionMember,
+          creditScore: q.score,
+        },
+        vehicle: { mileage: q.mileage, year: q.vehicleYear },
       },
-      vehicle: { mileage: q.mileage, year: q.vehicleYear },
-    },
-    { ltv, term: q.term },
-  );
-  const split = applyLenderEligibility(ranked, lenders, facts, {
-    dealershipState: settings.dealershipState || 'UT',
-    staleDays: settings.lenderRuleStaleDays || 90,
-  });
-  const kept = await orderMatchesByTrackRecord(actor.orgId, split.kept, ltv);
-  const blocked = await orderMatchesByTrackRecord(actor.orgId, split.doesntQualify, ltv, false);
-  const fits = kept.filter((m) => m.fit !== 'fail');
+      { ltv, term: q.term },
+    );
+    const split = applyLenderEligibility(ranked, lenders, facts, {
+      dealershipState: settings.dealershipState || 'UT',
+      staleDays: settings.lenderRuleStaleDays || 90,
+    });
+    kept = split.kept;
+    blocked = split.doesntQualify;
+  }
+  let warnings: { code: string; message: string }[] = [];
+  if (dealBuilderRankingV2Enabled()) {
+    const applied = applyDealBuilderRanking({
+      matches: kept,
+      doesntQualify: blocked,
+      lenders,
+      bookValue,
+      dealLtv: ltv ?? null,
+      amountBeforeBackend: amount,
+      dtiInputsKnown: (q.income || 0) > 0 && (q.monthlyDebt != null || q.housingPayment != null),
+      useLenderRules: rulesOn,
+    });
+    kept = applied.matches;
+    blocked = applied.doesntQualify;
+    warnings = applied.warnings;
+  }
+  const ordered = await orderMatchesByTrackRecord(actor.orgId, kept, ltv);
+  const orderedBlocked = await orderMatchesByTrackRecord(actor.orgId, blocked, ltv, false);
+  const fits = ordered.filter((m) => m.fit !== 'fail');
+  const topReasons = fits.length
+    ? []
+    : [...new Set([...ordered.flatMap((m) => (m.reasons || []).slice(0, 1)), ...orderedBlocked.flatMap((m) => (m.eligibility?.reasons || m.reasons || []).slice(0, 1))])].slice(0, 4);
   ok(res, {
     matches: fits.slice(0, 6).map(presentQuote),
     fitCount: fits.length,
     total: lenders.length,
-    doesntQualify: blocked.map(presentQuote),
-    topReasons: fits.length
-      ? []
-      : [...new Set([...split.kept.flatMap((m) => m.reasons.slice(0, 1)), ...split.doesntQualify.flatMap((m) => (m.eligibility?.reasons || []).slice(0, 1))])].slice(0, 4),
+    topReasons,
+    ...(warnings.length ? { warnings } : {}),
+    ...(rulesOn || orderedBlocked.length ? { doesntQualify: orderedBlocked.map(presentQuote) } : {}),
   });
 });
 

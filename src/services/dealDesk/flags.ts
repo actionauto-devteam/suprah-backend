@@ -13,6 +13,7 @@
  * DEAL_DESK_CUSTOMER_STATUS — customer status link and the public status page.
  * DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT — text the customer when their status changes.
  *   This one defaults OFF. It runs only when the env var is exactly `true`.
+ * DEAL_BUILDER_RANKING_V2 — rank by backend room and payment, and enforce DTI caps.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
@@ -52,6 +53,11 @@ export function customerStatusEnabled(): boolean {
  */
 export function customerStatusAutoTextEnabled(): boolean {
   return String(process.env.DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT ?? '').trim() === 'true';
+}
+
+/** Backend-room ranking, DTI caps, and the book-value warning. On unless set off. */
+export function dealBuilderRankingV2Enabled(): boolean {
+  return envEnabled('DEAL_BUILDER_RANKING_V2');
 }
 
 /** True only while the purchase-contract flag is on and the deal is that type. */

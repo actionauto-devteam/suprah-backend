@@ -229,6 +229,7 @@ export interface IDealDeskLenderRule extends Document {
   minScore?: number;
   maxTerm?: number;
   maxLtv?: number;
+  maxDti?: number | null;
   maxMileage?: number;
   minModelYear?: number;
   updatedBy?: Types.ObjectId;
@@ -306,6 +307,7 @@ const DealDeskLenderRuleSchema = new Schema<IDealDeskLenderRule>(
     minScore: Number,
     maxTerm: Number,
     maxLtv: Number,
+    maxDti: Number,
     maxMileage: Number,
     minModelYear: Number,
     updatedBy: Schema.Types.ObjectId,

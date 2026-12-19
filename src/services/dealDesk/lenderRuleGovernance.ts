@@ -86,6 +86,7 @@ const BODY_KEYS = [
   'minScore',
   'maxTerm',
   'maxLtv',
+  'maxDti',
   'maxMileage',
   'minModelYear',
 ] as const;
