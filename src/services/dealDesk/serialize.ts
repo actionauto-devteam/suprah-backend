@@ -4,7 +4,8 @@
  */
 import { STAGE_LABELS } from './constants';
 import { creditAppReceived, missingItems } from './completeness';
-import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
+import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
+import { dcHandoffEnabled, isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
@@ -241,6 +242,16 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
           receivedBy: personDTO(plain.deposit.receivedBy),
         }
       : null,
+    ...dcHandoffDetail(plain),
+  };
+}
+
+/** Present only while DEAL_DESK_DC_HANDOFF is on. The snapshot was frozen without SSN, DOB, or income. */
+function dcHandoffDetail(d: any): Record<string, unknown> {
+  if (!dcHandoffEnabled()) return {};
+  return {
+    dcHandoff: toDcHandoffDTO(d.dcHandoff),
+    externalRefs: { dealersCloud: dealersCloudDetailRef(d.externalRefs) },
   };
 }
 

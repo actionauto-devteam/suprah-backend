@@ -10,6 +10,7 @@ import { ApiError } from '../utils/ApiError';
 import * as c from '../controllers/dealDesk.controller';
 import * as lenderRules from '../controllers/dealDeskLenderRules.controller';
 import * as lenderNotes from '../controllers/dealDeskLenderNotes.controller';
+import * as dc from '../controllers/dealDeskDcHandoff.controller';
 import dealMeetings from '../controllers/suprahMeetDealLink.controller';
 import * as vt from '../controllers/vehicleTransfer.controller';
 import { bootDealDesk } from '../services/dealDesk/boot';
@@ -36,10 +37,13 @@ router.get('/metrics', c.getMetrics);
 
 router.get('/deals', c.listDeals);
 router.post('/deals', c.createDeal);
-// Before /deals/:id so "from-lead" is never treated as a deal id.
+// Before /deals/:id so "from-lead", "stock-check", and "by-number" are never treated as a deal id.
 router.post('/deals/from-lead/:leadId', c.startDealFromLead);
-// Before /deals/:id so "stock-check" is never treated as a deal id.
 router.get('/deals/stock-check', c.stockCheck);
+router.get('/deals/by-number/:dealNumber', dc.getDealByNumber);
+router.get('/dc-handoffs', dc.listDcHandoffs);
+router.post('/deals/:id/dc-handoff', dc.requestDcHandoff);
+router.patch('/deals/:id/dc-handoff', dc.updateDcHandoff);
 router.get('/deals/:id', c.getDeal);
 router.post('/deals/:id/meetings', dealMeetings.create);
 router.get('/deals/:id/meetings', dealMeetings.list);
