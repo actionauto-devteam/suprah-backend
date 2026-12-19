@@ -1,4 +1,6 @@
 import { createSupraSpaceMessageOnce, validateClientMessageId } from '../services/supraspaceDelivery.service';
+import { presentChannelGrok, setSupraSpaceChannelGrok } from '../services/supraspaceGrok.service';
+import { userCanToggleGrok } from '../services/supraspaceAgentSettings.service';
 import { validateSupraSpaceMembers, validateSupraSpaceReply, resolveSupraSpaceAttachments } from '../services/supraspaceValidation.service';
 import { Request, Response } from 'express';
 import mongoose from 'mongoose';
@@ -613,9 +615,9 @@ function withMemberNicknames(conv: any): any {
   return { ...conv, members };
 }
 
-function omitMemberSettings(conv: any): any {
+function omitMemberSettings(conv: any, canToggleGrok = false): any {
   const { memberSettings, ...rest } = conv || {};
-  return rest;
+  return presentChannelGrok(rest, canToggleGrok);
 }
 
 function getConversationNotificationPref(conv: any, userId: string): SupraSpaceNotifPref {
@@ -1183,6 +1185,74 @@ async function updateDeliveredConversationSummary(conversation: any, message: an
   }
 }
 
+/** Socket, push, and mention side effects shared by human sends and the agent bot. */
+export async function broadcastDeliveredSupraSpaceMessage(params: {
+  conversation: any;
+  message: any;
+  sender: any;
+  replyTo?: string | null;
+  organizationId?: string;
+  pushTitle: string;
+  pushBody: string;
+  mentionText?: string;
+}): Promise<any> {
+  const senderId = params.sender?._id?.toString?.()
+    ? params.sender._id.toString()
+    : String(params.sender?._id ?? params.sender ?? '');
+  const conversationId = params.conversation?._id?.toString?.()
+    ? params.conversation._id.toString()
+    : String(params.conversation?._id ?? '');
+  const resurrectedFor = (params.conversation?.deletedFor as any[] || [])
+    .map(String)
+    .filter(memberId => memberId !== senderId);
+
+  await updateDeliveredConversationSummary(params.conversation, params.message, senderId);
+
+  const messageForClient = await serializeDeliveredMessage(params.message, params.sender, params.replyTo || undefined);
+  emitToConversation(params.conversation, 'message:new', { conversationId, message: messageForClient });
+
+  try {
+    pushToConversationMembers(
+      params.conversation,
+      senderId,
+      params.pushTitle,
+      params.pushBody,
+      params.mentionText || '',
+      params.message._id.toString(),
+    );
+  } catch (error) {
+    logger.warn({ error, conversationId, messageId: params.message._id.toString() }, '[SupraSpace] Message push dispatch failed');
+  }
+
+  if (resurrectedFor.length > 0) {
+    try {
+      const io = getIO();
+      const convForClient = await SupraSpaceConversation.findById(conversationId)
+        .populate('members', 'fullName username avatar role')
+        .lean();
+      if (convForClient) {
+        resurrectedFor.forEach(memberId => {
+          io.to(`user:${memberId}`).emit('conversation:new', convForClient);
+        });
+      }
+    } catch { /* non-critical */ }
+  }
+
+  try {
+    notifyMentionedMembers({
+      text: params.mentionText || '',
+      conversation: params.conversation,
+      senderId: params.sender?._id ?? senderId,
+      organizationId: String(params.organizationId || ''),
+      messageId: params.message._id.toString(),
+    });
+  } catch (error) {
+    logger.warn({ error, conversationId, messageId: params.message._id.toString() }, '[SupraSpace] Message mention notification dispatch failed');
+  }
+
+  return messageForClient;
+}
+
 const AVATAR_SIGN_TTL = 7 * 24 * 60 * 60;
 const SUPRASPACE_COUNT_MAX_TIME_MS = 5000;
 
@@ -1396,6 +1466,7 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
       unreadMentionCounts.set(convId, unreadMentions);
     }));
 
+  const viewerCanToggleGrok = await userCanToggleGrok(req.crmUser);
   const filtered = historySafe.map((safeConv: any) => {
     const convId = safeConv._id.toString();
     const clearedAt = safeConv.clearedAt?.[userIdStr];
@@ -1409,7 +1480,7 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
         lastMessageAt: null,
         unreadCount: manualUnreadCleared ? 1 : 0,
         manualUnread: manualUnreadCleared,
-      });
+      }, viewerCanToggleGrok);
     }
     const unreadCount = unreadCounts.get(convId) || 0;
     const unreadMentionCount = unreadMentionCounts.get(convId) || 0;
@@ -1424,7 +1495,7 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
         mentionCount: 0,
         unreadMentionCount: 0,
         manualUnread: false,
-      });
+      }, viewerCanToggleGrok);
     }
     return omitMemberSettings({
       ...safeConv,
@@ -1434,7 +1505,7 @@ const getConversations = asyncHandler(async (req: Request, res: Response) => {
       mentionCount: unreadMentionCount,
       unreadMentionCount,
       manualUnread,
-    });
+    }, viewerCanToggleGrok);
   });
 
   if (hasPagination) {
@@ -1733,6 +1804,38 @@ const updateConversation = asyncHandler(async (req: Request, res: Response) => {
   });
 
   res.json(new ApiResponse(200, conversation, 'Group updated'));
+});
+
+/** PATCH /api/supraspace/conversations/:id/grok  { enabled: boolean } */
+const setChannelGrok = asyncHandler(async (req: Request, res: Response) => {
+  if (typeof req.body?.enabled !== 'boolean') throw new ApiError(400, 'enabled must be true or false');
+  const result = await setSupraSpaceChannelGrok({
+    channelId: req.params.id,
+    enabled: req.body.enabled,
+    actor: req.crmUser,
+  });
+  const conversation = result.conversation;
+  const payload = presentChannelGrok(typeof conversation.toObject === 'function' ? conversation.toObject() : { ...conversation }, true);
+
+  if (result.changed) {
+    try {
+      await conversation.populate?.('members', 'fullName username avatar role');
+    } catch (error) {
+      logger.warn({ error }, '[SupraSpace] Grok member lookup failed');
+    }
+    const emitted = presentChannelGrok(typeof conversation.toObject === 'function' ? conversation.toObject() : payload);
+    emitToConversation(conversation, 'conversation:updated', emitted);
+    if (result.activityMessage) {
+      emitToConversation(conversation, 'message:new', {
+        conversationId: conversation._id.toString(),
+        message: result.activityMessage,
+      });
+    }
+  }
+
+  res.json(new ApiResponse(200, payload, result.changed
+    ? (req.body.enabled ? 'Grok turned on' : 'Grok turned off')
+    : 'Grok setting unchanged'));
 });
 
 /** POST /api/supraspace/conversations/:id/avatar  — channel photo (multipart, field 'avatar') */
@@ -2522,15 +2625,6 @@ const sendMessage = asyncHandler(async (req: Request, res: Response) => {
     return res.status(202).json(new ApiResponse(202, message.toObject(), 'Message scheduled'));
   }
 
-  const resurrectedFor = (conversation.deletedFor as any[])
-    .map(String)
-    .filter(memberId => memberId !== userId.toString());
-  await updateDeliveredConversationSummary(conversation, message, userId.toString());
-
-  const messageForClient = await serializeDeliveredMessage(message, req.crmUser, replyTo);
-  emitToConversation(conversation, 'message:new', { conversationId: id, message: messageForClient });
-
-  // Web Push to offline members (those whose socket has disconnected, e.g. mobile background)
   const senderName = (req.crmUser as any)?.fullName || 'Someone';
   const messagePreview = content?.trim()
     ? truncateWithEllipsis(stripMessageFormatting(content.trim()), 120)
@@ -2539,38 +2633,16 @@ const sendMessage = asyncHandler(async (req: Request, res: Response) => {
   const convName = (conversation as any).name;
   const pushTitle = convName ? convName : senderName;
   const pushBodyFinal = convName ? `${senderName}: ${pushBody}` : pushBody;
-  try {
-    pushToConversationMembers(conversation, userId.toString(), pushTitle, pushBodyFinal, content?.trim() || '', message._id.toString());
-  } catch (error) {
-    logger.warn({ error, conversationId: id, messageId: message._id.toString() }, '[SupraSpace] Message push dispatch failed');
-  }
-
-  if (resurrectedFor.length > 0) {
-    try {
-      const io = getIO();
-      const convForClient = await SupraSpaceConversation.findById(id)
-        .populate('members', 'fullName username avatar role')
-        .lean();
-      if (convForClient) {
-        resurrectedFor.forEach(memberId => {
-          io.to(`user:${memberId}`).emit('conversation:new', convForClient);
-        });
-      }
-    } catch { /* non-critical */ }
-  }
-
-  // ── @mention notifications (fire-and-forget) ───────────────────────────
-  try {
-    notifyMentionedMembers({
-      text: content?.trim() || '',
-      conversation,
-      senderId: userId,
-      organizationId: (req.crmUser!.organizationId as any).toString(),
-      messageId: message._id.toString(),
-    });
-  } catch (error) {
-    logger.warn({ error, conversationId: id, messageId: message._id.toString() }, '[SupraSpace] Message mention notification dispatch failed');
-  }
+  const messageForClient = await broadcastDeliveredSupraSpaceMessage({
+    conversation,
+    message,
+    sender: req.crmUser,
+    replyTo,
+    organizationId: (req.crmUser!.organizationId as any)?.toString?.() || '',
+    pushTitle,
+    pushBody: pushBodyFinal,
+    mentionText: content?.trim() || '',
+  });
 
   res.status(201).json(new ApiResponse(201, messageForClient, 'Message sent'));
 });
@@ -2776,54 +2848,18 @@ const uploadAttachment = asyncHandler(async (req: Request, res: Response) => {
     return res.json(new ApiResponse(200, await serializeDeliveredMessage(message, req.crmUser, replyTo), 'Message already accepted'));
   }
 
-  const resurrectedFor = (conversation.deletedFor as any[])
-    .map(String)
-    .filter(memberId => memberId !== userId.toString());
-  await updateDeliveredConversationSummary(conversation, message, userId.toString());
-
-  const messageForClient = await serializeDeliveredMessage(message, req.crmUser, replyTo);
-  emitToConversation(conversation, 'message:new', { conversationId: id, message: messageForClient });
-
   const fileSenderName = (req.crmUser as any)?.fullName || 'Someone';
   const convNameFile = (conversation as any).name;
-  try {
-    pushToConversationMembers(
-      conversation,
-      userId.toString(),
-      convNameFile ?? fileSenderName,
-      convNameFile ? `${fileSenderName}: Sent a file` : 'Sent a file',
-      content?.trim() || '',
-      message._id.toString()
-    );
-  } catch (error) {
-    logger.warn({ error, conversationId: id, messageId: message._id.toString() }, '[SupraSpace] Attachment push dispatch failed');
-  }
-
-  if (resurrectedFor.length > 0) {
-    try {
-      const io = getIO();
-      const convForClient = await SupraSpaceConversation.findById(id)
-        .populate('members', 'fullName username avatar role')
-        .lean();
-      if (convForClient) {
-        resurrectedFor.forEach(memberId => {
-          io.to(`user:${memberId}`).emit('conversation:new', convForClient);
-        });
-      }
-    } catch { /* non-critical */ }
-  }
-
-  try {
-    notifyMentionedMembers({
-      text: content?.trim() || '',
-      conversation,
-      senderId: userId,
-      organizationId: (req.crmUser!.organizationId as any).toString(),
-      messageId: message._id.toString(),
-    });
-  } catch (error) {
-    logger.warn({ error, conversationId: id, messageId: message._id.toString() }, '[SupraSpace] Attachment mention notification dispatch failed');
-  }
+  const messageForClient = await broadcastDeliveredSupraSpaceMessage({
+    conversation,
+    message,
+    sender: req.crmUser,
+    replyTo,
+    organizationId: (req.crmUser!.organizationId as any)?.toString?.() || '',
+    pushTitle: convNameFile ?? fileSenderName,
+    pushBody: convNameFile ? `${fileSenderName}: Sent a file` : 'Sent a file',
+    mentionText: content?.trim() || '',
+  });
 
   res.status(201).json(new ApiResponse(201, messageForClient, 'File sent'));
 });
@@ -3382,6 +3418,7 @@ const getCrmUsers = asyncHandler(async (req: Request, res: Response) => {
     _id: { $ne: userId },
     organizationId,
     isActive: true,
+    isBot: { $ne: true },
   })
     .select('fullName username avatar role email')
     .sort({ fullName: 1 })
@@ -3399,6 +3436,7 @@ const getActiveUsers = asyncHandler(async (req: Request, res: Response) => {
     _id: { $ne: userId },
     organizationId,
     isActive: true,
+    isBot: { $ne: true },
   })
     .select('fullName username avatar role email')
     .sort({ fullName: 1 })
@@ -3640,6 +3678,7 @@ const supraSpaceController = {
   getOrCreateDirect,
   createGroup,
   updateConversation,
+  setChannelGrok,
   updateAvatar,
   deleteConversation,
   archiveConversation,

@@ -65,6 +65,9 @@ export interface ISupraSpaceConversation extends Document {
   lastMessageAt?: Date;
   lastReaction?: ISupraSpaceLastReaction | null;
   createdBy: mongoose.Types.ObjectId;
+  grokEnabled: boolean;
+  grokEnabledBy?: mongoose.Types.ObjectId | null;
+  grokEnabledAt?: Date | null;
   isActive: boolean;
   deletedAt?: Date | null;
   createdAt: Date;
@@ -139,6 +142,9 @@ const SupraSpaceConversationSchema = new Schema<ISupraSpaceConversation>(
     lastMessageAt: { type: Date, default: null },
     lastReaction:  { type: LastReactionSchema, default: null },
     createdBy:  { type: Schema.Types.ObjectId, ref: 'CrmUser', required: true },
+    grokEnabled: { type: Boolean, default: false },
+    grokEnabledBy: { type: Schema.Types.ObjectId, ref: 'CrmUser', default: null },
+    grokEnabledAt: { type: Date, default: null },
     isActive:   { type: Boolean, default: true },
     deletedAt:  { type: Date, default: null },
   },

@@ -29,6 +29,7 @@ function loadGetConversations(dependencies: Record<string, unknown>) {
     getConversationLeftAt: () => null,
     signAttachments: async (message: unknown) => message,
     omitMemberSettings: (conversation: unknown) => conversation,
+    userCanToggleGrok: async () => false,
     getConversationNotificationPref: () => 'all',
     idIn: () => false,
     mentionContentQueryForUser: () => [{ content: /@tester/i }],

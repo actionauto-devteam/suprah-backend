@@ -110,6 +110,7 @@ router.get('/conversations',                supraSpaceController.getConversation
 router.post('/conversations/direct',        supraSpaceController.getOrCreateDirect);
 router.post('/conversations/group',         supraSpaceController.createGroup);
 router.patch('/conversations/:id',          supraSpaceController.updateConversation);
+router.patch('/conversations/:id/grok',     supraSpaceController.setChannelGrok);
 router.post('/conversations/:id/avatar',    uploadAvatarImage, supraSpaceController.updateAvatar);
 router.delete('/conversations/:id',         supraSpaceController.deleteConversation);
 router.post('/conversations/:id/archive',   supraSpaceController.archiveConversation);
