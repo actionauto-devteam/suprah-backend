@@ -55,7 +55,7 @@ describe('flags off leave the API unchanged', () => {
       'stageEnteredAt', 'customerName', 'vehicleLabel', 'stockNumber', 'purchaseType', 'outOfState', 'salesperson',
       'createdBy', 'reviewer', 'financeManager', 'offer', 'rotations', 'escalated', 'amountFinanced', 'ltv', 'dti',
       'pti', 'readiness', 'estPayment', 'bestLender', 'selectedLender', 'blockingFlags', 'warningFlags', 'docCount',
-      'submittedAt', 'createdAt', 'updatedAt', 'lastActivityAt', 'autoAdvance', 'autoAdvanceHold', 'dcDealNumber', 'alternatives', 'outcomePending', 'vehicleSold',
+      'submittedAt', 'createdAt', 'updatedAt', 'lastActivityAt', 'smsConsent', 'autoAdvance', 'autoAdvanceHold', 'dcDealNumber', 'alternatives', 'outcomePending', 'vehicleSold',
     ]);
   });
 

@@ -14,6 +14,8 @@ import DealDeskDeal from '../models/DealDeskDeal.model';
 import { nextDealNumber } from '../models/DealDeskSupport.model';
 import { getSettings } from '../services/dealDesk/access';
 import { CONSENT_TEXT } from '../services/dealDesk/constants';
+import { captureSmsConsentSafe, smsConsentPublicFields } from '../services/smsConsent';
+import { scheduleMissingItemReminders } from '../services/dealDesk/missingItemAutoText';
 import { computeStructure, monthlyPayment, rateForScore, CREDIT_BANDS } from '../services/dealDesk/calc';
 import { encryptPii, ensurePiiKeysReady, normalizeSsn } from '../services/dealDesk/pii';
 import { logEvent, postSystemMessage } from '../services/dealDesk/queue';
@@ -81,6 +83,7 @@ export const getWidgetConfig = asyncHandler(async (req: Request, res: Response) 
       taxRate: settings.defaultTaxRate,
       docFee: settings.defaultDocFee,
       consentText: CONSENT_TEXT,
+      ...smsConsentPublicFields(),
       terms: [36, 48, 60, 72, 84],
       creditBands: Object.keys(CREDIT_BANDS),
     }),
@@ -152,6 +155,8 @@ const webDealSchema = z.object({
     dob: str(30),
   }),
   consent: z.literal(true),
+  smsConsent: z.boolean().optional(),
+  consentTextVersion: z.string().trim().max(40).optional(),
   wantsDeposit: z.boolean().optional(),
   website: z.string().max(0).optional(), // honeypot — must stay empty
 });
@@ -219,6 +224,13 @@ export const submitWebDeal = asyncHandler(async (req: Request, res: Response) =>
     lastActivityAt: now,
   });
   if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) await deal.save();
+  await captureSmsConsentSafe(req, {
+    organizationId: orgId,
+    phone: body.customer.phone,
+    source: 'public_deal_desk',
+    dealId: deal._id,
+  });
+  await scheduleMissingItemReminders(deal).catch(() => undefined);
 
   await logEvent(deal, null, 'web_submitted', { origin: req.headers.origin, creditBand: body.financing.creditBand });
   await postSystemMessage(deal, `New online purchase from the website: ${body.customer.firstName} ${body.customer.lastName}${body.wantsDeposit ? ' — wants to place a deposit' : ''}.`);

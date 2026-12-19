@@ -156,6 +156,20 @@ export interface IDealDeskDeal extends Document {
     address?: { street?: string; city?: string; state?: string; zip?: string };
     leadId?: Types.ObjectId;
   };
+  /** Automated-text consent badge copied from the phone-keyed SmsConsent record. */
+  smsConsent?: {
+    status?: 'granted' | 'declined' | 'revoked' | 'unknown';
+    at?: Date | null;
+    source?: string | null;
+  } | null;
+  missingItemReminders?: {
+    sentCount?: number;
+    firstSentAt?: Date;
+    lastSentAt?: Date;
+    nextDueAt?: Date | null;
+    stoppedAt?: Date | null;
+    stopReason?: string;
+  } | null;
     coBuyer?: {
     present?: boolean;
     firstName?: string;
@@ -681,6 +695,19 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       dob: Date,
       address: { street: String, city: String, state: String, zip: String },
       leadId: Schema.Types.ObjectId,
+    },
+    smsConsent: {
+      status: { type: String, enum: ['granted', 'declined', 'revoked', 'unknown'] },
+      at: Date,
+      source: String,
+    },
+    missingItemReminders: {
+      sentCount: { type: Number, default: 0 },
+      firstSentAt: Date,
+      lastSentAt: Date,
+      nextDueAt: Date,
+      stoppedAt: Date,
+      stopReason: String,
     },
     coBuyer: {
       present: Boolean,

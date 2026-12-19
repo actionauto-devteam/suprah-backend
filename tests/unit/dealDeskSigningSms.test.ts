@@ -5,12 +5,20 @@
 const mockIsSmsOptedOut = jest.fn();
 const mockSendAutomatedSms = jest.fn();
 const mockSendSmsFromUser = jest.fn();
+const mockHasActiveSmsConsent = jest.fn();
+const mockWithinHours = jest.fn();
 
 jest.mock('../../src/services/dealDesk/boot', () => ({ bootDealDesk: jest.fn() }));
 jest.mock('../../src/services/communication.service', () => ({
   isSmsOptedOut: (...args: unknown[]) => mockIsSmsOptedOut(...args),
   sendAutomatedSms: (...args: unknown[]) => mockSendAutomatedSms(...args),
   sendSmsFromUser: (...args: unknown[]) => mockSendSmsFromUser(...args),
+}));
+jest.mock('../../src/services/smsConsent', () => ({
+  hasActiveSmsConsent: (...args: unknown[]) => mockHasActiveSmsConsent(...args),
+}));
+jest.mock('../../src/utils/sendingWindow', () => ({
+  isWithinSendingHours: (...args: unknown[]) => mockWithinHours(...args),
 }));
 
 import { sendSigningSms } from '../../src/services/dealDesk/autoAdvance';
@@ -28,6 +36,8 @@ beforeEach(() => {
   mockIsSmsOptedOut.mockReset().mockResolvedValue(false);
   mockSendAutomatedSms.mockReset().mockResolvedValue(true);
   mockSendSmsFromUser.mockReset().mockResolvedValue({});
+  mockHasActiveSmsConsent.mockReset().mockResolvedValue(true);
+  mockWithinHours.mockReset().mockReturnValue(true);
 });
 
 afterEach(() => {
@@ -70,6 +80,13 @@ describe('signing SMS opt-out', () => {
     process.env.DEAL_DESK_AUTO_SIGNING_TEXT = 'yes';
     mockSendAutomatedSms.mockResolvedValue(false);
     await expect(sendSigningSms(deal, 'Come in to sign.')).resolves.toBe(false);
+  });
+
+  test('no consent means the signing text is not sent', async () => {
+    process.env.DEAL_DESK_AUTO_SIGNING_TEXT = 'true';
+    mockHasActiveSmsConsent.mockResolvedValue(false);
+    await expect(sendSigningSms(deal, 'Come in to sign.')).resolves.toBe(false);
+    expect(mockSendAutomatedSms).not.toHaveBeenCalled();
   });
 
   test('a skipped send leaves the signing draft pending', async () => {

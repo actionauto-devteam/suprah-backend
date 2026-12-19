@@ -8,6 +8,7 @@ import { LeadIntakeResult, findOpenLeadForContact, submitLeadInquiry } from './l
 import { adfInquiryRequest, startNewLeadAutomations } from './leadIntakeIntegration';
 import { prepareDealersCloudCreditApp } from './dealersCloud/creditAppDetection';
 import { finishDealersCloudCreditApp } from './dealersCloud/creditAppDeal';
+import { applyImportedSmsConsent } from './smsConsent';
 import logger from '../utils/logger';
 import {
   classifyPlainEmail,
@@ -93,12 +94,22 @@ export async function processGmailMessageThroughIntake(input: {
       },
     }));
     await startNewLeadAutomations(organizationId, result).catch(() => undefined);
+    if ((result.status === 'associated' || result.status === 'duplicate') && result.leadId) {
+      await applyImportedSmsConsent({
+        organizationId,
+        phone: adf.phone,
+        rawPayload: rawBody,
+        source: prepared ? 'dealerscloud_credit_app' : 'adf',
+        leadId: result.leadId,
+      }).catch((err) => logger.warn({ err, organizationId }, '[Gmail] SMS consent was not recorded'));
+    }
     if (prepared && (result.status === 'associated' || result.status === 'duplicate') && result.leadId) {
       await finishDealersCloudCreditApp({
         organizationId,
         leadId: result.leadId,
         leadDraft: prepared.leadDraft,
         salespersonName: prepared.salespersonName,
+        rawPayload: rawBody,
       }).catch((err) => logger.warn({ err, organizationId }, '[DealersCloud] Credit app deal was not created'));
     }
     return result;

@@ -18,11 +18,11 @@ import { slaStatus, postSystemMessage, transition } from './queue';
 import { emitToStaff, emitToUser } from './realtime';
 import { toDealSummary } from './serialize';
 import { isAnalysisRunning } from './pipeline';
-import { customerStatusAutoTextEnabled, customerStatusEnabled } from './flags';
+import { customerStatusAutoTextEnabled, customerStatusEnabled, missingItemAutoTextEnabled } from './flags';
 import { isWithinSendingHours } from '../../utils/sendingWindow';
 
 let started = false;
-const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false, statusText: false, sold: false };
+const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false, statusText: false, missingItems: false, sold: false };
 
 export { AUTO_ADVANCE_SWEEP_MS };
 
@@ -122,6 +122,13 @@ async function customerStatusTextTick() {
   await mod.flushPendingCustomerStatusTexts();
 }
 
+async function missingItemTextTick() {
+  if (!missingItemAutoTextEnabled()) return;
+  if (!isWithinSendingHours()) return;
+  const mod = await import('./missingItemAutoText');
+  await mod.flushMissingItemReminders();
+}
+
 export function startDealDeskScheduler() {
   if (started || process.env.DEAL_DESK_SCHEDULER === 'off') return;
   started = true;
@@ -132,6 +139,7 @@ export function startDealDeskScheduler() {
     setInterval(() => guarded('stuck', stuckProcessingTick), 60000),
     setInterval(() => guarded('advance', advanceTick), AUTO_ADVANCE_SWEEP_MS),
     setInterval(() => guarded('statusText', customerStatusTextTick), 60000),
+    setInterval(() => guarded('missingItems', missingItemTextTick), 60000),
     setInterval(() => guarded('sold', soldTick), 60_000),
   ];
   timers.forEach((t) => (t as any).unref?.());

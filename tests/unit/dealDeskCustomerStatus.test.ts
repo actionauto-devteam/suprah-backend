@@ -63,6 +63,10 @@ jest.mock('../../src/services/communication.service', () => ({
   sendStaffAttributedSms: (...args: unknown[]) => texting.sendStaff(...args),
   sendAutomatedSms: (...args: unknown[]) => texting.sendAutomated(...args),
 }));
+jest.mock('../../src/services/smsConsent', () => ({
+  hasActiveSmsConsent: jest.fn().mockResolvedValue(true),
+  lookupSmsConsentBadge: jest.fn().mockResolvedValue({ status: 'granted', at: null, source: 'public_deal_desk' }),
+}));
 
 const FLAG = 'DEAL_DESK_CUSTOMER_STATUS';
 const AUTO = 'DEAL_DESK_CUSTOMER_STATUS_AUTO_TEXT';
@@ -734,6 +738,14 @@ describe('auto-text', () => {
     const blocked = await onCustomerStageChange(current, { stage: 'submitted', dead: null }, undefined, NOON);
     expect(blocked).toEqual({ action: 'skip', reason: 'opted_out' });
     expect(texting.sendAutomated).not.toHaveBeenCalled();
+
+    texting.isOptedOut.mockResolvedValue(false);
+    const { hasActiveSmsConsent } = jest.requireMock('../../src/services/smsConsent') as { hasActiveSmsConsent: jest.Mock };
+    hasActiveSmsConsent.mockResolvedValue(false);
+    const noConsent = await onCustomerStageChange(current, { stage: 'submitted', dead: null }, undefined, NOON);
+    expect(noConsent).toEqual({ action: 'skip', reason: 'no_consent' });
+    expect(texting.sendAutomated).not.toHaveBeenCalled();
+    hasActiveSmsConsent.mockResolvedValue(true);
   });
 });
 

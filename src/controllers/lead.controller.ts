@@ -85,6 +85,7 @@ import { submitLeadInquiry } from '../services/leadIntake.service';
 import { adfInquiryRequest, intakeHandled, startNewLeadAutomations } from '../services/leadIntakeIntegration';
 import { prepareDealersCloudCreditApp } from '../services/dealersCloud/creditAppDetection';
 import { finishDealersCloudCreditApp } from '../services/dealersCloud/creditAppDeal';
+import { applyImportedSmsConsent, lookupSmsConsentBadge } from '../services/smsConsent';
 import { processGmailMessageThroughIntake } from '../services/gmailLeadIntake';
 import { CLOSED_LEAD_SEND_MESSAGE, isClosedForManualSend } from '../utils/closedLeadGuard';
 import { clearLeadConversationEmailCache, withoutOtherLeadsEmails } from '../services/leadConversation.service';
@@ -679,12 +680,22 @@ export const receiveADF = async (req: Request, res: Response) => {
       if (intakeHandled(intake)) {
         await startNewLeadAutomations(String(orgId), intake).catch((err) =>
           logger.warn({ err, orgId }, '[ADF] New-lead automations will not run for this inquiry'));
+        if ((intake.status === 'associated' || intake.status === 'duplicate') && intake.leadId) {
+          await applyImportedSmsConsent({
+            organizationId: orgId,
+            phone: adf.phone,
+            rawPayload: xmlData,
+            source: preparedCreditApp ? 'dealerscloud_credit_app' : 'adf',
+            leadId: intake.leadId,
+          }).catch((err) => logger.warn({ err, orgId }, '[ADF] SMS consent was not recorded'));
+        }
         if (preparedCreditApp && (intake.status === 'associated' || intake.status === 'duplicate') && intake.leadId) {
           await finishDealersCloudCreditApp({
             organizationId: String(orgId),
             leadId: intake.leadId,
             leadDraft: preparedCreditApp.leadDraft,
             salespersonName: preparedCreditApp.salespersonName,
+            rawPayload: xmlData,
           }).catch((err) => logger.warn({ err, orgId }, '[DealersCloud] Credit app deal was not created'));
         }
         logger.info({ orgId, intake }, '[ADF] Inquiry received through lead intake');
@@ -770,12 +781,21 @@ export const receiveADF = async (req: Request, res: Response) => {
       return res.status(200).send('Lead already processed');
     }
 
+    await applyImportedSmsConsent({
+      organizationId: orgId,
+      phone: adf.phone,
+      rawPayload: xmlData,
+      source: preparedCreditApp ? 'dealerscloud_credit_app' : 'adf',
+      leadId: newLead._id,
+    }).catch((err) => logger.warn({ err, orgId }, '[ADF] SMS consent was not recorded'));
+
     if (preparedCreditApp) {
       await finishDealersCloudCreditApp({
         organizationId: String(orgId),
         leadId: String(newLead._id),
         leadDraft: preparedCreditApp.leadDraft,
         salespersonName: preparedCreditApp.salespersonName,
+        rawPayload: xmlData,
       }).catch((err) => logger.warn({ err, orgId }, '[DealersCloud] Credit app deal was not created'));
     }
 
@@ -1304,7 +1324,7 @@ export const getLeadById = async (req: Request, res: Response) => {
         'parsedContent threadId messageId isRead isPending channel ' +
         'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
         'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
-        'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt combinedInto openedBy splitRep'
+        'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt combinedInto openedBy splitRep smsConsent'
       )
       .lean();
 
@@ -1316,6 +1336,7 @@ export const getLeadById = async (req: Request, res: Response) => {
       channel: lead.channel,
       sourceProvider: lead.sourceProvider,
     });
+    const smsConsent = await lookupSmsConsentBadge(orgId, lead.phone).catch(() => lead.smsConsent || { status: 'unknown', at: null, source: null });
     res.json(
       new ApiResponse(200, {
         ...lead,
@@ -1324,6 +1345,7 @@ export const getLeadById = async (req: Request, res: Response) => {
         isDemoLead,
         customerArea: leadCustomerArea(lead),
         needsReplySince: leadNeedsReplySince(lead),
+        smsConsent,
       }),
     );
   } catch (error) {

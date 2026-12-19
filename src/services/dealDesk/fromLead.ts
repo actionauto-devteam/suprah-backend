@@ -10,6 +10,7 @@ import { canViewDeal, Actor, Roles } from './access';
 import { logEvent } from './queue';
 import { emitDealChanged } from './realtime';
 import { syncDealLocalityTax } from './localityTax';
+import { lookupSmsConsentBadge } from '../smsConsent';
 
 const FINISHED_STAGES = ['funded', 'cancelled'];
 const PLACEHOLDER_NAME = /^unknown$/i;
@@ -201,6 +202,11 @@ export async function startDealForLead(
     { isManager: roles.isManager },
   );
   await deal.save();
+  const consent = await lookupSmsConsentBadge(actor.orgId, lead.phone).catch(() => null);
+  if (consent) {
+    deal.smsConsent = consent;
+    await deal.save().catch(() => undefined);
+  }
   await logEvent(deal, actor, 'created', { source: 'crm', leadId: String(lead._id) });
   emitDealChanged(deal, 'created');
   return { deal, reused: false };

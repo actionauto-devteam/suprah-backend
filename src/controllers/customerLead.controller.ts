@@ -6,6 +6,7 @@ import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import User from '../models/User.model';
 import { financeApplicationExtras, financeApplicationOwner } from '../utils/financeApplicationDetails';
+import { captureSmsConsentSafe } from '../services/smsConsent';
 
 class CustomerLeadController {
   submitInquiry = asyncHandler(async (req: Request, res: Response) => {
@@ -24,6 +25,11 @@ class CustomerLeadController {
       },
       customerEmail: email || user.email,
       customerPhone: phone || user.personalInfo?.phone || '',
+    });
+    await captureSmsConsentSafe(req, {
+      organizationId,
+      phone: phone || user.personalInfo?.phone || '',
+      source: 'customer_inquiry',
     });
 
     return res.status(200).json(
@@ -63,6 +69,12 @@ class CustomerLeadController {
       residence: extras.residence,
       reference: extras.reference,
       tradeIn: extras.tradeIn,
+    });
+
+    await captureSmsConsentSafe(req, {
+      organizationId,
+      phone: personalInfo?.phone || user.personalInfo?.phone || '',
+      source: 'customer_finance',
     });
 
     logger.info({ appId: app._id, customerId: owner.customerId, submittedBy: owner.submittedBy }, 'Finance application submitted successfully');
