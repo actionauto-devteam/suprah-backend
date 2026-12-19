@@ -263,6 +263,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     income: totalMonthlyIncome(income) || undefined,
     monthlyDebt: has(ca.monthlyDebt) ? Number(ca.monthlyDebt) : 0,
     housingPayment: has(ca.housingPayment) ? Number(ca.housingPayment) : 0,
+    firstTimeBuyer: !!(fs.firstTimeBuyer || fs.isFirstTimeBuyer || ca.isFirstTimeBuyer),
     now,
   };
   const asText = (value: unknown) => (typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim());
@@ -377,6 +378,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
       dtiInputsKnown,
       useLenderRules,
       target: opts.backendTarget,
+      creditScore: score ?? null,
     });
     matches = applied.matches;
     doesntQualify = useLenderRules || applied.doesntQualify.length ? applied.doesntQualify : undefined;

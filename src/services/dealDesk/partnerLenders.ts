@@ -877,6 +877,79 @@ const ridgeline: LenderProgram = {
   source: 'Ridgeline_Federal_Credit_Union.pdf',
 };
 
+/* ───────────────────────── 20. UCCU ─────────────────────────
+ * Main program only. The subprime program and the college-grad program
+ * have limits on the sheet but no subprime rate grid, and the lender
+ * model holds one program per lender, so those two are notes.
+ */
+const uccu: LenderProgram = (() => {
+  const cols: TermCol[] = [{ maxTerm: 63 }, { minTerm: 64, maxTerm: 75 }, { minTerm: 76, maxTerm: 84 }];
+  const band = (label: string, minScore: number, maxScore: number | undefined, rowsForBand: { maxLtv?: number; rates: number[] }[]): LenderTier => ({
+    label,
+    minScore,
+    maxScore,
+    rates: rowsForBand.flatMap((row) => rows(cols, row.rates, { minYear: 2011, maxYear: 2026, ...(row.maxLtv != null ? { maxLtv: row.maxLtv } : {}) })),
+  });
+  return {
+    partnerKey: 'uccu',
+    name: 'UCCU',
+    type: 'credit_union',
+    effectiveDate: '2026-12-11',
+    scoreModel: 'TransUnion Vantage 4',
+    minScore: 560,
+    maxTerm: 84,
+    maxOtdLtv: 150,
+    processingFee: 75,
+    tiers: [
+      band('A+ (760+)', 760, undefined, [
+        { maxLtv: 120, rates: [5.49, 5.74, 6.49] },
+        { maxLtv: 130, rates: [5.74, 5.99, 6.74] },
+      ]),
+      band('A (720–759)', 720, 759, [
+        { maxLtv: 120, rates: [5.74, 5.99, 6.74] },
+        { maxLtv: 125, rates: [5.99, 6.24, 6.99] },
+      ]),
+      band('B (680–719)', 680, 719, [
+        { maxLtv: 110, rates: [6.74, 6.99, 7.74] },
+        { maxLtv: 120, rates: [6.99, 7.24, 7.99] },
+      ]),
+      band('C (620–679)', 620, 679, [{ maxLtv: 100, rates: [8.74, 8.99, 9.74] }]),
+      // Advance is case-by-case on the sheet, so no LTV cap is stored.
+      band('D (560–619)', 560, 619, [{ rates: [11.99, 12.24, 12.99] }]),
+      band('Q (no score)', 0, 0, [{ maxLtv: 90, rates: [11.99, 12.24, 12.99] }]),
+    ],
+    rateAdds: [
+      { label: 'Model year 2011–2018, up to 63 mo', add: 1.25, maxYear: 2018, maxTerm: 63, group: 'uccu-year' },
+      { label: 'Model year 2011–2018, 64–84 mo', add: 1.5, maxYear: 2018, minTerm: 64, group: 'uccu-year' },
+    ],
+    flats: [
+      { label: 'First-time buyer 1%', firstTimeBuyer: true, pct: 1 },
+      { label: '720+, 2019+, under 100k mi', minScore: 720, minYear: 2019, maxMileage: 99999, pct: 2.25 },
+      { label: '680+, 2019+, under 100k mi', minScore: 680, minYear: 2019, maxMileage: 99999, pct: 1.5 },
+      { label: '620+, 2017+, under 125k mi', minScore: 620, minYear: 2017, maxMileage: 125000, pct: 1 },
+    ],
+    flatMax: 1600,
+    flatMinAmount: 10000,
+    valuation: 'Pacific NW J.D. Power Retail. No CPO add. Max out-the-door advance 150% LTV.',
+    notes: [
+      'Main program DTI is not on the sheet — credit union default 43% applies',
+      'A+ backend max $4,500 warranty + $1,000 GAP; A $4,000 + $1,000 GAP; B $3,500 + $1,000 GAP; C $3,000 + $1,000 GAP',
+      'D advance and backend are case-by-case; Q advance is 80–90%',
+      'Funding discounts, not applied to the quoted rate: −0.25% UCCU Elevated Checking, −0.25% ACH',
+      'Rate match with America First, Mountain America, Cyprus, Goldenwest, and Canyon View',
+      '$75 processing fee per funded loan, short-funded, not on the contract',
+      'No flat at 619 or below, 2016 or older, or over 125,000 miles',
+      'Dealer score may be used case-by-case for at most a 1-tier bump',
+      'Membership: family, Financial Fitness Association, or $10 new-member fee — no separate membership check',
+      'Out-of-state buyers accepted',
+      'Not accepted: ITIN, cash-out, power of attorney, business loans, trust accounts',
+      'Subprime program (rates not printed): scores to 560, 1.50% flat, backend up to $5,000, max 84 months, vehicle age 11, $60,000 before backend / $65,000 after, 150,000 miles, DTI 50%, PTI 18%. Term limits: ≤48 mo 11 yrs/150k; 49–60 11 yrs/125k; 61–72 9 yrs/100k; 73–75 6 yrs/100k; 76–84 4 yrs/60k. Apps valid 30 days, first payment within 45 days. No fully electric, motorcycles, commercial, or branded/salvage. No rate match. Modeled as limits only.',
+      'College grad program: TransUnion Classic 08, max front end $35,000, max backend $3,000, 90–100% LTV, bachelor’s or master’s within 4 years. Stored as a note — the lender model has one program per lender.',
+    ],
+    source: 'UCCU_Indirect_Auto_Rate_Sheet_2026-12-11',
+  };
+})();
+
 export const PARTNER_LENDERS: LenderProgram[] = [
   alpine,
   americaFirst,
@@ -897,4 +970,5 @@ export const PARTNER_LENDERS: LenderProgram[] = [
   macu,
   oe,
   ridgeline,
+  uccu,
 ];

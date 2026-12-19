@@ -50,6 +50,10 @@ export interface RateAdd {
   minMileage?: number;
   /** Applies when front-end LTV > minLtv. */
   minLtv?: number;
+  /** Applies when the priced term is at least this many months. */
+  minTerm?: number;
+  /** Applies when the priced term is at most this many months. */
+  maxTerm?: number;
   /**
    * Adds in the same group are alternatives (only the largest applies, e.g.
    * an age/mileage ladder); adds in different groups stack.
@@ -80,6 +84,8 @@ export interface FlatRule {
   maxMileage?: number;
   minMileage?: number;
   minTerm?: number;
+  /** When set, the rule applies only if the buyer is or is not a first-time buyer. */
+  firstTimeBuyer?: boolean;
   /** % of amount financed. */
   pct?: number;
   /** Fixed dollar flat (instead of pct). */
@@ -108,6 +114,11 @@ export interface LenderProgram {
   minTerm?: number;
   maxTerm?: number;
   maxDti?: number;
+  /**
+   * Overrides the type default. `none` means no cap and no bank guide.
+   * Credit unions otherwise soft-cap at 43% when the sheet has no cap.
+   */
+  dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none';
   maxPti?: number;
   maxOtdLtv?: number;
   maxRate?: number;
