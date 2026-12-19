@@ -130,7 +130,7 @@ export function dealSeedFromLead(
       address: addressOf(lead, customer),
       leadId: lead?._id,
     }),
-    worksheet: compact({ leadSource: text(lead?.source, 80) }),
+    worksheet: compact({ leadSource: text(lead?.source, 80), sourceProvider: text(lead?.sourceProvider, 80) }),
     vehicle,
     fourSquare: compact({
       salePrice: vehicle.price,
@@ -149,7 +149,7 @@ export async function startDealForLead(
   if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
   const orgIds = orgIdVariants(actor.orgId);
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIds } })
-    .select('firstName lastName email identityEmailExcluded phone address source vehicle vehicleId customerId customerLink.status')
+    .select('firstName lastName email identityEmailExcluded phone address source sourceProvider vehicle vehicleId customerId customerLink.status')
     .lean();
   if (!lead) throw new ApiError(404, 'Lead not found');
 

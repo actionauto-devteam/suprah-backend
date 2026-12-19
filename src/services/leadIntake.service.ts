@@ -33,6 +33,7 @@ import { CONFIRM_KEYWORDS, RESCHEDULE_KEYWORDS, isSmsKeyword, normalizeSmsComman
 import { isCourtesyReply, thanksAddressee } from '../utils/courtesyReply';
 import { leadDisplayName } from './leadMessageNotice.service';
 import { notifyLeadPeople } from './leadNoticeRouting.service';
+import { chooseCreditAppLead } from './dealersCloud/creditAppDetection';
 
 export const LEAD_INTAKE_MAX_ATTEMPTS = 5;
 
@@ -58,7 +59,7 @@ class RetryableIntakeError extends Error {
 const RESERVED_DRAFT_FIELDS = new Set([
   '_id', 'organizationId', 'sourceInquiryId', 'intakeSlots', 'inquiryCount', 'lastInquiryAt', 'intakeIdentity',
   'customerId', 'customerLink', 'normalizedPhone', 'normalizedEmail', 'statusHistory', 'notes', 'announced',
-  'customerArea',
+  'customerArea', 'dealersCloudCreditApp', 'dealersCloudSalespersonName',
 ]);
 
 const AUTO_REPLY_PATTERNS = [
@@ -524,13 +525,39 @@ export async function processLeadInquiry(eventId: unknown): Promise<LeadIntakeRe
         emitToOrg(organizationId, 'lead:update', { leadId: closedLeadId });
         return { status: 'dismissed', inquiryId, reason: 'courtesy_reply_after_close' } as LeadIntakeResult;
       }
-      const decision = closedLeadId
+      let decision = closedLeadId
         ? { ...decided, action: 'review' as const, reason: 'sms_after_lead_closed' }
         : event.kind === 'email_reply' && decided.action === 'create'
           ? { ...decided, action: 'review' as const, reason: 'reply_without_open_lead' }
           : event.intentAssurance === 'unconfirmed' && decided.action === 'create' && decided.previousLeadIds.length
             ? { ...decided, action: 'review' as const, reason: 'email_after_lead_closed' }
             : decided;
+
+      // A credit app that shares an email or phone with an open lead is merged only
+      // when the applicant's name matches. A co-applicant on a family email goes to
+      // review instead of being attached to the other person's lead.
+      if (event.leadDraft?.dealersCloudCreditApp && decision.action === 'append') {
+        const openIds = [...new Set([...(decision.candidateLeadIds || []), ...(decision.leadId ? [decision.leadId] : [])])];
+        if (openIds.length) {
+          const named: any[] = await Lead.find({ _id: { $in: openIds }, organizationId })
+            .select('firstName lastName createdAt')
+            .lean();
+          const choice = chooseCreditAppLead(
+            event.contact || {},
+            named.map((lead) => ({
+              leadId: String(lead._id),
+              firstName: lead.firstName,
+              lastName: lead.lastName,
+              createdAt: lead.createdAt,
+            })),
+          );
+          if (choice.action === 'review') {
+            decision = { ...decision, action: 'review', reason: choice.reason, leadId: undefined };
+          } else if (choice.action === 'append') {
+            decision = { ...decision, action: 'append', leadId: choice.leadId, reason: 'credit_app_name_match' };
+          }
+        }
+      }
 
       const sameRequest = await findSameRequestInquiry(
         organizationId,

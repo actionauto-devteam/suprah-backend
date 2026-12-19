@@ -30,9 +30,10 @@ export function adfInquiryRequest(input: {
   sourceIds?: InquirySourceIds;
   leadDraft: Record<string, unknown>;
   contextLeadId?: unknown;
+  sourceProvider?: string;
 }): LeadIntakeRequest {
   const adf = input.adf;
-  const provider = adf.provider || adf.vendor || '';
+  const provider = input.sourceProvider || adf.provider || adf.vendor || '';
   const vehicle = vehicleFromAdf(adf.vehicle);
   const keyInput = { provider, email: adf.email, phone: adf.phone, vehicle, comments: adf.comments };
   const address = postalAddressLine(adf.rawFields);

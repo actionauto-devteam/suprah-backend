@@ -1,0 +1,31 @@
+<?xml version="1.0"?>
+<?adf version="1.0"?>
+<adf>
+  <prospect status="new">
+    <id sequence="1" source="CarGurus">CG-55</id>
+    <requestdate>2026-12-16T09:00:00-07:00</requestdate>
+    <vehicle interest="buy" status="used">
+      <year>2021</year>
+      <make>Ford</make>
+      <model>F-150</model>
+      <vin>1FTEW1EP5MFA00001</vin>
+      <stock>F2104</stock>
+    </vehicle>
+    <customer>
+      <contact>
+        <name part="first">Pat</name>
+        <name part="last">Lee</name>
+        <email>pat.lee@example.com</email>
+        <phone type="voice">801-555-0199</phone>
+      </contact>
+      <comments>Is this truck still available? I may want financing later, not a credit application yet.</comments>
+    </customer>
+    <vendor>
+      <vendorname>Example Motors</vendorname>
+    </vendor>
+    <provider>
+      <name part="full">CarGurus</name>
+      <service>Vehicle Lead</service>
+    </provider>
+  </prospect>
+</adf>

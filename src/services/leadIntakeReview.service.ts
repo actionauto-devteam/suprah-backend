@@ -427,6 +427,14 @@ export async function resolveLeadReview(input: {
 
   await runInquirySideEffects(current._id).catch((err) =>
     logger.warn({ err, inquiryId: input.inquiryId }, '[LeadReview] Follow-up work will be retried by the recovery sweep'));
+  if (finalLeadId && input.resolution !== 'not_customer_inquiry' && claimed.leadDraft?.dealersCloudCreditApp) {
+    const { finishDealersCloudCreditApp } = await import('./dealersCloud/creditAppDeal');
+    await finishDealersCloudCreditApp({
+      organizationId,
+      leadId: finalLeadId,
+      leadDraft: claimed.leadDraft as Record<string, unknown>,
+    }).catch((err) => logger.warn({ err, inquiryId: input.inquiryId }, '[DealersCloud] Credit app deal was not created'));
+  }
   emitToOrg(organizationId, 'lead:review', { inquiryId: String(current._id), resolved: true });
   if (finalLeadId) emitToOrg(organizationId, 'lead:update', { leadId: finalLeadId });
   return { inquiryId: String(current._id), resolution, leadId: finalLeadId };

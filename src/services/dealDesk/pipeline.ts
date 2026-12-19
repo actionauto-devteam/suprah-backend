@@ -16,7 +16,9 @@ import { analyzeDeal } from './analysis';
 import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage } from './queue';
+import { multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { vehicleLabel } from './serialize';
+import { tradeTotals } from './trades';
 import { emitToUser } from './realtime';
 
 const running = new Set<string>();
@@ -122,10 +124,11 @@ async function runPipeline(dealId: string, actor: Actor) {
     employmentMonths: working.creditApp?.employmentMonths,
     residenceMonths: working.creditApp?.residenceMonths,
     housingStatus: working.creditApp?.housingStatus,
-    tradeIn: !!working.tradeIn?.present,
+    tradeIn: multiTradeEnabled() ? tradeTotals(working).count > 0 : !!working.tradeIn?.present,
     downPayment: working.fourSquare?.downPayment,
     desiredPayment: working.fourSquare?.desiredPayment,
     cashDeal: working.fourSquare?.purchaseType === 'cash',
+    ...(purchaseContractEnabled() && working.fourSquare?.purchaseType === 'purchase_contract' ? { purchaseContract: true } : {}),
     paymentMethod: working.fourSquare?.downPaymentMethod,
   });
 

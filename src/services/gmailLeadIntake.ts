@@ -6,6 +6,9 @@ import { LEAD_SOURCE } from '../constants/leadSource';
 import { activeLeadStores, resolveLeadStore, storeForStock } from '../utils/leadStore';
 import { LeadIntakeResult, findOpenLeadForContact, submitLeadInquiry } from './leadIntake.service';
 import { adfInquiryRequest, startNewLeadAutomations } from './leadIntakeIntegration';
+import { prepareDealersCloudCreditApp } from './dealersCloud/creditAppDetection';
+import { finishDealersCloudCreditApp } from './dealersCloud/creditAppDeal';
+import logger from '../utils/logger';
 import {
   classifyPlainEmail,
   emailMessageIdOf,
@@ -68,17 +71,36 @@ export async function processGmailMessageThroughIntake(input: {
   };
 
   if (adfData) {
-    const vehicleContext = await resolveLeadStore(organizationId, adfData.vehicle).catch(() => null);
+    const prepared = prepareDealersCloudCreditApp({ adf: adfData, subject, body: rawBody });
+    const adf = prepared?.adf ?? adfData;
+    const vehicleContext = await resolveLeadStore(organizationId, adf.vehicle).catch(() => null);
     const result = await submitLeadInquiry(adfInquiryRequest({
       organizationId,
-      adf: adfData,
+      adf,
       receivedAt,
       channel,
       source: LEAD_SOURCE.THIRD_PARTY_LEAD,
+      sourceProvider: prepared?.sourceProvider,
       sourceIds,
-      leadDraft: { ...baseDraft, vehicle: adfData.vehicle, vehicleId: vehicleContext?.vehicleId, location: vehicleContext?.location },
+      leadDraft: {
+        ...baseDraft,
+        vehicle: adf.vehicle,
+        vehicleId: vehicleContext?.vehicleId,
+        location: vehicleContext?.location,
+        ...(prepared?.leadDraft || {}),
+        body: prepared?.body ?? rawBody,
+        parsedContent: adf.parsedContent,
+      },
     }));
     await startNewLeadAutomations(organizationId, result).catch(() => undefined);
+    if (prepared && (result.status === 'associated' || result.status === 'duplicate') && result.leadId) {
+      await finishDealersCloudCreditApp({
+        organizationId,
+        leadId: result.leadId,
+        leadDraft: prepared.leadDraft,
+        salespersonName: prepared.salespersonName,
+      }).catch((err) => logger.warn({ err, organizationId }, '[DealersCloud] Credit app deal was not created'));
+    }
     return result;
   }
 

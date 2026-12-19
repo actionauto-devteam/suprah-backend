@@ -181,15 +181,19 @@ test('cash deal: no lenders, no credit requirements, only the license is require
   assert.ok(!a.flags.some((f) => f.level === 'block'), 'nothing blocks approval');
 });
 
-test('cash deal: submit asks for the payment method, not the credit app', () => {
+test('submit needs a name, a phone or email, and a salesperson — not the credit packet', () => {
   const d: any = baseDeal();
   d.customer = { firstName: 'Ana', lastName: 'Reyes', phone: '8015550142' };
+  d.salesperson = { id: 'sp', name: 'Sam' };
   d.fourSquare = { ...d.fourSquare, purchaseType: 'cash' };
   d.creditApp = {};
-  d.documents = [{ kind: 'drivers_license' }];
-  const p1: string[] = submitProblems(d, true);
-  assert.ok(p1.some((x) => /Payment method/.test(x)));
-  assert.ok(!p1.some((x) => /income|authorization|credit app/i.test(x)), p1.join(', '));
-  d.fourSquare.downPaymentMethod = 'cash';
+  d.documents = [];
+  d.vehicle = {};
+  // Cash payment method, vehicle, price, and the license are gaps for F&I, not a submit block.
   assert.deepEqual(submitProblems(d, true), []);
+  delete d.customer.phone;
+  assert.deepEqual(submitProblems(d, true), ['Customer phone or email']);
+  d.customer.email = 'ana@example.com';
+  d.customer.firstName = '';
+  assert.deepEqual(submitProblems(d, true), ['Customer name']);
 });

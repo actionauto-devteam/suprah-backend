@@ -93,6 +93,8 @@ export interface IDealDeskDeal extends Document {
     dealDate?: Date;
     salesRepName?: string;
     leadSource?: string;
+    /** Provider behind the lead (DealersCloud, a credit app, …). Not a stage. */
+    sourceProvider?: string;
     appointmentSet?: boolean;
     walkaroundVideoSent?: boolean;
     deliveryToday?: boolean;
@@ -147,6 +149,8 @@ export interface IDealDeskDeal extends Document {
     trim?: string;
     color?: string;
     mileage?: number;
+    /** First trade's appraised value. Written only while multi-trade is on. */
+    acv?: number;
     allowance?: number;
     desiredValue?: number;
     payoff?: number;
@@ -154,6 +158,27 @@ export interface IDealDeskDeal extends Document {
     payoffGoodThrough?: Date;
     lienholder?: string;
   };
+  /**
+   * Extra trade-ins. Absent on older deals — those still use `tradeIn`.
+   * No default, so a missing array is not stored as [] and cannot hide a
+   * legacy trade. Written only while DEAL_DESK_MULTI_TRADE is on.
+   */
+  trades?: {
+    vin?: string;
+    year?: number;
+    make?: string;
+    model?: string;
+    trim?: string;
+    color?: string;
+    mileage?: number;
+    acv?: number;
+    allowance?: number;
+    desiredValue?: number;
+    payoff?: number;
+    payoffPerDiem?: number;
+    payoffGoodThrough?: Date;
+    lienholder?: string;
+  }[];
   fourSquare: {
     salePrice?: number;
     docFee?: number;
@@ -163,7 +188,13 @@ export interface IDealDeskDeal extends Document {
     backendProducts?: number;
     desiredPayment?: number;
     desiredTerm?: number;
-    purchaseType?: 'cash' | 'finance';
+    purchaseType?: 'cash' | 'finance' | 'purchase_contract';
+    /** In-house contract APR (percent). Used when purchase type is purchase_contract. */
+    rate?: number;
+    /** In-house contract term in months. */
+    term?: number;
+    /** In-house contract monthly payment. */
+    monthlyPayment?: number;
     downPaymentWhen?: string;
     downPaymentMethod?: 'cash' | 'personal_check' | 'cashiers_check' | 'card';
     priceComments?: string;
@@ -238,6 +269,15 @@ export interface IDealDeskDeal extends Document {
   /** Deposit taken during Working / Deposit. */
   deposit?: { amount?: number; method?: string; receivedAt?: Date | null; receivedBy?: { id?: Types.ObjectId; name?: string } | null; note?: string };
   depositRequested?: boolean;
+  /** DealersCloud credit-app identity. The id is unique per organization when present. */
+  externalRefs?: {
+    dealersCloud?: {
+      id?: string;
+      source?: string;
+      provider?: string;
+      leadType?: string;
+    };
+  };
   lastActivityAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -345,6 +385,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       dealDate: Date,
       salesRepName: String,
       leadSource: String,
+      sourceProvider: String,
       appointmentSet: Boolean,
       walkaroundVideoSent: Boolean,
       deliveryToday: Boolean,
@@ -398,12 +439,37 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       trim: String,
       color: String,
       mileage: Number,
+      acv: Number,
       allowance: Number,
       desiredValue: Number,
       payoff: Number,
       payoffPerDiem: Number,
       payoffGoodThrough: Date,
       lienholder: String,
+    },
+    trades: {
+      type: [
+        new Schema(
+          {
+            vin: { type: String, trim: true, uppercase: true },
+            year: Number,
+            make: String,
+            model: String,
+            trim: String,
+            color: String,
+            mileage: Number,
+            acv: Number,
+            allowance: Number,
+            desiredValue: Number,
+            payoff: Number,
+            payoffPerDiem: Number,
+            payoffGoodThrough: Date,
+            lienholder: String,
+          },
+          { _id: true },
+        ),
+      ],
+      default: undefined,
     },
     fourSquare: {
       salePrice: Number,
@@ -414,7 +480,10 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       backendProducts: Number,
       desiredPayment: Number,
       desiredTerm: Number,
-      purchaseType: { type: String, enum: ['cash', 'finance'] },
+      purchaseType: { type: String, enum: ['cash', 'finance', 'purchase_contract'] },
+      rate: Number,
+      term: Number,
+      monthlyPayment: Number,
       downPaymentWhen: String,
       downPaymentMethod: { type: String, enum: ['cash', 'personal_check', 'cashiers_check', 'card'] },
       priceComments: String,
@@ -511,12 +580,30 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       default: undefined,
     },
     depositRequested: Boolean,
+    externalRefs: {
+      dealersCloud: {
+        id: { type: String, trim: true },
+        source: { type: String, trim: true },
+        provider: { type: String, trim: true },
+        leadType: { type: String, trim: true },
+      },
+    },
     lastActivityAt: { type: Date, default: Date.now },
   },
   { timestamps: true, collection: 'dealdesk_deals' },
 );
 
 DealDeskDealSchema.index({ organizationId: 1, dealNumber: 1 }, { unique: true });
+// Partial unique index: only documents that already store a string id are included.
+// Existing deals have no dealersCloud id, so building this index does not reject them.
+DealDeskDealSchema.index(
+  { organizationId: 1, 'externalRefs.dealersCloud.id': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'externalRefs.dealersCloud.id': { $type: 'string' } },
+    name: 'deal_org_dealerscloud_id_unique',
+  },
+);
 DealDeskDealSchema.index({ organizationId: 1, stage: 1, stageEnteredAt: 1 });
 DealDeskDealSchema.index({ organizationId: 1, 'dead.at': -1 });
 DealDeskDealSchema.index({ organizationId: 1, 'salesperson.id': 1, createdAt: -1 });

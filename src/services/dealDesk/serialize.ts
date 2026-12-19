@@ -3,7 +3,10 @@
  * never leave the server.
  */
 import { STAGE_LABELS } from './constants';
+import { creditAppReceived, missingItems } from './completeness';
+import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
 import { maskSsn } from './pii';
+import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -40,6 +43,77 @@ export function stageLabelOf(stage: string, closedAs?: string | null): string {
   return STAGE_LABELS[stage as keyof typeof STAGE_LABELS] || stage || '';
 }
 
+function finiteOrNull(value: unknown): number | null {
+  const n = typeof value === 'string' ? Number(value) : (value as number);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** One trade, shaped for the queue, the workspace, and deal:upsert. */
+export function tradeDTO(t: DealTrade, index: number) {
+  return {
+    id: t._id ? String(t._id) : null,
+    index,
+    label: vehicleLabel(t),
+    vin: t.vin || null,
+    year: t.year ?? null,
+    make: t.make || null,
+    model: t.model || null,
+    trim: t.trim || null,
+    color: t.color || null,
+    mileage: t.mileage ?? null,
+    acv: t.acv ?? null,
+    allowance: t.allowance ?? null,
+    /** Number added into the trade total: allowance when set, otherwise ACV. */
+    value: tradeCredit(t),
+    desiredValue: t.desiredValue ?? null,
+    payoff: t.payoff ?? null,
+    payoffPerDiem: t.payoffPerDiem ?? null,
+    payoffGoodThrough: t.payoffGoodThrough || null,
+    lienholder: t.lienholder || null,
+  };
+}
+
+/**
+ * Extra summary fields. Empty object while the flags are off, so the keys
+ * are absent and existing clients see the same payload they do today.
+ */
+function flagFields(d: any): Record<string, unknown> {
+  const extra: Record<string, unknown> = {};
+  if (multiTradeEnabled()) {
+    const totals = tradeTotals(d);
+    extra.trades = totals.trades.map(tradeDTO);
+    extra.tradeCount = totals.count;
+    extra.tradeValue = totals.allowance;
+    extra.tradePayoff = totals.payoff;
+    extra.netTradeEquity = totals.net;
+  }
+  if (isPurchaseContract(d)) {
+    const fs = d.fourSquare || {};
+    extra.contract = {
+      rate: finiteOrNull(fs.rate),
+      term: finiteOrNull(fs.term),
+      monthlyPayment: finiteOrNull(fs.monthlyPayment),
+      downPayment: finiteOrNull(fs.downPayment),
+      amountFinanced: finiteOrNull(d.analysis?.amountFinanced),
+    };
+  }
+  return extra;
+}
+
+function exposedTradeIn(tradeIn: any) {
+  const src = tradeIn || {};
+  if (multiTradeEnabled() || src.acv === undefined) return src;
+  const { acv: _acv, ...rest } = src;
+  return rest;
+}
+
+function exposedFourSquare(fourSquare: any) {
+  const src = fourSquare || {};
+  if (purchaseContractEnabled() || (src.rate === undefined && src.term === undefined && src.monthlyPayment === undefined)) return src;
+  const { rate: _rate, term: _term, monthlyPayment: _monthlyPayment, ...rest } = src;
+  return rest;
+}
+
 export function toDealSummary(d: any) {
   const best = (d.lenderMatches || []).find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
@@ -48,6 +122,10 @@ export function toDealSummary(d: any) {
     id: String(d._id),
     dealNumber: d.dealNumber,
     source: d.source,
+    /** True for a DealersCloud lead or a credit-application source. Drives the "Credit app received" badge. */
+    creditAppReceived: creditAppReceived(d),
+    /** Gaps still open on this deal. Each entry leaves the list once that item is saved. */
+    missingItems: missingItems(d),
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
     closedAs: d.closedAs || null,
@@ -83,6 +161,7 @@ export function toDealSummary(d: any) {
     createdAt: d.createdAt,
     updatedAt: d.updatedAt,
     lastActivityAt: d.lastActivityAt,
+    ...flagFields(d),
   };
 }
 
@@ -96,8 +175,8 @@ export function toDealDetail(d: any) {
     customer: plain.customer || {},
     coBuyer: plain.coBuyer || {},
     vehicle: plain.vehicle || {},
-    tradeIn: plain.tradeIn || {},
-    fourSquare: plain.fourSquare || {},
+    tradeIn: exposedTradeIn(plain.tradeIn),
+    fourSquare: exposedFourSquare(plain.fourSquare),
     creditApp: { ...creditApp, ssnMasked: maskSsn(creditApp.ssnLast4), hasFullSsn: !!_drop },
     documents: (plain.documents || []).map((doc: any) => ({
       id: String(doc._id),

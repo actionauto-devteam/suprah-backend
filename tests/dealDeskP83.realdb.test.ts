@@ -161,7 +161,8 @@ describe('Start Deal from a CRM lead', () => {
     expect(deal.fourSquare.salePrice).toBeUndefined();
     expect(deal.customer.address).toEqual({ street: '77 Lead St, Lehi' });
     expect(deal.customer.dob).toBeUndefined();
-    expect(res.body.data.permissions).toMatchObject({ edit: true, submit: true });
+    expect(deal.stage).toBe('submitted');
+    expect(res.body.data.permissions).toMatchObject({ edit: true, submit: false });
 
     const deletedCar = await Vehicle.create({ organizationId: ORG, vin: '1FTFW1E50MFA54321', year: 2021, make: 'Ford', modelName: 'F-150', stockNumber: 'L7002', price: 40995, isDeleted: true });
     const gone = await makeLead({ firstName: 'Del', lastName: 'Eted', phone: '+18015550189', vehicleId: deletedCar._id, vehicle: { year: '2021', make: 'Ford', model: 'F-150', stock: 'L7002' } });
@@ -170,13 +171,44 @@ describe('Start Deal from a CRM lead', () => {
     expect(goneRes.body.data.deal.vehicle).toEqual({ year: 2021, make: 'Ford', model: 'F-150', stockNumber: 'L7002' });
   });
 
-  test('a Finance Manager who opens another rep’s draft is told they cannot edit it', async () => {
+  test('a Finance Manager who opens another rep’s deal reuses the one already on the desk', async () => {
     const lead = await makeLead({ firstName: 'Fin', lastName: 'Check', phone: '+18015550190' });
     const created = await as('rep').post(`/deals/from-lead/${lead._id}`).send({});
     expect(created.status).toBe(201);
+    expect(created.body.data.deal.stage).toBe('submitted');
     const fm = await as('fm').post(`/deals/from-lead/${lead._id}`).send({});
     expect(fm.status).toBe(200);
-    expect(fm.body.data).toMatchObject({ reused: true, deal: { id: created.body.data.deal.id, stage: 'draft' }, permissions: { edit: false } });
+    expect(fm.body.data).toMatchObject({ reused: true, deal: { id: created.body.data.deal.id, stage: 'submitted' }, permissions: { edit: true } });
+  });
+
+  test('a named lead is submitted once, gaps are listed, and a DealersCloud lead is badged', async () => {
+    const lead = await makeLead({
+      firstName: 'Dana',
+      lastName: 'Ready',
+      email: 'dana.ready@example.com',
+      phone: '',
+      source: 'Third-Party Lead',
+      sourceProvider: 'DealersCloud',
+      vehicle: {},
+    });
+    const res = await as('rep').post(`/deals/from-lead/${lead._id}`).send({});
+    expect(res.status).toBe(201);
+    expect(res.body.data.reused).toBe(false);
+    const deal = res.body.data.deal;
+    expect(deal.stage).toBe('submitted');
+    expect(deal.creditAppReceived).toBe(true);
+    expect(deal.worksheet).toMatchObject({ leadSource: 'Third-Party Lead', sourceProvider: 'DealersCloud' });
+    const codes = deal.missingItems.map((item: { code: string }) => item.code);
+    expect(codes).toEqual(expect.arrayContaining(['vehicle', 'stock_number', 'sale_price', 'gross_monthly_income', 'credit_authorization', 'credit_app', 'drivers_license']));
+    expect(codes).not.toEqual(expect.arrayContaining(['customer_name', 'customer_contact', 'salesperson']));
+    const stock = deal.missingItems.find((item: { code: string }) => item.code === 'stock_number');
+    expect(stock).toMatchObject({ blocksSubmit: false, blocksFi: false });
+    const income = deal.missingItems.find((item: { code: string }) => item.code === 'gross_monthly_income');
+    expect(income).toMatchObject({ blocksSubmit: false, blocksFi: true });
+    const again = await as('rep').post(`/deals/from-lead/${lead._id}`).send({});
+    expect(again.status).toBe(200);
+    expect(again.body.data).toMatchObject({ reused: true, deal: { id: deal.id, stage: 'submitted' } });
+    expect(await DealDeskDeal.countDocuments({ 'customer.leadId': lead._id })).toBe(1);
   });
 
   test('a lead from another dealership or a bad id is not found', async () => {
