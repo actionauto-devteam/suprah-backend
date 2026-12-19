@@ -34,6 +34,7 @@ export interface ICrmUser extends Document {
   isOffboarded: boolean;
   offboardedAt?: Date;
   isSystem: boolean;
+  isBot: boolean;
   locationConsent?: {
     granted: boolean;
     grantedAt?: Date;
@@ -182,6 +183,11 @@ const CrmUserSchema = new Schema<ICrmUser>(
       default: null,
     },
     isSystem: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    isBot: {
       type: Boolean,
       default: false,
       index: true,

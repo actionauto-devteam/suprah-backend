@@ -492,6 +492,24 @@ cron.schedule(config.sync.schedule, async () => {
 });
 ```
 
+### SupraSpace agent webhook
+
+Optional. Delivery stays idle until the URL and secret are both set. The bot
+endpoints return 503 until the bot token is set. Names only; do not commit values.
+
+```bash
+# Unset or empty keeps the webhook enabled. false, 0, off, or no disables it.
+SUPRASPACE_AGENT_WEBHOOK=
+SUPRASPACE_AGENT_WEBHOOK_URL=
+SUPRASPACE_AGENT_WEBHOOK_SECRET=
+SUPRASPACE_AGENT_WEBHOOK_CHANNELS=
+SUPRASPACE_AGENT_BOT_NAME=
+SUPRASPACE_AGENT_BOT_TOKEN=
+```
+
+See [SupraSpace agent webhook](../supraspace-agent-webhook.md) for the
+`X-Hub-Signature-256` signature, payload, and bot routes.
+
 ## Configuration Validation
 
 All variables validated at startup (`src/config/index.ts:9-78`):

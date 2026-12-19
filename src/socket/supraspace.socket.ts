@@ -219,7 +219,7 @@ export function initSupraSpaceSocket(server: HttpServer): IOServer {
     // Distinct from the plain connected/disconnected boolean above.
     socket.on('presence:status_request', async () => {
       try {
-        const roster = await CrmUser.find({ organizationId: user.organizationId, isActive: true })
+        const roster = await CrmUser.find({ organizationId: user.organizationId, isActive: true, isBot: { $ne: true } })
           .select('_id email')
           .lean();
         const presenceMap = await resolvePresenceForCrmRoster(roster);
