@@ -1157,6 +1157,9 @@ export const listMessages = asyncHandler(async (req: Request, res: Response) => 
 
 export const postMessage = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor } = await loadDeal(req);
+  // Mentions are optional. A bad or missing list must not reject the message;
+  // the body is the only required field, same as before.
+  const raw = (req.body || {}) as { mentions?: unknown };
   const { body } = z.object({ body: z.string().trim().min(1).max(2000) }).parse(req.body || {});
   const msg = await DealDeskMessage.create({
     organizationId: deal.organizationId,
@@ -1172,6 +1175,16 @@ export const postMessage = asyncHandler(async (req: Request, res: Response) => {
   const notify = new Set([deal.salesperson?.id, deal.reviewer?.id, deal.financeManager?.id].filter(Boolean).map(String));
   notify.delete(actor.id);
   for (const uid of notify) emitToUser(uid, 'deal:mention', { dealId: String(deal._id), dealNumber: deal.dealNumber, from: actor.name, preview: body.slice(0, 120) });
+  // Loaded after the message is saved. Import and delivery failures stay off
+  // this request so the thread post still returns.
+  void import('../services/dealDesk/mentionPush')
+    .then(({ notifyDealDeskMentions }) => notifyDealDeskMentions({
+      deal,
+      actor,
+      body,
+      mentions: raw.mentions,
+    }))
+    .catch((err) => console.error('[deal-desk] mention push failed', err?.message || err));
   ok(res, { message: toMessageDTO(msg) }, 'Sent', 201);
 });
 
