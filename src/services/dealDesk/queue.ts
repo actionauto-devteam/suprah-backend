@@ -11,6 +11,7 @@ import { Types } from 'mongoose';
 import DealDeskDeal, { IDealDeskDeal } from '../../models/DealDeskDeal.model';
 import { DealDeskEvent, DealDeskMessage } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
+import { assertFiAdvance } from './completeness';
 import { DealStage, STAGE_LABELS, STAGE_TRANSITIONS } from './constants';
 import { emitDealChanged, emitDealMessage } from './realtime';
 import type { Actor } from './access';
@@ -72,6 +73,11 @@ export async function transition(
     if (opts.quietConflict) return null;
     throw new ApiError(409, `This deal is "${STAGE_LABELS[from]}" and can't move to "${STAGE_LABELS[to]}".`);
   }
+  // Forward moves into Structured / Ready for F&I / In F&I need the packet.
+  // A step back (Ready for F&I → Structured, In F&I → Structured) does not.
+  // Pending $set paths count, so the Deal Builder can fill fields from documents
+  // in the same transition that tries to structure the deal.
+  assertFiAdvance(deal, from, to, opts.set);
 
   const now = new Date();
   const history = (deal.stageHistory || []).map((h: any) => (typeof h.toObject === 'function' ? h.toObject() : { ...h }));
