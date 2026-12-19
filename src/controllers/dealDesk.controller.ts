@@ -66,6 +66,9 @@ import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { startAnalysis, recomputeNumbers } from '../services/dealDesk/pipeline';
 import { getQueueMetrics, MetricsRange } from '../services/dealDesk/metrics';
 import { toDealDetail, toDealSummary, toMessageDTO } from '../services/dealDesk/serialize';
+import { duplicateStockWarningEnabled, normalizeStockNumber, updateChangesStock } from '../services/dealDesk/duplicateStock';
+import type { DuplicateStockHit } from '../services/dealDesk/duplicateStock';
+import { findOpenDuplicateStock, summarizeDeals } from '../services/dealDesk/duplicateStockQuery';
 import { emitDealChanged, emitDealMessage, emitToStaff, emitToUser } from '../services/dealDesk/realtime';
 import { decryptPii, encryptPii, normalizeSsn, piiEncryptionAvailable } from '../services/dealDesk/pii';
 import { deleteDealFile, getDealFileStream, putDealFile } from '../services/dealDesk/storage';
@@ -365,6 +368,24 @@ async function loadDeal(req: Request, id: string = String(req.params.id)) {
 
 const ok = (res: Response, data: unknown, message = 'OK', status = 200) => res.status(status).json(new ApiResponse(status, data, message));
 
+async function warnDuplicateStock(deal: { _id?: unknown; organizationId?: unknown; vehicle?: { stockNumber?: string | null } | null }): Promise<DuplicateStockHit[] | undefined> {
+  if (!duplicateStockWarningEnabled()) return undefined;
+  try {
+    return await findOpenDuplicateStock({
+      organizationId: deal.organizationId,
+      stockNumber: deal.vehicle?.stockNumber,
+      excludeDealId: deal._id,
+    });
+  } catch (err) {
+    console.error('[deal-desk] duplicate stock lookup failed', err);
+    return [];
+  }
+}
+
+function detailOf(deal: any, duplicateStock?: DuplicateStockHit[]) {
+  return duplicateStock === undefined ? toDealDetail(deal) : toDealDetail(deal, { duplicateStock });
+}
+
 /* ───────────────────────── bootstrap ───────────────────────── */
 
 export const getBootstrap = asyncHandler(async (req: Request, res: Response) => {
@@ -490,7 +511,30 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   ]);
 
   if (oldestFirst) deals.reverse(); // the board reads oldest-waiting first
-  ok(res, { deals: deals.map(toDealSummary), total, page, limit });
+  ok(res, { deals: await summarizeDeals(actor.orgId, deals), total, page, limit });
+});
+
+/** While the form is typing a stock number. Same org as the signed-in user. Never blocks the save. */
+export const stockCheck = asyncHandler(async (req: Request, res: Response) => {
+  const { actor } = await contextFromRequest(req);
+  const rawStock = Array.isArray(req.query.stockNumber) ? req.query.stockNumber[0] : req.query.stockNumber;
+  const rawExclude = Array.isArray(req.query.excludeDealId) ? req.query.excludeDealId[0] : req.query.excludeDealId;
+  const stockNumber = normalizeStockNumber(rawStock);
+  const enabled = duplicateStockWarningEnabled();
+  if (!enabled || !stockNumber) {
+    return ok(res, { enabled, stockNumber: stockNumber || null, duplicateStock: [] });
+  }
+  let duplicateStock: DuplicateStockHit[] = [];
+  try {
+    duplicateStock = await findOpenDuplicateStock({
+      organizationId: actor.orgId,
+      stockNumber,
+      excludeDealId: rawExclude,
+    });
+  } catch (err) {
+    console.error('[deal-desk] duplicate stock lookup failed', err);
+  }
+  ok(res, { enabled: true, stockNumber, duplicateStock });
 });
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {
@@ -501,7 +545,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
     DealDeskEvent.find({ dealId: deal._id }).sort({ createdAt: -1 }).limit(500).lean(),
   ]);
   ok(res, {
-    deal: toDealDetail(deal),
+    deal: detailOf(deal, await warnDuplicateStock(deal)),
     messages: messages.reverse().map(toMessageDTO),
     events: (events as any[]).map((e) => ({ id: String(e._id), action: e.action, actorName: e.actorName, from: e.from, to: e.to, meta: e.meta, createdAt: e.createdAt })),
     permissions: permissionsFor(deal, actor, roles),
@@ -625,7 +669,7 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   await deal.save();
   await logEvent(deal, actor, 'created', { source: deal.source });
   emitDealChanged(deal, 'created');
-  ok(res, { deal: toDealDetail(deal) }, 'Deal created', 201);
+  ok(res, { deal: detailOf(deal, await warnDuplicateStock(deal)) }, 'Deal created', 201);
 });
 
 /**
@@ -647,7 +691,7 @@ export const startDealFromLead = asyncHandler(async (req: Request, res: Response
   }
   ok(
     res,
-    { deal: toDealDetail(current), reused, permissions: permissionsFor(current, actor, roles) },
+    { deal: detailOf(current, await warnDuplicateStock(current)), reused, permissions: permissionsFor(current, actor, roles) },
     reused ? 'Deal opened' : 'Deal created',
     reused ? 200 : 201,
   );
@@ -658,7 +702,9 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   const perms = permissionsFor(deal, actor, roles);
   if (!perms.edit) throw new ApiError(403, 'You can’t edit this deal at its current stage.');
   const input = parseDealInput(req.body || {});
+  const beforeStock = deal.vehicle?.stockNumber;
   const { set, unset } = buildDealSet(input, req, deal);
+  const stockChanged = updateChangesStock(beforeStock, set, unset);
 
   // The FM working the deal can correct anything on it (trade-in, co-signer, vehicle…).
   // This used to keep only Four Square fields, which silently dropped trade-in edits.
@@ -679,7 +725,8 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
     fresh = (await recomputeNumbers(String(deal._id))) || deal;
   }
   emitDealChanged(fresh, 'edited');
-  ok(res, { deal: toDealDetail(fresh) }, 'Deal updated');
+  const duplicateStock = stockChanged ? await warnDuplicateStock(fresh) : undefined;
+  ok(res, { deal: detailOf(fresh, duplicateStock) }, 'Deal updated');
 });
 
 /* ───────────────────────── change log ───────────────────────── */
@@ -808,8 +855,16 @@ export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
     unset: resubmit ? ['needsInfoNote'] : [],
     systemMessage: resubmit ? `${actor.name} updated the deal and sent it back to the queue.` : `${actor.name} submitted Deal #${deal.dealNumber}.`,
   });
-  if (resubmit && deal.reviewer?.id) emitToUser(String(deal.reviewer.id), 'deal:resubmitted', toDealSummary(updated));
-  ok(res, { deal: toDealDetail(updated) }, 'Deal submitted');
+  if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+  const duplicateStock = await warnDuplicateStock(updated);
+  if (resubmit && deal.reviewer?.id) {
+    emitToUser(
+      String(deal.reviewer.id),
+      'deal:resubmitted',
+      toDealSummary(updated, duplicateStock === undefined ? undefined : { hasDuplicateStock: duplicateStock.length > 0 }),
+    );
+  }
+  ok(res, { deal: detailOf(updated, duplicateStock) }, 'Deal submitted');
 });
 
 export const pickupDeal = asyncHandler(async (req: Request, res: Response) => {

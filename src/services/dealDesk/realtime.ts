@@ -8,6 +8,8 @@
  *   org:<orgId>:transfers  everyone in the org — the vehicle transfer line
  */
 import { toDealSummary, toMessageDTO } from './serialize';
+import { duplicateStockWarningEnabled, normalizeStockNumber } from './duplicateStock';
+import { findOpenDuplicateStock } from './duplicateStockQuery';
 
 type Nsp = {
   to: (room: string | string[]) => { emit: (event: string, payload: unknown) => void };
@@ -38,11 +40,29 @@ function safeEmit(targets: string[], event: string, payload: unknown) {
 /** Broadcast a deal change to the queue (staff), its salesperson, and open workspaces. */
 export function emitDealChanged(deal: any, reason = 'updated') {
   const orgId = String(deal.organizationId);
-  const summary = toDealSummary(deal);
   const targets = [rooms.staff(orgId), rooms.deal(String(deal._id))];
   if (deal.salesperson?.id) targets.push(rooms.user(String(deal.salesperson.id)));
   if (deal.createdBy?.id && String(deal.createdBy.id) !== String(deal.salesperson?.id)) targets.push(rooms.user(String(deal.createdBy.id)));
-  safeEmit(targets, 'deal:upsert', { reason, deal: summary });
+  const send = (summary: ReturnType<typeof toDealSummary>) => safeEmit(targets, 'deal:upsert', { reason, deal: summary });
+  if (!duplicateStockWarningEnabled()) {
+    send(toDealSummary(deal));
+    return;
+  }
+  // No stock number means there is nothing to match, so the card can update immediately.
+  if (!normalizeStockNumber(deal.vehicle?.stockNumber)) {
+    send(toDealSummary(deal, { hasDuplicateStock: false }));
+    return;
+  }
+  void findOpenDuplicateStock({
+    organizationId: deal.organizationId,
+    stockNumber: deal.vehicle?.stockNumber,
+    excludeDealId: deal._id,
+  })
+    .then((rows) => send(toDealSummary(deal, { hasDuplicateStock: rows.length > 0 })))
+    .catch((err) => {
+      console.error('[deal-desk] duplicate stock lookup failed', err);
+      send(toDealSummary(deal, { hasDuplicateStock: false }));
+    });
 }
 
 export function emitDealMessage(message: any) {
