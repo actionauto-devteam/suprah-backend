@@ -42,7 +42,7 @@ import { loadReplyKnowledge } from '../services/aiKnowledgeRuntime.service';
 import { buildWebchatTranscript } from '../services/aiReplyContext.service';
 import { describeVehicleInterest } from '../services/vehicleInterest.service';
 import { queueShadowDraft, queueShadowAttentionSkip, ShadowDraftSource } from '../services/aiShadowDraft.service';
-import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention,
+import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention, screenAiHumanAttentionFast,
   canSendAiReply, assertAiReplyAllowed, claimAiGeneration, claimAiReplyDispatch } from '../services/aiHumanAttention.service';
 import { resolveAiChannelMode, decideAiDelivery, assertAiDispatchAllowed, isAttentionScreeningMode } from '../services/aiOperatingMode.service';
 import { resolveSalesRepSettings } from '../services/aiSalesRepSettings.service';
@@ -291,7 +291,9 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         }
       }
     }
-    const attentionPromise = screenAiHumanAttention({ ...check, leadId: String(session.leadId), body, agentName, phone: session.visitorPhone });
+    const attentionPromise = salesRep.active
+      ? screenAiHumanAttentionFast({ ...check, leadId: String(session.leadId), body, agentName, phone: session.visitorPhone })
+      : screenAiHumanAttention({ ...check, leadId: String(session.leadId), body, agentName, phone: session.visitorPhone });
     const deliveryPromise = decideAiDelivery({
       organizationId: session.organizationId,
       channel: 'webchat',

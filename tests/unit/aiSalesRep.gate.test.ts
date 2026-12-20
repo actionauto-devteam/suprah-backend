@@ -5,6 +5,7 @@ const mockConversationFindOne = jest.fn();
 const mockCheckContact = jest.fn();
 const mockResolveSalesRep = jest.fn();
 const mockWithinHours = jest.fn();
+const mockHasConsent = jest.fn();
 
 jest.mock('../../src/models/lead.model', () => ({
   __esModule: true,
@@ -35,6 +36,9 @@ jest.mock('../../src/utils/logger', () => ({
   __esModule: true,
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
+jest.mock('../../src/services/smsConsent', () => ({
+  hasActiveSmsConsent: (...args: unknown[]) => mockHasConsent(...args),
+}));
 
 import { canSendAutomatedText, checkTextConsentIfPresent } from '../../src/services/aiSalesRepGate.service';
 
@@ -53,6 +57,7 @@ describe('AI sales rep outbound gates', () => {
     mockCheckContact.mockResolvedValue({ status: 'allowed' });
     mockDealExists.mockResolvedValue(null);
     mockWithinHours.mockReturnValue(true);
+    mockHasConsent.mockResolvedValue(true);
   });
 
   it('blocks every send when the sales rep switch is off', async () => {
@@ -80,7 +85,11 @@ describe('AI sales rep outbound gates', () => {
     await expect(canSendAutomatedText(lead, { proactive: false })).resolves.toMatchObject({ ok: true });
   });
 
-  it('exposes a consent hook that currently allows the send until the consent helper lands', async () => {
+  it('requires granted consent for proactive texts and not for inbound replies', async () => {
+    mockHasConsent.mockResolvedValue(false);
+    await expect(canSendAutomatedText(lead, { proactive: true })).resolves.toMatchObject({ ok: false, code: 'consent' });
+    await expect(canSendAutomatedText(lead, { proactive: false })).resolves.toMatchObject({ ok: true });
+    mockHasConsent.mockResolvedValue(true);
     await expect(checkTextConsentIfPresent(lead, { proactive: true })).resolves.toBe(true);
     await expect(canSendAutomatedText(lead, { proactive: true })).resolves.toMatchObject({ ok: true });
   });

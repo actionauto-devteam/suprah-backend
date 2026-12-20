@@ -433,7 +433,17 @@ async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention,
   await ensureHandoffNote(input, attention, lead, leadId, agentName, taskNotified, quiet, routing);
 }
 
-export async function screenAiHumanAttention(input: AttentionCheck & { leadId: string; body: string; agentName: string; phone?: string }): Promise<boolean> {
+export async function screenAiHumanAttentionFast(input: AttentionCheck & { leadId: string; body: string; agentName: string; phone?: string }): Promise<boolean> {
+  const { classifyHumanAttentionDeterministic } = await import('../utils/aiSalesRepSafety');
+  const intent = classifyHumanAttentionDeterministic(input.body);
+  if (intent === 'none') {
+    await finishAiAttentionCheck(input);
+    return canSendAiReply({ ...input, allowNewerInbound: true });
+  }
+  return screenAiHumanAttention({ ...input, forcedIntent: intent });
+}
+
+export async function screenAiHumanAttention(input: AttentionCheck & { leadId: string; body: string; agentName: string; phone?: string; forcedIntent?: 'human_request' | 'ai_identity_concern' }): Promise<boolean> {
   const { model, scope } = target(input);
   let state = await model.findOne(scope).lean();
   if (!state || (!state.aiHumanAttention && !state.aiAttentionPendingIds?.includes(input.messageId))) return false;
@@ -454,10 +464,12 @@ export async function screenAiHumanAttention(input: AttentionCheck & { leadId: s
       const emailHistory = await readLeadEmailThreads(state as any, (threadId) => fetchGmailThreadMessages(input.organizationId, threadId, (state as any).messageId));
       history = emailHistory.slice(-6);
     }
-    if (willCallAttentionProvider(input.phone)) await recordAiUsage(input.organizationId, 'attention_screen');
-    const classification = await classifyHumanAttention(input.body, history.map((message: any) => ({
-      from: message.direction === 'inbound' ? 'customer' : 'assistant', body: message.body,
-    })), input.phone);
+    if (!input.forcedIntent && willCallAttentionProvider(input.phone)) await recordAiUsage(input.organizationId, 'attention_screen');
+    const classification = input.forcedIntent
+      ? { intent: input.forcedIntent, source: 'mock' as const }
+      : await classifyHumanAttention(input.body, history.map((message: any) => ({
+        from: message.direction === 'inbound' ? 'customer' : 'assistant', body: message.body,
+      })), input.phone);
     if (classification.source === 'mock') {
       logger.info({ ...logContext, intent: classification.intent, failure: classification.failure, classifierSource: 'mock' },
         '[AiHumanAttention] Mock classifier decision');

@@ -47,13 +47,16 @@ function normalizePhone(phone: string): string {
 }
 
 /**
- * Single outbound gate for automated customer texts.
- * TODO: when the SMS consent helper from the text-consent branch lands on main,
- * call it here for proactive sends (one-line integration).
+ * Proactive/unsolicited texts require a granted SMS consent record.
+ * Replies to a customer who texted first do not need prior opt-in.
  */
-export async function checkTextConsentIfPresent(_lead: any, _opts: { proactive: boolean }): Promise<boolean> {
-  // TODO: integrate canSendAutomatedText consent helper when models/SMS consent lands on main.
-  return true;
+export async function checkTextConsentIfPresent(
+  lead: any,
+  opts: { proactive: boolean; organizationId?: any; phone?: string | null },
+): Promise<boolean> {
+  if (!opts.proactive) return true;
+  const { hasActiveSmsConsent } = await import('./smsConsent');
+  return hasActiveSmsConsent(opts.organizationId || lead?.organizationId, opts.phone || lead?.phone);
 }
 
 export async function leadHasOpenDealDeskDeal(organizationId: any, leadId: any): Promise<boolean> {
@@ -135,8 +138,8 @@ export async function canSendAutomatedText(
     return { ok: false, reason: 'Outside proactive sending hours', code: 'quiet_hours' };
   }
 
-  if (opts.proactive) {
-    const consented = await checkTextConsentIfPresent(lead, { proactive: true });
+  if (opts.proactive && channel === 'sms') {
+    const consented = await checkTextConsentIfPresent(lead, { proactive: true, organizationId, phone });
     if (!consented) return { ok: false, reason: 'Customer has not consented to texts', code: 'consent' };
   }
 

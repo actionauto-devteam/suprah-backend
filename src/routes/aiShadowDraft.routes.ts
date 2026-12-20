@@ -9,5 +9,6 @@ router.use(crmAuth());
 router.get('/', ctrl.listShadowDrafts);
 router.get('/usage', ctrl.getShadowDraftUsage);
 router.get('/:id', ctrl.getShadowDraft);
+router.post('/:id/correct', ctrl.correctShadowDraft);
 
 export default router;

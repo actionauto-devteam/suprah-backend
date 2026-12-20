@@ -40,6 +40,9 @@ export interface IAiAgentDraft extends Document {
   attemptCount: number;
   usageDay?: string;
   draftText?: string;
+  correctedText?: string;
+  correctedAt?: Date;
+  correctedBy?: mongoose.Types.ObjectId;
   kind?: 'reply' | 'vehicle_clarification';
   handoffReason?: string;
   deterministicOk?: boolean;
@@ -81,6 +84,9 @@ const AiAgentDraftSchema: Schema<IAiAgentDraft> = new Schema(
     attemptCount: { type: Number, default: 0 },
     usageDay: { type: String },
     draftText: { type: String, maxlength: 4000 },
+    correctedText: { type: String, maxlength: 4000 },
+    correctedAt: { type: Date },
+    correctedBy: { type: Schema.Types.ObjectId },
     kind: { type: String, enum: ['reply', 'vehicle_clarification'] },
     handoffReason: { type: String, trim: true, maxlength: 500 },
     deterministicOk: { type: Boolean },

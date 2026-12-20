@@ -88,7 +88,7 @@ import { inboundTextOf, isPictureOnly, mediaLabel, prepareOutgoingTextFiles, sto
 import { IvrInboundClaim } from '../models/CallRoutingConfig.model';
 import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention,
   canSendAiReply, assertAiReplyAllowed, AiReplySuppressedError, claimAiGeneration, claimAiReplyDispatch,
-  attentionOrgIds, recoverAiHumanAttention } from './aiHumanAttention.service';
+  attentionOrgIds, recoverAiHumanAttention, screenAiHumanAttentionFast } from './aiHumanAttention.service';
 import { resolveAiChannelMode, decideAiDelivery, assertAiDispatchAllowed, isAttentionScreeningMode, AiWorkflow } from './aiOperatingMode.service';
 import { resolveSalesRepSettings } from './aiSalesRepSettings.service';
 import { canSendAutomatedText, claimAutomatedOutreachLock, noteOpenDealInternalOnly } from './aiSalesRepGate.service';
@@ -1499,7 +1499,7 @@ export async function triggerSmsAiReply(
     if (!isAttentionScreeningMode(smsMode)) { await finishAiAttentionCheck(check); return; }
 
     if (salesRep.active) {
-      const gate = await canSendAutomatedText(lead, { proactive: false, organizationId: orgId, phone: conversation.customerPhone });
+      const gate = await canSendAutomatedText(lead, { proactive: Boolean(options.isNewInquiry), organizationId: orgId, phone: conversation.customerPhone });
       if (!gate.ok) {
         await finishAiAttentionCheck(check);
         if (gate.code === "open_deal") {
@@ -1515,7 +1515,9 @@ export async function triggerSmsAiReply(
     }
 
     const attentionPromise = !screened
-      ? screenAiHumanAttention({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone })
+      ? (salesRep.active
+        ? screenAiHumanAttentionFast({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone })
+        : screenAiHumanAttention({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone }))
       : Promise.resolve(true);
     const deliveryPromise = decideAiDelivery({
       organizationId: orgId,
