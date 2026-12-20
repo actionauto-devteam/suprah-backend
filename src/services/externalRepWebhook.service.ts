@@ -14,6 +14,7 @@ import {
   ExternalRepReason,
 } from './externalRepNotify';
 import { resolveExternalRepWebhookDelivery } from './externalRepWebhookSettings.service';
+import { hasActiveSmsConsent } from './smsConsent';
 
 const TIMEOUT_MS = 3_000;
 const MAX_RETRIES = 2;
@@ -97,22 +98,20 @@ export function isDealersCloudOrAdfLead(lead: {
   return source.includes('dealerscloud') || source.includes('adf');
 }
 
-function salesRepEnabled(metadata: unknown): boolean {
+/**
+ * Matches the sales-rep branch: live handling requires AI_SALES_REP_ENABLED=true,
+ * metadata.salesRep.enabled, and mode live. Draft mode does not text customers.
+ * Until that branch is on main, the env flag is unset and this stays false.
+ */
+export function builtinSalesRepLive(metadata: unknown, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.AI_SALES_REP_ENABLED !== 'true') return false;
   if (!metadata || typeof metadata !== 'object') return false;
-  const salesRep = (metadata as { salesRep?: { enabled?: unknown } }).salesRep;
-  return salesRep?.enabled === true;
+  const salesRep = (metadata as { salesRep?: { enabled?: unknown; mode?: unknown } }).salesRep;
+  return salesRep?.enabled === true && salesRep?.mode === 'live';
 }
 
-async function importedLeadConsentMissing(organizationId: string, phone: unknown): Promise<boolean | null> {
-  try {
-    // Optional hook: PR #53 adds smsConsent. Stay independent until that lands.
-    const consentPath = './smsConsent';
-    const consent = await import(consentPath);
-    if (typeof consent.hasActiveSmsConsent !== 'function') return null;
-    return !(await consent.hasActiveSmsConsent(organizationId, phone));
-  } catch {
-    return null;
-  }
+async function importedLeadConsentMissing(organizationId: string, phone: unknown): Promise<boolean> {
+  return !(await hasActiveSmsConsent(organizationId, phone));
 }
 
 async function leadIsPaused(lead: any, organizationId: string, channel: ExternalRepChannel): Promise<boolean> {
@@ -149,17 +148,15 @@ export async function builtinRepHandling(input: {
   }
 
   const org = await Organization.findById(input.organizationId).select('metadata').lean().catch(() => null);
-  const enabled = salesRepEnabled((org as { metadata?: unknown } | null)?.metadata);
+  const enabled = builtinSalesRepLive((org as { metadata?: unknown } | null)?.metadata);
   const paused = await leadIsPaused(input.lead, input.organizationId, input.channel);
   if (paused) return { handling: false, reason: 'handoff' };
 
   const imported = isDealersCloudOrAdfLead(input.lead);
   if (imported) {
     const missingConsent = await importedLeadConsentMissing(input.organizationId, input.lead?.phone);
-    if (missingConsent === true) return { handling: false, reason: 'no_consent' };
-    // Built-in sales rep is off, or consent storage is not on this deploy yet:
-    // DealersCloud/ADF imports are treated as not handled by the built-in rep.
-    if (!enabled || missingConsent === null) return { handling: false, reason: 'dealerscloud_only' };
+    if (missingConsent) return { handling: false, reason: 'no_consent' };
+    if (!enabled) return { handling: false, reason: 'dealerscloud_only' };
   }
 
   if (!enabled) return { handling: false, reason: 'ai_off' };

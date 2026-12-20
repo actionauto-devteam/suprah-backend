@@ -1,10 +1,11 @@
 import mongoose from 'mongoose';
 import Lead from '../models/lead.model';
-import { CommunicationMessage, Conversation } from '../models/communication.model';
+import { CallLog, CommunicationMessage, Conversation } from '../models/communication.model';
 import WebChatMessage from '../models/WebChatMessage.model';
 import { ApiError } from '../utils/ApiError';
 import { isContactRestrictedError } from './contactRestriction.service';
 import { isSmsOptedOut, sendSmsFromUser } from './communication.service';
+import { hasActiveSmsConsent } from './smsConsent';
 
 export const EXTERNAL_REP_SENDER_LABEL = 'External rep';
 export const EXTERNAL_REP_SENDER_ID = 'external-rep';
@@ -82,6 +83,32 @@ async function findLeadForReply(organizationId: string, input: {
   throw new ApiError(400, 'suprah_lead_id, lead_phone, or lead_id is required');
 }
 
+/** True when the customer already started the conversation (inbound SMS, chat, or call). */
+export async function customerStartedConversation(organizationId: string, lead: { _id?: unknown; firstContactBy?: unknown }): Promise<boolean> {
+  if (lead?.firstContactBy === 'customer') return true;
+  const leadId = lead?._id;
+  if (!leadId) return false;
+  const [sms, chat, call] = await Promise.all([
+    CommunicationMessage.exists({
+      orgId: organizationId,
+      leadId,
+      direction: 'inbound',
+      origin: { $ne: 'inquiry' },
+    }),
+    WebChatMessage.exists({
+      organizationId: String(organizationId),
+      leadId,
+      direction: 'inbound',
+    }),
+    CallLog.exists({
+      orgId: organizationId,
+      leadId,
+      direction: 'inbound',
+    }),
+  ]);
+  return Boolean(sms || chat || call);
+}
+
 export async function sendExternalRepSms(input: {
   organizationId: string;
   keyId: string;
@@ -105,6 +132,11 @@ export async function sendExternalRepSms(input: {
 
   if (await isSmsOptedOut(input.organizationId, phone)) {
     throw new ApiError(409, 'This customer opted out of texts (replied STOP)');
+  }
+
+  const replyToCustomer = await customerStartedConversation(input.organizationId, lead);
+  if (!replyToCustomer && !(await hasActiveSmsConsent(input.organizationId, phone))) {
+    throw new ApiError(409, 'This lead has not granted SMS consent for proactive outreach');
   }
 
   assertExternalRepRateLimit(input.keyId, String(lead._id));

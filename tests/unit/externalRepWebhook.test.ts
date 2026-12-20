@@ -20,7 +20,11 @@ const mockAuditCreate = jest.fn();
 const mockIsSmsOptedOut = jest.fn();
 const mockSendSmsFromUser = jest.fn();
 const mockMessageFind = jest.fn();
+const mockMessageExists = jest.fn();
 const mockChatFind = jest.fn();
+const mockChatExists = jest.fn();
+const mockCallExists = jest.fn();
+const mockHasActiveSmsConsent = jest.fn();
 
 jest.mock('../../src/models/ExternalRepWebhookConfig.model', () => ({
   __esModule: true,
@@ -61,7 +65,11 @@ jest.mock('../../src/models/DealDeskDeal.model', () => ({
 jest.mock('../../src/models/communication.model', () => ({
   __esModule: true,
   Conversation: { findOne: (...args: unknown[]) => mockConvFindOne(...args), exists: jest.fn() },
-  CommunicationMessage: { find: (...args: unknown[]) => mockMessageFind(...args) },
+  CommunicationMessage: {
+    find: (...args: unknown[]) => mockMessageFind(...args),
+    exists: (...args: unknown[]) => mockMessageExists(...args),
+  },
+  CallLog: { exists: (...args: unknown[]) => mockCallExists(...args) },
 }));
 jest.mock('../../src/models/WebChatSession.model', () => ({
   __esModule: true,
@@ -69,7 +77,14 @@ jest.mock('../../src/models/WebChatSession.model', () => ({
 }));
 jest.mock('../../src/models/WebChatMessage.model', () => ({
   __esModule: true,
-  default: { find: (...args: unknown[]) => mockChatFind(...args) },
+  default: {
+    find: (...args: unknown[]) => mockChatFind(...args),
+    exists: (...args: unknown[]) => mockChatExists(...args),
+  },
+}));
+jest.mock('../../src/services/smsConsent', () => ({
+  __esModule: true,
+  hasActiveSmsConsent: (...args: unknown[]) => mockHasActiveSmsConsent(...args),
 }));
 jest.mock('../../src/models/AuditLog.model', () => ({
   __esModule: true,
@@ -158,6 +173,10 @@ describe('external rep webhook and reply API', () => {
     mockSessionFindOne.mockReturnValue(leanOf(null));
     mockOrgFindById.mockReturnValue(leanOf({ metadata: {} }));
     mockLeadFindOne.mockReturnValue(leanOf(leadDoc()));
+    mockMessageExists.mockResolvedValue({ _id: 'inbound-1' });
+    mockChatExists.mockResolvedValue(null);
+    mockCallExists.mockResolvedValue(null);
+    mockHasActiveSmsConsent.mockResolvedValue(false);
     mockKeyUpdateOne.mockResolvedValue({});
     mockConfigUpdateOne.mockResolvedValue({});
     fetchMock.mockResolvedValue({ ok: true, status: 200 });
@@ -254,7 +273,8 @@ describe('external rep webhook and reply API', () => {
   });
 
   it('skips when the built-in sales rep is handling the lead', async () => {
-    mockOrgFindById.mockReturnValue(leanOf({ metadata: { salesRep: { enabled: true } } }));
+    process.env.AI_SALES_REP_ENABLED = 'true';
+    mockOrgFindById.mockReturnValue(leanOf({ metadata: { salesRep: { enabled: true, mode: 'live' } } }));
     const result = await notifyExternalRep({
       organizationId: ORG_ID,
       leadId: LEAD_ID,
@@ -267,6 +287,28 @@ describe('external rep webhook and reply API', () => {
     });
     expect(result).toEqual({ sent: false, skipped: 'builtin_handling' });
     expect(fetchMock).not.toHaveBeenCalled();
+    delete process.env.AI_SALES_REP_ENABLED;
+  });
+
+  it('fires no_consent for a DealersCloud lead without granted SMS consent', async () => {
+    mockLeadFindOne.mockReturnValue(leanOf(leadDoc({
+      channel: 'adf',
+      sourceProvider: 'DealersCloud',
+      externalRefs: { dealersCloud: { id: 'dc-1' } },
+    })));
+    mockHasActiveSmsConsent.mockResolvedValue(false);
+    const result = await notifyExternalRep({
+      organizationId: ORG_ID,
+      leadId: LEAD_ID,
+      inboundMessageId: 'adf-1',
+      event: 'new_lead',
+      channel: 'email',
+      message: 'Interested',
+      direction: 'inbound',
+      authorType: 'customer',
+    });
+    expect(result.sent).toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).reason).toBe('no_consent');
   });
 
   it('still fires for a paused lead even if the built-in sales rep is on', async () => {
@@ -400,6 +442,37 @@ describe('external rep webhook and reply API', () => {
       suprah_lead_id: LEAD_ID,
       channel: 'sms',
       body: 'Are you still looking?',
+    })).rejects.toMatchObject({ statusCode: 409 });
+    expect(mockSendSmsFromUser).not.toHaveBeenCalled();
+  });
+
+  it('allows a reply without consent when the customer already started the conversation', async () => {
+    mockIsSmsOptedOut.mockResolvedValue(false);
+    mockMessageExists.mockResolvedValue({ _id: 'inbound-1' });
+    mockHasActiveSmsConsent.mockResolvedValue(false);
+    mockSendSmsFromUser.mockResolvedValue({ message: { _id: 'm1', status: 'sent' } });
+    await expect(sendExternalRepSms({
+      organizationId: ORG_ID,
+      keyId: KEY_ID,
+      suprah_lead_id: LEAD_ID,
+      channel: 'sms',
+      body: 'Thanks for writing in.',
+    })).resolves.toMatchObject({ messageId: 'm1', status: 'sent' });
+  });
+
+  it('requires granted consent for proactive outreach when the lead has not messaged', async () => {
+    mockIsSmsOptedOut.mockResolvedValue(false);
+    mockMessageExists.mockResolvedValue(null);
+    mockChatExists.mockResolvedValue(null);
+    mockCallExists.mockResolvedValue(null);
+    mockLeadFindOne.mockReturnValue(leanOf(leadDoc({ firstContactBy: null, channel: 'adf' })));
+    mockHasActiveSmsConsent.mockResolvedValue(false);
+    await expect(sendExternalRepSms({
+      organizationId: ORG_ID,
+      keyId: KEY_ID,
+      suprah_lead_id: LEAD_ID,
+      channel: 'sms',
+      body: 'Checking in on the Civic.',
     })).rejects.toMatchObject({ statusCode: 409 });
     expect(mockSendSmsFromUser).not.toHaveBeenCalled();
   });

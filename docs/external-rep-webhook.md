@@ -19,10 +19,13 @@ is `EXTERNAL_REP_WEBHOOK_ENABLED` (on unless `false`, `0`, `off`, or `no`).
 
 Limits: body 480 characters, 60 messages per minute per key, 1 message per 10 seconds per lead. STOP, contact restrictions, and SSN/DOB requests are refused.
 
+A text that replies in a conversation the customer already started (inbound SMS, webchat, or call) does not need a separate consent grant. Proactive outreach to a lead who has not messaged requires `hasActiveSmsConsent`.
+
 ## When the webhook fires
 
 Inbound customer messages, new leads, and AI handoffs, and only when the built-in
-sales rep is not handling the lead (`Organization.metadata.salesRep.enabled` is
-not true, the lead is AI-paused, the AI handed off, or the lead is a
-DealersCloud/ADF import the built-in rep will not text). Outbound, staff, and AI
-messages never fire it.
+sales rep is not handling the lead. Built-in handling matches the sales-rep
+switch: `AI_SALES_REP_ENABLED=true`, `metadata.salesRep.enabled`, and
+`metadata.salesRep.mode === 'live'`. The webhook still fires when the lead is
+AI-paused, the AI handed off, or a DealersCloud/ADF import has no granted SMS
+consent (`hasActiveSmsConsent`). Outbound, staff, and AI messages never fire it.
