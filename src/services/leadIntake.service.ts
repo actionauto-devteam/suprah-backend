@@ -28,6 +28,7 @@ import { emitToOrg } from '../utils/socketEmitter';
 import { markLeadAwaitingReply, touchLeadActivity } from '../utils/leadActivity';
 import { normalizeIdentityPhone } from '../utils/contactIdentity';
 import logger from '../utils/logger';
+import { notifyExternalRepFromIntake } from './externalRepNotify';
 import { DEALERSHIP_NUMBER_REASON, isDealershipNumber } from './dealershipOwnNumbers.service';
 import { CONFIRM_KEYWORDS, RESCHEDULE_KEYWORDS, isSmsKeyword, normalizeSmsCommand } from '../utils/smsKeywords';
 import { isCourtesyReply, thanksAddressee } from '../utils/courtesyReply';
@@ -667,6 +668,14 @@ export async function processLeadInquiry(eventId: unknown): Promise<LeadIntakeRe
       await runInquirySideEffects(event._id).catch((err) =>
         logger.warn({ err, inquiryId }, '[LeadIntake] Side effects will be retried by the recovery sweep'));
     }
+    notifyExternalRepFromIntake({
+      organizationId,
+      kind: event.kind,
+      channel: event.channel,
+      comments: event.comments,
+      sourceIds: event.sourceIds,
+      result,
+    });
     return result;
   } catch (err) {
     await failInquiryProcessing(event._id, owner, err).catch(() => undefined);

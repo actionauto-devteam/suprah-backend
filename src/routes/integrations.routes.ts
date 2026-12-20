@@ -4,6 +4,7 @@ import driverTrackingDeviceController from "../controllers/driverTrackingDevice.
 import supraSpaceAgentController from "../controllers/supraspaceAgent.controller";
 import { requireSupraSpaceAgentBot } from "../middleware/supraspaceAgentAuth.middleware";
 import crmAuth from "../middleware/crmAuth.middleware";
+import externalRepController from "../controllers/externalRep.controller";
 import { getTraccarConfig } from "../config/traccar";
 
 // Server-to-server integrations. These are not user sessions: each endpoint
@@ -95,5 +96,12 @@ router.get(
   agentReadLimiter,
   supraSpaceAgentController.getMessages,
 );
+
+router.get("/external-rep/webhook", crmAuth(), externalRepController.getWebhookConfig);
+router.put("/external-rep/webhook", crmAuth(), externalRepController.putWebhookConfig);
+router.post("/external-rep/webhook/test", crmAuth(), externalRepController.postWebhookTest);
+router.post("/external-rep/keys", crmAuth(), externalRepController.postKey);
+router.get("/external-rep/keys", crmAuth(), externalRepController.getKeys);
+router.post("/external-rep/keys/:id/revoke", crmAuth(), externalRepController.revokeKey);
 
 export default router;
