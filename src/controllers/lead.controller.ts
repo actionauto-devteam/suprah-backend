@@ -801,6 +801,18 @@ export const receiveADF = async (req: Request, res: Response) => {
 
     console.log(`[ADF] New Lead Saved: ${adf.firstName} ${adf.lastName}`);
 
+    const { notifyExternalRepSafe } = await import('../services/externalRepNotify');
+    notifyExternalRepSafe({
+      organizationId: orgId,
+      leadId: newLead._id,
+      inboundMessageId: `adf:${ingestionFingerprint}`,
+      event: 'new_lead',
+      channel: 'email',
+      message: newLead.comments,
+      direction: 'inbound',
+      authorType: 'customer',
+    });
+
     triggerAiReplyForNewInquiry(orgId, newLead, newLead.phone, newLead.comments).catch((err) => {
       console.error('[ADF] triggerAiReplyForNewInquiry failed:', err);
     });
@@ -2121,6 +2133,18 @@ export const createInquiry = async (req: Request, res: Response) => {
     });
 
     const savedLead = await newLead.save();
+
+    const { notifyExternalRepSafe } = await import('../services/externalRepNotify');
+    notifyExternalRepSafe({
+      organizationId: req.orgId,
+      leadId: savedLead._id,
+      inboundMessageId: `manual:${savedLead._id}`,
+      event: 'new_lead',
+      channel: savedLead.channel === 'email' ? 'email' : savedLead.channel === 'webchat' ? 'webchat' : savedLead.channel === 'phone' ? 'phone' : 'sms',
+      message: savedLead.comments,
+      direction: 'inbound',
+      authorType: 'customer',
+    });
 
     triggerAiReplyForNewInquiry(req.orgId, savedLead, savedLead.phone, savedLead.comments).catch((err) => {
       console.error('[createInquiry] triggerAiReplyForNewInquiry failed:', err);

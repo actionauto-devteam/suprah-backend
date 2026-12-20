@@ -9,6 +9,7 @@ import { createAiAgentTaskAndNotify } from '../utils/aiAgentTask';
 import { crmNotificationRecipients } from '../utils/crmNotificationRecipients';
 import { markLeadAwaitingReply } from '../utils/leadActivity';
 import logger from '../utils/logger';
+import { notifyExternalRepSafe } from './externalRepNotify';
 import {
   AiHandoffTopic,
   aiHandoffTopicLabel,
@@ -106,6 +107,17 @@ export async function writeAiHandoff(input: {
 }): Promise<AiHandoffRouting | null> {
   const reason = String(input.reason || '').trim() || 'Needs human follow-up';
   await markLeadAwaitingReply(input.leadId, new Date(), input.organizationId, true);
+  notifyExternalRepSafe({
+    organizationId: input.organizationId,
+    leadId: input.leadId,
+    inboundMessageId: `handoff:${input.leadId}:${input.channel}:${Date.now()}`,
+    event: 'handoff',
+    channel: input.channel === 'email' || input.channel === 'webchat' || input.channel === 'sms' ? input.channel : 'sms',
+    message: reason,
+    direction: 'inbound',
+    authorType: 'customer',
+    reasonHint: 'handoff',
+  });
   let routing: AiHandoffRouting;
   try {
     routing = await resolveAiHandoffRouting({

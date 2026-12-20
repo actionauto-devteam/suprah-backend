@@ -30,6 +30,7 @@ import { notificationTemplates } from '../utils/notificationTemplates';
 import { addLeadNoteAndNotify } from '../utils/leadNote';
 import { captureSmsConsentSafe, smsConsentPublicFields } from '../services/smsConsent';
 import { writeAiHandoff } from '../services/aiHandoffRouting.service';
+import { notifyExternalRepSafe } from '../services/externalRepNotify';
 import { recordHumanTakeover } from '../utils/aiAutoPause';
 import { isWithinSendingHours } from '../utils/sendingWindow';
 import logger from '../utils/logger';
@@ -714,6 +715,18 @@ async function createWebchatConversation(input: WebchatConversationInput) {
     leadId: String(lead._id),
     message: serializeForStaff(chatMessage),
   });
+  if (!viaIntake) {
+    notifyExternalRepSafe({
+      organizationId: input.orgId,
+      leadId: lead._id,
+      inboundMessageId: chatMessage._id,
+      event: 'new_lead',
+      channel: 'webchat',
+      message: input.firstMessage,
+      direction: 'inbound',
+      authorType: 'customer',
+    });
+  }
 
   if (!viaIntake) {
     const vehicleInterest = vehicle
@@ -771,6 +784,16 @@ async function appendVisitorMessage(session: any, body: string) {
     message: serializeForStaff(message),
   });
   emitToOrg(session.organizationId, 'lead:update', { leadId: String(session.leadId) });
+  notifyExternalRepSafe({
+    organizationId: session.organizationId,
+    leadId: session.leadId,
+    inboundMessageId: message._id,
+    event: 'customer_reply',
+    channel: 'webchat',
+    message: body,
+    direction: 'inbound',
+    authorType: 'customer',
+  });
   return { message, check };
 }
 

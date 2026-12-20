@@ -19,6 +19,7 @@ import staffDeletionRequestRoute from "./staffDeletionRequest.routes";
 import driverTrackingRoute from "./driverTracking.routes";
 import dispatchChannelRoute from "./dispatchChannel.routes";
 import integrationsRoute from "./integrations.routes";
+import externalRepRoute from "./externalRep.routes";
 import driverRequestRoute from "./driverRequest.routes";
 import driverProfileRoute from "./driverProfile.routes";
 import adminRoute from "./admin.routes";
@@ -454,6 +455,10 @@ const defaultRoutes = [
   {
     path: "/integrations",
     route: integrationsRoute,
+  },
+  {
+    path: "/external-rep",
+    route: externalRepRoute,
   },
   {
     path: "/admin",

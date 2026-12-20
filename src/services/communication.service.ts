@@ -21,6 +21,7 @@ import Appointment from "../models/Appointment.model";
 import User from "../models/User.model";
 import { addLeadNoteAndNotify } from "../utils/leadNote";
 import { writeAiHandoff } from "./aiHandoffRouting.service";
+import { notifyExternalRepSafe } from "./externalRepNotify";
 import { describeSmsFailure } from "../utils/smsFailure";
 import { readableSmsErrorDetail, telnyxDeliveryErrorDetail } from "../utils/telnyxDeliveryErrors";
 import { assertSmsDestination, isSmsDestinationError, resolveSmsDestination, SmsDestinationPolicy } from "../utils/smsDestination";
@@ -2097,6 +2098,18 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
         if (lifecycle) settleLifecycleSms().catch((err) => console.error("[comm] lead intake for inbound SMS failed:", err));
         else await markLeadAwaitingReply(lead._id, receivedAt, orgId);
         void notifyLeadMessageUnlessHandoff(orgId, lead, "sms", body);
+        if (!lifecycle) {
+          notifyExternalRepSafe({
+            organizationId: orgId,
+            leadId: lead._id,
+            inboundMessageId: message._id,
+            event: "customer_reply",
+            channel: "sms",
+            message: body,
+            direction: "inbound",
+            authorType: "customer",
+          });
+        }
         return message;
       }
       screened = true;
@@ -2142,6 +2155,16 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
         ).catch(() => {});
         if (result.created) emitToOrg(orgId, "lead:new", lead.toObject ? lead.toObject() : lead);
         else emitToOrg(orgId, "lead:update", { leadId: String(lead._id) });
+        notifyExternalRepSafe({
+          organizationId: orgId,
+          leadId: lead._id,
+          inboundMessageId: message._id,
+          event: result.created ? "new_lead" : "customer_reply",
+          channel: "sms",
+          message: body,
+          direction: "inbound",
+          authorType: "customer",
+        });
 
         if (result.created) {
           const customerNameForNotice = leadDisplayName(lead);
@@ -2181,6 +2204,19 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
           console.error("[comm] triggerSmsAiReply failed:", err);
         });
       }
+    }
+
+    if (lead?._id && !lifecycle) {
+      notifyExternalRepSafe({
+        organizationId: orgId,
+        leadId: lead._id,
+        inboundMessageId: message._id,
+        event: "customer_reply",
+        channel: "sms",
+        message: body,
+        direction: "inbound",
+        authorType: "customer",
+      });
     }
   } else {
     if (lifecycle && retention.inquiryId) {
@@ -2737,6 +2773,18 @@ export async function handleCallInitiated(payload: any) {
     ...(lineLocationCode ? { locationCode: lineLocationCode, locationSource: "line" } : {}),
   });
   if (call.leadId) void touchLeadOnInbound(call.leadId, orgId);
+  if (call.leadId) {
+    notifyExternalRepSafe({
+      organizationId: orgId,
+      leadId: call.leadId,
+      inboundMessageId: call._id,
+      event: "customer_reply",
+      channel: "phone",
+      message: "Inbound call",
+      direction: "inbound",
+      authorType: "customer",
+    });
+  }
   void grantCallbackPermission(call).catch((err) => console.error("[comm] Could not save the callback permission for a Do Not Contact caller", err));
 
   if (intakeMode === "active" && callInquiryId) {

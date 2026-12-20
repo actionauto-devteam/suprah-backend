@@ -256,6 +256,18 @@ class LeadService {
         { $set: { leadId: lead._id } },
       );
 
+      const { notifyExternalRepSafe } = await import('./externalRepNotify');
+      notifyExternalRepSafe({
+        organizationId,
+        leadId: lead._id,
+        inboundMessageId: `web:${lead._id}`,
+        event: 'new_lead',
+        channel: 'webchat',
+        message: lead.comments,
+        direction: 'inbound',
+        authorType: 'customer',
+      });
+
       triggerAiReplyForNewInquiry(organizationId, lead, lead.phone, lead.comments).catch((err) => {
         logger.error({ err, organizationId, leadId: lead._id }, '[LeadService] triggerAiReplyForNewInquiry failed');
       });
