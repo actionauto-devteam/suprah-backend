@@ -117,6 +117,13 @@ export async function runAiLeadFollowupSweep(): Promise<AiFollowUpStats> {
 
   for (const lead of candidates as any[]) {
     try {
+      const { resolveSalesRepSettings } = await import('../services/aiSalesRepSettings.service');
+      const { canSendAutomatedText } = await import('../services/aiSalesRepGate.service');
+      const salesRep = await resolveSalesRepSettings(lead.organizationId);
+      if (salesRep.active) {
+        const gate = await canSendAutomatedText(lead, { proactive: true, organizationId: lead.organizationId, phone: lead.phone });
+        if (!gate.ok) { stats.skipped++; continue; }
+      }
       const { agentName, followUpIntervalHours } = await resolveAiAgentSettings(String(lead.organizationId));
       const delivery = await decideAiDelivery({
         organizationId: lead.organizationId,
@@ -416,8 +423,8 @@ export async function runAiLeadFollowupSweep(): Promise<AiFollowUpStats> {
 }
 
 export function initAiLeadFollowupScheduler(): void {
-  if (process.env.AI_LEAD_FOLLOWUP_ENABLED !== 'true') {
-    logger.info('[AiLeadFollowup] Disabled. Set AI_LEAD_FOLLOWUP_ENABLED=true to enable (also requires AI_AGENT_ENABLED and the org-level AI Agent toggle).');
+  if (process.env.AI_LEAD_FOLLOWUP_ENABLED !== 'true' && process.env.AI_SALES_REP_ENABLED !== 'true') {
+    logger.info('[AiLeadFollowup] Disabled. Set AI_LEAD_FOLLOWUP_ENABLED=true or AI_SALES_REP_ENABLED=true to enable.');
     return;
   }
 

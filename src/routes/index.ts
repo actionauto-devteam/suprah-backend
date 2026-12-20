@@ -99,6 +99,7 @@ import marketingContactRoute from "./marketingContact.routes";
 import aiAgentTaskRoute from "./aiAgentTask.routes";
 import aiAgentCoachingRoute from "./aiAgentCoaching.routes";
 import aiOperatingModeRoute from "./aiOperatingMode.routes";
+import aiSalesRepRoute from "./aiSalesRep.routes";
 import aiShadowDraftRoute from "./aiShadowDraft.routes";
 import aiTrainingRoute from "./aiTraining.routes";
 import crmLeadGroupRoute from "./crmLeadGroup.routes";
@@ -297,6 +298,10 @@ const defaultRoutes = [
   {
     path: "/crm/ai-modes",
     route: aiOperatingModeRoute,
+  },
+  {
+    path: "/crm/ai-sales-rep",
+    route: aiSalesRepRoute,
   },
   {
     path: "/crm/ai-shadow-drafts",

@@ -34,6 +34,7 @@ import { initAppointmentReminderScheduler } from "./schedulers/appointmentRemind
 import { initNoShowFollowUpScheduler } from "./schedulers/appointmentNoShowFollowUp.scheduler";
 import { initLeadNurtureScheduler } from "./schedulers/leadNurture.scheduler";
 import { initAiLeadFollowupScheduler } from "./schedulers/aiLeadFollowup.scheduler";
+import { initAiSalesRepSweepScheduler } from "./schedulers/aiSalesRepSweep.scheduler";
 import { initReviewRequestScheduler } from "./schedulers/reviewRequest.scheduler";
 import { initVehicleReengagementScheduler } from "./schedulers/vehicleReengagement.scheduler";
 import { initSmsCampaignScheduler } from "./schedulers/smsCampaign.scheduler";
@@ -269,6 +270,7 @@ if (require.main === module) {
       initNoShowFollowUpScheduler();
       initLeadNurtureScheduler();
       initAiLeadFollowupScheduler();
+      initAiSalesRepSweepScheduler();
       initReviewRequestScheduler();
       initVehicleReengagementScheduler();
       initSmsCampaignScheduler();

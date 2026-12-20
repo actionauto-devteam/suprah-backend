@@ -46,7 +46,9 @@ async function buildEmailTranscript(lead: any): Promise<AiAgentTranscriptEntry[]
 }
 
 export async function triggerAiEmailReplyForNewInquiry(orgId: any, lead: any, inquiryText: string): Promise<void> {
-  const text = String(inquiryText || '').trim();
+  const { resolveSalesRepSettings } = await import('./aiSalesRepSettings.service');
+  const salesRep = await resolveSalesRepSettings(orgId).catch(() => null);
+  const text = String(inquiryText || '').trim() || (salesRep?.active ? 'New lead just came in.' : '');
   const hasUsablePhone = Boolean(String(lead?.phone || '').replace(/\D/g, '').length >= 7);
   if (!text || !lead?._id || !lead?.email || hasUsablePhone) return;
 

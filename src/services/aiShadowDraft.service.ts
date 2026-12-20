@@ -137,9 +137,14 @@ export function eligibilityFromMetadata(metadata: any, channel: AiDraftChannel, 
   const timezone = resolveOrgTimezone(metadata);
   const modes = modesFromMetadata(metadata || {}, isAiMasterSwitchOn());
   const base = { mode: modes[channel], source: modes.source, timezone };
+  if (!found) return { eligible: false, reason: 'org_not_found', ...base };
+  const { isSalesRepEnvOn, salesRepFromMetadata } = require('./aiSalesRepSettings.service') as typeof import('./aiSalesRepSettings.service');
+  const salesRep = salesRepFromMetadata(metadata);
+  if (isSalesRepEnvOn() && salesRep.enabled && salesRep.mode === 'draft') {
+    return { eligible: true, mode: 'training', source: 'configured', timezone };
+  }
   if (!isShadowDraftsGloballyEnabled()) return { eligible: false, reason: 'global_flag_off', ...base };
   if (!isAiMasterSwitchOn()) return { eligible: false, reason: 'ai_master_off', ...base };
-  if (!found) return { eligible: false, reason: 'org_not_found', ...base };
   if (metadata?.aiShadowDraftsEnabled !== true) return { eligible: false, reason: 'org_flag_off', ...base };
   if (modes.source !== 'configured' || modes[channel] !== 'training') return { eligible: false, reason: 'mode_not_training', ...base };
   if (!configuredAiAgentName(metadata)) return { eligible: false, reason: 'agent_name_missing', ...base };
@@ -147,9 +152,12 @@ export function eligibilityFromMetadata(metadata: any, channel: AiDraftChannel, 
 }
 
 export async function resolveShadowDraftEligibility(organizationId: any, channel: AiDraftChannel): Promise<ShadowEligibility> {
-  if (!isShadowDraftsGloballyEnabled()) return eligibilityFromMetadata({}, channel);
-  if (!isAiMasterSwitchOn()) return eligibilityFromMetadata({}, channel);
   try {
+    const { isSalesRepEnvOn } = await import('./aiSalesRepSettings.service');
+    if (!isSalesRepEnvOn()) {
+      if (!isShadowDraftsGloballyEnabled()) return eligibilityFromMetadata({}, channel);
+      if (!isAiMasterSwitchOn()) return eligibilityFromMetadata({}, channel);
+    }
     const org: any = await Organization.findById(organizationId).select('metadata').lean();
     return eligibilityFromMetadata(org?.metadata || {}, channel, Boolean(org));
   } catch (err) {

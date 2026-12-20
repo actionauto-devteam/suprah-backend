@@ -95,12 +95,16 @@ async function planTurnsAiOff(organizationId: unknown): Promise<boolean> {
 }
 
 export async function resolveAiChannelModes(organizationId: any): Promise<AiChannelModes> {
-  if (!isAiMasterSwitchOn()) return modesFromMetadata({}, false);
-  // Every channel is off on such a plan, as if the dealership had turned the AI off itself.
+  const { isSalesRepEnvOn, resolvedSalesRepFromMetadata, salesRepMappedMode } = await import('./aiSalesRepSettings.service');
+  if (!isSalesRepEnvOn() && !isAiMasterSwitchOn()) return modesFromMetadata({}, false);
   if (await planTurnsAiOff(organizationId)) return { sms: 'off', email: 'off', webchat: 'off', source: 'configured' };
   try {
     const org = await Organization.findById(organizationId).select('metadata').lean();
-    return modesFromMetadata((org as any)?.metadata || {}, true);
+    const metadata = (org as any)?.metadata || {};
+    const mapped = salesRepMappedMode(resolvedSalesRepFromMetadata(metadata));
+    if (mapped) return { sms: mapped, email: mapped, webchat: mapped, source: 'configured' };
+    if (!isAiMasterSwitchOn()) return modesFromMetadata({}, false);
+    return modesFromMetadata(metadata, true);
   } catch (err) {
     logger.error({ err, organizationId: String(organizationId) }, '[AiOperatingMode] Could not resolve AI modes, failing closed');
     return { sms: 'off', email: 'off', webchat: 'off', source: 'disabled' };

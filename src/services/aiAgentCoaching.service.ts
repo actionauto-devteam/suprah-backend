@@ -4,6 +4,18 @@ import { moneyFigures, sameMoneyFigures } from '../utils/aiMoneyAmounts';
 const MAX_COACHING_CANDIDATES = 50;
 const MAX_RULE_LENGTH = 320;
 const MAX_TOTAL_LENGTH = 6000;
+const COACHING_TTL_MS = parseInt(process.env.AI_SALES_REP_COACHING_TTL_MS || '5000', 10);
+const coachingCache = new Map<string, { expiresAt: number; value: { notes: string[]; ids: string[]; rules: AiCoachingCandidate[] } }>();
+
+export function invalidateAiCoachingCache(organizationId?: string): void {
+  if (!organizationId) {
+    coachingCache.clear();
+    return;
+  }
+  for (const key of coachingCache.keys()) {
+    if (key.startsWith(`${organizationId}:`)) coachingCache.delete(key);
+  }
+}
 
 export interface AiCoachingCandidate {
   id: string;
@@ -23,6 +35,10 @@ export async function getRelevantAiCoaching(input: {
   organizationId: string;
   channel: 'sms' | 'webchat';
 }): Promise<{ notes: string[]; ids: string[]; rules: AiCoachingCandidate[] }> {
+  const cacheKey = `${input.organizationId}:${input.channel}`;
+  const cached = coachingCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
   const rules = await AiAgentCoachingRule.find({
     organizationId: input.organizationId,
     status: 'active',
@@ -55,7 +71,9 @@ export async function getRelevantAiCoaching(input: {
     total += note.length;
   }
 
-  return { notes, ids, rules: candidates };
+  const value = { notes, ids, rules: candidates };
+  coachingCache.set(cacheKey, { expiresAt: Date.now() + COACHING_TTL_MS, value });
+  return value;
 }
 
 export async function markAiCoachingUsed(ids: string[]): Promise<void> {
