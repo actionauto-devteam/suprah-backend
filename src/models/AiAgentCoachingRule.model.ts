@@ -10,11 +10,11 @@ export interface IAiAgentCoachingRule extends Document {
   channel: AiAgentCoachingChannel;
   instruction: string;
   status: AiAgentCoachingStatus;
-  sourceLeadId: mongoose.Types.ObjectId;
-  sourceMessageId: mongoose.Types.ObjectId;
-  sourceMessageModel: AiAgentCoachingSourceModel;
+  sourceLeadId?: mongoose.Types.ObjectId;
+  sourceMessageId?: mongoose.Types.ObjectId;
+  sourceMessageModel?: AiAgentCoachingSourceModel;
   sourceAiLogId?: mongoose.Types.ObjectId;
-  originalAiMessageSnapshot: string;
+  originalAiMessageSnapshot?: string;
   createdBy?: mongoose.Types.ObjectId;
   createdByName?: string;
   updatedBy?: mongoose.Types.ObjectId;
@@ -42,15 +42,15 @@ const AiAgentCoachingRuleSchema: Schema<IAiAgentCoachingRule> = new Schema(
       required: true,
       index: true,
     },
-    sourceLeadId: { type: Schema.Types.ObjectId, ref: 'Lead', required: true, index: true },
-    sourceMessageId: { type: Schema.Types.ObjectId, required: true, index: true },
+    sourceLeadId: { type: Schema.Types.ObjectId, ref: 'Lead', required: false, index: true },
+    sourceMessageId: { type: Schema.Types.ObjectId, required: false, index: true },
     sourceMessageModel: {
       type: String,
       enum: ['CommunicationMessage', 'WebChatMessage'],
-      required: true,
+      required: false,
     },
     sourceAiLogId: { type: Schema.Types.ObjectId, ref: 'AiAgentLog' },
-    originalAiMessageSnapshot: { type: String, required: true, trim: true, maxlength: 1200 },
+    originalAiMessageSnapshot: { type: String, required: false, trim: true, maxlength: 1200 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'CrmUser' },
     createdByName: { type: String, trim: true, maxlength: 120 },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'CrmUser' },

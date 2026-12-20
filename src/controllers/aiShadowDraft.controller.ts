@@ -240,6 +240,7 @@ export const getShadowDraft = asyncHandler(async (req: Request, res: Response) =
   res.json(new ApiResponse(200, {
     ...serializeSummary(draft, now, leads),
     draftText: draft.draftText || undefined,
+    correctedText: draft.correctedText || undefined,
     deterministicReasons: Array.isArray(draft.deterministicReasons) ? draft.deterministicReasons : [],
     coachingRuleIds: Array.isArray(draft.coachingRuleIds) ? draft.coachingRuleIds : [],
     vehicleResolution: draft.vehicleResolution || undefined,
@@ -254,6 +255,74 @@ export const getShadowDraft = asyncHandler(async (req: Request, res: Response) =
       : draft.leadId ? { id: String(draft.leadId), name: 'Unknown customer' } : null,
     inquiry,
   }, 'Shadow draft'));
+});
+
+export const correctShadowDraft = asyncHandler(async (req: Request, res: Response) => {
+  const { orgId } = viewer(req);
+  const user = (req as any).crmUser;
+  const id = String(req.params.id || '');
+  if (!mongoose.isValidObjectId(id)) throw new ApiError(404, 'Shadow draft not found');
+  const correctedText = String(req.body?.correctedText || req.body?.text || '').trim();
+  if (!correctedText) throw new ApiError(400, 'correctedText is required');
+  if (correctedText.length > 1000) throw new ApiError(400, 'correctedText is too long');
+
+  const draft: any = await AiAgentDraft.findOne({ _id: id, organizationId: orgId }).lean();
+  if (!draft) throw new ApiError(404, 'Shadow draft not found');
+  if (!draft.draftText) throw new ApiError(400, 'This draft has no AI text to correct');
+
+  let customerMessage = '';
+  if (draft.channel === 'sms' && draft.sourceMessageId) {
+    const source: any = await CommunicationMessage.findById(draft.sourceMessageId).select('body').lean();
+    customerMessage = String(source?.body || '');
+  } else if (draft.channel === 'webchat' && draft.sourceMessageId) {
+    const source: any = await WebChatMessage.findById(draft.sourceMessageId).select('body').lean();
+    customerMessage = String(source?.body || '');
+  } else if (draft.leadId) {
+    const lead: any = await Lead.findById(draft.leadId).select('comments').lean();
+    customerMessage = String(lead?.comments || '');
+  }
+
+  const { storeShadowDraftCorrection } = await import('../services/aiSalesRepCorrection.service');
+  const stored = await storeShadowDraftCorrection({
+    organizationId: orgId,
+    draftId: id,
+    customerMessage,
+    draftText: draft.draftText,
+    correctedText,
+    actorId: user?._id,
+    actorName: user?.fullName || user?.name,
+  });
+
+  let sent = false;
+  if (req.body?.send === true && draft.leadId) {
+    const lead: any = await Lead.findOne({ _id: draft.leadId, organizationId: orgId }).select('phone firstName lastName customerId').lean();
+    if (draft.channel === 'sms' && lead?.phone) {
+      const { sendSmsFromUser, isSmsOptedOut } = await import('../services/communication.service');
+      if (await isSmsOptedOut(orgId, lead.phone)) throw new ApiError(409, 'Customer opted out of SMS');
+      await sendSmsFromUser({
+        orgId,
+        toPhone: lead.phone,
+        body: correctedText,
+        leadId: lead._id,
+        customerId: lead.customerId,
+        user: { userId: String(user._id), name: user.fullName || user.name || 'Team member' },
+        answersCustomer: true,
+      });
+      sent = true;
+    } else if (draft.channel === 'webchat' && draft.sessionId) {
+      await WebChatMessage.create({
+        organizationId: orgId,
+        sessionId: draft.sessionId,
+        leadId: draft.leadId,
+        direction: 'outbound',
+        body: correctedText,
+        sentBy: { userId: String(user._id), name: user.fullName || user.name || 'Team member' },
+      });
+      sent = true;
+    }
+  }
+
+  res.json(new ApiResponse(200, { ...stored, sent, correctedText }, 'Shadow draft correction saved'));
 });
 
 function recentDayKeys(timezone: string, days: number, now: Date): string[] {

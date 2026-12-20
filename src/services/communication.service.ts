@@ -88,8 +88,12 @@ import { inboundTextOf, isPictureOnly, mediaLabel, prepareOutgoingTextFiles, sto
 import { IvrInboundClaim } from '../models/CallRoutingConfig.model';
 import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention,
   canSendAiReply, assertAiReplyAllowed, AiReplySuppressedError, claimAiGeneration, claimAiReplyDispatch,
-  attentionOrgIds, recoverAiHumanAttention } from './aiHumanAttention.service';
+  attentionOrgIds, recoverAiHumanAttention, screenAiHumanAttentionFast } from './aiHumanAttention.service';
 import { resolveAiChannelMode, decideAiDelivery, assertAiDispatchAllowed, isAttentionScreeningMode, AiWorkflow } from './aiOperatingMode.service';
+import { resolveSalesRepSettings } from './aiSalesRepSettings.service';
+import { canSendAutomatedText, claimAutomatedOutreachLock, noteOpenDealInternalOnly } from './aiSalesRepGate.service';
+import { buildSoldVehicleContextNote } from './aiSalesRepVehicle.service';
+import { logSalesRepTiming, markSalesRepTiming, startSalesRepTiming, type SalesRepTiming } from '../utils/aiSalesRepTiming';
 import { customerNumberOf, dealershipNumberOf, LIVE_CALL_STATUSES, liveCallCutoff } from "../utils/callActivity";
 import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity } from "../utils/leadActivity";
 import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, emitIvrCall, clearIvrTimer, canReceiveIvrCall, ivrAgentFailed, recoverIvrCalls, startHoldAudio, stopHoldAudio, armIvrTimer } from './ivr.service';
@@ -1478,29 +1482,55 @@ export async function triggerSmsAiReply(
   check: AttentionCheck,
   body: string,
   screened = false,
-  options: { isNewInquiry?: boolean } = {},
+  options: { isNewInquiry?: boolean; timing?: SalesRepTiming } = {},
 ): Promise<void> {
   if (!lead?._id) {
     await finishAiAttentionCheck(check).catch(() => undefined);
     return;
   }
 
+  const timing = options.timing || startSalesRepTiming("sms", String(lead._id));
   try {
-    const { agentName } = await resolveAiAgentSettings(String(orgId));
-    const { mode: smsMode } = await resolveAiChannelMode(orgId, "sms");
+    const salesRep = await resolveSalesRepSettings(orgId);
+    const [{ agentName }, { mode: smsMode }] = await Promise.all([
+      resolveAiAgentSettings(String(orgId)),
+      resolveAiChannelMode(orgId, "sms"),
+    ]);
     if (!isAttentionScreeningMode(smsMode)) { await finishAiAttentionCheck(check); return; }
-    if (!screened && !(await screenAiHumanAttention({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone }))) {
-      if (smsMode === "training") queueShadowAttentionSkip(smsShadowSource(orgId, conversation, lead, check));
-      return;
+
+    if (salesRep.active) {
+      const gate = await canSendAutomatedText(lead, { proactive: Boolean(options.isNewInquiry), organizationId: orgId, phone: conversation.customerPhone });
+      if (!gate.ok) {
+        await finishAiAttentionCheck(check);
+        if (gate.code === "open_deal") {
+          await noteOpenDealInternalOnly({
+            organizationId: orgId,
+            lead,
+            agentName: salesRep.displayName || agentName,
+            reason: "Customer messaged while an open Deal Desk deal is in progress",
+          });
+        }
+        return;
+      }
     }
 
-    const delivery = await decideAiDelivery({
+    const attentionPromise = !screened
+      ? (salesRep.active
+        ? screenAiHumanAttentionFast({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone })
+        : screenAiHumanAttention({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone }))
+      : Promise.resolve(true);
+    const deliveryPromise = decideAiDelivery({
       organizationId: orgId,
       channel: "sms",
       workflow: "sms_reply",
       toPhone: conversation.customerPhone,
       leadId: lead._id,
     });
+    const [attentionOk, delivery] = await Promise.all([attentionPromise, deliveryPromise]);
+    if (!attentionOk) {
+      if (smsMode === "training") queueShadowAttentionSkip(smsShadowSource(orgId, conversation, lead, check));
+      return;
+    }
     if (delivery.action !== "send") {
       await finishAiAttentionCheck(check);
       if (delivery.mode === "training") {
@@ -1549,10 +1579,13 @@ export async function triggerSmsAiReply(
       return;
     }
 
-    const claimed = await claimAiGeneration(check);
+    const claimed = salesRep.active
+      ? await claimAiGeneration({ ...check, allowNewerInbound: true })
+      : await claimAiGeneration(check);
     if (!claimed) return;
 
     try {
+      if (salesRep.active) await claimAutomatedOutreachLock(lead._id, false).catch(() => false);
       const [transcript, repliesSentToday, priorAiReplyCount, dealerName, coaching] = await Promise.all([
         buildSmsTranscript(conversation._id),
         CommunicationMessage.countDocuments({
@@ -1570,21 +1603,27 @@ export async function triggerSmsAiReply(
         getRelevantAiCoaching({ organizationId: String(orgId), channel: "sms" }),
       ]);
 
-      const vehicleContext = await resolveVehicleContextForReply({
-        organizationId: orgId,
-        phone: conversation.customerPhone,
-        triggerLead: lead,
-        isNewInquiry: options.isNewInquiry,
-        transcript,
-      });
+      const [vehicleContext, soldNote] = await Promise.all([
+        resolveVehicleContextForReply({
+          organizationId: orgId,
+          phone: conversation.customerPhone,
+          triggerLead: lead,
+          isNewInquiry: options.isNewInquiry,
+          transcript,
+        }),
+        salesRep.active ? buildSoldVehicleContextNote({ organizationId: orgId, lead }) : Promise.resolve(""),
+      ]);
       const replyLead = vehicleContext.lead || lead;
-      const knowledgeCandidates = await loadReplyKnowledge({
-        organizationId: String(orgId),
-        channel: "sms",
-        location: replyLead.location,
-        transcript,
-      });
-      const vehicleInterest = await describeVehicleInterest(replyLead, orgId);
+      const [knowledgeCandidates, vehicleInterest] = await Promise.all([
+        loadReplyKnowledge({
+          organizationId: String(orgId),
+          channel: "sms",
+          location: replyLead.location,
+          transcript,
+        }),
+        describeVehicleInterest(replyLead, orgId),
+      ]);
+      markSalesRepTiming(timing, "context_loaded");
 
       await processAlexTurn({
         organizationId: String(orgId),
@@ -1604,9 +1643,17 @@ export async function triggerSmsAiReply(
         coachingRules: coaching.rules,
         knowledgeCandidates,
         vehicleResolution: vehicleContext.resolution,
-        vehicleContextNote: buildVehicleContextNote(vehicleContext),
+        vehicleContextNote: [buildVehicleContextNote(vehicleContext), soldNote].filter(Boolean).join(" "),
         vehicleClarification: vehicleContext.resolution === "ambiguous" ? vehicleContext.ambiguousCandidates : undefined,
         fallbackVehicleLabel: vehicleContext.resolution === "ambiguous" ? undefined : formatVehicleLabel(replyLead.vehicle) || undefined,
+        fastPath: salesRep.active,
+        allowNewerInbound: salesRep.active,
+        onModelDone: () => markSalesRepTiming(timing, "model_done"),
+        onReplySent: () => {
+          markSalesRepTiming(timing, "telnyx_send_accepted");
+          markSalesRepTiming(timing, "reply_sent");
+          logSalesRepTiming(timing, { mode: salesRep.mode, active: salesRep.active });
+        },
         send: async (text: string) => {
           const result = await sendStaffAttributedSms({
             orgId,
@@ -1614,13 +1661,15 @@ export async function triggerSmsAiReply(
             body: text,
             leadId: replyLead._id,
             customerId: conversation.customerId,
-            actor: { userId: AI_AGENT_ACTOR_ID, name: agentName },
+            actor: { userId: AI_AGENT_ACTOR_ID, name: salesRep.active ? salesRep.displayName : agentName },
             aiWorkflow: "sms_reply",
             beforeSend: async () => {
               if (await isSmsOptedOut(orgId, conversation.customerPhone)) throw new AiReplySuppressedError();
-              await assertAiReplyAllowed(check);
+              await assertAiReplyAllowed(salesRep.active ? { ...check, allowNewerInbound: true } : check);
             },
-            beforeDispatch: () => claimAiReplyDispatch(check),
+            beforeDispatch: () => (salesRep.active
+              ? claimAiReplyDispatch({ ...check, allowNewerInbound: true })
+              : claimAiReplyDispatch(check)),
           });
           if (!result) throw new AiReplySuppressedError();
           if (lead?._id && String(lead._id) !== String(replyLead._id)) {
@@ -1668,7 +1717,7 @@ export async function triggerSmsAiReply(
           });
         },
         isPausedNow: async () => {
-          return !(await canSendAiReply(check));
+          return !(await canSendAiReply(salesRep.active ? { ...check, allowNewerInbound: true } : check));
         },
       });
     } finally {
@@ -1680,7 +1729,8 @@ export async function triggerSmsAiReply(
 }
 
 export async function triggerAiReplyForNewInquiry(orgId: any, lead: any, phone: string, inquiryText: string): Promise<void> {
-  const text = String(inquiryText || "").trim();
+  const salesRep = await resolveSalesRepSettings(orgId).catch(() => null);
+  const text = String(inquiryText || "").trim() || (salesRep?.active ? "New lead just came in." : "");
   const rawPhone = String(phone || "").trim();
   if (!rawPhone || !text || !lead?._id) return;
   const destination = resolveSmsDestination(rawPhone, "automated");
@@ -2125,7 +2175,9 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
       if (pictureOnly) {
         await finishAiAttentionCheck(check);
       } else {
-        triggerSmsAiReply(orgId, conversation, lead, check, body, screened).catch((err) => {
+        triggerSmsAiReply(orgId, conversation, lead, check, body, screened, {
+          timing: startSalesRepTiming("sms", lead?._id ? String(lead._id) : undefined),
+        }).catch((err) => {
           console.error("[comm] triggerSmsAiReply failed:", err);
         });
       }

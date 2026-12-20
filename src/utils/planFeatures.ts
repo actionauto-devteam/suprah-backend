@@ -109,6 +109,7 @@ export const PLAN_GATED_ROUTES: GatedRoute[] = [
   { prefix: '/crm/ai-agent-tasks', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/ai-coaching', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/ai-modes', signIn: 'crm', feature: 'autrix_ai' },
+  { prefix: '/crm/ai-sales-rep', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/ai-shadow-drafts', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/ai-training', signIn: 'crm', feature: 'autrix_ai' },
   { prefix: '/crm/knowledge-base', signIn: 'crm', feature: 'autrix_ai' },

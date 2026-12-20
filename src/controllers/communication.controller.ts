@@ -1058,11 +1058,15 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
     throw new ApiError(401, "Invalid webhook signature");
   }
 
+  const webhookReceivedAt = Date.now();
   const event = req.body?.data;
   const type: string = event?.event_type || "";
   const payload = event?.payload || {};
   const occurredAt = Date.parse(String(event?.occurred_at || ""));
   const deliveryDelayMs = Number.isFinite(occurredAt) ? Math.max(0, Date.now() - occurredAt) : null;
+  if (type === "message.received") {
+    console.info(`[AiSalesRep] webhook_received ms=0 delay=${deliveryDelayMs ?? "na"}`);
+  }
 
   if (type.startsWith('call.recording.')) {
     await recording.enqueueRecordingEvent(event.id, type, payload);
@@ -1094,6 +1098,9 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
 
   // Respond fast; process async. Telnyx retries on non-2xx/timeouts.
   res.status(200).json({ received: true });
+  if (type === "message.received") {
+    console.info(`[AiSalesRep] webhook_acked ms=${Date.now() - webhookReceivedAt}`);
+  }
 
   if (type === "call.initiated") {
     try { await comm.stopRestrictedBrowserCall(payload); }

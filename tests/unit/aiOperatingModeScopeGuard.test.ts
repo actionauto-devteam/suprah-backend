@@ -83,7 +83,7 @@ describe('AI operating mode — every automated AI send path is guarded', () => 
 
   it('the webchat AI reply is mode-checked before it is made visible to the visitor', () => {
     const source = readSrc('controllers/webchat.controller.ts');
-    const guardMatch = /await assertAiDispatchAllowed\(\{[^}]*workflow: 'webchat_reply'[^}]*\}\);\s*await claimAiReplyDispatch\(check\);/.exec(source);
+    const guardMatch = /await assertAiDispatchAllowed\(\{[^}]*workflow: 'webchat_reply'[^}]*\}\);\s*await (?:\(salesRep\.active[\s\S]*?: )?claimAiReplyDispatch\(check\)/.exec(source);
     const reveal = source.indexOf('{ $set: { aiDispatchPending: false } }');
     expect(guardMatch).not.toBeNull();
     expect(reveal).toBeGreaterThan(guardMatch!.index);
@@ -103,6 +103,7 @@ describe('AI operating mode — every automated AI send path is guarded', () => 
       'services/aiShadowDraft.service.ts',
       'services/aiAgentDraft.service.ts',
       'services/crmAutomationAi.service.ts',
+      'schedulers/aiSalesRepSweep.scheduler.ts',
     ]);
     const unexpected = allFiles.filter(({ file, source }) => generators.test(source) && !allowed.has(file)).map(({ file }) => file);
     expect(unexpected).toEqual([]);

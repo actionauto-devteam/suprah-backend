@@ -42,9 +42,12 @@ import { loadReplyKnowledge } from '../services/aiKnowledgeRuntime.service';
 import { buildWebchatTranscript } from '../services/aiReplyContext.service';
 import { describeVehicleInterest } from '../services/vehicleInterest.service';
 import { queueShadowDraft, queueShadowAttentionSkip, ShadowDraftSource } from '../services/aiShadowDraft.service';
-import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention,
+import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention, screenAiHumanAttentionFast,
   canSendAiReply, assertAiReplyAllowed, claimAiGeneration, claimAiReplyDispatch } from '../services/aiHumanAttention.service';
 import { resolveAiChannelMode, decideAiDelivery, assertAiDispatchAllowed, isAttentionScreeningMode } from '../services/aiOperatingMode.service';
+import { resolveSalesRepSettings } from '../services/aiSalesRepSettings.service';
+import { canSendAutomatedText, noteOpenDealInternalOnly } from '../services/aiSalesRepGate.service';
+import { logSalesRepTiming, markSalesRepTiming, startSalesRepTiming } from '../utils/aiSalesRepTiming';
 import { resolveDealerName as resolveTrustedDealerName, continueWebchatByText, WebchatTextResult } from '../services/communication.service';
 import { WEBCHAT_ACK_ACTOR_ID, buildWebchatUnavailableAck } from '../utils/webchatAck';
 import AiAgentLog from '../models/AiAgentLog.model';
@@ -253,26 +256,56 @@ function webchatShadowSource(session: any, check: AttentionCheck): ShadowDraftSo
 }
 
 async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: string): Promise<void> {
+  const timing = startSalesRepTiming('webchat', session.leadId ? String(session.leadId) : undefined);
   try {
-    const { agentName } = await resolveAiAgentSettings(session.organizationId);
-    const { mode: webchatMode, source: webchatSource } = await resolveAiChannelMode(session.organizationId, 'webchat');
+    const salesRep = await resolveSalesRepSettings(session.organizationId);
+    const [{ agentName }, { mode: webchatMode, source: webchatSource }] = await Promise.all([
+      resolveAiAgentSettings(session.organizationId),
+      resolveAiChannelMode(session.organizationId, 'webchat'),
+    ]);
     if (!isAttentionScreeningMode(webchatMode)) {
       await finishAiAttentionCheck(check);
       if (webchatSource === 'configured') await sendWebchatUnavailableAck(session);
       return;
     }
-    if (!(await screenAiHumanAttention({ ...check, leadId: String(session.leadId), body, agentName, phone: session.visitorPhone }))) {
-      if (webchatMode === 'training') queueShadowAttentionSkip(webchatShadowSource(session, check));
-      if (webchatMode !== 'live') await sendWebchatUnavailableAck(session);
-      return;
+    if (salesRep.active && session.leadId) {
+      const leadDoc = await Lead.findOne({ _id: session.leadId, organizationId: session.organizationId }).lean();
+      if (leadDoc) {
+        const gate = await canSendAutomatedText(leadDoc, {
+          proactive: false,
+          organizationId: session.organizationId,
+          phone: session.visitorPhone || (leadDoc as any).phone,
+          channel: 'webchat',
+        });
+        if (!gate.ok) {
+          await finishAiAttentionCheck(check);
+          if (gate.code === 'open_deal') {
+            await noteOpenDealInternalOnly({
+              organizationId: session.organizationId,
+              lead: leadDoc,
+              agentName: salesRep.displayName || agentName,
+              reason: 'Customer messaged while an open Deal Desk deal is in progress',
+            });
+          }
+          return;
+        }
+      }
     }
-
-    const delivery = await decideAiDelivery({
+    const attentionPromise = salesRep.active
+      ? screenAiHumanAttentionFast({ ...check, leadId: String(session.leadId), body, agentName, phone: session.visitorPhone })
+      : screenAiHumanAttention({ ...check, leadId: String(session.leadId), body, agentName, phone: session.visitorPhone });
+    const deliveryPromise = decideAiDelivery({
       organizationId: session.organizationId,
       channel: 'webchat',
       workflow: 'webchat_reply',
       leadId: session.leadId,
     });
+    const [attentionOk, delivery] = await Promise.all([attentionPromise, deliveryPromise]);
+    if (!attentionOk) {
+      if (webchatMode === 'training') queueShadowAttentionSkip(webchatShadowSource(session, check));
+      if (webchatMode !== 'live') await sendWebchatUnavailableAck(session);
+      return;
+    }
     if (delivery.action !== 'send') {
       await finishAiAttentionCheck(check);
       if (delivery.mode === 'training') {
@@ -310,12 +343,14 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
     }
     const restrictedSession = replyDecision.basis === 'dnc_live_session';
 
-    const claimed = await claimAiGeneration(check);
+    const claimed = salesRep.active
+      ? await claimAiGeneration({ ...check, allowNewerInbound: true })
+      : await claimAiGeneration(check);
     if (!claimed) return;
 
     try {
       const lead = await Lead.findOne({ _id: session.leadId, organizationId: session.organizationId })
-        .select('firstName vehicle assignedTo phone location').lean();
+        .select('firstName vehicle vehicleId assignedTo phone location organizationId').lean();
       const [transcript, repliesSentToday, priorAiReplyCount, dealerName, coaching] = await Promise.all([
         buildWebchatTranscript(session._id),
         WebChatMessage.countDocuments({
@@ -333,14 +368,16 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         getRelevantAiCoaching({ organizationId: String(session.organizationId), channel: 'webchat' }),
       ]);
 
-      const knowledgeCandidates = await loadReplyKnowledge({
-        organizationId: String(session.organizationId),
-        channel: 'webchat',
-        location: (lead as any)?.location,
-        transcript,
-      });
-
-      const vehicleInterest = await describeVehicleInterest(lead as any, session.organizationId);
+      const [knowledgeCandidates, vehicleInterest] = await Promise.all([
+        loadReplyKnowledge({
+          organizationId: String(session.organizationId),
+          channel: 'webchat',
+          location: (lead as any)?.location,
+          transcript,
+        }),
+        describeVehicleInterest(lead as any, session.organizationId),
+      ]);
+      markSalesRepTiming(timing, 'context_loaded');
 
       await processAlexTurn({
         organizationId: String(session.organizationId),
@@ -360,15 +397,22 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         coachingRules: coaching.rules,
         knowledgeCandidates,
         contactRestrictionNote: restrictedSession ? DNC_WEBCHAT_ALEX_NOTE : undefined,
+        fastPath: salesRep.active,
+        allowNewerInbound: salesRep.active,
+        onModelDone: () => markSalesRepTiming(timing, 'model_done'),
+        onReplySent: () => {
+          markSalesRepTiming(timing, 'reply_sent');
+          logSalesRepTiming(timing, { mode: salesRep.mode, active: salesRep.active });
+        },
         send: async (text: string) => {
-          await assertAiReplyAllowed(check);
+          await assertAiReplyAllowed(salesRep.active ? { ...check, allowNewerInbound: true } : check);
           const message = await WebChatMessage.create({
             organizationId: session.organizationId,
             sessionId: session._id,
             leadId: session.leadId,
             direction: 'outbound',
             body: text,
-            sentBy: { userId: AI_AGENT_ACTOR_ID, name: agentName },
+            sentBy: { userId: AI_AGENT_ACTOR_ID, name: salesRep.active ? salesRep.displayName : agentName },
             aiDispatchPending: true,
           });
           let dispatchDecision: WebchatReplyDecision;
@@ -383,7 +427,9 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
               workflow: 'webchat_reply',
               leadId: session.leadId,
             });
-            await claimAiReplyDispatch(check);
+            await (salesRep.active
+              ? claimAiReplyDispatch({ ...check, allowNewerInbound: true })
+              : claimAiReplyDispatch(check));
           }
           catch (error) {
             await WebChatMessage.deleteOne({ _id: message._id, organizationId: session.organizationId });
@@ -449,7 +495,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
           });
         },
         isPausedNow: async () => {
-          return !(await canSendAiReply(check));
+          return !(await canSendAiReply(salesRep.active ? { ...check, allowNewerInbound: true } : check));
         },
       });
     } finally {

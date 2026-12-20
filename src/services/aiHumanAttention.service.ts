@@ -77,36 +77,39 @@ export async function finishAiAttentionCheck(input: AttentionCheck): Promise<voi
   await model.updateOne(scope, { $pull: { aiAttentionPendingIds: input.messageId } });
 }
 
-export async function canSendAiReply(input: AttentionContext & { version: number }): Promise<boolean> {
+export async function canSendAiReply(input: AttentionContext & { version: number; allowNewerInbound?: boolean }): Promise<boolean> {
   const { model, scope } = target(input);
   const state = await model.findOne(scope)
     .select('aiPausedAt aiAutoPausedUntil aiHumanAttention aiResponseVersion aiAttentionPendingIds').lean();
-  return Boolean(state && !state.aiPausedAt && !state.aiHumanAttention &&
-    !(state.aiAttentionPendingIds?.length) && state.aiResponseVersion === input.version &&
-    !(state.aiAutoPausedUntil && new Date(state.aiAutoPausedUntil) > new Date()));
+  if (!state || state.aiPausedAt || state.aiHumanAttention) return false;
+  if (state.aiAutoPausedUntil && new Date(state.aiAutoPausedUntil) > new Date()) return false;
+  if (input.allowNewerInbound) return true;
+  return Boolean(!(state.aiAttentionPendingIds?.length) && state.aiResponseVersion === input.version);
 }
 
-export async function assertAiReplyAllowed(input: AttentionContext & { version: number }): Promise<void> {
+export async function assertAiReplyAllowed(input: AttentionContext & { version: number; allowNewerInbound?: boolean }): Promise<void> {
   if (!(await canSendAiReply(input))) throw new AiReplySuppressedError();
 }
 
-export async function claimAiReplyDispatch(input: AttentionContext & { version: number }): Promise<void> {
+export async function claimAiReplyDispatch(input: AttentionContext & { version: number; allowNewerInbound?: boolean }): Promise<void> {
   const { model, scope } = target(input);
+  const versionFilter = input.allowNewerInbound ? {} : { aiAttentionPendingIds: { $size: 0 }, aiResponseVersion: input.version, aiLastDispatchVersion: { $ne: input.version } };
   const state = await model.findOneAndUpdate({ ...scope, aiPausedAt: null, aiHumanAttention: { $exists: false },
-    aiAttentionPendingIds: { $size: 0 }, aiResponseVersion: input.version, aiLastDispatchVersion: { $ne: input.version },
+    ...versionFilter,
     $or: [{ aiAutoPausedUntil: null }, { aiAutoPausedUntil: { $lte: new Date() } }],
   }, { $set: { aiLastDispatchVersion: input.version } }, { new: true }).lean();
   if (!state) throw new AiReplySuppressedError();
 }
 
-export async function claimAiGeneration(input: AttentionCheck): Promise<any | null> {
+export async function claimAiGeneration(input: AttentionCheck & { allowNewerInbound?: boolean }): Promise<any | null> {
   const { model, scope } = target(input);
   const deadline = Date.now() + 31_000;
   while (Date.now() < deadline) {
     if (!(await canSendAiReply(input))) return null;
     const now = new Date();
+    const versionFilter = input.allowNewerInbound ? {} : { aiAttentionPendingIds: { $size: 0 }, aiResponseVersion: input.version };
     const claimed = await model.findOneAndUpdate({ ...scope, aiPausedAt: null,
-      aiHumanAttention: { $exists: false }, aiAttentionPendingIds: { $size: 0 }, aiResponseVersion: input.version,
+      aiHumanAttention: { $exists: false }, ...versionFilter,
       $and: [
         { $or: [{ aiGeneratingAt: null }, { aiGeneratingAt: { $lt: new Date(Date.now() - 30_000) } }] },
         { $or: [{ aiAutoPausedUntil: null }, { aiAutoPausedUntil: { $lte: now } }] },
@@ -430,7 +433,17 @@ async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention,
   await ensureHandoffNote(input, attention, lead, leadId, agentName, taskNotified, quiet, routing);
 }
 
-export async function screenAiHumanAttention(input: AttentionCheck & { leadId: string; body: string; agentName: string; phone?: string }): Promise<boolean> {
+export async function screenAiHumanAttentionFast(input: AttentionCheck & { leadId: string; body: string; agentName: string; phone?: string }): Promise<boolean> {
+  const { classifyHumanAttentionDeterministic } = await import('../utils/aiSalesRepSafety');
+  const intent = classifyHumanAttentionDeterministic(input.body);
+  if (intent === 'none') {
+    await finishAiAttentionCheck(input);
+    return canSendAiReply({ ...input, allowNewerInbound: true });
+  }
+  return screenAiHumanAttention({ ...input, forcedIntent: intent });
+}
+
+export async function screenAiHumanAttention(input: AttentionCheck & { leadId: string; body: string; agentName: string; phone?: string; forcedIntent?: 'human_request' | 'ai_identity_concern' }): Promise<boolean> {
   const { model, scope } = target(input);
   let state = await model.findOne(scope).lean();
   if (!state || (!state.aiHumanAttention && !state.aiAttentionPendingIds?.includes(input.messageId))) return false;
@@ -451,10 +464,12 @@ export async function screenAiHumanAttention(input: AttentionCheck & { leadId: s
       const emailHistory = await readLeadEmailThreads(state as any, (threadId) => fetchGmailThreadMessages(input.organizationId, threadId, (state as any).messageId));
       history = emailHistory.slice(-6);
     }
-    if (willCallAttentionProvider(input.phone)) await recordAiUsage(input.organizationId, 'attention_screen');
-    const classification = await classifyHumanAttention(input.body, history.map((message: any) => ({
-      from: message.direction === 'inbound' ? 'customer' : 'assistant', body: message.body,
-    })), input.phone);
+    if (!input.forcedIntent && willCallAttentionProvider(input.phone)) await recordAiUsage(input.organizationId, 'attention_screen');
+    const classification = input.forcedIntent
+      ? { intent: input.forcedIntent, source: 'mock' as const }
+      : await classifyHumanAttention(input.body, history.map((message: any) => ({
+        from: message.direction === 'inbound' ? 'customer' : 'assistant', body: message.body,
+      })), input.phone);
     if (classification.source === 'mock') {
       logger.info({ ...logContext, intent: classification.intent, failure: classification.failure, classifierSource: 'mock' },
         '[AiHumanAttention] Mock classifier decision');

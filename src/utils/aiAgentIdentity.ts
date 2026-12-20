@@ -45,8 +45,15 @@ export async function resolveAiAgentIdentity(organizationId: unknown): Promise<A
   const orgId = String(organizationId || '');
   if (!orgId) return { configured: false, name: null, displayName: AI_AGENT_FALLBACK_LABEL };
   try {
-    const org: any = await Organization.findById(orgId).select('metadata.aiAgentName').lean();
-    return identityFromMetadata(org?.metadata);
+    const org: any = await Organization.findById(orgId).select('metadata.aiAgentName metadata.salesRep').lean();
+    const identity = identityFromMetadata(org?.metadata);
+    if (identity.configured) return identity;
+    const { isSalesRepEnvOn, salesRepFromMetadata } = await import('../services/aiSalesRepSettings.service');
+    const salesRep = salesRepFromMetadata(org?.metadata);
+    if (isSalesRepEnvOn() && salesRep.enabled) {
+      return { configured: true, name: salesRep.displayName, displayName: salesRep.displayName };
+    }
+    return identity;
   } catch (err) {
     logger.warn({ err, organizationId: orgId }, '[AiAgentIdentity] Could not read the AI Agent name');
     return { configured: false, name: null, displayName: AI_AGENT_FALLBACK_LABEL, lookupFailed: true };
