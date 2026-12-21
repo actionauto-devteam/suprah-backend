@@ -46,6 +46,14 @@ export function cashBuilderNeededMessage(problems: Array<{ code?: string; label?
     : 'Deal Builder finished. A few desk items are still needed.';
 }
 
+/** Packet gaps on a financed deal stay labeled needed items after the builder prices the deal. */
+export function financeBuilderNeededMessage(problems: Array<{ code?: string; label?: string }>): string {
+  const labels = problems.map((item) => item.label || item.code || 'item');
+  return labels.length
+    ? `Deal Builder finished. Still needed: ${labels.join(', ')}.`
+    : 'Deal Builder finished. A few desk items are still needed.';
+}
+
 function setPath(obj: any, path: string, value: unknown) {
   const keys = path.split('.');
   let o = obj;
@@ -84,7 +92,7 @@ export async function startAnalysis(dealId: string, actor: Actor, opts?: { autom
             quietConflict: true,
           });
           const { noteBuilderFailed } = await import('./autoAdvance');
-          await noteBuilderFailed(dealId).catch(() => {});
+          await noteBuilderFailed(dealId, String(err?.message || err)).catch(() => {});
         }
       })
       .finally(() => running.delete(dealId));
@@ -194,22 +202,28 @@ async function runPipeline(dealId: string, actor: Actor) {
   const pendingDeal = applyPendingSet(fresh, mergeSet);
   const cashLike = isCashDeal(pendingDeal) || isPurchaseContract(pendingDeal);
   const gate = returnStage === 'structured' ? fiGateMessage(fresh, 'processing', 'structured', mergeSet) : null;
-  if (cashLike && gate) {
+  // A missing packet item (gross monthly income, credit app, payment method, …)
+  // is a still-needed label, not a builder crash. Save the numbers and stay in review.
+  if (gate) {
     const problems = fiAdvanceProblems(pendingDeal);
-    const needed = cashBuilderNeededMessage(problems);
+    const needed = cashLike ? cashBuilderNeededMessage(problems) : financeBuilderNeededMessage(problems);
     const held = await transition(fresh, 'picked_up', null, {
       set: {
         ...mergeSet,
         analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
-        lenderMatches: [],
-        ...(rulesOn ? { doesntQualify: [] } : {}),
+        lenderMatches: cashLike ? [] : lenderMatches.map(storeMatch),
+        ...(rulesOn ? { doesntQualify: cashLike ? [] : (doesntQualify || []).map(storeMatch) } : {}),
       },
       unset: rulesOn ? [] : ['doesntQualify'],
       action: 'analysis_completed',
       meta: { readiness: tracked.readiness, heldFor: problems.map((item) => item.code), cashDeal: isCashDeal(pendingDeal) },
       quietConflict: true,
     });
-    if (held) await postSystemMessageOnce(held, needed, 'ai');
+    if (held) {
+      await postSystemMessageOnce(held, needed, 'ai');
+      const { noteBuilderHeld } = await import('./autoAdvance');
+      await noteBuilderHeld(String(held._id)).catch(() => {});
+    }
     progress('done');
     return;
   }

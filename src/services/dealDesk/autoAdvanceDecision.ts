@@ -114,8 +114,28 @@ export function structureFingerprint(deal: any): string {
   ].join('|');
 }
 
+const STRUCTURE_GATE_ERROR = /can't move to Structured until these are complete/i;
+
+export function builderFailedLabel(deal: any): string {
+  const error = String(deal?.autoAdvance?.builderError || '').replace(/\s+/g, ' ').trim();
+  if (error) return `Deal Builder stopped: ${error.slice(0, 120)}`;
+  return 'Deal Builder needs a change before it can structure this deal';
+}
+
+/**
+ * Skip a retry only after a real builder exception on the same inputs.
+ * A Structured-gate refusal (missing income or another packet item) is not a
+ * failure: older deals stuck that way can run again without an edit.
+ */
 export function shouldSkipBuilder(deal: any): boolean {
-  return deal?.autoAdvance?.builderResult === 'failed' && deal?.autoAdvance?.builderFingerprint === structureFingerprint(deal);
+  if (deal?.autoAdvance?.builderResult !== 'failed') return false;
+  if (deal?.autoAdvance?.builderFingerprint !== structureFingerprint(deal)) return false;
+  const error = String(deal?.autoAdvance?.builderError || '');
+  if (STRUCTURE_GATE_ERROR.test(error)) return false;
+  // Pre-fix gate failures stored no error. If analysis never landed and the
+  // packet is still incomplete, treat that as the same stuck gate.
+  if (!error && !deal?.analysis?.computedAt && fiAdvanceProblems(deal).length) return false;
+  return true;
 }
 
 function lenderRequired(deal: any): boolean {
@@ -189,15 +209,14 @@ function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): Advance
 
   if (stage === 'picked_up') {
     if (shouldSkipBuilder(deal)) {
-      return wait([{ code: 'builder', label: 'Deal Builder needs a change before it can structure this deal' }]);
+      return wait([{ code: 'builder', label: builderFailedLabel(deal) }]);
     }
     const gate = fiGateMessage(deal, 'picked_up', 'structured');
     const hasDocs = (deal?.documents || []).length > 0;
-    const cashLike = isCashDeal(deal) || isPurchaseContract(deal);
     const analyzed = !!deal?.analysis?.computedAt;
-    // Cash / purchase-contract: once totals are in, a missing payment method
-    // or other packet gap stays a needed item until the desk fills it.
-    if (gate && (!hasDocs || (cashLike && analyzed))) {
+    // Once the builder has priced the deal, a missing packet item stays a
+    // needed label until the desk fills it. Do not re-run or mark a failure.
+    if (gate && (!hasDocs || analyzed)) {
       const blocks = fiAdvanceProblems(deal).map((item) => ({
         code: item.code,
         label: item.code === 'payment_method' ? 'Pick the payment method (cash, check, cashier\'s check, or card)' : item.label,

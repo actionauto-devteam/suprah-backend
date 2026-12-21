@@ -486,19 +486,42 @@ async function runDeal(dealId: string) {
 
 /** Called when the Deal Builder lands a deal on Structured. */
 export async function onDealStructured(deal: any) {
-  await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'autoAdvance.builderResult': 'structured' } });
+  await DealDeskDeal.updateOne(
+    { _id: deal._id },
+    { $set: { 'autoAdvance.builderResult': 'structured' }, $unset: { 'autoAdvance.builderError': '' } },
+  );
   const fresh = (await DealDeskDeal.findById(deal._id)) || deal;
   if (alternativesEnabled()) await refreshAlternatives(fresh);
   if (autoAdvanceEnabled()) await advanceDeal(fresh._id);
 }
 
-/** The Deal Builder bounced back to In review. Don't retry the same inputs. */
-export async function noteBuilderFailed(dealId: string) {
+/** Builder priced the deal and left it in review because a packet item is still needed. */
+export async function noteBuilderHeld(dealId: string) {
+  await DealDeskDeal.updateOne(
+    { _id: dealId },
+    {
+      $set: { 'autoAdvance.builderResult': 'held', 'autoAdvance.lastEvaluatedAt': new Date() },
+      $unset: { 'autoAdvance.builderError': '' },
+    },
+  );
+  kickAutoAdvance(dealId);
+}
+
+/** The Deal Builder bounced back to In review after a real exception. Don't retry the same inputs. */
+export async function noteBuilderFailed(dealId: string, error?: string) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal) return;
+  const message = String(error || '').replace(/\s+/g, ' ').trim().slice(0, 300);
   await DealDeskDeal.updateOne(
     { _id: deal._id },
-    { $set: { 'autoAdvance.builderResult': 'failed', 'autoAdvance.builderFingerprint': structureFingerprint(deal), 'autoAdvance.lastEvaluatedAt': new Date() } },
+    {
+      $set: {
+        'autoAdvance.builderResult': 'failed',
+        'autoAdvance.builderFingerprint': structureFingerprint(deal),
+        'autoAdvance.lastEvaluatedAt': new Date(),
+        ...(message ? { 'autoAdvance.builderError': message } : {}),
+      },
+    },
   );
 }
 
