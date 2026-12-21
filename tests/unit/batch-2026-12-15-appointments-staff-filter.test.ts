@@ -1,7 +1,8 @@
 /**
- * Batch 2026-12-15: staff can look at the team's customer appointments, and
- * only the booker, the assigned person or a manager can change one. Runs the
- * real rules behind the real page handlers, with only the database mocked.
+ * Batch 2026-12-15: staff can look at the team's customer appointments. Since
+ * 2026-12-19 every one of them can also edit, mark and cancel one; deleting
+ * stays with the booker, the assigned person or a manager. Runs the real rules
+ * behind the real page handlers, with only the database mocked.
  */
 const ME_CRM = '650000000000000000000001';
 const ME_MAIN = '650000000000000000000002';
@@ -19,8 +20,12 @@ const mockService = { updateAppointment: jest.fn(), cancelAppointment: jest.fn()
 const mockViewer = jest.fn();
 const mockRole = jest.fn();
 const mockPeople = jest.fn();
+const mockVehicleFind = jest.fn();
+const mockLeadFind = jest.fn();
 
 jest.mock('../../src/models/Appointment.model', () => ({ __esModule: true, default: mockAppointment }));
+jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { find: mockVehicleFind } }));
+jest.mock('../../src/models/lead.model', () => ({ __esModule: true, default: { find: mockLeadFind } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findOne: mockUserFindOne } }));
 jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { findOne: mockCrmFindOne } }));
 jest.mock('../../src/services/appointment.service', () => ({ __esModule: true, default: mockService }));
@@ -36,8 +41,8 @@ jest.mock('../../src/services/appointmentHistory.service', () => ({
 jest.mock('../../src/utils/socketEmitter', () => ({ emitToOrg: jest.fn(), emitToUser: jest.fn() }));
 
 import { crmCalendarController } from '../../src/controllers/crmCalendar.controller';
-import { getAppointmentAccess, getAppointmentStaff } from '../../src/controllers/appointmentAccess.controller';
-import { NOT_YOURS_MESSAGE, canChangeAppointment, canRemoveAppointment, isOpenWebsiteBooking } from '../../src/services/appointmentAccess.service';
+import { getAppointmentAccess, getAppointmentCars, getAppointmentStaff } from '../../src/controllers/appointmentAccess.controller';
+import { NOT_YOURS_MESSAGE, canCancelAppointment, canChangeAppointment, canRemoveAppointment, isOpenWebsiteBooking } from '../../src/services/appointmentAccess.service';
 
 const me = { _id: ME_CRM, email: 'Me@Dealer.com', role: 'employee', organizationId: ORG };
 const answer = (row: unknown) => ({ select: () => ({ lean: () => Promise.resolve(row) }) });
@@ -63,12 +68,12 @@ function call(handler: (req: any, res: any, next: any) => unknown, req: Record<s
   });
 }
 
-/** `shown` is what the list reads (names filled in); `saved` is the same appointments with their saved ids. */
-async function listFilter(query: Record<string, unknown>, shown: unknown[] = [], saved: unknown[] = []) {
+/** `shown` is what the list reads (names filled in). */
+async function listFilter(query: Record<string, unknown>, shown: unknown[] = []) {
   const chain: any = {};
   for (const step of ['populate', 'sort', 'skip', 'limit']) chain[step] = jest.fn(() => chain);
   chain.lean = jest.fn().mockResolvedValue(shown);
-  mockAppointment.find.mockReturnValueOnce(chain).mockReturnValueOnce(answer(saved));
+  mockAppointment.find.mockReturnValueOnce(chain);
   mockAppointment.countDocuments.mockResolvedValue(shown.length);
   const body = await call(crmCalendarController.getAppointments, { query });
   const filter = mockAppointment.find.mock.calls[0][0];
@@ -154,22 +159,9 @@ describe('whose appointments the list shows', () => {
     expect(idsIn(theirs.filter).sort()).toEqual([REP_CRM, REP_MAIN].sort());
   });
 
-  it('says on each listed appointment whether I can mark it, from the saved ids', async () => {
-    const mine = { ...booking({ createdBy: ME_MAIN }), _id: 'a' };
-    const theirs = { ...booking(), _id: 'b' };
-    // The list shows names, and an account that can't be found comes back empty.
-    const shown = [{ _id: 'a', title: 'Mine', createdBy: null, participants: [] }, { _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER } }];
-    const { body } = await listFilter({ staff: 'all' }, shown, [mine, theirs]);
-    expect(body.data).toEqual([{ ...shown[0], canChange: true }, { ...shown[1], canChange: false }]);
-    expect(mockAppointment.find.mock.calls[1][0]).toEqual({ _id: { $in: ['a', 'b'] } });
-
-    mockAppointment.find.mockReset();
-    mockRole.mockResolvedValue({ view: true, edit: false });
-    expect((await listFilter({ staff: 'all' }, shown, [mine, theirs])).body.data.map((row: any) => row.canChange)).toEqual([true, true]);
-
-    // My own list needs no second look.
-    mockAppointment.find.mockReset();
-    expect((await listFilter({}, [{ _id: 'a' }])).body.data).toEqual([{ _id: 'a', canChange: true }]);
+  it('reads the appointments once: everything listed can be marked', async () => {
+    const { body } = await listFilter({ staff: 'all' }, [{ _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER } }]);
+    expect(body.data).toEqual([{ _id: 'b', title: 'Theirs', createdBy: { _id: STRANGER }, cars: [] }]);
     expect(mockAppointment.find).toHaveBeenCalledTimes(1);
   });
 
@@ -177,6 +169,19 @@ describe('whose appointments the list shows', () => {
     const { filter, chain } = await listFilter({ staff: 'all', startDate: '2026-12-15T07:00:00.000Z', sort: 'desc' });
     expect(filter.startTime).toEqual({ $gte: new Date('2026-12-15T07:00:00.000Z') });
     expect(chain.sort).toHaveBeenCalledWith({ startTime: -1, _id: -1 });
+  });
+
+  it('has an index, with the start time, for every way an appointment can match', async () => {
+    const { default: Appointment } = jest.requireActual('../../src/models/Appointment.model');
+    const indexed = Appointment.schema.indexes()
+      .map(([keys]: [Record<string, number>]) => Object.keys(keys))
+      .filter((fields: string[]) => fields.length === 2 && fields[1] === 'startTime')
+      .map((fields: string[]) => fields[0]);
+    const { filter } = await listFilter({ staff: 'all' });
+    // One way without an index makes the database read every appointment in the dates.
+    const searched = filter.$or.map((part: Record<string, unknown>) => Object.keys(part)[0]);
+    expect(searched).toEqual(['participants', 'salesperson.userId', 'salesperson.crmUserId', 'customerBooking.isCustomerBooking']);
+    expect(indexed).toEqual(expect.arrayContaining(searched));
   });
 });
 
@@ -188,10 +193,21 @@ describe('who can change an appointment', () => {
     ['mark', () => call(crmCalendarController.updateStatus, { body: { status: 'completed' } }), mockAppointment.findOneAndUpdate],
   ];
 
-  it.each(changes)('stops another staff member from doing it: %s', async (_name, run, done) => {
+  it.each(changes)('lets any staff member do it, except delete: %s', async (name, run, done) => {
     stored(booking());
-    await expect(run()).rejects.toMatchObject({ statusCode: 403, message: NOT_YOURS_MESSAGE });
-    expect(done).not.toHaveBeenCalled();
+    if (name === 'delete') await expect(run()).rejects.toMatchObject({ statusCode: 403, message: NOT_YOURS_MESSAGE });
+    else await run();
+    expect(done).toHaveBeenCalledTimes(name === 'delete' ? 0 : 1);
+  });
+
+  it('passes on whether the customer is told, and never saves that choice', async () => {
+    stored(booking());
+    for (const [sent, told] of [[undefined, true], [true, true], [false, false]]) {
+      mockService.updateAppointment.mockClear();
+      await call(crmCalendarController.updateAppointment, { body: { title: 'New', ...(sent === undefined ? {} : { notifyCustomer: sent }) } });
+      expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ title: 'New' });
+      expect(mockService.updateAppointment.mock.calls[0][4]).toMatchObject({ notifyCustomer: told });
+    }
   });
 
   it.each(changes)('lets a manager or admin do it: %s', async (_name, run, done) => {
@@ -228,13 +244,16 @@ describe('who can change an appointment', () => {
   });
 
   it('keeps meetings without a customer to the people on them, and only their creator can end them', async () => {
-    const manager = { ids: [ADMIN_MAIN], canChangeAll: true };
-    const viewer = { ids: [ME_CRM, ME_MAIN], canChangeAll: false };
+    const manager = { ids: [ADMIN_MAIN], canDeleteAll: true };
+    const viewer = { ids: [ME_CRM, ME_MAIN], canDeleteAll: false };
     const meeting = booking({ customerBooking: undefined, participants: [STRANGER, ME_CRM] });
     expect(canChangeAppointment(meeting, viewer)).toBe(true);
+    expect(canCancelAppointment(meeting, viewer)).toBe(false);
     expect(canRemoveAppointment(meeting, viewer)).toBe(false);
+    expect(canCancelAppointment({ ...meeting, createdBy: ME_MAIN }, viewer)).toBe(true);
     expect(canRemoveAppointment({ ...meeting, createdBy: ME_MAIN }, viewer)).toBe(true);
     expect(canChangeAppointment(meeting, manager)).toBe(false);
+    expect(canCancelAppointment(meeting, manager)).toBe(false);
     expect(canRemoveAppointment(meeting, manager)).toBe(false);
 
     stored(meeting);
@@ -246,11 +265,11 @@ describe('who can change an appointment', () => {
     expect(mockService.deleteAppointment).not.toHaveBeenCalled();
   });
 
-  it('leaves website test drives open to all staff until someone is assigned', () => {
-    const viewer = { ids: [ME_CRM], canChangeAll: false };
+  it('lets all staff delete a website test drive until someone is assigned', () => {
+    const viewer = { ids: [ME_CRM], canDeleteAll: false };
     const open = booking({ createdBy: ADMIN_MAIN, participants: [ADMIN_MAIN], changeHistory: [websiteBooking] });
-    expect(canChangeAppointment(open, viewer)).toBe(true);
-    expect(canChangeAppointment({ ...open, salesperson: { userId: REP_MAIN } }, viewer)).toBe(false);
+    expect(canRemoveAppointment(open, viewer)).toBe(true);
+    expect(canRemoveAppointment({ ...open, salesperson: { userId: REP_MAIN } }, viewer)).toBe(false);
     // Booked by staff with no salesperson yet: still the booker's.
     expect(isOpenWebsiteBooking(booking())).toBe(false);
     // Someone on staff can't open it up by calling themselves "Website booking".
@@ -259,11 +278,11 @@ describe('who can change an appointment', () => {
 
   it('tells the appointment window what I can do with it', async () => {
     stored(booking());
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: false, canRemove: false });
+    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canCancel: true, canRemove: false });
     stored(booking({ createdBy: ME_CRM }));
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canRemove: true });
+    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canCancel: true, canRemove: true });
     stored(booking({ customerBooking: undefined, participants: [ME_CRM] }));
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canRemove: false });
+    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: true, canCancel: false, canRemove: false });
     stored(null);
     await expect(call(getAppointmentAccess, {})).rejects.toMatchObject({ statusCode: 404 });
     await expect(call(getAppointmentAccess, { params: { id: '{"$ne":1}' } })).rejects.toMatchObject({ statusCode: 404 });
@@ -273,9 +292,68 @@ describe('who can change an appointment', () => {
     const { ApiError } = jest.requireActual('../../src/utils/ApiError');
     stored(booking());
     mockViewer.mockRejectedValueOnce(new ApiError(403, 'Active staff identity required'));
-    expect((await call(getAppointmentAccess, {})).data).toEqual({ canChange: false, canRemove: false });
+    expect((await call(getAppointmentAccess, {})).data.canRemove).toBe(false);
     mockViewer.mockRejectedValueOnce(new Error('database down'));
     await expect(call(getAppointmentAccess, {})).rejects.toThrow('database down');
+  });
+});
+
+describe('the cars on each appointment', () => {
+  const CIVIC = '650000000000000000000c01';
+  const CAMRY = '650000000000000000000c02';
+  const THEIRS = '650000000000000000000c03';
+  const LEAD = '650000000000000000000d01';
+  const TYPED_LEAD = '650000000000000000000d02';
+  const INVENTORY = [
+    { _id: CIVIC, organizationId: ORG, year: 2022, make: 'Honda', modelName: 'Civic', trim: 'EX', stockNumber: 'M21704', vin: '1hgcv1f34na123456', dealerCity: 'Orem', dealerState: 'UT', dealerZip: '84057', price: 21000, images: ['civic.jpg', 'b.jpg'] },
+    { _id: CAMRY, organizationId: ORG, year: 2023, make: 'Toyota', modelName: 'Camry', stockNumber: 'M2', vin: '4T1B11HK5KU654321' },
+    { _id: THEIRS, organizationId: 'another-dealership', year: 2020, make: 'Ford', modelName: 'F-150' },
+  ];
+  const LEADS = [
+    { _id: LEAD, organizationId: ORG, vehicleId: CAMRY, vehicle: { year: '2023', make: 'toyota', model: 'camry' } },
+    { _id: TYPED_LEAD, organizationId: ORG, vehicle: { year: '2019', make: 'Ford', model: 'F-150', stock: 'T9', vin: '1ftew1ep5kfa99887' } },
+  ];
+  beforeEach(() => {
+    mockVehicleFind.mockImplementation((filter: any) => answer(INVENTORY.filter((car) => car.organizationId === filter.organizationId && filter._id.$in.includes(car._id))));
+    mockLeadFind.mockImplementation((filter: any) => answer(LEADS.filter((lead) => filter.organizationId.$in.map(String).includes(lead.organizationId) && filter._id.$in.includes(lead._id))));
+  });
+
+  it('finds them on the appointment, a website booking or the lead, in that order, with few reads', async () => {
+    const rows = [
+      { _id: 'picked', vehicleIds: [CIVIC, CAMRY], leadId: TYPED_LEAD },
+      { _id: 'website', vehicleId: CIVIC },
+      { _id: 'lead', leadId: LEAD },
+      { _id: 'typed', leadId: TYPED_LEAD, vehicleIds: [] },
+      { _id: 'gone', vehicleIds: [THEIRS] },
+      { _id: 'none' },
+    ];
+    const { body } = await listFilter({}, rows);
+    const names = Object.fromEntries(body.data.map((row: any) => [row._id, row.cars.map((car: any) => `${car.name} (${car.source})`)]));
+    expect(names).toEqual({
+      picked: ['2022 Honda Civic EX (appointment)', '2023 Toyota Camry (appointment)'],
+      website: ['2022 Honda Civic EX (appointment)'],
+      lead: ['2023 Toyota Camry (lead)'],
+      typed: ['2019 Ford F-150 (lead)'],
+      gone: [],
+      none: [],
+    });
+    expect(body.data[0].cars[0]).toEqual({
+      key: CIVIC, vehicleId: CIVIC, name: '2022 Honda Civic EX', year: '2022', make: 'Honda', model: 'Civic', trim: 'EX',
+      stockNumber: 'M21704', vin: '1HGCV1F34NA123456', inventoryLocation: 'Orem, UT, 84057', location: 'Orem, UT, 84057', source: 'appointment',
+    });
+    expect(body.data[3].cars[0]).toMatchObject({ key: 'lead:2019 ford f-150', vehicleId: null, stockNumber: 'T9', inventoryLocation: '' });
+    expect(mockVehicleFind.mock.calls.length + mockLeadFind.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it('opens one appointment\'s cars with a photo, price and where each one is for this visit', async () => {
+    stored({ vehicleIds: [CIVIC], carLocations: [{ car: CIVIC, location: 'Lehi lot' }] });
+    const { data } = await call(getAppointmentCars, {});
+    expect(mockAppointment.findOne).toHaveBeenCalledWith({ _id: APT, organizationId: ORG });
+    expect(data).toHaveLength(1);
+    expect(data[0]).toMatchObject({ location: 'Lehi lot', inventoryLocation: 'Orem, UT, 84057', image: 'civic.jpg', price: 21000 });
+    stored(null);
+    await expect(call(getAppointmentCars, {})).rejects.toMatchObject({ statusCode: 404 });
+    await expect(call(getAppointmentCars, { params: { id: 'x' } })).rejects.toMatchObject({ statusCode: 404 });
   });
 });
 

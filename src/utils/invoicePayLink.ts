@@ -35,6 +35,8 @@ function appBase(): string {
 export const PAY_LINK_DAYS = 30;
 /** Staff can't send the same invoice again sooner than this (double clicks, repeated sends). */
 export const PAY_LINK_RESEND_WAIT_MS = 2 * 60 * 1000;
+/** How many times a customer can ask for a paid invoice's receipt by email from its link. */
+export const RECEIPT_EMAILS_PER_INVOICE = 5;
 /** Utah time, for the dates customers read. */
 const STORE_TIME_ZONE = 'America/Denver';
 
@@ -73,6 +75,15 @@ export function payLinkReturnUrls(): { success: string; cancel: string } {
   return { success: `${page}?back=paid`, cancel: `${page}?back=left` };
 }
 
+const EMAIL_PATTERN = /^[^\s@<>"'(),;:\\]+@[^\s@<>"'(),;:\\]+\.[^\s@<>"'(),;:\\]+$/;
+
+/** The email address a customer typed for their receipt, or null when it isn't one. */
+export function receiptEmailFrom(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase();
+  return email.length <= 254 && EMAIL_PATTERN.test(email) ? email : null;
+}
+
 export function payLinkExpired(expiresAt: Date | string | null | undefined, now: Date = new Date()): boolean {
   const ends = expiresAt ? new Date(expiresAt).getTime() : Number.NaN;
   return !Number.isFinite(ends) || ends <= now.getTime();
@@ -97,6 +108,8 @@ export interface PayLinkInvoice {
   paidAt?: Date | string | null;
   refundedAmount?: number | null;
   payLinkExpiresAt?: Date | string | null;
+  customerEmail?: string | null;
+  receiptEmail?: string | null;
 }
 
 export interface PayLinkLine {
@@ -130,6 +143,8 @@ export interface PayLinkView {
   /** Paid invoices only: the card, when Stripe says, and what was refunded since. */
   card?: PayLinkCard;
   refundedAmount?: number;
+  /** Paid invoices only: whether Stripe has an email for the receipt. Which email is never shown. */
+  receiptEmailed?: boolean;
   linkExpiresAt?: string;
 }
 
@@ -169,7 +184,7 @@ export function payLinkCardFrom(
 export function payLinkView(
   invoice: PayLinkInvoice,
   dealershipName: string,
-  { now = new Date(), card }: { now?: Date; card?: PayLinkCard } = {},
+  { now = new Date(), card, receiptEmailed }: { now?: Date; card?: PayLinkCard; receiptEmailed?: boolean } = {},
 ): PayLinkView {
   const dealership = String(dealershipName || '').trim();
   const paid = invoice.status === 'succeeded';
@@ -205,6 +220,7 @@ export function payLinkView(
       paidAt: isoOf(invoice.paidAt),
       card,
       refundedAmount: refunded > 0 ? refunded : undefined,
+      receiptEmailed: Boolean(receiptEmailed || invoice.customerEmail || invoice.receiptEmail),
     };
   }
   return {

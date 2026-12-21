@@ -102,6 +102,11 @@ function buildAppointment(overrides: Record<string, any> = {}) {
 }
 
 describe('appointmentService.updateAppointment reschedule side effects', () => {
+  // These visits are in October 2026, and a visit whose time has passed sends nothing.
+  let now: jest.SpyInstance;
+  beforeAll(() => { now = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-01T12:00:00.000Z')); });
+  afterAll(() => now.mockRestore());
+
   beforeEach(() => {
     jest.clearAllMocks();
     crmUserExists.mockResolvedValue(null);

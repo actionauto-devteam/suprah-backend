@@ -11,10 +11,12 @@ export interface IPaymentLineItem {
 export interface IPayment extends Document {
   organizationId: string;
   orgId?: mongoose.Types.ObjectId;
+  /** The customer's email, or their phone number when the invoice has no email. */
   customerId: string;
 
   customerName: string;
-  customerEmail: string;
+  /** Missing on an invoice sent by text to a customer without an email (2026-12-16). */
+  customerEmail?: string;
   customerPhone?: string;
 
   amount: number;
@@ -93,6 +95,16 @@ export interface IPayment extends Document {
   payLinkSentAt?: Date;
   /** When that link stops working. */
   payLinkExpiresAt?: Date;
+  /**
+   * Where the customer last asked for their receipt on the pay page, after
+   * paying (2026-12-16). Typed by whoever has the link, so it's only for
+   * Stripe's receipts: it never replaces customerEmail, which decides whose
+   * Suprah account shows the invoice.
+   */
+  receiptEmail?: string;
+  receiptEmailAt?: Date;
+  /** How many times a receipt was asked for that way (limited per invoice). */
+  receiptEmailCount?: number;
 
   createdBy: mongoose.Types.ObjectId;
   createdAt: Date;
@@ -126,7 +138,13 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     orgId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
     customerId: { type: String, required: true, index: true },
     customerName: { type: String, required: true, trim: true },
-    customerEmail: { type: String, required: true, trim: true, lowercase: true },
+    customerEmail: {
+      type: String,
+      // An email, or a phone number the invoice can be texted to (2026-12-16).
+      required: [function (this: { customerPhone?: string }) { return !this.customerPhone; }, "An invoice needs the customer's email or phone number."],
+      trim: true,
+      lowercase: true,
+    },
     customerPhone: { type: String, trim: true },
 
     amount: { type: Number, required: true, min: 0 },
@@ -183,6 +201,9 @@ const PaymentSchema: Schema<IPayment> = new Schema(
     payLinkHash: { type: String, select: false, index: { unique: true, sparse: true } },
     payLinkSentAt: { type: Date },
     payLinkExpiresAt: { type: Date },
+    receiptEmail: { type: String, trim: true, lowercase: true, maxlength: 254 },
+    receiptEmailAt: { type: Date },
+    receiptEmailCount: { type: Number, min: 0 },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true }

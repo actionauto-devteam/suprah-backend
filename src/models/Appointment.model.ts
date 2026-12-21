@@ -66,6 +66,8 @@ export interface IAppointment extends Document {
 
   guestEmails: IGuestResponse[];
   customerBooking?: ICustomerBooking;
+  /** Staff turned off every automatic text and email to the customer about this appointment (2026-12-19). */
+  customerMessagesOff?: boolean;
 
   leadId?: mongoose.Types.ObjectId;
   conversationId?: mongoose.Types.ObjectId;
@@ -133,6 +135,8 @@ export interface IAppointment extends Document {
   meetingRoomCode?: string;
   /** "Other address" was picked, so the customer's texts send the typed location (2026-12-11). */
   locationTyped?: boolean;
+  /** Where a car is for this visit, when it's not where Inventory says (2026-12-15). Staff only. */
+  carLocations?: Array<{ car: string; location: string }>;
   syncedWithGoogleCalendar: boolean;
   lastSyncedAt?: Date;
 
@@ -246,6 +250,7 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     },
     guestEmails: [GuestResponseSchema],
     customerBooking: CustomerBookingSchema,
+    customerMessagesOff: { type: Boolean },
     leadId: {
       type: Schema.Types.ObjectId,
       ref: 'Lead',
@@ -342,6 +347,14 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     storeCode: { type: String, trim: true },
     meetingRoomCode: { type: String, trim: true },
     locationTyped: Boolean,
+    carLocations: {
+      type: [{
+        _id: false,
+        car: { type: String, trim: true, required: true },
+        location: { type: String, trim: true, required: true },
+      }],
+      default: undefined,
+    },
     syncedWithGoogleCalendar: { type: Boolean, default: false },
     lastSyncedAt: Date,
     notes: { type: String, trim: true },
@@ -355,6 +368,10 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
 
 AppointmentSchema.index({ createdBy: 1, startTime: -1 });
 AppointmentSchema.index({ participants: 1, startTime: -1 });
+// The appointment lists and the same-time check also look for the salesperson,
+// who can be saved under either of their accounts (2026-12-16).
+AppointmentSchema.index({ 'salesperson.userId': 1, startTime: -1 });
+AppointmentSchema.index({ 'salesperson.crmUserId': 1, startTime: -1 });
 AppointmentSchema.index({ status: 1, startTime: 1 });
 AppointmentSchema.index({ entryType: 1, startTime: 1 });
 AppointmentSchema.index({ 'guestEmails.email': 1 });

@@ -15,10 +15,12 @@ import {
   buildNoShowText,
   buildNotInterestedText,
   buildPickNewTimeText,
+  buildPlaceChangeText,
   buildRepChangeText,
   buildSoonText,
   cleanFirstName,
   isRemoteVisit,
+  placeLines,
   vinTail,
   visitLabel,
   whenText,
@@ -37,7 +39,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const SOON_SLACK_MS = 10 * 60 * 1000;
 const DAY_BEFORE_BATCH = 500;
 const OPEN_STATUSES = ['scheduled', 'confirmed'];
-const TEXT_FIELDS = 'organizationId title type startTime status entryType customerBooking leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds createdAt createdBy reminderSent';
+const TEXT_FIELDS = 'organizationId title type startTime status entryType customerBooking customerMessagesOff leadId salesperson location storeCode locationTyped meetingLink meetingRoomCode vehicleId vehicleIds createdAt createdBy reminderSent';
 
 const notifyLeadPeople = async (input: LeadNoticeInput) => (await import('./leadNoticeRouting.service')).notifyLeadPeople(input);
 
@@ -107,6 +109,15 @@ async function placeFacts(appointment: any, lead: any) {
   return { storeName: '', address: String(appointment.location || '').trim().slice(0, 200), directionsUrl: null };
 }
 
+/**
+ * What the customer's texts say about where to go: the address and directions
+ * lines, or '' for a call or when no address is known (2026-12-15).
+ */
+export async function customerPlaceText(appointment: any): Promise<string> {
+  if (isRemoteVisit(appointment.type)) return '';
+  return placeLines(await placeFacts(appointment, await leadFor(appointment))).join('\n');
+}
+
 function basicFacts(appointment: any): AppointmentTextFacts {
   return {
     firstName: cleanFirstName(appointment.customerBooking?.firstName),
@@ -157,7 +168,7 @@ export async function deliverAppointmentText(appointment: any, body: string, sen
 
 export async function sendBookedText(input: any, options: { senderName?: string; now?: Date } = {}): Promise<boolean> {
   const appointment = await loadAppointment(input);
-  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status)) return false;
+  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status) || appointment.customerMessagesOff) return false;
   const now = options.now || new Date();
   const startsIn = new Date(appointment.startTime).getTime() - now.getTime();
   if (startsIn <= 0) return false;
@@ -212,6 +223,7 @@ export async function runDayBeforeReminderSweep(now = new Date()) {
     status: { $in: OPEN_STATUSES },
     'customerBooking.isCustomerBooking': true,
     'customerBooking.phone': { $exists: true, $nin: ['', null] },
+    customerMessagesOff: { $ne: true },
     startTime: { $gte: denverDayStart(now, 1), $lt: denverDayStart(now, 2) },
     createdAt: { $lt: denverDayStart(now, 0) },
     'rescheduleNotice.updatedAt': { $not: { $gte: denverDayStart(now, 0) } },
@@ -343,6 +355,19 @@ export async function sendStaffCancelText(input: any, now = new Date()): Promise
   if (new Date(appointment.startTime).getTime() <= now.getTime()) return false;
   const url = await createAppointmentBookingLink(appointment).catch(() => null);
   return deliverAppointmentText(appointment, buildCancelledText(await appointmentTextFacts(appointment), url, { greet: true }));
+}
+
+/** Tells the customer their visit is now somewhere else, and who will help them when that changed too (2026-12-15). */
+export async function sendPlaceChangeText(
+  input: any,
+  options: { first?: boolean; newRep?: boolean; now?: Date } = {},
+): Promise<boolean> {
+  const appointment = await loadAppointment(input);
+  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status)) return false;
+  if (new Date(appointment.startTime).getTime() <= (options.now || new Date()).getTime()) return false;
+  const facts = await appointmentTextFacts(appointment);
+  if (!placeLines(facts).length) return false;
+  return deliverAppointmentText(appointment, buildPlaceChangeText(facts, options));
 }
 
 export async function sendRepChangeText(input: any, now = new Date()): Promise<boolean> {

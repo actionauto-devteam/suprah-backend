@@ -18,8 +18,8 @@ import {
 
 /**
  * Sends a SuprahPay invoice to the customer with its private pay link
- * (2026-12-09): by email always, by text when asked and the invoice has a
- * phone number, and as a notice in their Suprah account when they have one.
+ * (2026-12-09): by email when the invoice has one, by text when asked and it
+ * has a phone number, and as a notice in their Suprah account when they have one.
  * Customers don't need an account to pay. Texts go only once a super admin
  * has turned invoice texts on (2026-12-10); until then, email only.
  *
@@ -33,7 +33,8 @@ import {
  * STOP. Nothing about the customer or the link is written to the server log.
  */
 
-export type EmailOutcome = 'sent' | 'failed';
+/** no_email: the invoice has only a phone number (2026-12-16). */
+export type EmailOutcome = 'sent' | 'failed' | 'no_email';
 /** texts_off: invoice texts aren't turned on yet (a super admin's switch, 2026-12-10), so it went by email only. */
 export type TextOutcome = 'sent' | 'not_asked' | 'texts_off' | 'no_phone' | 'opted_out' | 'not_allowed' | 'bad_number' | 'failed';
 
@@ -204,7 +205,7 @@ export async function sendInvoiceToCustomer(paymentId: unknown, options: SendInv
       url,
       expiresAt: link.expiresAt,
     }))
-    : 'failed';
+    : 'no_email';
 
   let text: TextOutcome = 'not_asked';
   if (options.text) {
@@ -250,20 +251,24 @@ export async function sendInvoiceToCustomer(paymentId: unknown, options: SendInv
       { $unset: { payLinkHash: 1, payLinkSentAt: 1, payLinkExpiresAt: 1 } },
     ).catch(() => undefined);
     logger.warn({ paymentId: String(payment._id), text }, 'SuprahPay invoice could not be sent by email or text');
-    throw new ApiError(502, sendFailureMessage(text));
+    throw new ApiError(502, sendFailureMessage(text, email));
   }
 
   logger.info({ paymentId: String(payment._id), email, text, portal }, 'SuprahPay invoice sent with a pay link');
   return { email, text, portal, linkExpiresAt: link.expiresAt.toISOString() };
 }
 
-function sendFailureMessage(text: TextOutcome): string {
+function sendFailureMessage(text: TextOutcome, email: EmailOutcome): string {
   const textPart: Partial<Record<TextOutcome, string>> = {
     no_phone: ' There is no phone number on it for a text.',
     opted_out: ' The customer replied STOP to texts from your dealership, so no text was sent.',
     not_allowed: ' The customer is marked as not to be contacted, so no text was sent.',
     bad_number: " The phone number on it can't get texts.",
   };
+  if (email === 'no_email') {
+    const why = text === 'texts_off' ? ' Invoice texts are turned off right now.' : textPart[text] ?? ' The text didn\'t go through. Try again in a few minutes.';
+    return `The invoice couldn't be sent. It has no email, so it can only go by text.${why} You can also cancel it and make a new one with the customer's email.`;
+  }
   return `The invoice couldn't be sent: the email didn't go through.${textPart[text] ?? ''} Check the customer's email address and try again in a few minutes.`;
 }
 
@@ -271,7 +276,7 @@ function sendFailureMessage(text: TextOutcome): string {
 export function deliverySummary(delivery: Pick<InvoiceDelivery, 'email' | 'text'>): string {
   const sentBy = [delivery.email === 'sent' ? 'email' : '', delivery.text === 'sent' ? 'text' : ''].filter(Boolean).join(' and ');
   const notes: string[] = [];
-  if (delivery.email !== 'sent') notes.push("The email didn't go through, so check the customer's email address.");
+  if (delivery.email === 'failed') notes.push("The email didn't go through, so check the customer's email address.");
   const textNote: Partial<Record<TextOutcome, string>> = {
     no_phone: 'No text was sent because the invoice has no phone number.',
     opted_out: 'No text was sent because the customer replied STOP to texts from your dealership.',
