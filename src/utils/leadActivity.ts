@@ -46,6 +46,20 @@ function stampOf(at?: Date | string | null): Date {
   return Number.isNaN(when.getTime()) ? new Date() : when;
 }
 
+export async function touchLeadEngagement(leadId: unknown, at: Date | string | null = new Date()): Promise<void> {
+  const id = leadIdOf(leadId);
+  if (!id) return;
+  try {
+    await mongoose.model('Lead').updateOne(
+      { _id: id },
+      { $max: { 'followUp.lastEngagementAt': stampOf(at) } },
+      { timestamps: false },
+    );
+  } catch {
+    return;
+  }
+}
+
 export async function markLeadAwaitingReply(
   leadId: unknown,
   at?: Date | string | null,

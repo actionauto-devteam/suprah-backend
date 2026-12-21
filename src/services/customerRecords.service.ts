@@ -93,7 +93,7 @@ const contactSummary = (customer: any) => ({
 });
 
 async function linkedLeadSummaries(orgId: string, customerIds: mongoose.Types.ObjectId[]) {
-  const summaries = new Map<string, { total: number; closed: number; lastActivity: Date | null; vehicles: number }>();
+  const summaries = new Map<string, { total: number; closed: number; lastActivity: Date | null; lastEngagementAt: Date | null; vehicles: number }>();
   if (!customerIds.length) return summaries;
   const rows = await Lead.aggregate([
     { $match: { organizationId: orgObjectId(orgId), customerId: { $in: customerIds }, 'customerLink.status': LINKED } },
@@ -103,13 +103,20 @@ async function linkedLeadSummaries(orgId: string, customerIds: mongoose.Types.Ob
         total: { $sum: 1 },
         closed: { $sum: { $cond: [{ $in: ['$status', TERMINAL_LEAD_STATUSES] }, 1, 0] } },
         lastActivity: { $max: { $ifNull: ['$followUp.lastCustomerActivityAt', '$createdAt'] } },
+        lastEngagementAt: { $max: { $ifNull: ['$followUp.lastEngagementAt', '$followUp.lastCustomerActivityAt'] } },
         vehicles: { $addToSet: { vin: '$vehicle.vin', year: '$vehicle.year', make: '$vehicle.make', model: '$vehicle.model' } },
       },
     },
   ]).option({ maxTimeMS: 5000 });
   for (const row of rows) {
     const keys = new Set((row.vehicles || []).map(vehicleKey).filter(Boolean));
-    summaries.set(String(row._id), { total: row.total, closed: row.closed, lastActivity: row.lastActivity || null, vehicles: keys.size });
+    summaries.set(String(row._id), {
+      total: row.total,
+      closed: row.closed,
+      lastActivity: row.lastActivity || null,
+      lastEngagementAt: row.lastEngagementAt || null,
+      vehicles: keys.size,
+    });
   }
   return summaries;
 }
@@ -195,6 +202,7 @@ export async function listCustomerRecords(orgId: string, query: CustomerRecordsQ
         leads: { total: summary?.total || 0, open: (summary?.total || 0) - (summary?.closed || 0), closed: summary?.closed || 0 },
         vehiclesOfInterest: summary?.vehicles || 0,
         lastActivity: summary?.lastActivity || null,
+        lastEngagementAt: summary?.lastEngagementAt || null,
       };
     }),
     total,

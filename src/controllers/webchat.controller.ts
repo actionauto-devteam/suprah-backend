@@ -13,8 +13,8 @@ import WebChatMessage from '../models/WebChatMessage.model';
 import IntakeClaim from '../models/IntakeClaim.model';
 import CrmLocation from '../models/CrmLocation.model';
 import { normalizeLocationKey } from '../utils/locationKey';
-import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity } from '../utils/leadActivity';
-import { activeLeadStores, storeForStock } from '../utils/leadStore';
+import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity, touchLeadEngagement } from '../utils/leadActivity';
+import { storeForInventoryCar } from '../utils/leadStore';
 import { LEAD_SOURCE } from '../constants/leadSource';
 import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
 import { getLeadIntakeMode } from '../services/leadIntakeControl.service';
@@ -232,7 +232,10 @@ export async function sendWebchatUnavailableAck(session: any): Promise<boolean> 
       { _id: session._id, organizationId: session.organizationId },
       { $set: { lastMessageAt: new Date() } },
     );
-    await touchLeadActivity(session.leadId, session.organizationId, message.createdAt);
+    await Promise.all([
+      touchLeadActivity(session.leadId, session.organizationId, message.createdAt),
+      touchLeadEngagement(session.leadId, message.createdAt),
+    ]);
     emitToOrg(String(session.organizationId), 'webchat:message', {
       leadId: String(session.leadId),
       message: serializeForStaff(message),
@@ -446,7 +449,10 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
           const now = new Date();
           await Promise.all([
             WebChatSession.updateOne({ _id: session._id, organizationId: session.organizationId }, { $set: { lastMessageAt: now } }),
-            Lead.updateOne({ _id: session.leadId, organizationId: session.organizationId }, { $set: { 'followUp.lastRepResponseAt': now } }),
+            Lead.updateOne(
+              { _id: session.leadId, organizationId: session.organizationId },
+              { $set: { 'followUp.lastRepResponseAt': now }, $max: { 'followUp.lastEngagementAt': now } },
+            ),
           ]);
           await touchLeadActivity(session.leadId, session.organizationId, now);
           await recordLeadAnswered(session.leadId, session.organizationId, now);
@@ -576,10 +582,7 @@ async function createWebchatLead(input: WebchatConversationInput, sessionId: mon
   const firstName = input.visitorFirstName || splitFirst;
   const lastName = input.visitorFirstName ? input.visitorLastName || '' : restOfName.join(' ');
   const vehicle = input.vehicle;
-  const stockStore = !input.location && vehicle?.stockNumber
-    ? storeForStock(await activeLeadStores(input.orgId).catch(() => []), vehicle.stockNumber)
-    : null;
-  const location = input.location || stockStore || vehicle?.dealerCity || undefined;
+  const location = input.location || (await storeForInventoryCar(input.orgId, vehicle));
   const vehicleDetails = vehicle
     ? {
         year: vehicle.year ? String(vehicle.year) : undefined,
@@ -774,7 +777,7 @@ async function appendVisitorMessage(session: any, body: string) {
     WebChatSession.updateOne({ _id: session._id }, { $set: { lastMessageAt: now } }),
     Lead.updateOne(
       { _id: session.leadId },
-      { $set: { 'followUp.lastCustomerActivityAt': now, isRead: false } },
+      { $set: { 'followUp.lastCustomerActivityAt': now, isRead: false }, $max: { 'followUp.lastEngagementAt': now } },
     ),
   ]);
   await markLeadAwaitingReply(session.leadId, now);
@@ -1212,7 +1215,7 @@ export const sendStaffMessage = asyncHandler(async (req: Request, res: Response)
   const now = new Date();
   await Promise.all([
     WebChatSession.updateOne({ _id: session._id }, { $set: { lastMessageAt: now } }),
-    Lead.updateOne({ _id: session.leadId }, { $set: { 'followUp.lastRepResponseAt': now } }),
+    Lead.updateOne({ _id: session.leadId }, { $set: { 'followUp.lastRepResponseAt': now }, $max: { 'followUp.lastEngagementAt': now } }),
   ]);
   await touchLeadActivity(session.leadId, session.organizationId, now);
   await recordLeadAnswered(session.leadId, session.organizationId, now);

@@ -166,6 +166,7 @@ export interface ILead extends Document {
     lastAnsweredAt?: Date;
     awaitingReplySince?: Date;
     lastActivityAt?: Date;
+    lastEngagementAt?: Date;
     lastReminderSentAt?: Date;
     reminderCount?: number;
     nurtureCount?: number;
@@ -632,6 +633,11 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
       },
 
       lastActivityAt: {
+        type: Date,
+        default: null,
+      },
+
+      lastEngagementAt: {
         type: Date,
         default: null,
       },

@@ -3,7 +3,7 @@ const mockResolveVehicle = jest.fn();
 jest.mock('../../src/models/CrmLocation.model', () => ({ __esModule: true, default: { find: (...args: unknown[]) => mockLocationFind(...args) } }));
 jest.mock('../../src/services/leadLocation.service', () => ({ resolveVehicleContextForLead: (...args: unknown[]) => mockResolveVehicle(...args) }));
 
-import { labelsForStore, resolveLeadStore, storeForLabel, storeForStock, type LeadStore } from '../../src/utils/leadStore';
+import { agreedStockStore, labelsForStore, resolveLeadStore, storeForInventoryCar, storeForLabel, storeForStock, type LeadStore } from '../../src/utils/leadStore';
 import {
   campaignKindsFor,
   campaignSummary,
@@ -16,6 +16,11 @@ import {
 const stores: LeadStore[] = [
   { name: 'Action Auto - Lehi', keys: ['action auto lehi', 'lehi'], stockPrefixes: ['L'] },
   { name: 'Action Auto - Orem', keys: ['action auto orem', 'aa orem'], stockPrefixes: ['M'] },
+];
+
+const lehiOremRows = [
+  { name: 'Action Auto - Lehi', aliasKeys: ['action auto lehi'], stockPrefixes: ['L'] },
+  { name: 'Action Auto - Orem', aliasKeys: ['action auto orem'], stockPrefixes: ['M'] },
 ];
 
 function locationRows(rows: unknown[]) {
@@ -126,10 +131,7 @@ describe('store from the stock number', () => {
 
   it('lets the stock number decide over the inventory store', async () => {
     mockResolveVehicle.mockResolvedValue({ vehicleId: 'car-1', location: 'LEHI', stockNumber: 'M771' });
-    mockLocationFind.mockReturnValue(locationRows([
-      { name: 'Action Auto - Lehi', aliasKeys: ['action auto lehi'], stockPrefixes: ['L'] },
-      { name: 'Action Auto - Orem', aliasKeys: ['action auto orem'], stockPrefixes: ['M'] },
-    ]));
+    mockLocationFind.mockReturnValue(locationRows(lehiOremRows));
     await expect(resolveLeadStore('org-1', { vin: 'VIN1' })).resolves.toEqual({ vehicleId: 'car-1', location: 'Action Auto - Orem', stockNumber: 'M771' });
   });
 
@@ -148,6 +150,48 @@ describe('store from the stock number', () => {
   it('does not look up locations when there is no stock number', async () => {
     mockResolveVehicle.mockResolvedValue({ vehicleId: 'car-3', location: 'LEHI' });
     await expect(resolveLeadStore('org-1', { year: '2022', make: 'Toyota', model: 'Camry' })).resolves.toEqual({ vehicleId: 'car-3', location: 'LEHI' });
+    expect(mockLocationFind).not.toHaveBeenCalled();
+  });
+
+  it('agrees on a store only when every matched car points to the same one', () => {
+    expect(agreedStockStore(stores, ['L1', 'l2'])).toBe('Action Auto - Lehi');
+    expect(agreedStockStore(stores, ['L1', 'M2'])).toBeNull();
+    expect(agreedStockStore(stores, ['L1', ''])).toBeNull();
+    expect(agreedStockStore(stores, ['X1', 'X2'])).toBeNull();
+    expect(agreedStockStore(stores, [])).toBeNull();
+  });
+
+  it('uses the stock number start when year+make+model matches several cars at one store, even if the feed says another', async () => {
+    mockResolveVehicle.mockResolvedValue({ vehicleId: 'car-4', location: 'OREM', matchedStocks: ['L101', 'L102'] });
+    mockLocationFind.mockReturnValue(locationRows(lehiOremRows));
+    await expect(resolveLeadStore('org-1', { year: '2023', make: 'Honda', model: 'Accord' }))
+      .resolves.toEqual({ vehicleId: 'car-4', location: 'Action Auto - Lehi', matchedStocks: ['L101', 'L102'] });
+  });
+
+  it('leaves the store empty when the matched cars point to different stores', async () => {
+    mockResolveVehicle.mockResolvedValue({ vehicleId: 'car-5', location: 'OREM', matchedStocks: ['L201', 'M202'] });
+    mockLocationFind.mockReturnValue(locationRows(lehiOremRows));
+    await expect(resolveLeadStore('org-1', { year: '2023', make: 'Honda', model: 'Pilot' }))
+      .resolves.toEqual({ vehicleId: 'car-5', location: undefined, matchedStocks: ['L201', 'M202'] });
+  });
+
+  it('keeps the inventory store when none of the matched cars use a known stock number start', async () => {
+    mockResolveVehicle.mockResolvedValue({ vehicleId: 'car-6', location: 'OREM', matchedStocks: ['Z301', ''] });
+    mockLocationFind.mockReturnValue(locationRows(lehiOremRows));
+    await expect(resolveLeadStore('org-1', { year: '2023', make: 'Honda', model: 'Odyssey' }))
+      .resolves.toEqual({ vehicleId: 'car-6', location: 'OREM', matchedStocks: ['Z301', ''] });
+  });
+
+  it('picks the store for an inventory car by its stock number first, then the feed city', async () => {
+    mockLocationFind.mockReturnValue(locationRows(lehiOremRows));
+    await expect(storeForInventoryCar('org-1', { stockNumber: 'L777', dealerCity: 'OREM' })).resolves.toBe('Action Auto - Lehi');
+    await expect(storeForInventoryCar('org-1', { stockNumber: 'Z777', dealerCity: ' OREM ' })).resolves.toBe('OREM');
+    await expect(storeForInventoryCar('org-1', { stockNumber: 'Z778', dealerCity: '' })).resolves.toBeUndefined();
+    await expect(storeForInventoryCar('org-1', null)).resolves.toBeUndefined();
+  });
+
+  it('does not look up locations for an inventory car with no stock number', async () => {
+    await expect(storeForInventoryCar('org-1', { dealerCity: 'LEHI' })).resolves.toBe('LEHI');
     expect(mockLocationFind).not.toHaveBeenCalled();
   });
 });

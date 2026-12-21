@@ -19,6 +19,7 @@ export interface ResolvedVehicleContext {
   vehicleId?: mongoose.Types.ObjectId;
   location?: string;
   stockNumber?: string;
+  matchedStocks?: string[];
 }
 
 interface VehicleLocationRow {
@@ -38,8 +39,10 @@ function sharedLocation(rows: VehicleLocationRow[]): string | undefined {
 }
 
 function contextFrom(rows: VehicleLocationRow[]): ResolvedVehicleContext {
-  const stockNumber = rows.length === 1 ? String(rows[0].stockNumber || '').trim() || undefined : undefined;
-  return { vehicleId: rows[0]._id as mongoose.Types.ObjectId, location: sharedLocation(rows), stockNumber };
+  const stocks = rows.map((row) => String(row.stockNumber || '').trim());
+  const context: ResolvedVehicleContext = { vehicleId: rows[0]._id as mongoose.Types.ObjectId, location: sharedLocation(rows) };
+  if (rows.length === 1) return { ...context, stockNumber: stocks[0] || undefined };
+  return { ...context, matchedStocks: stocks };
 }
 
 export async function resolveVehicleContextForLead(

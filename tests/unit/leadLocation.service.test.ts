@@ -122,7 +122,7 @@ describe('resolveVehicleContextForLead', () => {
 
     const result = await resolveVehicleContextForLead('org-1', { stock: 'DUP1' });
 
-    expect(result).toEqual({ vehicleId: 'first', location: undefined });
+    expect(result).toEqual({ vehicleId: 'first', location: undefined, matchedStocks: ['', ''] });
   });
 
   it('moves on to year+make+model when the stock number is not in inventory', async () => {
@@ -144,7 +144,7 @@ describe('resolveVehicleContextForLead', () => {
 
     const result = await resolveVehicleContextForLead('org-1', { year: '2024', make: 'Toyota', model: 'Camry' });
 
-    expect(result).toEqual({ vehicleId: 'lehi-camry', location: undefined });
+    expect(result).toEqual({ vehicleId: 'lehi-camry', location: undefined, matchedStocks: ['', ''] });
   });
 
   it('keeps the store when every year+make+model match is at the same store', async () => {
@@ -155,7 +155,18 @@ describe('resolveVehicleContextForLead', () => {
 
     const result = await resolveVehicleContextForLead('org-1', { year: '2024', make: 'Toyota', model: 'Camry' });
 
-    expect(result).toEqual({ vehicleId: 'camry-1', location: 'Lehi' });
+    expect(result).toEqual({ vehicleId: 'camry-1', location: 'Lehi', matchedStocks: ['', ''] });
+  });
+
+  it('lists the stock number of every matched car when year+make+model matches several cars', async () => {
+    mockVehicleFind.mockReturnValue(selectLimitLean([
+      { _id: 'accord-1', year: 2023, make: 'Honda', modelName: 'Accord', dealerCity: 'OREM', stockNumber: ' L101 ' },
+      { _id: 'accord-2', year: 2023, make: 'Honda', modelName: 'Accord', dealerCity: 'OREM', stockNumber: 'L102' },
+    ]));
+
+    const result = await resolveVehicleContextForLead('org-1', { year: '2023', make: 'Honda', model: 'Accord' });
+
+    expect(result).toEqual({ vehicleId: 'accord-1', location: 'OREM', matchedStocks: ['L101', 'L102'] });
   });
 
   it('exports the shared Unknown Location label', () => {
