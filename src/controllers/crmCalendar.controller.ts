@@ -35,17 +35,6 @@ function textAboutCancel(appointmentId: unknown, statusBefore: unknown) {
   if (['scheduled', 'confirmed'].includes(String(statusBefore))) textInBackground('Cancel text', () => sendStaffCancelText(appointmentId));
 }
 
-/**
- * The saved appointment with this edit in its change history, so the window's
- * next edit starts from what it shows. The edit is already saved, so a failed
- * read here only leaves the history as it was.
- */
-async function withFreshHistory(orgId: string, appointment: any) {
-  const plain = typeof appointment?.toObject === 'function' ? appointment.toObject() : appointment;
-  const row = await Promise.resolve(Appointment.findOne({ _id: plain._id, organizationId: orgId }).select('changeHistory').lean()).catch(() => null);
-  return row?.changeHistory ? { ...plain, changeHistory: row.changeHistory } : plain;
-}
-
 const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   'openid',
@@ -325,7 +314,7 @@ export const crmCalendarController = {
 
     res.json({
       success: true,
-      data: await withFreshHistory(orgId, appointment),
+      data: appointment,
       message: cancels ? 'Appointment cancelled successfully' : 'Appointment updated successfully',
     });
   }),
@@ -366,9 +355,17 @@ export const crmCalendarController = {
     if (!['scheduled', 'confirmed', 'cancelled', 'completed', 'no-show'].includes(status)) {
       throw new ApiError(400, 'Invalid status');
     }
-    // Cancelling here does all the Cancel button does (2026-12-22).
-    const before = status === 'cancelled' ? await stateBefore(orgId, id) : null;
-    if (before && before.status !== 'cancelled') {
+    // Cancelling here does all the Cancel button does, and putting it back on all the edit window does (2026-12-22).
+    const before = ['scheduled', 'confirmed', 'cancelled'].includes(status) ? await stateBefore(orgId, id) : null;
+    if (status !== 'cancelled' && before?.status === 'cancelled') {
+      await assertMayChangeAppointment(req.crmUser, orgId, id);
+      const reopened = await appointmentService.updateAppointment(id, orgId, String((req.crmUser as any)._id), { status, outcomeNotes: outcomeNotes || undefined }, {
+        staffEditor: true, actorName: crmActorName(req), accessChecked: true,
+      });
+      emitToUser(String((reopened.createdBy as any)?._id ?? reopened.createdBy), 'appointment:status_updated', { _id: id, status });
+      return res.json({ success: true, data: reopened, message: `Appointment status updated to ${status}` });
+    }
+    if (status === 'cancelled' && before && before.status !== 'cancelled') {
       await assertMayChangeAppointment(req.crmUser, orgId, id, 'cancel');
       const cancelled = await appointmentService.cancelAppointment(id, orgId, String((req.crmUser as any)._id), {
         staffEditor: true, actorName: crmActorName(req), accessChecked: true, notifyCustomer: textCustomer === true ? true : undefined,

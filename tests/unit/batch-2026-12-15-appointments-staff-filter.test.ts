@@ -347,21 +347,24 @@ describe('cancelling from the Status list (2026-12-22)', () => {
     expect(sendStaffCancelText).toHaveBeenCalledTimes(1);
   });
 
-  it('passes on what the window was showing, keeps it out of the saved details, and answers with the newest history', async () => {
-    stored(booking({ changeHistory: [{ _id: 'h2', action: 'updated', byName: 'Me', changes: [] }] }));
-    const body = await put({ title: 'New', seenHistoryId: 'h1', seenParticipants: [ME_CRM], seenGuests: ['a@b.co'] });
-    expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ title: 'New' });
-    expect(options().seen).toEqual({ historyId: 'h1', participants: [ME_CRM], guestEmails: ['a@b.co'] });
-    expect(body.data.changeHistory).toEqual([expect.objectContaining({ _id: 'h2' })]);
+  it('the quick status buttons put a cancelled one back on like the edit window does', async () => {
+    mockService.updateAppointment.mockResolvedValue({ _id: APT, status: 'scheduled', createdBy: { _id: STRANGER } });
+    stored(booking({ status: 'cancelled' }));
+    await call(crmCalendarController.updateStatus, { body: { status: 'scheduled' } });
+    expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ status: 'scheduled', outcomeNotes: undefined });
+    expect(options()).toMatchObject({ staffEditor: true, accessChecked: true });
+    expect(mockAppointment.findOneAndUpdate).not.toHaveBeenCalled();
+    stored(booking({ status: 'scheduled' }));
+    await call(crmCalendarController.updateStatus, { body: { status: 'confirmed' } });
+    expect(mockService.updateAppointment).toHaveBeenCalledTimes(1);
+    expect(mockAppointment.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('still answers when the history can\'t be read after saving', async () => {
+  it('passes on what the window was showing, and keeps it out of the saved details', async () => {
     stored(booking());
-    mockService.updateAppointment.mockImplementation(async () => {
-      mockAppointment.findOne.mockImplementation(() => ({ select: () => ({ lean: () => Promise.reject(new Error('database busy')) }) }));
-      return { _id: APT, title: 'New' };
-    });
-    expect((await put({ title: 'New' })).data).toEqual({ _id: APT, title: 'New' });
+    await put({ title: 'New', seenHistoryId: 'h1', seenParticipants: [ME_CRM], seenGuests: ['a@b.co'] });
+    expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ title: 'New' });
+    expect(options().seen).toEqual({ historyId: 'h1', participants: [ME_CRM], guestEmails: ['a@b.co'] });
   });
 });
 
