@@ -1,4 +1,4 @@
-import Appointment, { AppointmentEmailNoticeType } from '../models/Appointment.model';
+import Appointment, { AppointmentEmailNoticeType, IAppointment } from '../models/Appointment.model';
 import User from '../models/User.model';
 import Lead from '../models/lead.model';
 import { getSocketIO, emitToOrg } from '../utils/socketEmitter';
@@ -38,10 +38,20 @@ import {
   carsOfAppointment,
   checkedCarLocations,
   checkedVehicleIds,
+  ownVehicleId,
   savedVehicleIds,
   takeCarRequest,
   withCarLocations,
 } from './appointmentCars.service';
+import {
+  clashMessage,
+  customerContact,
+  editClashes,
+  editableFields,
+  mergedGuests,
+  mergedParticipants,
+  withoutServerWritten,
+} from './appointmentEdit.service';
 import {
   appointmentSnapshot,
   assertSalespersonAvailable,
@@ -71,6 +81,7 @@ interface CreateAppointmentData {
     phone: string;
   };
   vehicleId?: string;
+  vehicleIds?: string[];
   quoteId?: string;
   shipmentId?: string;
   leadId?: string;
@@ -106,14 +117,20 @@ export interface AppointmentEditOptions {
    * text, so the customer is told even when their messages are off (2026-12-19).
    */
   notifyCustomer?: boolean;
+  /**
+   * What the editor's window was showing (2026-12-22), so an older window never
+   * undoes someone else's change. Without these, nothing is compared.
+   */
+  seen?: { historyId?: unknown; participants?: unknown; guestEmails?: unknown };
 }
-
-/** Who made an appointment and its records are the server's to write; every staff member can edit one now (2026-12-19). */
-const FIXED_ON_EDIT = ['_id', 'organizationId', 'createdBy', 'createdByModel', 'participantModel', 'salesperson', 'statusHistory', 'changeHistory'];
 
 /** The automatic messages about a visit: none when staff turned them off, or once its time has passed (2026-12-19). */
 const customerIsTold = (appointment: { customerMessagesOff?: boolean; startTime: Date | string }): boolean =>
   !appointment.customerMessagesOff && new Date(appointment.startTime).getTime() > Date.now();
+
+/** Who booked it. Their account may be gone, and then only their id is left. */
+const bookerId = (appointment: any): string =>
+  String(appointment.createdBy?._id ?? (typeof appointment.populated === 'function' ? appointment.populated('createdBy') : null) ?? '');
 
 /** People added to an appointment must be on this dealership's team. */
 async function assertTeamMembers(orgId: string, ids: string[]): Promise<void> {
@@ -151,6 +168,10 @@ const resolveOrganizer = async (userId: string) => {
 
   return null;
 };
+
+/** Whose name the emails carry: the person who booked it, or whoever makes this change once that account is gone. */
+const organizerFor = async (appointment: any, userId: string) =>
+  (await resolveOrganizer(bookerId(appointment))) ?? resolveOrganizer(userId);
 
 const checkUserAvailability = async (
   userId: string,
@@ -271,7 +292,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   // A car's place is set when editing, where it's checked against the appointment's cars (2026-12-15).
   const {
     allowDoubleBooking, carLocations: _carLocations, customerMessagesOff, visitResult, ...withoutOverlapFlag
-  } = withoutServerOwnedNoticeFields(data);
+  } = withoutServerWritten(withoutServerOwnedNoticeFields(data));
   data = withoutOverlapFlag;
   // Where it happens (2026-12-11): a store's address and the Suprah Meet room
   // are set here, never by the browser.
@@ -322,6 +343,12 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
     }
   }
 
+  // Only this dealership's own cars, the same check as an edit (2026-12-22).
+  const cars = {
+    ...(data.vehicleId ? { vehicleId: await ownVehicleId(orgId, data.vehicleId) } : {}),
+    ...(data.vehicleIds?.length ? { vehicleIds: await checkedVehicleIds(orgId, data.vehicleIds) } : {}),
+  };
+
   const isCrmUser = await CrmUser.exists({ _id: userId });
   const identityModel = isCrmUser ? 'CrmUser' : 'User';
   const salespersonParticipant = salesperson
@@ -366,6 +393,7 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
 
   const appointment = await Appointment.create({
     ...appointmentData,
+    ...cars,
     _id: appointmentId,
     ...(pickedStore ? { storeCode: pickedStore.storeCode } : {}),
     ...(typedAddress ? { locationTyped: true } : {}),
@@ -636,7 +664,7 @@ const updateAppointment = async (
     throw new ApiError(404, 'Appointment not found');
   }
 
-  const isCreator = appointment.createdBy._id.toString() === userId;
+  const isCreator = bookerId(appointment) === userId;
   const isParticipant = appointment.participants.some(p => p.toString() === userId);
   const isCustomerBooking = Boolean(appointment.customerBooking?.isCustomerBooking);
   const staffMayEdit = Boolean(options.staffEditor) && isCustomerBooking;
@@ -645,7 +673,24 @@ const updateAppointment = async (
     throw new ApiError(403, 'Not authorized to update this appointment');
   }
 
-  updateData = { ...updateData };
+  updateData = editableFields(updateData);
+  // Setting the status to Cancelled is a cancellation (2026-12-22): the same rule, and the customer hears the same.
+  const cancelling = updateData.status === 'cancelled' && appointment.status !== 'cancelled';
+  if (cancelling && !options.accessChecked && !isCreator && !staffMayEdit) {
+    throw new ApiError(403, 'Only the creator can cancel this appointment');
+  }
+  // Two people can add someone at the same time: both stay (2026-12-22).
+  if (updateData.participants !== undefined) {
+    updateData.participants = mergedParticipants(appointment.participants, updateData.participants, options.seen?.participants);
+  }
+  if (updateData.guestEmails !== undefined) {
+    updateData.guestEmails = mergedGuests(appointment.guestEmails || [], updateData.guestEmails, options.seen?.guestEmails) as any;
+  }
+  if (updateData.customerBooking !== undefined) {
+    const contact = customerContact(appointment.customerBooking, updateData.customerBooking);
+    if (contact) updateData.customerBooking = contact as any;
+    else delete updateData.customerBooking;
+  }
   const sameIds = (next: unknown, current: unknown[]) => {
     if (!Array.isArray(next)) return false;
     const a = [...new Set(next.map(String))].sort();
@@ -670,10 +715,8 @@ const updateAppointment = async (
     await assertTeamMembers(orgId, [...new Set(updateData.participants.map(String))].filter((id) => !current.includes(id)));
   }
 
-  updateData = withoutServerOwnedNoticeFields(updateData);
-  const { customerMessagesOff, visitResult: _visitResult, ...fields } = updateData;
+  const { customerMessagesOff, ...fields } = updateData;
   updateData = fields;
-  for (const field of FIXED_ON_EDIT) delete (updateData as Record<string, unknown>)[field];
   // Cars (2026-12-15): checked against this dealership's inventory before they're saved.
   const carRequest = takeCarRequest(updateData);
   updateData = carRequest.rest;
@@ -753,7 +796,7 @@ const updateAppointment = async (
     const participantIdFor = (person: any) => person
       ? String(appointment.participantModel === 'CrmUser' ? person.crmUserId || '' : person.userId)
       : '';
-    const creatorId = String((appointment.createdBy as any)?._id ?? appointment.createdBy);
+    const creatorId = bookerId(appointment);
     const removeId = participantIdFor(previousSalesperson);
     const addId = participantIdFor(nextSalesperson);
     let ids = appointment.participants.map((item: any) => String(item?._id ?? item));
@@ -767,7 +810,14 @@ const updateAppointment = async (
   if (updateData.endTime !== undefined && new Date(appointment.startTime).getTime() >= new Date(appointment.endTime).getTime()) {
     throw new ApiError(400, 'End time must be after start time');
   }
-  const tellCustomer = options.notifyCustomer !== false && customerIsTold(appointment);
+  // Someone else changed the same detail after this window opened: they choose first, and nothing is saved yet (2026-12-22).
+  const clashes = editClashes(appointment.changeHistory, options.seen?.historyId, diffAppointment(
+    { ...before, cars: carNames(carsBefore), carPlaces: carPlaces(carsBefore) },
+    { ...appointmentSnapshot(appointment), cars: carNames(carsAfter), carPlaces: carPlaces(carsAfter) },
+  ));
+  if (clashes.length) throw new ApiError(409, clashMessage(clashes), clashes);
+  // A cancelled visit has no news for the customer; the cancellation itself is told below.
+  const tellCustomer = options.notifyCustomer !== false && customerIsTold(appointment) && appointment.status !== 'cancelled';
   const stillToCome = new Date(appointment.startTime).getTime() > Date.now();
   const activeSalesperson: any = appointment.salesperson;
   // Two visits at the same time only matter for times still to come.
@@ -824,7 +874,7 @@ const updateAppointment = async (
     await removeAppointmentMeetRoom(appointment).catch((error: any) => {
       console.error('[AppointmentService] Suprah Meet room not removed:', error?.message);
     });
-  } else {
+  } else if (!cancelling) {
     await refreshAppointmentMeetRoom(appointment);
   }
   console.log(`[AppointmentService] Saved. Starting sync...`);
@@ -833,7 +883,7 @@ const updateAppointment = async (
     { ...before, cars: carNames(carsBefore), carPlaces: carPlaces(carsBefore) },
     { ...appointmentSnapshot(appointment), cars: carNames(carsAfter), carPlaces: carPlaces(carsAfter) },
   );
-  await recordAppointmentHistory(appointment, { userId, name: actorName }, 'updated', changes);
+  await recordAppointmentHistory(appointment, { userId, name: actorName }, cancelling ? 'cancelled' : 'updated', changes);
   // Where the customer goes now, when that's different from what they were told (2026-12-15).
   const placeNow = placeTouched && options.staffEditor && isCustomerBooking ? await placeToldToCustomer(appointment) : '';
   const newPlace = sameAddress(placeNow, placeBefore) ? '' : placeNow;
@@ -847,6 +897,10 @@ const updateAppointment = async (
     status: appointment.status,
     startTime: appointment.startTime,
   });
+  if (cancelling) {
+    await finishCancel(appointment, orgId, userId, options);
+    return appointment.populate('participants createdBy', 'name fullName email avatar');
+  }
 
   const plannedNotice = appointment.rescheduleNotice;
   if (startTimeChanged && plannedNotice?.status === 'sending') {
@@ -877,7 +931,8 @@ const updateAppointment = async (
   }
 
   try {
-    const target = await resolveCalendarTarget(userId, orgId);
+    // The booker's Google Calendar has it, whoever edits it (2026-12-22).
+    const target = await resolveCalendarTarget(bookerId(appointment), orgId);
     console.log(`[AppointmentService] Syncing to Google Calendar for ${target.type} ${target.id}...`);
     await googleCalendarService.syncAppointmentToGoogleCalendar(appointment, target);
   } catch (error: any) {
@@ -912,7 +967,7 @@ const updateAppointment = async (
   let updateBlockedReason: string | null = null;
   let customerUpdateSent = false;
   if (appointment.guestEmails.length > 0 && !staffOnlyChange && options.notifyCustomer !== false) {
-    const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
+    const organizer = await organizerFor(appointment, userId);
     if (organizer) {
       console.log(`[AppointmentService] Sending update to ${appointment.guestEmails.length} guests...`);
       const guestResults = await Promise.allSettled(
@@ -928,7 +983,7 @@ const updateAppointment = async (
 
   // Send update email to customer booking
   if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && !staffOnlyChange && tellCustomer) {
-    const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
+    const organizer = await organizerFor(appointment, userId);
     if (organizer) {
       try {
         console.log(`[AppointmentService] Sending update to customer ${appointment.customerBooking.email}...`);
@@ -944,7 +999,7 @@ const updateAppointment = async (
   await saveCustomerEmailNotice(appointment, 'update', updateBlockedReason, customerUpdateSent);
 
   console.log(`[AppointmentService] Update complete.`);
-  return appointment.populate('participants createdBy', 'name email avatar');
+  return appointment.populate('participants createdBy', 'name fullName email avatar');
 };
 
 const cancelAppointment = async (appointmentId: string, orgId: string, userId: string, options: AppointmentEditOptions = {}) => {
@@ -956,7 +1011,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   }
 
   const staffMayCancel = Boolean(options.staffEditor) && Boolean(appointment.customerBooking?.isCustomerBooking);
-  if (!options.accessChecked && appointment.createdBy._id.toString() !== userId && !staffMayCancel) {
+  if (!options.accessChecked && bookerId(appointment) !== userId && !staffMayCancel) {
     throw new ApiError(403, 'Only the creator can cancel this appointment');
   }
 
@@ -973,6 +1028,11 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   });
   await appointment.save();
   if (previousStatus !== 'cancelled') await recordAppointmentHistory(appointment, { userId, name: actorName }, 'cancelled');
+  return finishCancel(appointment, orgId, userId, options);
+};
+
+/** What a cancellation does once it's saved, from the Cancel button or the Status list. */
+async function finishCancel(appointment: IAppointment, orgId: string, userId: string, options: AppointmentEditOptions) {
   if (appointment.meetingRoomCode) {
     await removeAppointmentMeetRoom(appointment).catch((error: any) => {
       console.error('[AppointmentService] Suprah Meet room not removed:', error?.message);
@@ -981,7 +1041,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
 
   if (appointment.googleCalendarEventId) {
     try {
-      const target = await resolveCalendarTarget(appointment.createdBy._id.toString(), orgId);
+      const target = await resolveCalendarTarget(bookerId(appointment), orgId);
       await googleCalendarService.deleteFromGoogleCalendar(
         appointment.googleCalendarEventId,
         target
@@ -1016,7 +1076,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   let cancellationBlockedReason: string | null = null;
   let customerCancellationSent = false;
   if (appointment.guestEmails.length > 0) {
-    const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
+    const organizer = await organizerFor(appointment, userId);
     if (organizer) {
       const guestResults = await Promise.allSettled(
         appointment.guestEmails.map(guest =>
@@ -1030,9 +1090,10 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   }
 
   // Send cancellation email to customer booking
-  const tellCustomer = customerIsTold(appointment) || (options.notifyCustomer === true && new Date(appointment.startTime).getTime() > Date.now());
+  const tellCustomer = options.notifyCustomer !== false
+    && (customerIsTold(appointment) || (options.notifyCustomer === true && new Date(appointment.startTime).getTime() > Date.now()));
   if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && tellCustomer) {
-    const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
+    const organizer = await organizerFor(appointment, userId);
     if (organizer) {
       try {
         await emailService.sendAppointmentCancellation(appointment, organizer, appointment.customerBooking.email);
@@ -1047,7 +1108,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   await saveCustomerEmailNotice(appointment, 'cancellation', cancellationBlockedReason, customerCancellationSent);
 
   return appointment;
-};
+}
 
 const deleteAppointment = async (appointmentId: string, orgId: string, userId: string, options: Pick<AppointmentEditOptions, 'accessChecked'> = {}) => {
   const appointment = await Appointment.findOne({ _id: appointmentId, organizationId: orgId })
@@ -1057,7 +1118,7 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
     throw new ApiError(404, 'Appointment not found');
   }
 
-  if (!options.accessChecked && appointment.createdBy._id.toString() !== userId) {
+  if (!options.accessChecked && bookerId(appointment) !== userId) {
     throw new ApiError(403, 'Only the creator can delete this appointment');
   }
 
@@ -1066,7 +1127,7 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
   console.log(`[AppointmentService] Deleting appointment ${appointmentId}...`);
   if (appointment.googleCalendarEventId) {
     try {
-      const target = await resolveCalendarTarget(appointment.createdBy._id.toString(), orgId);
+      const target = await resolveCalendarTarget(bookerId(appointment), orgId);
       console.log(`[AppointmentService] Deleting from Google Calendar for ${target.type} ${target.id}...`);
       await googleCalendarService.deleteFromGoogleCalendar(
         appointment.googleCalendarEventId,
@@ -1080,7 +1141,7 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
   console.log(`[AppointmentService] Sending cancellation emails...`);
   let deletionBlockedReason: string | null = null;
   if (appointment.guestEmails.length > 0) {
-    const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
+    const organizer = await organizerFor(appointment, userId);
     if (organizer) {
       console.log(`[AppointmentService] Notifying ${appointment.guestEmails.length} guests...`);
       const guestResults = await Promise.allSettled(
@@ -1096,7 +1157,7 @@ const deleteAppointment = async (appointmentId: string, orgId: string, userId: s
 
   // Send cancellation email to customer booking
   if (appointment.customerBooking?.isCustomerBooking && appointment.customerBooking.email && customerIsTold(appointment)) {
-    const organizer = await resolveOrganizer(appointment.createdBy._id.toString());
+    const organizer = await organizerFor(appointment, userId);
     if (organizer) {
       try {
         console.log(`[AppointmentService] Sending cancellation to customer ${appointment.customerBooking.email}...`);

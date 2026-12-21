@@ -32,6 +32,8 @@ const leadUpdateOne = jest.fn().mockResolvedValue({});
 const leadFindOneAndUpdate = jest.fn().mockResolvedValue(null);
 const userCount = jest.fn().mockResolvedValue(0);
 const crmUserCount = jest.fn().mockResolvedValue(0);
+const syncToGoogle = jest.fn().mockResolvedValue(undefined);
+const deleteFromGoogle = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('../../src/models/Appointment.model', () => ({
   __esModule: true,
@@ -73,7 +75,10 @@ jest.mock('../../src/services/contactRestriction.service', () => ({
 }));
 jest.mock('../../src/services/googleCalendar.service', () => ({
   __esModule: true,
-  default: { syncAppointmentToGoogleCalendar: jest.fn().mockResolvedValue(undefined) },
+  default: {
+    syncAppointmentToGoogleCalendar: (...args: unknown[]) => syncToGoogle(...args),
+    deleteFromGoogleCalendar: (...args: unknown[]) => deleteFromGoogle(...args),
+  },
 }));
 jest.mock('../../src/services/notification.service', () => ({
   __esModule: true,
@@ -872,5 +877,192 @@ describe('what the customer is texted', () => {
     expect(room.meetingUrl).toBe(`${SITE}/meet/MEET-12345678`);
     const typed = await appointmentTextFacts(savedAppointment({ meetingLink: 'https://elsewhere.example/call' }));
     expect(typed.meetingUrl).toBeNull();
+  });
+});
+
+describe('one appointment, several people editing it (2026-12-22)', () => {
+  const EDITOR = '64b000000000000000000009';
+  const customer = { isCustomerBooking: true, firstName: 'Alex', lastName: 'Lee', email: 'alex@example.com', phone: '+18015550142' };
+  const byMaria = (id: string, changes: Array<Record<string, string>>, action = 'updated') => ({ _id: id, action, byName: 'Maria', byUserId: REP, changes });
+  const visit = (over: Record<string, any> = {}) => savedAppointment({ type: 'test-drive', customerBooking: { ...customer }, ...over });
+  const edit = async (appointment: any, changes: Record<string, any>, options: Record<string, any> = {}, by = EDITOR) => {
+    appointmentFindOne.mockImplementation((filter: any) => (filter.organizationId
+      ? { populate: jest.fn().mockResolvedValue(appointment) }
+      : chain(appointment)));
+    const saved = await appointmentService.updateAppointment(String(appointment._id), ORG, by, changes as any, { staffEditor: true, accessChecked: true, ...options });
+    for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    return saved;
+  };
+
+  it('updates the booker\'s Google Calendar, whoever edits it', async () => {
+    await edit(visit(), { title: 'New title' });
+    expect(syncToGoogle.mock.calls[0][1]).toEqual({ type: 'crmUser', id: STAFF });
+  });
+
+  it('still saves, emails and cancels when the account that booked it is gone', async () => {
+    const gone = () => visit({ createdBy: null, populated: () => STAFF, googleCalendarEventId: 'g1' });
+    crmUserFindById.mockImplementation((id: string) => chain(id === EDITOR ? { fullName: 'Eddie Editor', email: 'eddie@example.com' } : null));
+    const start = inDays(6);
+    await edit(gone(), { startTime: start, endTime: new Date(start.getTime() + 3_600_000) });
+    expect(sendAppointmentUpdate.mock.calls[0][1]).toEqual({ name: 'Eddie Editor', email: 'eddie@example.com' });
+    await edit(gone(), { status: 'cancelled' });
+    expect(sendAppointmentCancellation).toHaveBeenCalledTimes(1);
+    expect(deleteFromGoogle).toHaveBeenCalledWith('g1', { type: 'crmUser', id: STAFF });
+  });
+
+  it('writes only the details an edit can change', async () => {
+    const appointment = visit({ leadId: 'lead-1', googleCalendarEventId: 'g1', vehicleId: undefined, reminderSent: true });
+    await edit(appointment, {
+      title: 'New', leadId: 'lead-2', quoteId: 'q', shipmentId: 's', vehicleId: 'car', googleCalendarEventId: 'g2', entryType: 'task',
+      organizationId: 'other', createdBy: 'me', statusHistory: [], changeHistory: [], reviewRequestSentAt: new Date(), reminderSent: false,
+      meetingRoomCode: 'MEET-1', madeUp: true,
+    });
+    expect(appointment).toMatchObject({
+      title: 'New', leadId: 'lead-1', googleCalendarEventId: 'g1', entryType: 'appointment', organizationId: ORG, createdBy: { _id: STAFF }, reminderSent: true,
+    });
+    for (const field of ['quoteId', 'shipmentId', 'vehicleId', 'reviewRequestSentAt', 'meetingRoomCode', 'madeUp']) expect(appointment[field]).toBeUndefined();
+  });
+
+  it('saves a cleared description, notes and link', async () => {
+    const appointment = visit({ description: 'Old', notes: 'Old', meetingLink: 'https://example.com/call' });
+    await edit(appointment, { description: '', notes: '', meetingLink: '' });
+    expect(appointment).toMatchObject({ description: '', notes: '', meetingLink: '' });
+    expect(recordAppointmentHistory.mock.calls[0][3].map((change: any) => change.field)).toEqual(['description', 'notes', 'meetingLink']);
+  });
+
+  it('corrects the customer\'s contact details but never makes the visit private', async () => {
+    const appointment = visit();
+    await edit(appointment, { customerBooking: { isCustomerBooking: false, phone: '+18015550199', bookingHistory: null } });
+    expect(appointment.customerBooking).toEqual({ ...customer, phone: '+18015550199' });
+    const meeting = savedAppointment();
+    await edit(meeting, { customerBooking: customer }, {}, STAFF);
+    expect(meeting.customerBooking).toBeUndefined();
+  });
+
+  it('keeps the people and guests both editors added, and the answers guests gave', async () => {
+    const accepted = { email: 'guest@example.com', status: 'accepted' };
+    const appointment = visit({ participants: [STAFF, REP], guestEmails: [accepted, { email: 'new@example.com', status: 'pending' }] });
+    crmUserCount.mockResolvedValueOnce(1);
+    await edit(appointment, {
+      participants: [STAFF, EDITOR],
+      guestEmails: [{ email: 'Guest@example.com', status: 'pending' }, { email: 'mine@example.com', status: 'accepted' }],
+    }, { seen: { participants: [STAFF], guestEmails: [accepted] } });
+    expect(appointment.participants).toEqual([STAFF, EDITOR, REP]);
+    expect(appointment.guestEmails).toEqual([accepted, { email: 'mine@example.com', status: 'pending' }, { email: 'new@example.com', status: 'pending' }]);
+
+    const removed = visit({ participants: [STAFF] });
+    crmUserCount.mockResolvedValueOnce(1);
+    await edit(removed, { participants: [STAFF, REP, EDITOR] }, { seen: { participants: [STAFF, REP] } });
+    expect(removed.participants).toEqual([STAFF, EDITOR]);
+  });
+
+  describe('when someone else changed the same detail first', () => {
+    const history = [
+      { _id: 'h1', action: 'created', byName: 'Sam', changes: [] },
+      byMaria('h2', [{ field: 'startTime', label: 'Start', from: 'Mon', to: 'Tue, Dec 22, 3:00 PM MST' }, { field: 'endTime', label: 'End', from: 'Mon', to: 'Tue' }]),
+    ];
+    const later = () => { const start = inDays(8); return { startTime: start, endTime: new Date(start.getTime() + 3_600_000) }; };
+
+    it('stops, says who and what, and saves or sends nothing', async () => {
+      const newest = byMaria('h3', [{ field: 'notes', label: 'Notes', from: 'none', to: 'Bring keys' }]);
+      const appointment = visit({ changeHistory: [...history, newest] });
+      const attempt = edit(appointment, later(), { seen: { historyId: 'h1' } });
+      await expect(attempt).rejects.toMatchObject({
+        statusCode: 409,
+        message: 'Maria already changed Start to Tue, Dec 22, 3:00 PM MST while you were editing.',
+        errors: [{ code: 'APPOINTMENT_CHANGED', field: 'startTime', label: 'Start', by: 'Maria', now: 'Tue, Dec 22, 3:00 PM MST', same: true, historyId: 'h3' }],
+      });
+      expect(appointment.save).not.toHaveBeenCalled();
+      expect(notifyCustomerOfReschedule).not.toHaveBeenCalled();
+      expect(sendAppointmentUpdate).not.toHaveBeenCalled();
+      expect(syncToGoogle).not.toHaveBeenCalled();
+
+      // "Save mine instead" sends back the id it was given.
+      await edit(appointment, later(), { seen: { historyId: 'h3' } });
+      expect(appointment.save).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['a different detail', { notes: 'Bring keys' }, 'h1', history],
+      ['the window already showed it', later(), 'h2', history],
+      ['the window is from before this check', later(), undefined, history],
+      ['the entry it knew is gone', later(), 'h0', history],
+      ['it was changed and changed back', later(), 'h1', [...history, byMaria('h3', [{ field: 'startTime', label: 'Start', from: 'Tue', to: 'Mon' }])]],
+    ])('saves when it is %s', async (_why, changes, historyId, changeHistory) => {
+      const appointment = visit({ changeHistory });
+      await edit(appointment, changes, { seen: { historyId } });
+      expect(appointment.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('also stops any edit once it was cancelled, by the Cancel button too', async () => {
+      for (const changes of [[], [{ field: 'status', label: 'Status', from: 'Scheduled', to: 'Cancelled' }]]) {
+        const appointment = visit({ status: 'cancelled', changeHistory: [byMaria('h9', changes, 'cancelled')] });
+        await expect(edit(appointment, later(), { seen: { historyId: '' } })).rejects.toMatchObject({
+          statusCode: 409, message: 'Maria cancelled this appointment while you were editing it.', errors: [expect.objectContaining({ same: false })],
+        });
+      }
+    });
+  });
+
+  it('cancelling from the Status list does what the Cancel button does, in one go', async () => {
+    const appointment = visit({ participants: [STAFF, EDITOR], googleCalendarEventId: 'g1', guestEmails: [{ email: 'guest@example.com', status: 'accepted' }] });
+    const start = inDays(9);
+    await edit(appointment, { status: 'cancelled', notes: 'Customer called', startTime: start, endTime: new Date(start.getTime() + 3_600_000) });
+    expect(appointment).toMatchObject({ status: 'cancelled', notes: 'Customer called' });
+    expect(appointment.statusHistory).toHaveLength(1);
+    expect(recordAppointmentHistory).toHaveBeenCalledTimes(1);
+    expect(recordAppointmentHistory.mock.calls[0][2]).toBe('cancelled');
+    expect(sendAppointmentCancellation).toHaveBeenCalledTimes(2);
+    expect(sendAppointmentUpdate).not.toHaveBeenCalled();
+    expect(notifyCustomerOfReschedule).not.toHaveBeenCalled();
+    expect(deleteFromGoogle).toHaveBeenCalledWith('g1', { type: 'crmUser', id: STAFF });
+    expect(syncToGoogle).not.toHaveBeenCalled();
+  });
+
+  it('keeps a cancellation quiet when asked, and an edit to a cancelled visit always', async () => {
+    await edit(visit(), { status: 'cancelled' }, { notifyCustomer: false });
+    await edit(visit({ customerMessagesOff: true }), { status: 'cancelled' });
+    const start = inDays(9);
+    await edit(visit({ status: 'cancelled' }), { startTime: start, endTime: new Date(start.getTime() + 3_600_000) });
+    expect(sendAppointmentCancellation).not.toHaveBeenCalled();
+    expect(sendAppointmentUpdate).not.toHaveBeenCalled();
+    expect(notifyCustomerOfReschedule).not.toHaveBeenCalled();
+    await edit(visit({ customerMessagesOff: true }), { status: 'cancelled' }, { notifyCustomer: true });
+    expect(sendAppointmentCancellation).toHaveBeenCalledTimes(1);
+  });
+
+  it('only its creator can cancel a meeting this way when nobody checked first', async () => {
+    const meeting = savedAppointment({ participants: [STAFF, EDITOR] });
+    await expect(edit(meeting, { status: 'cancelled' }, { accessChecked: false })).rejects.toMatchObject({ statusCode: 403 });
+    expect(meeting.save).not.toHaveBeenCalled();
+    await edit(meeting, { status: 'cancelled' }, { accessChecked: false }, STAFF);
+    expect(meeting.status).toBe('cancelled');
+  });
+
+  describe('booking with cars', () => {
+    const MINE = '64b0000000000000000000c1';
+    const THEIRS = '64b0000000000000000000c3';
+    beforeEach(() => vehicleFind.mockImplementation((filter: any) => chain(
+      [{ _id: MINE, organizationId: ORG }, { _id: THEIRS, organizationId: 'another-dealership' }]
+        .filter((car) => car.organizationId === filter.organizationId && filter._id.$in.includes(car._id)),
+    )));
+
+    it('refuses another dealership\'s car, and books its own', async () => {
+      await expect(appointmentService.createAppointment(STAFF, ORG, bookingData({ vehicleIds: [MINE, THEIRS] }))).rejects.toMatchObject({ statusCode: 400 });
+      expect(appointmentCreate).not.toHaveBeenCalled();
+      await appointmentService.createAppointment(STAFF, ORG, bookingData({ vehicleIds: [MINE, MINE], vehicleId: MINE }));
+      expect(appointmentCreate.mock.calls[0][0]).toMatchObject({ vehicleIds: [MINE], vehicleId: MINE });
+    });
+
+    it('still books when the lead\'s car is gone, and never saves records it was sent', async () => {
+      await appointmentService.createAppointment(STAFF, ORG, bookingData({
+        vehicleId: THEIRS, changeHistory: [{ byName: 'Me' }], googleCalendarEventId: 'g', createdBy: 'someone', organizationId: 'other',
+      }));
+      const saved = appointmentCreate.mock.calls[0][0];
+      expect(saved.vehicleId).toBeUndefined();
+      expect(saved).toMatchObject({ createdBy: STAFF, organizationId: ORG });
+      expect(saved.changeHistory).toBeUndefined();
+      expect(saved.googleCalendarEventId).toBeUndefined();
+    });
   });
 });
