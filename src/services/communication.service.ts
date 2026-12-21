@@ -96,7 +96,7 @@ import { canSendAutomatedText, claimAutomatedOutreachLock, noteOpenDealInternalO
 import { buildSoldVehicleContextNote } from './aiSalesRepVehicle.service';
 import { logSalesRepTiming, markSalesRepTiming, startSalesRepTiming, type SalesRepTiming } from '../utils/aiSalesRepTiming';
 import { customerNumberOf, dealershipNumberOf, LIVE_CALL_STATUSES, liveCallCutoff } from "../utils/callActivity";
-import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity } from "../utils/leadActivity";
+import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity, touchLeadEngagement } from "../utils/leadActivity";
 import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, emitIvrCall, clearIvrTimer, canReceiveIvrCall, ivrAgentFailed, recoverIvrCalls, startHoldAudio, stopHoldAudio, armIvrTimer } from './ivr.service';
 
 const AI_AGENT_ACTOR_ID = "ai-agent";
@@ -1124,13 +1124,15 @@ export async function continueWebchatByText(opts: {
 async function touchLeadOnInbound(leadId: any, orgId: any) {
   try {
     const LeadModel = mongoose.model("Lead");
+    const now = new Date();
     await LeadModel.updateOne(
       { _id: leadId, organizationId: orgId },
       {
         $set: {
-          "followUp.lastCustomerActivityAt": new Date(),
+          "followUp.lastCustomerActivityAt": now,
           isRead: false,
         },
+        $max: { "followUp.lastEngagementAt": now },
       }
     );
     emitToOrg(orgId, "lead:update", { leadId: String(leadId) });
@@ -1450,7 +1452,12 @@ async function bumpConversation(conversationId: any, message: any) {
       $inc: { messageCount: 1 },
     }
   );
-  if (message.leadId) await touchLeadActivity(message.leadId, message.orgId, message.createdAt);
+  if (!message.leadId) return;
+  const sent = message.direction === "outbound" && (message.status === "sent" || message.status === "delivered");
+  await Promise.all([
+    touchLeadActivity(message.leadId, message.orgId, message.createdAt),
+    sent && touchLeadEngagement(message.leadId, message.sentAt || message.createdAt),
+  ]);
 }
 
 async function bumpConversationAfterSend(conversationId: any, message: any) {
@@ -2153,6 +2160,7 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
           { _id: message._id },
           { $set: { leadId: lead._id, ...(lead.customerLink?.status === 'linked' ? { customerId: lead.customerId } : {}) } }
         ).catch(() => {});
+        if (!result.created) await touchLeadEngagement(lead._id, receivedAt);
         if (result.created) emitToOrg(orgId, "lead:new", lead.toObject ? lead.toObject() : lead);
         else emitToOrg(orgId, "lead:update", { leadId: String(lead._id) });
         notifyExternalRepSafe({
@@ -2255,6 +2263,7 @@ export async function handleSmsStatus(payload: any) {
     if (errorDetail) update.errorDetail = errorDetail;
   }
 
+  const wasUncertain = status !== "failed" && (await isUncertainLeadText(providerMessageId));
   const message = await CommunicationMessage.findOneAndUpdate(
     { providerMessageId, status: { $in: SMS_STATUS_ALLOWED_FROM[status] } },
     { $set: update },
@@ -2266,6 +2275,7 @@ export async function handleSmsStatus(payload: any) {
       conversationId: message.conversationId,
       status: message.status,
     });
+    if (wasUncertain) await touchLeadEngagement(message.leadId, message.sentAt || message.createdAt);
   }
 
   if (status === "delivered" || status === "failed") {
@@ -2277,6 +2287,19 @@ export async function handleSmsStatus(payload: any) {
     if (message) {
       await recordAppointmentSmsDelivery(providerMessageId, status).catch(() => undefined);
     }
+  }
+}
+
+async function isUncertainLeadText(providerMessageId: string): Promise<boolean> {
+  try {
+    return Boolean(await CommunicationMessage.exists({
+      providerMessageId,
+      status: "pending_reconciliation",
+      direction: "outbound",
+      leadId: { $ne: null },
+    }));
+  } catch {
+    return false;
   }
 }
 

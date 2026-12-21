@@ -256,6 +256,7 @@ export async function fillEmptyLeadAddress(organizationId: string, lead: any, ev
 
 export async function appendInquiryToLead(organizationId: string, leadId: string, event: ILeadInquiry, options: { fillAddress?: boolean } = {}) {
   const countsAsInquiry = !CONVERSATION_ONLY_KINDS.includes(event.kind);
+  const fromCustomer = event.kind !== 'manual';
   const appended = await Lead.findOneAndUpdate(
     { _id: leadId, organizationId, status: { $nin: LIFECYCLE_TERMINAL_STATUSES } },
     [
@@ -268,7 +269,17 @@ export async function appendInquiryToLead(organizationId: string, leadId: string
               }
             : {}),
           isRead: false,
-          followUp: { $mergeObjects: [{ $ifNull: ['$followUp', {}] }, { lastCustomerActivityAt: event.receivedAt }] },
+          followUp: {
+            $mergeObjects: [
+              { $ifNull: ['$followUp', {}] },
+              {
+                lastCustomerActivityAt: event.receivedAt,
+                ...(fromCustomer
+                  ? { lastEngagementAt: { $max: [{ $ifNull: ['$followUp.lastEngagementAt', event.receivedAt] }, event.receivedAt] } }
+                  : {}),
+              },
+            ],
+          },
         },
       },
     ],

@@ -21,7 +21,7 @@ import { getLeadIntakeMode } from './leadIntakeControl.service';
 import { processGmailMessageThroughIntake } from './gmailLeadIntake';
 import { isAutomatedEmail } from './emailInquiryEvidence';
 import { extractGmailText, gmailHeader } from '../utils/gmailMessageParser';
-import { markLeadAwaitingReply } from '../utils/leadActivity';
+import { markLeadAwaitingReply, touchLeadEngagement } from '../utils/leadActivity';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
 import { cacheService } from './cache.service';
 import { notificationTemplates } from '../utils/notificationTemplates';
@@ -96,6 +96,7 @@ export async function notifyCustomerEmailReply(orgId: string, message: any, lead
     );
     const startedLead = Boolean(lead.messageId) && lead.messageId === message.id;
     if (!intakeHandled && !startedLead && isCustomerWrittenEmail(message, leadSourceEmail)) await markLeadAwaitingReply(lead._id, at);
+    if (!intakeHandled && isCustomerWrittenEmail(message, leadSourceEmail)) await touchLeadEngagement(lead._id, at);
     await cacheService.del(`lead:thread:${lead._id}`).catch(() => undefined);
     const { clearLeadConversationEmailCache } = await import('./leadConversation.service');
     await clearLeadConversationEmailCache(lead._id, message.threadId);

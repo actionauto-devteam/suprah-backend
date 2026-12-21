@@ -1,6 +1,6 @@
 import { CallLog } from '../models/communication.model';
 import { emitToOrg } from '../utils/socketEmitter';
-import { recordLeadAnswered } from '../utils/leadActivity';
+import { recordLeadAnswered, touchLeadEngagement } from '../utils/leadActivity';
 import * as telnyx from './telnyx.service';
 
 export type OutboundOutcome = 'answered' | 'no-answer' | 'busy' | 'rejected' | 'bad-number' | 'rep-ended' | 'not-connected' | 'unknown';
@@ -18,6 +18,7 @@ const NO_ANSWER_CAUSES = new Set(['timeout', 'no_answer', 'no_user_response', 'r
 const BUSY_CAUSES = new Set(['user_busy']);
 const REJECTED_CAUSES = new Set(['call_rejected']);
 const BAD_NUMBER_CAUSES = new Set(['not_found', 'unallocated_number', 'invalid_number_format', 'no_route_destination']);
+const ENGAGED_OUTCOMES = new Set<OutboundOutcome>(['answered', 'no-answer', 'busy', 'rejected']);
 const STALE_RINGING_MS = 3 * 60 * 1000;
 const STALE_LIVE_MS = 4 * 60 * 60 * 1000;
 const STALE_START_MS = 60 * 1000;
@@ -64,6 +65,10 @@ async function noteAnswered(call: any): Promise<void> {
   if (call?.leadId && call.answeredAt) await recordLeadAnswered(call.leadId, call.orgId, call.answeredAt).catch(() => undefined);
 }
 
+async function noteEngaged(call: any): Promise<void> {
+  if (call?.leadId && ENGAGED_OUTCOMES.has(call.outcome)) await touchLeadEngagement(call.leadId, call.startedAt);
+}
+
 async function repairFromBrowser(current: any, input: OutboundCloseInput) {
   if (input.source !== 'browser' || current.answeredAt || !['sweeper', 'webhook'].includes(current.closedBy)) return null;
   const endedAt = new Date();
@@ -77,6 +82,7 @@ async function repairFromBrowser(current: any, input: OutboundCloseInput) {
   if (!repaired) return null;
   announce(repaired);
   await noteAnswered(repaired);
+  await noteEngaged(repaired);
   return repaired;
 }
 
@@ -91,7 +97,10 @@ async function refineOutboundClose(current: any, input: OutboundCloseInput) {
     { $set: { status: outboundStatus(outcome), outcome, closedBy: 'webhook', ...causeText(input.cause) } },
     { new: true },
   );
-  if (refined) announce(refined);
+  if (refined) {
+    announce(refined);
+    await noteEngaged(refined);
+  }
   return refined;
 }
 
@@ -128,6 +137,7 @@ export async function closeOutboundCall(callId: unknown, input: OutboundCloseInp
     if (saved) {
       announce(saved);
       if (talk) await noteAnswered(saved);
+      await noteEngaged(saved);
       return saved;
     }
   }

@@ -26,6 +26,7 @@ import { notificationTemplates } from '../utils/notificationTemplates';
 import { createAiAgentTaskAndNotify } from '../utils/aiAgentTask';
 import { resolveAiAgentIdentity } from '../utils/aiAgentIdentity';
 import { emitToOrg } from '../utils/socketEmitter';
+import { touchLeadEngagement } from '../utils/leadActivity';
 import { normalizeLocationKey } from '../utils/locationKey';
 import { dialedKey, dialedNumberLocations, locationDisplayName } from './crmAutomationCalls.service';
 import { COMPANY_TZ, addDaysToDateStr, toCompanyDateStr, zoneMidnightUtc } from '../utils/companyTimezone';
@@ -700,6 +701,7 @@ async function executeStep(run: ICrmAutomationRun, step: any, values: Record<str
       if (test) return { status: 'test', detail: `Would email ${run.contact.email}: ${subject}` };
       try {
         const sent = await emailService.sendCampaignEmail({ to: run.contact.email, phone: run.contact.phone || undefined, customerName: run.contact.name, subject, greetingText: '', bodyText: body, organizationId: orgId, leadId: run.contact.leadId || undefined });
+        if (sent && run.contact.leadId) await touchLeadEngagement(run.contact.leadId);
         return sent ? { status: 'sent', detail: subject } : { status: 'skipped', detail: 'The customer unsubscribed from emails' };
       } catch (err: any) {
         if (isContactRestrictedError(err)) return { status: 'skipped', detail: err.message };

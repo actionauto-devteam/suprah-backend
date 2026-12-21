@@ -18,6 +18,7 @@ import { getLeadIntakeMode } from './leadIntakeControl.service';
 import { submitLeadInquiry } from './leadIntake.service';
 import { startNewLeadAutomations } from './leadIntakeIntegration';
 import { buildInquiryContentKey } from '../utils/inquiryKeys';
+import { storeForInventoryCar } from '../utils/leadStore';
 
 const VEHICLE_INQUIRY_DEDUP_WINDOW_MS = 15 * 60 * 1000;
 
@@ -159,6 +160,7 @@ class LeadService {
     };
 
     const adfXml = generateADF(adfData);
+    const vehicleStore = await storeForInventoryCar(organizationId, vehicle);
 
     try {
       const systemUserId = await resolveOrgSystemUserId(organizationId);
@@ -210,7 +212,7 @@ class LeadService {
             createdBy: systemUserId,
             vehicle: vehicleDetails,
             vehicleId: vehicle._id,
-            location: vehicle.dealerCity || undefined,
+            location: vehicleStore,
             parsedContent: adfXml,
           },
         });
@@ -243,7 +245,7 @@ class LeadService {
           price: vehicle.price?.toString(),
         },
         vehicleId: vehicle._id,
-        location: vehicle.dealerCity || undefined,
+        location: vehicleStore,
         comments: dto.comments,
         parsedContent: adfXml,
         channel: 'web',

@@ -15,7 +15,9 @@ jest.mock('../../src/models/IntakeClaim.model', () => ({
   default: { findOneAndUpdate: mockIntakeClaimFindOneAndUpdate, updateOne: mockIntakeClaimUpdateOne },
 }));
 jest.mock('../../src/models/ServiceSlot.model', () => ({ __esModule: true, default: {} }));
-jest.mock('../../src/utils/leadStore', () => ({ activeLeadStores: jest.fn().mockResolvedValue([]), storeForStock: jest.fn().mockReturnValue(null) }));
+jest.mock('../../src/utils/leadStore', () => ({
+  storeForInventoryCar: jest.fn(async (_orgId: unknown, car: { dealerCity?: string } | null) => car?.dealerCity),
+}));
 jest.mock('../../src/services/appointmentHistory.service', () => ({ recordAppointmentHistory: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../../src/services/appointment.service', () => ({ __esModule: true, default: {} }));
 jest.mock('../../src/services/customerbooking.service', () => ({

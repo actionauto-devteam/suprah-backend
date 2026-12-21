@@ -3,7 +3,7 @@ import { isADFContent, parseEmailBody } from '../utils/adfParser';
 import { normalizeIdentityEmail } from '../utils/contactIdentity';
 import { buildInquiryContentKey } from '../utils/inquiryKeys';
 import { LEAD_SOURCE } from '../constants/leadSource';
-import { activeLeadStores, resolveLeadStore, storeForStock } from '../utils/leadStore';
+import { resolveLeadStore, storeForInventoryCar } from '../utils/leadStore';
 import { LeadIntakeResult, findOpenLeadForContact, submitLeadInquiry } from './leadIntake.service';
 import { adfInquiryRequest, startNewLeadAutomations } from './leadIntakeIntegration';
 import { prepareDealersCloudCreditApp } from './dealersCloud/creditAppDetection';
@@ -170,9 +170,7 @@ export async function processGmailMessageThroughIntake(input: {
     ? await findInventoryVehicleReference(organizationId, [subject, rawBody].join('\n')).catch(() => null)
     : null;
   const referenced = reference?.vehicle;
-  const referencedStore = referenced?.stockNumber
-    ? storeForStock(await activeLeadStores(organizationId).catch(() => []), referenced.stockNumber)
-    : null;
+  const referencedStore = await storeForInventoryCar(organizationId, referenced);
   const result = await submitLeadInquiry({
     organizationId,
     kind: 'provider_inquiry',
@@ -199,7 +197,7 @@ export async function processGmailMessageThroughIntake(input: {
         ? {
             vehicle: { year: referenced.year ? String(referenced.year) : undefined, make: referenced.make, model: referenced.modelName, trim: referenced.trim, vin: referenced.vin, stock: referenced.stockNumber },
             vehicleId: referenced._id,
-            location: referencedStore || referenced.dealerCity || undefined,
+            location: referencedStore,
           }
         : {}),
     },
@@ -304,9 +302,7 @@ async function routePlainEmail(input: {
 
   const reference = await findInventoryVehicleReference(organizationId, [subject, rawBody].join('\n')).catch(() => null);
   const referenced = reference?.vehicle;
-  const referencedStore = referenced?.stockNumber
-    ? storeForStock(await activeLeadStores(organizationId).catch(() => []), referenced.stockNumber)
-    : null;
+  const referencedStore = await storeForInventoryCar(organizationId, referenced);
   const vehicle = referenced
     ? { year: referenced.year ? String(referenced.year) : undefined, make: referenced.make, model: referenced.modelName, trim: referenced.trim, vin: referenced.vin, stock: referenced.stockNumber }
     : undefined;
@@ -331,7 +327,7 @@ async function routePlainEmail(input: {
       email: senderAddress || '',
       channel: 'email',
       ...(referenced
-        ? { vehicle, vehicleId: referenced._id, location: referencedStore || referenced.dealerCity || undefined }
+        ? { vehicle, vehicleId: referenced._id, location: referencedStore }
         : {}),
     },
   });

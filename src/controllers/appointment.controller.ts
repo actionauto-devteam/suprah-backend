@@ -27,7 +27,7 @@ import { captureSmsConsentSafe } from '../services/smsConsent';
 import { startNewLeadAutomations } from '../services/leadIntakeIntegration';
 import { startDrivingSessionForAppointment, endDrivingSessionForAppointment } from './locator.controller';
 import { recordAppointmentHistory } from '../services/appointmentHistory.service';
-import { activeLeadStores, storeForStock } from '../utils/leadStore';
+import { storeForInventoryCar } from '../utils/leadStore';
 
 async function notifyAppointmentPeople(
     orgId: string,
@@ -564,9 +564,7 @@ const createPublicTestDriveBooking = asyncHandler(async (req: Request, res: Resp
         }
     }
 
-    const bookingStore = (vehicle.stockNumber
-        ? storeForStock(await activeLeadStores(orgId).catch(() => []), vehicle.stockNumber)
-        : null) || vehicle.dealerCity || undefined;
+    const bookingStore = await storeForInventoryCar(orgId, vehicle);
 
     if (intakeMode !== 'off') {
         const bookingTime = start.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: CALENDAR_TZ });

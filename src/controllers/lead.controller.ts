@@ -49,7 +49,7 @@ import {
 } from '../services/contactRestriction.service';
 import { normalizeIdentityPhone } from '../utils/contactIdentity';
 import { addLeadNoteAndNotify } from '../utils/leadNote';
-import { clearLeadAwaitingReply, recordLeadAnswered, touchLeadActivity } from '../utils/leadActivity';
+import { clearLeadAwaitingReply, recordLeadAnswered, touchLeadActivity, touchLeadEngagement } from '../utils/leadActivity';
 import { resolveCrmStaff } from '../utils/crmStaff';
 import { withRetry } from '../utils/withRetry';
 import { isMissingGmailThread, readLeadEmailThreads } from '../utils/gmailThread';
@@ -347,7 +347,7 @@ export async function sendLeadReplyEmail(
   orgId: string,
   attachments: Express.Multer.File[] = [],
   forcedSenderEmail?: string,
-  options: { beforeDispatch?: () => Promise<void>; requireVerifiedRecipient?: boolean; subject?: string } = {},
+  options: { beforeDispatch?: () => Promise<void>; requireVerifiedRecipient?: boolean; subject?: string; skipEngagement?: boolean } = {},
 ): Promise<{ gmailMessageId: string | null; threadId: string | null; subject: string; recipientEmail: string }> {
   if (isLocalUiAcceptanceMode()) {
     throw new Error('[LOCAL_UI_ACCEPTANCE_MODE] Blocked outbound Gmail send.');
@@ -537,7 +537,7 @@ export async function sendLeadReplyEmail(
     `[REPLY] Email sent to ${recipientEmail} with ${attachments.length} attachment(s)`,
   );
 
-  await touchLeadActivity(lead._id, orgId);
+  await Promise.all([touchLeadActivity(lead._id, orgId), options.skipEngagement ? undefined : touchLeadEngagement(lead._id)]);
   await recordLeadAnswered(lead._id, orgId);
 
   return {
@@ -2046,7 +2046,7 @@ export const updateLead = async (req: Request, res: Response) => {
     } else if (isClosing) {
       try {
         const closingMessage = `Hi ${lead.firstName || 'there'},\n\nWe've marked your inquiry as resolved. If you have any more questions, feel free to reply to this email anytime.\n\nThanks!`;
-        await sendLeadReplyEmail(lead, closingMessage, userId, orgId as string, [], undefined, { requireVerifiedRecipient: true });
+        await sendLeadReplyEmail(lead, closingMessage, userId, orgId as string, [], undefined, { requireVerifiedRecipient: true, skipEngagement: true });
       } catch (emailError) {
         if (emailError instanceof LeadReplyRecipientError) {
           logger.info({ leadId: lead._id }, 'Closed-ticket email skipped: no customer email on file');

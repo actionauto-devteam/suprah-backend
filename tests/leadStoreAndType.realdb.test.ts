@@ -26,6 +26,9 @@ import Lead from '../src/models/lead.model';
 import Vehicle from '../src/models/Vehicle.model';
 import CrmLocation from '../src/models/CrmLocation.model';
 import CrmLocationAudit from '../src/models/CrmLocationAudit.model';
+import OrgLeadConfig from '../src/models/OrgLeadConfig.model';
+import IntakeClaim from '../src/models/IntakeClaim.model';
+import leadService from '../src/services/lead.service';
 import LeadIntakeControl from '../src/models/LeadIntakeControl.model';
 import LeadInquiry from '../src/models/LeadInquiry.model';
 import PriceDropEmailLog from '../src/models/PriceDropEmailLog.model';
@@ -94,6 +97,8 @@ async function cleanup() {
     Conversation.collection.deleteMany({ orgId: { $in: [...orgs, ...orgStrings] } }),
     CommunicationMessage.collection.deleteMany({ orgId: { $in: [...orgs, ...orgStrings] } }),
     CallLog.collection.deleteMany({ orgId: { $in: [...orgs, ...orgStrings] } }),
+    OrgLeadConfig.collection.deleteMany({ organizationId: { $in: [...orgs, ...orgStrings] } }),
+    IntakeClaim.collection.deleteMany({ organizationId: { $in: [...orgs, ...orgStrings] } }),
   ]);
 }
 
@@ -335,5 +340,59 @@ describe('Real-DB: Lehi/Orem store filter and Inbound/Outbound/Campaign lead typ
     const byName = Object.fromEntries(rows.map((row) => [row.firstName, row.location]));
     expect(byName).toEqual({ WrongStore: 'Action Auto - Orem', SoldCar: 'Action Auto - Lehi', RightStore: 'Orem' });
     expect(await runLeadStoreTypeBackfill({ organizationId: ORG })).toMatchObject({ locationCorrected: 0, locationFilled: 0 });
+  });
+
+  it('follows L = Lehi, M = Orem for website inquiries and year+make+model matches when the feed says OREM for every car', async () => {
+    await CrmLocation.collection.updateOne({ organizationId: ORG, name: 'Action Auto - Lehi' }, { $set: { stockPrefixes: ['L'] } });
+    await CrmLocation.collection.updateOne({ organizationId: ORG, name: 'Action Auto - Orem' }, { $set: { stockPrefixes: ['M'] } });
+    await Vehicle.collection.insertMany([
+      vehicle({ vin: `P133ACCL1${suffix}`, stockNumber: `L133A${suffix}`, dealerCity: 'OREM', make: 'Honda', modelName: 'Accord', year: 2023 }),
+      vehicle({ vin: `P133ACCL2${suffix}`, stockNumber: `L133B${suffix}`, dealerCity: 'OREM', make: 'Honda', modelName: 'Accord', year: 2023 }),
+      vehicle({ vin: `P133PILL${suffix}`, stockNumber: `L133C${suffix}`, dealerCity: 'OREM', make: 'Honda', modelName: 'Pilot', year: 2023 }),
+      vehicle({ vin: `P133PILM${suffix}`, stockNumber: `M133D${suffix}`, dealerCity: 'OREM', make: 'Honda', modelName: 'Pilot', year: 2023 }),
+      vehicle({ vin: `P133ODY1${suffix}`, stockNumber: `Z133E${suffix}`, dealerCity: 'OREM', make: 'Honda', modelName: 'Odyssey', year: 2023 }),
+      vehicle({ vin: `P133ODY2${suffix}`, stockNumber: `Z133F${suffix}`, dealerCity: 'OREM', make: 'Honda', modelName: 'Odyssey', year: 2023 }),
+      vehicle({ organizationId: INTAKE_ORG, vin: `P133INTL${suffix}`, stockNumber: `L133G${suffix}`, dealerCity: 'OREM', make: 'Subaru', modelName: 'Outback', year: 2023 }),
+    ] as any[]);
+
+    expect((await resolveLeadStore(ORG, { year: '2023', make: 'Honda', model: 'Accord' }))?.location).toBe('Action Auto - Lehi');
+    const mixed = await resolveLeadStore(ORG, { year: '2023', make: 'Honda', model: 'Pilot' });
+    expect(mixed?.vehicleId).toBeTruthy();
+    expect(mixed?.location).toBeUndefined();
+    expect((await resolveLeadStore(ORG, { year: '2023', make: 'Honda', model: 'Odyssey' }))?.location).toBe('OREM');
+
+    await OrgLeadConfig.collection.insertMany([
+      { organizationId: orgId, isActive: true, gmailConnected: true, gmailAddress: `leads-${ORG}@example.com`, createdAt: new Date(), updatedAt: new Date() },
+      { organizationId: intakeOrgId, isActive: true, gmailConnected: true, gmailAddress: `leads-${INTAKE_ORG}@example.com`, createdAt: new Date(), updatedAt: new Date() },
+    ] as any[]);
+    const lehiCar: any = await Vehicle.findOne({ organizationId: ORG, vin: `P133PILL${suffix}` }).lean();
+    await leadService.processInquiry({
+      organizationId: ORG,
+      customerId: String(new mongoose.Types.ObjectId()),
+      vehicleId: String(lehiCar._id),
+      customerName: { first: 'WebLehi', last: 'Buyer' },
+      customerEmail: `weblehi-${ORG}@example.com`,
+      customerPhone: '+18015557402',
+      comments: 'Is it still available?',
+    });
+    const web: any = await Lead.findOne({ organizationId: orgId, firstName: 'WebLehi' }).lean();
+    expect(web.location).toBe('Action Auto - Lehi');
+
+    await CrmLocation.collection.insertMany([
+      { ...location('Action Auto - Lehi', ['action auto lehi'], INTAKE_ORG), stockPrefixes: ['L'] },
+      { ...location('Action Auto - Orem', ['action auto orem'], INTAKE_ORG), stockPrefixes: ['M'] },
+    ] as any[]);
+    const intakeCar: any = await Vehicle.findOne({ organizationId: INTAKE_ORG, vin: `P133INTL${suffix}` }).lean();
+    await leadService.processInquiry({
+      organizationId: INTAKE_ORG,
+      customerId: String(new mongoose.Types.ObjectId()),
+      vehicleId: String(intakeCar._id),
+      customerName: { first: 'WebIntake', last: 'Buyer' },
+      customerEmail: `webintake-${INTAKE_ORG}@example.com`,
+      customerPhone: '+18015557403',
+      comments: 'Still there?',
+    });
+    const intakeLead: any = await waitFor(() => Lead.findOne({ organizationId: intakeOrgId, firstName: 'WebIntake' }).lean());
+    expect(intakeLead.location).toBe('Action Auto - Lehi');
   });
 });
