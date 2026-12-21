@@ -3,14 +3,16 @@ const crmById = jest.fn(), crmFind = jest.fn(), crmUpdate = jest.fn();
 const crmClaim = jest.fn();
 const appointmentFind = jest.fn(), appointmentWrite = jest.fn(), appointmentUpdate = jest.fn();
 const syncRoom = jest.fn(), deleteRooms = jest.fn(), findRooms = jest.fn();
+const appointmentSaveId = jest.fn(), addLeadNote = jest.fn().mockResolvedValue(undefined);
+jest.mock('../../src/utils/leadNote', () => ({ addLeadNoteAndNotify: addLeadNote }));
 jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { findById: crmById, find: crmFind, updateOne: crmUpdate, findOneAndUpdate: crmClaim } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: {} }));
 jest.mock('../../src/models/OrgLeadConfig.model', () => ({ __esModule: true, default: {} }));
 jest.mock('../../src/models/Appointment.model', () => ({ __esModule: true, default: {
-  find: appointmentFind, bulkWrite: appointmentWrite, updateMany: appointmentUpdate } }));
+  find: appointmentFind, bulkWrite: appointmentWrite, updateMany: appointmentUpdate, findByIdAndUpdate: appointmentSaveId } }));
 jest.mock('../../src/models/Meeting.model', () => ({ __esModule: true, default: { deleteMany: deleteRooms, find: findRooms } }));
 jest.mock('../../src/services/calendarMeetSync.service', () => ({ syncCalendarMeeting: syncRoom }));
-import service from '../../src/services/googleCalendar.service';
+import service, { ownDescription } from '../../src/services/googleCalendar.service';
 
 const userId = new mongoose.Types.ObjectId(), orgId = new mongoose.Types.ObjectId();
 let fetchEvents: jest.SpyInstance;
@@ -136,6 +138,66 @@ it('cancellation removes only pending source rooms and retains old calls', async
   expect(deleteRooms).toHaveBeenCalledWith({ organizationId: String(orgId),
     calendarSourceId: { $in: [`google:${userId}:event-one`] }, status: 'scheduled' });
 });
+describe('an appointment already in Suprah (2026-12-22)', () => {
+  const DETAILS = '\n\n--- Appointment Details ---\nType: appointment\nMeeting Type: test-drive\nJoin Meeting: https://example.test/meet/1';
+  const doc = (over = {}) => ({ _id: 'apt-1', googleCalendarEventId: 'event-one', organizationId: orgId, leadId: 'lead-1', type: 'test-drive', status: 'scheduled',
+    title: 'HR planning', description: 'Bring keys', startTime: new Date('2030-03-09T16:00:00Z'), endTime: new Date('2030-03-09T17:00:00Z'), ...over });
+  const saved = (...docs: any[]) => appointmentFind.mockReturnValue({ select: () => ({ lean: async () => docs }) });
+  const written = () => appointmentWrite.mock.calls[0][0][0].updateOne.update;
+
+  it('writes and records only what the booker changed in Google', async () => {
+    saved(doc());
+    entries[0] = { ...entries[0], description: `Bring keys${DETAILS}`, start: { dateTime: '2030-03-10T16:00:00Z' }, end: { dateTime: '2030-03-10T17:00:00Z' } };
+    await service.syncCrmUserCalendar(String(userId));
+    expect(Object.keys(written().$set).sort()).toEqual(['endTime', 'lastSyncedAt', 'startTime', 'transparency']);
+    expect(written().$push.changeHistory).toMatchObject({ byName: 'Google Calendar', byUserId: null, action: 'updated' });
+    expect(written().$push.changeHistory.changes.map((change: any) => change.field)).toEqual(['startTime', 'endTime']);
+    expect(addLeadNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('records nothing when it is the same, and cleans a description that came back doubled', async () => {
+    saved(doc({ description: `${DETAILS}${DETAILS}`.trim() }));
+    entries[0] = { ...entries[0], description: `${DETAILS}${DETAILS}${DETAILS}`.trim() };
+    await service.syncCrmUserCalendar(String(userId));
+    expect(written()).toEqual({ $set: { description: '', transparency: expect.anything(), lastSyncedAt: expect.any(Date) } });
+    expect(addLeadNote).not.toHaveBeenCalled();
+  });
+
+  it('records one deleted in Google as cancelled, once', async () => {
+    entries = [{ id: 'event-one', status: 'cancelled' }];
+    saved(doc());
+    await service.syncCrmUserCalendar(String(userId));
+    const [filter, update] = appointmentUpdate.mock.calls[0];
+    expect(filter.status).toEqual({ $ne: 'cancelled' });
+    expect(update).toMatchObject({ $set: { status: 'cancelled' }, $push: { changeHistory: { byName: 'Google Calendar', action: 'cancelled' } } });
+    expect(addLeadNote).toHaveBeenCalledTimes(1);
+    saved(doc({ status: 'cancelled' }));
+    await service.syncCrmUserCalendar(String(userId));
+    expect(addLeadNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes only the details Suprah adds, also after Google turned them into web text', () => {
+    expect(ownDescription(`Bring keys${DETAILS}\n\nAnd the title`)).toBe('Bring keys\n\nAnd the title');
+    expect(ownDescription('Bring keys<br><br>--- Appointment Details ---<br>Type: event<br>Meeting Type: in-person<br>Join Meeting: <a href="https://x.test">https://x.test</a>')).toBe('Bring keys');
+    expect(ownDescription('Type: truck')).toBe('Type: truck');
+    expect(ownDescription(undefined)).toBe('');
+  });
+
+  it('brings a reopened one back, or adds it again when Google no longer has it', async () => {
+    const events = { update: jest.fn().mockResolvedValue({ data: { id: 'event-one' } }), insert: jest.fn().mockResolvedValue({ data: { id: 'event-two' } }) };
+    (service as any).getCalendarClient.mockResolvedValue({ events });
+    const target = { type: 'crmUser' as const, id: String(userId) };
+    expect(await service.syncAppointmentToGoogleCalendar(doc() as any, target, { reopened: true })).toBe('event-one');
+    expect(events.update.mock.calls[0][0].requestBody.status).toBe('confirmed');
+    events.update.mockRejectedValue({ code: 410, message: 'Resource has been deleted' });
+    expect(await service.syncAppointmentToGoogleCalendar(doc() as any, target, { reopened: true })).toBe('event-two');
+    expect(appointmentSaveId).toHaveBeenCalledWith('apt-1', expect.objectContaining({ googleCalendarEventId: 'event-two' }));
+    // Any other edit leaves a deletion made in Google alone.
+    expect(await service.syncAppointmentToGoogleCalendar(doc() as any, target)).toBeNull();
+    expect(events.insert).toHaveBeenCalledTimes(1);
+  });
+});
+
 it('a failed room sync never advances the Google sync token', async () => {
   syncRoom.mockRejectedValueOnce(new Error('Database temporarily unavailable'));
   await expect(service.syncCrmUserCalendar(String(userId))).rejects.toThrow('Database temporarily');

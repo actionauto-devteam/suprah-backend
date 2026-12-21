@@ -172,21 +172,29 @@ export function historyNoteText(action: AppointmentHistoryAction, appointment: a
   return `${heading}:\n${lines.join('\n')}`;
 }
 
-export async function recordAppointmentHistory(
-  appointment: any,
-  actor: AppointmentActor,
-  action: AppointmentHistoryAction,
-  changes: AppointmentChange[] = [],
-) {
-  if ((action === 'updated' || action === 'status') && changes.length === 0) return;
-  const entry = {
+/** What the change history keeps about one change; null when nothing changed. */
+export function historyEntry(actor: AppointmentActor, action: AppointmentHistoryAction, changes: AppointmentChange[] = []) {
+  if ((action === 'updated' || action === 'status') && changes.length === 0) return null;
+  return {
     at: new Date(),
     byUserId: actor.userId ? String(actor.userId) : null,
     byName: actor.name || 'Team member',
     action,
     changes,
   };
-  if (action !== 'deleted') {
+}
+
+/** `saved`: the entry was already written with the appointment itself, so only the lead's note is left. */
+export async function recordAppointmentHistory(
+  appointment: any,
+  actor: AppointmentActor,
+  action: AppointmentHistoryAction,
+  changes: AppointmentChange[] = [],
+  { saved = false }: { saved?: boolean } = {},
+) {
+  const entry = historyEntry(actor, action, changes);
+  if (!entry) return;
+  if (action !== 'deleted' && !saved) {
     await Appointment.updateOne({ _id: appointment._id }, { $push: { changeHistory: entry } }).catch((err) => {
       console.error('[AppointmentHistory] Could not save the change history:', err?.message);
     });
