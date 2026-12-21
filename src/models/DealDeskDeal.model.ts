@@ -418,6 +418,7 @@ export interface IDealDeskDeal extends Document {
     signingText?: { status?: 'pending' | 'sent'; body?: string; draftedAt?: Date; sentAt?: Date };
     builderFingerprint?: string;
     builderResult?: string;
+    builderError?: string;
     lastEvaluatedAt?: Date;
     hold?: { reasons: { code: string; label: string }[]; at: Date } | null;
     manualMoveBack?: {
@@ -982,6 +983,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       },
       builderFingerprint: String,
       builderResult: String,
+      builderError: String,
       lastEvaluatedAt: Date,
       hold: {
         reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },
