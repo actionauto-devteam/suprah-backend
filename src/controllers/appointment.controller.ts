@@ -251,8 +251,11 @@ const getAppointmentById = asyncHandler(async (req: Request, res: Response) => {
             select: 'fullName email username name avatar',
             model: 'CrmUser'
         })
+        // This dealership's cars, and only what identifies them: never their cost or notes (2026-12-22).
         .populate({
             path: 'vehicleIds',
+            match: { organizationId: orgId },
+            select: 'year make modelName trim stockNumber vin price status',
             model: 'Vehicle'
         })
         .lean();
