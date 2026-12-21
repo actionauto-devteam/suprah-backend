@@ -27,6 +27,8 @@ import { getSettings } from './access';
 import {
   alternativeRecipients,
   autoAdvanceStatus,
+  builderErrorText,
+  builderFailureLabel,
   dealLink,
   lenderDoesntQualify,
   deliverSigningDraft,
@@ -486,19 +488,34 @@ async function runDeal(dealId: string) {
 
 /** Called when the Deal Builder lands a deal on Structured. */
 export async function onDealStructured(deal: any) {
-  await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'autoAdvance.builderResult': 'structured' } });
+  await DealDeskDeal.updateOne(
+    { _id: deal._id },
+    { $set: { 'autoAdvance.builderResult': 'structured' }, $unset: { 'autoAdvance.builderError': '' } },
+  );
   const fresh = (await DealDeskDeal.findById(deal._id)) || deal;
   if (alternativesEnabled()) await refreshAlternatives(fresh);
   if (autoAdvanceEnabled()) await advanceDeal(fresh._id);
 }
 
-/** The Deal Builder bounced back to In review. Don't retry the same inputs. */
-export async function noteBuilderFailed(dealId: string) {
+/** The Deal Builder threw. Remember why, and don't retry the same worksheet. */
+export async function noteBuilderFailed(dealId: string, err?: unknown) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal) return;
+  const builderError = builderErrorText(err);
+  const label = builderFailureLabel({ autoAdvance: { builderError } });
   await DealDeskDeal.updateOne(
     { _id: deal._id },
-    { $set: { 'autoAdvance.builderResult': 'failed', 'autoAdvance.builderFingerprint': structureFingerprint(deal), 'autoAdvance.lastEvaluatedAt': new Date() } },
+    {
+      $set: {
+        'autoAdvance.builderResult': 'failed',
+        'autoAdvance.builderFingerprint': structureFingerprint(deal),
+        'autoAdvance.builderError': builderError,
+        'autoAdvance.status': 'waiting',
+        'autoAdvance.waitingOn': [label],
+        'autoAdvance.blockers': [{ code: 'builder', label }],
+        'autoAdvance.lastEvaluatedAt': new Date(),
+      },
+    },
   );
 }
 

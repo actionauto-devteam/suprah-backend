@@ -38,6 +38,23 @@ export interface MissingItem {
 
 const text = (value: unknown) => (typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim());
 
+/** A real number, including worksheet strings such as "12.9", "$1,200", or "7.45%". */
+export function enteredNumber(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const n = Number(trimmed.replace(/[$,%\s]/g, ''));
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+function positiveAmount(value: unknown): boolean {
+  const n = enteredNumber(value);
+  return n != null && n > 0;
+}
+
 function hasDoc(deal: any, kind: string): boolean {
   return (deal?.documents || []).some((doc: any) => doc?.kind === kind);
 }
@@ -64,20 +81,20 @@ export function missingItems(deal: any): MissingItem[] {
   if (!d.salesperson?.id && !text(d.salesperson?.name)) push(items, 'salesperson', 'Salesperson', true, true);
   if (!hasVehicle(vehicle)) push(items, 'vehicle', 'Vehicle', false, true);
   if (!text(vehicle.stockNumber)) push(items, 'stock_number', 'Stock number', false, false);
-  if (!(d.fourSquare?.salePrice > 0) && !(vehicle.price > 0)) push(items, 'sale_price', 'Sale price', false, true);
+  if (!positiveAmount(d.fourSquare?.salePrice) && !positiveAmount(vehicle.price)) push(items, 'sale_price', 'Sale price', false, true);
 
   if (isCashDeal(d)) {
     if (!d.fourSquare?.downPaymentMethod) push(items, 'payment_method', 'Payment method', false, true);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   } else if (isPurchaseContract(d)) {
     // Income stays: the dealership is the lender. Credit app and authorization do not.
-    if (!(d.creditApp?.grossMonthlyIncome > 0)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
+    if (!positiveAmount(d.creditApp?.grossMonthlyIncome)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
     if (!hasRate(d.fourSquare?.rate)) push(items, 'rate', 'Rate', false, true);
     if (!hasTerm(d.fourSquare?.term)) push(items, 'term', 'Term', false, true);
     if (!hasPayment(d.fourSquare?.monthlyPayment)) push(items, 'monthly_payment', 'Monthly payment', false, true);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   } else {
-    if (!(d.creditApp?.grossMonthlyIncome > 0)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
+    if (!positiveAmount(d.creditApp?.grossMonthlyIncome)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
     if (!d.creditApp?.consent?.granted) push(items, 'credit_authorization', 'Credit authorization', false, true);
     if (!hasDoc(d, 'credit_app')) push(items, 'credit_app', 'Credit application', false, true);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
@@ -87,15 +104,18 @@ export function missingItems(deal: any): MissingItem[] {
 
 /** 0% is a real contract rate. Missing means the field was not entered. */
 function hasRate(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  const n = enteredNumber(value);
+  return n != null && n >= 0;
 }
 
 function hasTerm(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 1;
+  const n = enteredNumber(value);
+  return n != null && n >= 1;
 }
 
 function hasPayment(value: unknown): boolean {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0;
+  const n = enteredNumber(value);
+  return n != null && n > 0;
 }
 
 /**

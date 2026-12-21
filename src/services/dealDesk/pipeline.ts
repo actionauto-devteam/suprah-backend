@@ -14,7 +14,8 @@ import { DealDeskLender } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
 import { analyzeDeal } from './analysis';
 import { manualMoveBackActive } from './autoAdvanceHolds';
-import { applyPendingSet, fiAdvanceProblems, fiGateMessage } from './completeness';
+import { packetBlockers, structureFingerprint } from './autoAdvanceDecision';
+import { applyPendingSet } from './completeness';
 import { isCashDeal } from './constants';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
@@ -44,6 +45,51 @@ export function cashBuilderNeededMessage(problems: Array<{ code?: string; label?
   return labels.length
     ? `Deal Builder finished. Still needed: ${labels.join(', ')}.`
     : 'Deal Builder finished. A few desk items are still needed.';
+}
+
+/** Chat line when the numbers are in but Structured is still blocked. Names every open item. */
+export function structureHoldMessage(problems: Array<{ code?: string; label?: string }>, deal?: { fourSquare?: { purchaseType?: string } | null } | null): string {
+  if (isCashDeal(deal) || isPurchaseContract(deal)) return cashBuilderNeededMessage(problems);
+  const labels = problems.map((item) => item.label || item.code || 'item').filter(Boolean);
+  if (!labels.length) return 'Deal Builder priced this deal. A few items are still needed before it can move to Structured.';
+  if (labels.length === 1) return `Deal Builder priced this deal. Add ${labels[0]} before it can move to Structured.`;
+  return `Deal Builder priced this deal. Add these before it can move to Structured: ${labels.join(', ')}.`;
+}
+
+/** Lender ids are 24 hex characters. A partner key or other string must not crash the save. */
+function asObjectId(id: unknown): Types.ObjectId | undefined {
+  if (id == null || id === '') return undefined;
+  if (id instanceof Types.ObjectId) return id;
+  const text = String(id).trim();
+  if (!/^[a-f0-9]{24}$/i.test(text)) return undefined;
+  return new Types.ObjectId(text);
+}
+
+function sanitizeMatch(match: any) {
+  if (!match || typeof match !== 'object') return match;
+  const next: any = { ...match, lenderId: asObjectId(match.lenderId) };
+  if (!next.lenderId) delete next.lenderId;
+  if (Array.isArray(next.appliedRules)) {
+    next.appliedRules = next.appliedRules.map((rule: any) => {
+      if (!rule || typeof rule !== 'object') return rule;
+      const id = asObjectId(rule.id);
+      const copy = { ...rule };
+      if (id) copy.id = id;
+      else delete copy.id;
+      return copy;
+    });
+  }
+  if (Array.isArray(next.fmNotes)) {
+    next.fmNotes = next.fmNotes.map((note: any) => {
+      if (!note || typeof note !== 'object') return note;
+      const id = asObjectId(note.id);
+      const { author: _author, ...rest } = note;
+      if (id) return { ...rest, id };
+      delete rest.id;
+      return rest;
+    });
+  }
+  return next;
 }
 
 function setPath(obj: any, path: string, value: unknown) {
@@ -80,11 +126,11 @@ export async function startAnalysis(dealId: string, actor: Actor, opts?: { autom
           await transition(fresh, 'picked_up', null, {
             action: 'analysis_failed',
             meta: { error: String(err?.message || err).slice(0, 300) },
-            systemMessage: `The Deal Builder hit an error and stopped. The deal is back in review. (${String(err?.message || err).slice(0, 120)})`,
+            systemMessage: `The Deal Builder hit an error and stopped. The deal is back in review. (${String(err?.message || err).slice(0, 180)})`,
             quietConflict: true,
           });
           const { noteBuilderFailed } = await import('./autoAdvance');
-          await noteBuilderFailed(dealId).catch(() => {});
+          await noteBuilderFailed(dealId, err).catch(() => {});
         }
       })
       .finally(() => running.delete(dealId));
@@ -181,7 +227,7 @@ async function runPipeline(dealId: string, actor: Actor) {
 
   const { lenderMatches, doesntQualify, ...analysis } = tracked;
   const rulesOn = lenderEligibilityEnabled();
-  const storeMatch = (m: (typeof lenderMatches)[number]) => ({ ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined });
+  const storeMatch = (m: (typeof lenderMatches)[number]) => sanitizeMatch(m);
   const best = lenderMatches.find((m) => m.fit !== 'fail');
   const blocked = doesntQualify?.length || 0;
   const heldStage = manualMoveBackActive(fresh) ? String(fresh.autoAdvance?.manualMoveBack?.to || '') : '';
@@ -193,20 +239,28 @@ async function runPipeline(dealId: string, actor: Actor) {
   }
   const pendingDeal = applyPendingSet(fresh, mergeSet);
   const cashLike = isCashDeal(pendingDeal) || isPurchaseContract(pendingDeal);
-  const gate = returnStage === 'structured' ? fiGateMessage(fresh, 'processing', 'structured', mergeSet) : null;
-  if (cashLike && gate) {
-    const problems = fiAdvanceProblems(pendingDeal);
-    const needed = cashBuilderNeededMessage(problems);
+  // Missing packet items are a desk task, not a crashed builder. Save the
+  // numbers and name each item. A thrown gate used to lock the deal on
+  // "Deal Builder needs a change before it can structure this deal".
+  const heldFor = returnStage === 'structured' ? packetBlockers(pendingDeal) : [];
+  if (heldFor.length) {
+    const needed = structureHoldMessage(heldFor, pendingDeal);
     const held = await transition(fresh, 'picked_up', null, {
       set: {
         ...mergeSet,
         analysis: { ...analysis, aiSummary: summary.text, aiProvider: summary.provider, extraction: extraction || undefined },
-        lenderMatches: [],
-        ...(rulesOn ? { doesntQualify: [] } : {}),
+        lenderMatches: cashLike ? [] : lenderMatches.map(storeMatch),
+        ...(rulesOn ? { doesntQualify: cashLike ? [] : (doesntQualify || []).map(storeMatch) } : {}),
+        'autoAdvance.builderResult': 'held',
+        'autoAdvance.builderFingerprint': structureFingerprint(pendingDeal),
+        'autoAdvance.status': 'waiting',
+        'autoAdvance.waitingOn': heldFor.map((item) => item.label),
+        'autoAdvance.blockers': heldFor,
+        'autoAdvance.lastEvaluatedAt': new Date(),
       },
-      unset: rulesOn ? [] : ['doesntQualify'],
+      unset: [...(rulesOn ? [] : ['doesntQualify']), 'autoAdvance.builderError'],
       action: 'analysis_completed',
-      meta: { readiness: tracked.readiness, heldFor: problems.map((item) => item.code), cashDeal: isCashDeal(pendingDeal) },
+      meta: { readiness: tracked.readiness, heldFor: heldFor.map((item) => item.code), cashDeal: isCashDeal(pendingDeal) },
       quietConflict: true,
     });
     if (held) await postSystemMessageOnce(held, needed, 'ai');
@@ -251,7 +305,7 @@ export function refreshSelectedLender(selected: any, matches: any[], blocked: an
   const same = (x: any) => (sel.lenderId && x.lenderId && String(x.lenderId) === String(sel.lenderId)) || (sel.partnerKey && x.partnerKey === sel.partnerKey) || x.name === sel.name;
   const m = matches.find(same) || (blocked || []).find(same);
   if (!m) return sel;
-  return { ...m, lenderId: m.lenderId ? new Types.ObjectId(String(m.lenderId)) : undefined, selectedAt: sel.selectedAt, selectedBy: sel.selectedBy, note: sel.note };
+  return { ...sanitizeMatch(m), selectedAt: sel.selectedAt, selectedBy: sel.selectedBy, note: sel.note };
 }
 
 /** Recompute numbers only (no AI) — used after edits on a structured deal. */

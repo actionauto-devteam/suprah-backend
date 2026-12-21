@@ -5,7 +5,7 @@
  *   Waiting pickup → In review → (Deal Builder) → Structured → Ready for F&I.
  * It stops at Ready for F&I. A paused deal is left where a person put the hold.
  */
-import { fiAdvanceProblems, fiGateMessage, missingItems } from './completeness';
+import { enteredNumber, fiAdvanceProblems, fiGateMessage, missingItems } from './completeness';
 import { isCashDeal, STAGE_LABELS } from './constants';
 import { autoAdvanceMinReadiness, autoSigningTextEnabled, isPurchaseContract } from './flags';
 import { evaluateAutoAdvanceHolds, holdPayload, type HoldContext, type HoldReason } from './autoAdvanceHolds';
@@ -46,9 +46,18 @@ export function isAutoForward(from: string, to: string): boolean {
   return FORWARD[from] === to;
 }
 
-const hasRate = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0;
-const hasTerm = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 1;
-const hasPayment = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0;
+const hasRate = (value: unknown) => {
+  const n = enteredNumber(value);
+  return n != null && n >= 0;
+};
+const hasTerm = (value: unknown) => {
+  const n = enteredNumber(value);
+  return n != null && n >= 1;
+};
+const hasPayment = (value: unknown) => {
+  const n = enteredNumber(value);
+  return n != null && n > 0;
+};
 
 /**
  * Remaining backend-product room for a lender, in dollars.
@@ -100,6 +109,10 @@ export function structureFingerprint(deal: any): string {
     fs.term,
     fs.monthlyPayment,
     fs.desiredTerm,
+    fs.taxRate,
+    fs.docFee,
+    fs.otherFees,
+    fs.backendProducts,
     ca.grossMonthlyIncome,
     ca.consent?.granted ? 1 : 0,
     ca.creditScore,
@@ -109,13 +122,50 @@ export function structureFingerprint(deal: any): string {
     v.year,
     v.make,
     v.model,
-    (deal?.trades || []).length,
+    v.bookValue,
+    (deal?.trades || []).map((t: any) => `${t?.allowance ?? ''}:${t?.payoff ?? ''}:${t?.acv ?? ''}`).join(','),
     deal?.tradeIn?.allowance,
+    deal?.tradeIn?.payoff,
+    deal?.tradeIn?.acv,
   ].join('|');
 }
 
+/**
+ * Skip another automatic run only when this exact worksheet already failed
+ * and we stored why. Older failures have no reason: they were the F&I gate
+ * being thrown as a crash, and locking them hid the missing items.
+ */
 export function shouldSkipBuilder(deal: any): boolean {
-  return deal?.autoAdvance?.builderResult === 'failed' && deal?.autoAdvance?.builderFingerprint === structureFingerprint(deal);
+  const auto = deal?.autoAdvance;
+  if (auto?.builderResult !== 'failed') return false;
+  if (!String(auto?.builderError || '').trim()) return false;
+  return auto?.builderFingerprint === structureFingerprint(deal);
+}
+
+/** Short, safe text from a builder exception. Never a stack or a secret. */
+export function builderErrorText(err: unknown): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 240);
+  return cleaned || 'Something unexpected failed while pricing this deal';
+}
+
+/** What the desk should read when the builder itself stopped. */
+export function builderFailureLabel(deal: any): string {
+  const reason = String(deal?.autoAdvance?.builderError || '').replace(/\s+/g, ' ').trim();
+  if (!reason) {
+    return 'Deal Builder stopped before it could structure this deal. Add the selling price, income, credit authorization, or missing documents and it will run again.';
+  }
+  return `Deal Builder stopped: ${reason}`;
+}
+
+const PAYMENT_METHOD_LABEL = "Pick the payment method (cash, check, cashier's check, or card)";
+
+/** Packet items that still stop a move to Structured, in the words the desk should see. */
+export function packetBlockers(deal: any): Blocker[] {
+  return fiAdvanceProblems(deal).map((item) => ({
+    code: item.code,
+    label: item.code === 'payment_method' ? PAYMENT_METHOD_LABEL : item.label,
+  }));
 }
 
 function lenderRequired(deal: any): boolean {
@@ -134,10 +184,9 @@ function selectedEligible(deal: any): any | null {
 
 function numberGaps(deal: any, lender: any): string[] {
   const gaps: string[] = [];
-  const price = deal?.fourSquare?.salePrice > 0 || deal?.vehicle?.price > 0;
+  const price = (enteredNumber(deal?.fourSquare?.salePrice) || 0) > 0 || (enteredNumber(deal?.vehicle?.price) || 0) > 0;
   if (!price) gaps.push('Sale price');
-  const amount = deal?.analysis?.amountFinanced;
-  if (typeof amount !== 'number' || !Number.isFinite(amount)) gaps.push('Amount financed');
+  if (enteredNumber(deal?.analysis?.amountFinanced) == null) gaps.push('Amount financed');
   if (isCashDeal(deal)) return gaps;
   if (isPurchaseContract(deal)) {
     if (!hasRate(deal?.fourSquare?.rate)) gaps.push('Rate');
@@ -188,22 +237,18 @@ function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): Advance
   }
 
   if (stage === 'picked_up') {
-    if (shouldSkipBuilder(deal)) {
-      return wait([{ code: 'builder', label: 'Deal Builder needs a change before it can structure this deal' }]);
-    }
-    const gate = fiGateMessage(deal, 'picked_up', 'structured');
+    const blocks = packetBlockers(deal);
     const hasDocs = (deal?.documents || []).length > 0;
-    const cashLike = isCashDeal(deal) || isPurchaseContract(deal);
     const analyzed = !!deal?.analysis?.computedAt;
-    // Cash / purchase-contract: once totals are in, a missing payment method
-    // or other packet gap stays a needed item until the desk fills it.
-    if (gate && (!hasDocs || (cashLike && analyzed))) {
-      const blocks = fiAdvanceProblems(deal).map((item) => ({
-        code: item.code,
-        label: item.code === 'payment_method' ? 'Pick the payment method (cash, check, cashier\'s check, or card)' : item.label,
-      }));
-      return wait(blocks.length ? blocks : [{ code: 'packet', label: 'F&I packet' }]);
+    // A document can fill an empty field. Run once for that, then name every
+    // item that is still open. Never replace that list with a generic lock.
+    if (blocks.length) {
+      if (hasDocs && !analyzed && !shouldSkipBuilder(deal)) {
+        return { action: 'run_builder', reasons: ['Run the Deal Builder'], blockers: [], status: 'advancing' };
+      }
+      return wait(blocks);
     }
+    if (shouldSkipBuilder(deal)) return wait([{ code: 'builder', label: builderFailureLabel(deal) }]);
     return { action: 'run_builder', reasons: ['Run the Deal Builder'], blockers: [], status: 'advancing' };
   }
 

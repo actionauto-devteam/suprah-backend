@@ -27,8 +27,14 @@ export interface StructureResult {
 }
 
 const n = (v: unknown): number => {
-  const x = typeof v === 'string' ? Number(v) : (v as number);
-  return Number.isFinite(x) ? (x as number) : 0;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return 0;
+    // Worksheets and imports sometimes store "$18,000" or "7.45%".
+    const x = Number(trimmed.replace(/[$,%\s]/g, ''));
+    return Number.isFinite(x) ? x : 0;
+  }
+  return Number.isFinite(v as number) ? (v as number) : 0;
 };
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;
