@@ -418,6 +418,7 @@ export interface IDealDeskDeal extends Document {
     signingText?: { status?: 'pending' | 'sent'; body?: string; draftedAt?: Date; sentAt?: Date };
     builderFingerprint?: string;
     builderResult?: string;
+    /** Why the last builder run stopped, when builderResult is failed. */
     builderError?: string;
     lastEvaluatedAt?: Date;
     hold?: { reasons: { code: string; label: string }[]; at: Date } | null;

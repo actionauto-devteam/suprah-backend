@@ -27,6 +27,8 @@ import { getSettings } from './access';
 import {
   alternativeRecipients,
   autoAdvanceStatus,
+  builderErrorText,
+  builderFailureLabel,
   dealLink,
   lenderDoesntQualify,
   deliverSigningDraft,
@@ -507,19 +509,23 @@ export async function noteBuilderHeld(dealId: string) {
   kickAutoAdvance(dealId);
 }
 
-/** The Deal Builder bounced back to In review after a real exception. Don't retry the same inputs. */
-export async function noteBuilderFailed(dealId: string, error?: string) {
+/** The Deal Builder threw. Remember why, and don't retry the same worksheet. */
+export async function noteBuilderFailed(dealId: string, err?: unknown) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal) return;
-  const message = String(error || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  const builderError = builderErrorText(err);
+  const label = builderFailureLabel({ autoAdvance: { builderError } });
   await DealDeskDeal.updateOne(
     { _id: deal._id },
     {
       $set: {
         'autoAdvance.builderResult': 'failed',
         'autoAdvance.builderFingerprint': structureFingerprint(deal),
+        'autoAdvance.builderError': builderError,
+        'autoAdvance.status': 'waiting',
+        'autoAdvance.waitingOn': [label],
+        'autoAdvance.blockers': [{ code: 'builder', label }],
         'autoAdvance.lastEvaluatedAt': new Date(),
-        ...(message ? { 'autoAdvance.builderError': message } : {}),
       },
     },
   );

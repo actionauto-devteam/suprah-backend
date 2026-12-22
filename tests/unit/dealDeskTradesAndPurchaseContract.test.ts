@@ -8,7 +8,7 @@ import { analyzeDeal } from '../../src/services/dealDesk/analysis';
 import { creditAppReceived, fiGateMessage, missingItems } from '../../src/services/dealDesk/completeness';
 import { emitDealChanged, setDealDeskNamespace } from '../../src/services/dealDesk/realtime';
 import { toDealDetail, toDealSummary } from '../../src/services/dealDesk/serialize';
-import { legacyTradeFromTrades, tradeTotals } from '../../src/services/dealDesk/trades';
+import { legacyTradeFromTrades, tradeCredit, tradeTotals } from '../../src/services/dealDesk/trades';
 
 const { buildDealSet } = _internal;
 
@@ -162,6 +162,13 @@ describe('multiple trade-ins', () => {
     expect(summary.netTradeEquity).toBe(5500);
     expect(toDealDetail(deal).trades).toHaveLength(2);
     expect(toDealDetail(deal).tradeIn.allowance).toBe(12500);
+  });
+
+  test('a worksheet string allowance and payoff still count, and a zero allowance wins', () => {
+    expect(tradeCredit({ allowance: '$4,000', acv: 1000 } as any)).toBe(4000);
+    expect(tradeCredit({ allowance: '0', acv: 5000 } as any)).toBe(0);
+    const totals = tradeTotals({ trades: [{ allowance: '$8,000', payoff: '1,500' } as any] });
+    expect(totals).toMatchObject({ allowance: 8000, payoff: 1500, net: 6500 });
   });
 
   test('allowance wins over ACV, including a zero allowance', () => {
