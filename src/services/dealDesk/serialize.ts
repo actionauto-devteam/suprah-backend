@@ -3,7 +3,7 @@
  * never leave the server.
  */
 import { STAGE_LABELS } from './constants';
-import { creditAppReceived, missingItems } from './completeness';
+import { creditAppReceived, isDealIncomplete, missingItems, submitMissing } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
 import { autoAdvanceStatus, currentHold, historyOf, signingOf } from './autoAdvanceDecision';
 import { hasOpenPriceRequest, holdPayload, storedHold } from './autoAdvanceHolds';
@@ -179,6 +179,18 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     creditAppReceived: creditAppReceived(d),
     /** Gaps still open on this deal. Each entry leaves the list once that item is saved. */
     missingItems: missingItems(d),
+    /** True when the intake gate still has submit blockers. Computed, never stored. */
+    incomplete: isDealIncomplete(d),
+    /** Submit-gate gaps with machine codes and human labels. Same list as `missing`. */
+    missing: submitMissing(d).map((item) => ({ code: item.code, label: item.label })),
+    submitOverride: d.submitOverride?.reason
+      ? {
+          reason: d.submitOverride.reason,
+          at: d.submitOverride.at || null,
+          by: personDTO(d.submitOverride.by),
+          missing: d.submitOverride.missing || [],
+        }
+      : null,
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
     closedAs: d.closedAs || null,

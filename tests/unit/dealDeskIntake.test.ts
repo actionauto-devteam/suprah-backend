@@ -26,59 +26,73 @@ const named = {
 
 const codes = (deal: any) => missingItems(deal).map((item) => item.code);
 
+const completeFinance = {
+  ...named,
+  vehicle: { year: 2020, make: 'Honda', model: 'Civic', stockNumber: 'H2201', vin: '1HGCM82633A004352' },
+  fourSquare: { purchaseType: 'finance', downPayment: 1000, salePrice: 18995 },
+  creditApp: { creditScore: 710, grossMonthlyIncome: 4200, consent: { granted: true } },
+  documents: [{ kind: 'credit_app' }, { kind: 'drivers_license' }],
+};
+
 describe('submit minimum', () => {
-  test('a name, a phone or an email, and a salesperson are enough', () => {
-    expect(submitProblems({ ...named, vehicle: {}, fourSquare: {}, creditApp: {}, documents: [] }, true)).toEqual([]);
-    expect(submitProblems({ ...named, customer: { ...named.customer, phone: '', email: 'dana@example.com' } })).toEqual([]);
+  test('the intake gate needs vehicle, payment, down payment, credit app, and score', () => {
+    expect(submitProblems(completeFinance, true)).toEqual([]);
+    expect(submitProblems({ ...completeFinance, customer: { ...completeFinance.customer, phone: '', email: 'dana@example.com' } })).toEqual([]);
   });
 
-  test('vehicle, stock, price, income, authorization, and documents do not block submit', () => {
+  test('price, income, authorization, and the license do not block submit', () => {
     const problems = submitProblems({
-      ...named,
-      vehicle: {},
-      fourSquare: { purchaseType: 'finance' },
-      creditApp: {},
-      documents: [],
+      ...completeFinance,
+      fourSquare: { purchaseType: 'finance', downPayment: 0 },
+      creditApp: { creditScore: 680 },
+      documents: [{ kind: 'credit_app' }],
     }, true);
     expect(problems).toEqual([]);
-    expect(problems.join(' ')).not.toMatch(/vehicle|stock|price|income|authorization|license|credit/i);
+    expect(problems.join(' ')).not.toMatch(/price|income|authorization|license/i);
   });
 
   test('each missing minimum is named, and a blank name does not count', () => {
-    expect(submitProblems({ customer: { firstName: ' ', lastName: 'Cole', email: 'a@b.co' }, salesperson: { name: 'Sam' } })).toEqual(['Customer name']);
-    expect(submitProblems({ customer: { firstName: 'Dana', lastName: 'Cole' }, salesperson: { name: 'Sam' } })).toEqual(['Customer phone or email']);
-    expect(submitProblems({ customer: { firstName: 'Dana', lastName: 'Cole', phone: '1' } })).toEqual(['Salesperson']);
-    expect(submitProblems({ ...named, customer: { lastName: 'Cole', phone: '1' } })).toEqual(['Customer name']);
+    expect(submitProblems({ customer: { firstName: ' ', lastName: 'Cole', email: 'a@b.co' }, salesperson: { name: 'Sam' } })).toEqual(expect.arrayContaining(['Customer name']));
+    expect(submitProblems({ customer: { firstName: 'Dana', lastName: 'Cole' }, salesperson: { name: 'Sam' } })).toEqual(expect.arrayContaining(['Customer phone or email']));
+    expect(submitProblems({ customer: { firstName: 'Dana', lastName: 'Cole', phone: '1' } })).toEqual(expect.arrayContaining(['Salesperson']));
+    expect(submitProblems({ ...named, customer: { lastName: 'Cole', phone: '1' } })).toEqual(expect.arrayContaining(['Customer name']));
   });
 });
 
 describe('missing items', () => {
   test('lists finance gaps and drops each one as it is added', () => {
     const deal: any = { ...named, vehicle: {}, fourSquare: {}, creditApp: {}, documents: [] };
-    expect(codes(deal)).toEqual([
+    expect(codes(deal)).toEqual(expect.arrayContaining([
       'vehicle',
+      'vehicle_id',
       'stock_number',
       'sale_price',
+      'purchase_type',
+      'down_payment',
       'gross_monthly_income',
       'credit_authorization',
       'credit_app',
+      'credit_score',
       'drivers_license',
-    ]);
+    ]));
     expect(missingItems(deal).find((item) => item.code === 'stock_number')).toMatchObject({ blocksSubmit: false, blocksFi: false });
-    expect(missingItems(deal).filter((item) => item.code !== 'stock_number').every((item) => item.blocksFi)).toBe(true);
+    expect(missingItems(deal).find((item) => item.code === 'vehicle_id')).toMatchObject({ blocksSubmit: true });
 
     deal.vehicle = { year: 2020, make: 'Honda', model: 'Civic' };
     expect(codes(deal)).not.toContain('vehicle');
     expect(codes(deal)).toContain('stock_number');
+    expect(codes(deal)).toContain('vehicle_id');
 
     deal.vehicle.stockNumber = 'H2201';
     expect(codes(deal)).not.toContain('stock_number');
+    expect(codes(deal)).not.toContain('vehicle_id');
 
     deal.vehicle.price = 18995;
     expect(codes(deal)).not.toContain('sale_price');
 
-    deal.creditApp = { grossMonthlyIncome: 4200, consent: { granted: true } };
-    expect(codes(deal)).not.toEqual(expect.arrayContaining(['gross_monthly_income', 'credit_authorization']));
+    deal.fourSquare = { purchaseType: 'finance', downPayment: 1000, salePrice: 18995 };
+    deal.creditApp = { grossMonthlyIncome: 4200, consent: { granted: true }, creditScore: 700 };
+    expect(codes(deal)).not.toEqual(expect.arrayContaining(['gross_monthly_income', 'credit_authorization', 'down_payment', 'credit_score', 'purchase_type']));
 
     deal.documents = [{ kind: 'credit_app' }, { kind: 'drivers_license' }];
     expect(missingItems(deal)).toEqual([]);
@@ -112,7 +126,7 @@ describe('missing items', () => {
       documents: [],
     });
     expect(summary.creditAppReceived).toBe(true);
-    expect(summary.missingItems.map((item) => item.code)).toEqual(expect.arrayContaining(['vehicle', 'gross_monthly_income', 'credit_app', 'drivers_license']));
+    expect(summary.missingItems.map((item) => item.code)).toEqual(expect.arrayContaining(['vehicle', 'gross_monthly_income', 'credit_score', 'drivers_license']));
     expect(summary.missingItems.map((item) => item.code)).not.toContain('customer_name');
   });
 });
@@ -204,6 +218,8 @@ describe('F&I stage gate', () => {
     };
     expect(fiGateMessage(ready, 'structured', 'ready_for_fi')).toBeNull();
     expect(fiGateMessage(ready, 'working', 'in_fi')).toBeNull();
+    ready.fourSquare = { salePrice: 16000, purchaseType: 'finance', downPayment: 500 };
+    ready.creditApp = { grossMonthlyIncome: 4800, consent: { granted: true }, creditScore: 700 };
     expect(missingItems(ready)).toEqual([]);
   });
 });

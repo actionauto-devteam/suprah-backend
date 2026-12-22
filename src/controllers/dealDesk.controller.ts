@@ -71,6 +71,8 @@ import { startDealForLead } from '../services/dealDesk/fromLead';
 import { takeDealSalesperson } from '../services/dealDesk/takeSalesperson';
 import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
 import { submitProblems } from '../services/dealDesk/submit';
+import { submitMissing } from '../services/dealDesk/completeness';
+import { nudgeOwnerMissingInfo } from '../services/dealDesk/completenessNudge';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
@@ -177,6 +179,7 @@ function dealInputSchema() {
       allowance: num,
       desiredValue: num,
       payoff: num,
+      noPayoff: bool,
       payoffPerDiem: num,
       payoffGoodThrough: str(30),
       lienholder: str(120),
@@ -202,6 +205,7 @@ function dealInputSchema() {
                 allowance: num,
                 desiredValue: num,
                 payoff: num,
+                noPayoff: bool,
                 payoffPerDiem: num,
                 payoffGoodThrough: str(30),
                 lienholder: str(120),
@@ -247,6 +251,7 @@ function dealInputSchema() {
       residenceMonths: num,
       monthlyDebt: num,
       creditScore: num,
+      creditTier: str(40),
       creditScoreSource: z.enum(['self_reported', 'bureau', 'lender']).optional(),
       isFirstTimeBuyer: bool,
       creditHistoryMonths: num,
@@ -371,7 +376,8 @@ function buildDealSet(input: DealInput, req: Request, existing?: any): { set: Re
   return { set, unset };
 }
 
-const EDITABLE_BY_SALES: DealStage[] = ['draft', 'needs_info', 'submitted'];
+/** Owner can keep working their own deal through every open stage before In F&I. */
+const EDITABLE_BY_SALES: DealStage[] = ['draft', 'needs_info', 'submitted', 'picked_up', 'processing', 'structured', 'ready_for_fi', 'offered', 'working'];
 const EDITABLE_BY_REVIEWER: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi'];
 /** The desk, Finance Managers and managers can edit ANY deal in these stages (every change is logged). */
 const EDITABLE_BY_STAFF: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed'];
@@ -671,7 +677,8 @@ function basePermissions(deal: any, actor: any, roles: any) {
       (isMyFi && (stage === 'working' || stage === 'in_fi')) ||
       // desk, FMs and managers can edit anyone's deal
       (roles.isStaff && EDITABLE_BY_STAFF.includes(stage)),
-    submit: (isOwner || desk) && ['draft', 'needs_info'].includes(stage),
+    submit: (isOwner || desk || roles.isStaff) && ['draft', 'needs_info'].includes(stage),
+    submitOverride: roles.isStaff && ['draft', 'needs_info'].includes(stage),
     pickup: (roles.isReviewer || roles.isFm) && stage === 'submitted',
     // FMs can take a waiting deal themselves, or grab one that is being offered to someone else
     claim: (roles.isFm || roles.isManager) && (stage === 'ready_for_fi' || (stage === 'offered' && String(deal.offer?.fmId) !== actor.id)),
@@ -705,7 +712,8 @@ function basePermissions(deal: any, actor: any, roles: any) {
     selectLender: (desk || isMyFi || roles.isManager) && ['structured', 'working', 'ready_for_fi', 'offered', 'in_fi', 'signed'].includes(stage) && (deal.lenderMatches || []).length > 0,
     downloadSummary: roles.isStaff || isOwner || isMyFi || desk,
     revealSsn: (isMyFi || roles.isManager) && !!deal.creditApp?.ssnLast4,
-    uploadDocs: (isOwner || roles.isStaff) && !['funded', 'cancelled'].includes(stage),
+    uploadDocs:
+      ((isOwner && EDITABLE_BY_SALES.includes(stage)) || (roles.isStaff && !['funded', 'cancelled'].includes(stage))),
     message: true,
     // Drafts never reached the desk, so the person who started one (or a manager) can throw it away
     deleteDraft: stage === 'draft' && (isOwner || roles.isManager),
@@ -779,6 +787,8 @@ export const startDealFromLead = asyncHandler(async (req: Request, res: Response
       systemMessage: `${actor.name} submitted Deal #${current.dealNumber}.`,
     });
     queueAutoAdvance(current?._id);
+  } else if (current.stage === 'draft' || current.stage === 'needs_info') {
+    await nudgeOwnerMissingInfo(current).catch(() => undefined);
   }
   ok(
     res,
@@ -987,14 +997,42 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
 
 export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles, settings } = await loadDeal(req);
-  if (!permissionsFor(deal, actor, roles).submit) throw new ApiError(403, 'You can’t submit this deal.');
+  const perms = permissionsFor(deal, actor, roles);
+  if (!perms.submit) throw new ApiError(403, 'You can’t submit this deal.');
   const problems = submitProblems(deal, settings.requireDocsToSubmit);
-  if (problems.length) throw new ApiError(400, `Complete these before submitting: ${problems.join(', ')}.`);
+  const missing = submitMissing(deal);
+  const override = req.body?.override === true || req.body?.override === 'true';
+  const overrideReason = String(req.body?.overrideReason || req.body?.reason || '').trim();
+  if (problems.length) {
+    if (!override) {
+      await nudgeOwnerMissingInfo(deal).catch(() => undefined);
+      throw new ApiError(400, `Complete these before submitting: ${problems.join(', ')}.`);
+    }
+    if (!perms.submitOverride) throw new ApiError(403, 'Only Deal Desk staff or a manager can override the submit gate.');
+    if (overrideReason.length < 3) throw new ApiError(400, 'Say why this incomplete deal is going to the desk.');
+  }
   const resubmit = deal.stage === 'needs_info';
+  const overrideSet = problems.length
+    ? {
+        submitOverride: {
+          reason: overrideReason,
+          at: new Date(),
+          by: { id: new Types.ObjectId(actor.id), name: actor.name },
+          missing: missing.map((item) => ({ code: item.code, label: item.label })),
+        },
+      }
+    : undefined;
   const updated = await transition(deal, 'submitted', actor, {
-    action: resubmit ? 'resubmitted' : 'submitted',
+    action: problems.length ? 'submit_override' : resubmit ? 'resubmitted' : 'submitted',
+    submitOverride: problems.length > 0,
+    set: overrideSet,
     unset: resubmit ? ['needsInfoNote'] : [],
-    systemMessage: resubmit ? `${actor.name} updated the deal and sent it back to the queue.` : `${actor.name} submitted Deal #${deal.dealNumber}.`,
+    meta: problems.length ? { overrideReason, missing: missing.map((item) => item.code) } : undefined,
+    systemMessage: problems.length
+      ? `${actor.name} submitted Deal #${deal.dealNumber} with an override: ${overrideReason}. Missing: ${problems.join(', ')}.`
+      : resubmit
+        ? `${actor.name} updated the deal and sent it back to the queue.`
+        : `${actor.name} submitted Deal #${deal.dealNumber}.`,
   });
   if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
   const duplicateStock = await warnDuplicateStock(updated);
