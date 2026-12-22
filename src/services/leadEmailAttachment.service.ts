@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { google } from 'googleapis';
 import Lead from '../models/lead.model';
 import { leadEmailThreadIds } from '../utils/gmailThread';
+import { leadsMergedInto } from './leadConversation.service';
 import { isLocalUiAcceptanceMode } from '../utils/aiOutboundSafety';
 
 interface GmailPart {
@@ -43,7 +44,9 @@ export async function readLeadEmailAttachment(input: {
   if (!mongoose.isValidObjectId(input.leadId) || !/^[A-Za-z0-9_-]{6,64}$/.test(input.gmailId)) return null;
   if (!Number.isInteger(input.index) || input.index < 0) return null;
   const lead: any = await Lead.findOne({ _id: input.leadId, organizationId: input.organizationId }).select('threadId previousThreadIds').lean();
-  const threadIds = lead ? leadEmailThreadIds(lead) : [];
+  if (!lead) return null;
+  const mergedLeads = await leadsMergedInto(input.organizationId, lead._id);
+  const threadIds = [lead, ...mergedLeads].flatMap((entry) => leadEmailThreadIds(entry));
   if (!threadIds.length) return null;
 
   let gmail = input.gmailClient;

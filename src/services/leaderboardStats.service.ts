@@ -14,7 +14,7 @@ import { isGenuineDemoLead } from '../constants/leadSource';
 import { computeScore, DEFAULT_KPI_WEIGHTS } from './kpiEngine.service';
 import { COMPANY_TZ, addDaysToDateStr, getCompanyDayRange, toCompanyDateStr, zoneOffsetMinutes } from '../utils/companyTimezone';
 import { ApiError } from '../utils/ApiError';
-import { soldCreditShares } from '../utils/soldCredit';
+import { creditOwnerId, leadSoldCreditShares } from '../utils/soldCredit';
 
 export const PERIOD_PRESETS = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'custom'] as const;
 export type PeriodPreset = (typeof PERIOD_PRESETS)[number];
@@ -114,6 +114,7 @@ export interface Person {
   avatar: string;
   role: string;
   active: boolean;
+  assistant: boolean;
 }
 
 export interface PeopleIndex {
@@ -297,10 +298,11 @@ export async function loadPeople(orgId: string): Promise<PeopleIndex> {
       .select('name email avatar role organizationRole isActive')
       .lean(),
     CrmUser.find({ organizationId: orgObjectId, isSystem: { $ne: true } })
-      .select('fullName username email avatar role isActive isOffboarded')
+      .select('fullName username email avatar role isActive isOffboarded isAssistant')
       .lean(),
   ]);
 
+  const assistantKeys = new Set((crmUsers as any[]).filter((crm) => crm.isAssistant === true).map((crm) => emailKey(crm.email)).filter(Boolean));
   const people = new Map<string, Person>();
   const idToKey = new Map<string, string>();
 
@@ -325,6 +327,7 @@ export async function loadPeople(orgId: string): Promise<PeopleIndex> {
       avatar: String(crm.avatar || ''),
       role: String(crm.role || 'employee'),
       active,
+      assistant: assistantKeys.has(key),
     });
   }
 
@@ -348,6 +351,7 @@ export async function loadPeople(orgId: string): Promise<PeopleIndex> {
       avatar: String(user.avatar || ''),
       role: isAdmin ? 'admin' : String(user.organizationRole || 'employee'),
       active: user.isActive !== false,
+      assistant: assistantKeys.has(key),
     });
   }
 
@@ -359,6 +363,11 @@ export function keyOf(index: PeopleIndex, id: unknown, email?: unknown): string 
   if (byId) return byId;
   const byEmail = emailKey(email);
   return byEmail && index.people.has(byEmail) ? byEmail : null;
+}
+
+export function repKeyOf(index: PeopleIndex, id: unknown, email?: unknown): string | null {
+  const key = keyOf(index, id, email);
+  return key && !index.people.get(key)?.assistant ? key : null;
 }
 
 function leadName(lead: any): string {
@@ -429,10 +438,10 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
       .select('userId metadata.leadId createdAt')
       .lean(),
     Lead.find({ organizationId: orgObjectId, createdAt: range, ...countedLeadFilter() })
-      .select('assignedTo source phone createdAt')
+      .select('assignedTo status soldCredit source phone createdAt')
       .lean(),
     Lead.find({ organizationId: orgObjectId, statusHistory: { $elemMatch: { to: { $in: SOLD_STATUSES }, changedAt: range } } })
-      .select('assignedTo splitRep statusHistory firstName lastName phone email')
+      .select('assignedTo splitRep onlineRep soldCredit statusHistory firstName lastName phone email')
       .lean(),
     Appointment.find({ organizationId: { $in: orgIds.map(String) }, createdAt: range, status: { $ne: 'cancelled' }, entryType: { $nin: NOT_APPOINTMENTS } })
       .select('salesperson createdBy createdAt startTime customerBooking leadId title')
@@ -456,7 +465,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
   const leadInfo = new Map<string, any>();
   if (leadIds.size) {
     const leads = await Lead.find({ _id: { $in: Array.from(leadIds) }, organizationId: orgObjectId })
-      .select('firstName lastName phone email createdAt assignedTo splitRep')
+      .select('firstName lastName phone email createdAt assignedTo splitRep onlineRep status soldCredit')
       .lean();
     for (const lead of leads as any[]) leadInfo.set(String(lead._id), lead);
   }
@@ -465,6 +474,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
     const lead = leadInfo.get(String(leadId || ''));
     return Boolean(lead?.createdAt && at.getTime() - new Date(lead.createdAt).getTime() >= FOLLOW_UP_AFTER_MS);
   };
+  const onlineRepKeyOf = (lead: any): string | null => (lead?.onlineRep ? keyOf(people, lead.onlineRep) : null);
 
   const events: StaffEvent[] = [];
   const calls: CallRow[] = [];
@@ -478,7 +488,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
     const durationSec = answered ? Math.max(0, Number(call.durationSec) || 0) : 0;
     let key: string | null = null;
     if (call.direction === 'outbound') {
-      key = call.placedBy?.userId ? keyOf(people, call.placedBy.userId, call.placedBy.email) : null;
+      key = call.placedBy?.userId ? repKeyOf(people, call.placedBy.userId, call.placedBy.email) : null;
       if (key) {
         events.push({
           id: String(call._id),
@@ -494,7 +504,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
         });
       }
     } else if (answered && call.answeredBy?.userId) {
-      key = keyOf(people, call.answeredBy.userId, call.answeredBy.email);
+      key = repKeyOf(people, call.answeredBy.userId, call.answeredBy.email);
       if (key) {
         events.push({
           id: String(call._id),
@@ -529,7 +539,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
     const at = new Date(text.createdAt);
     if (!inRange(at, start, end)) continue;
     const key = textStaffKey(text);
-    if (!key) continue;
+    if (!key || people.people.get(key)?.assistant) continue;
     const lead = leadInfo.get(String(text.leadId || ''));
     events.push({
       id: String(text._id),
@@ -552,7 +562,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
     const at = new Date(chat.createdAt);
     if (!inRange(at, start, end)) continue;
     const key = chatStaffKey(chat);
-    if (!key) continue;
+    if (!key || people.people.get(key)?.assistant) continue;
     const lead = leadInfo.get(String(chat.leadId || ''));
     events.push({
       id: String(chat._id),
@@ -568,7 +578,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
   }
 
   for (const email of emailDocs as any[]) {
-    const key = keyOf(people, email.userId);
+    const key = repKeyOf(people, email.userId);
     if (!key) continue;
     const at = new Date(email.createdAt);
     const leadId = email.metadata?.leadId ? String(email.metadata.leadId) : undefined;
@@ -587,7 +597,8 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
   const newLeads: PeriodData['newLeads'] = [];
   for (const lead of newLeadDocs as any[]) {
     if (isGenuineDemoLead(lead.source, lead.phone)) continue;
-    newLeads.push({ key: lead.assignedTo ? keyOf(people, lead.assignedTo) : null, at: new Date(lead.createdAt) });
+    const ownerId = creditOwnerId(lead, SOLD_STATUSES);
+    newLeads.push({ key: ownerId ? keyOf(people, ownerId) : null, at: new Date(lead.createdAt) });
   }
 
   for (const lead of soldLeadDocs as any[]) {
@@ -595,8 +606,9 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
       .filter((item: any) => SOLD_STATUSES.includes(item.to) && item.changedAt && inRange(new Date(item.changedAt), start, end))
       .sort((a: any, b: any) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())[0];
     if (!entry) continue;
-    const fallback = entry.changedBy ? keyOf(people, entry.changedBy) : null;
-    const shares = soldCreditShares(lead.assignedTo, lead.splitRep);
+    const changedKey = entry.changedBy ? repKeyOf(people, entry.changedBy) : null;
+    const fallback = changedKey && changedKey !== onlineRepKeyOf(lead) ? changedKey : null;
+    const shares = leadSoldCreditShares(lead);
     const credits = shares.length ? shares : [{ userId: '', credit: 1 }];
     credits.forEach((share, index) => {
       const key = (share.userId && keyOf(people, share.userId)) || (credits.length === 1 ? fallback : null);
@@ -617,7 +629,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
   for (const appointment of appointmentDocs as any[]) {
     const key = (appointment.salesperson?.crmUserId && keyOf(people, appointment.salesperson.crmUserId))
       || (appointment.salesperson?.userId && keyOf(people, appointment.salesperson.userId))
-      || keyOf(people, appointment.createdBy);
+      || repKeyOf(people, appointment.createdBy);
     if (!key) continue;
     const booking = appointment.customerBooking;
     const customer = booking ? [booking.firstName, booking.lastName].filter(Boolean).join(' ').trim() : leadName(leadInfo.get(String(appointment.leadId || '')));
@@ -642,19 +654,21 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
       customer: leadName(linkedLead),
       detail: String(vehicle.label || [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(' ')),
     };
-    const shares = linkedLead ? soldCreditShares(linkedLead.assignedTo, linkedLead.splitRep) : [];
+    const shares = linkedLead ? leadSoldCreditShares(linkedLead) : [];
     const splitKeys = shares.length === 2 ? shares.map((share) => keyOf(people, share.userId)) : [];
     if (splitKeys.length === 2 && splitKeys.every(Boolean)) {
       splitKeys.forEach((key, index) => events.push({ ...base, id: index ? `${String(purchase._id)}:split` : String(purchase._id), key: key as string, credit: 0.5 }));
       continue;
     }
-    const key = (purchase.salespersonId && keyOf(people, purchase.salespersonId)) || keyOf(people, purchase.createdBy?.userId);
+    const recorderKey = repKeyOf(people, purchase.createdBy?.userId);
+    const key = (purchase.salespersonId && keyOf(people, purchase.salespersonId))
+      || (recorderKey && recorderKey !== onlineRepKeyOf(linkedLead) ? recorderKey : null);
     if (!key) continue;
     events.push({ ...base, id: String(purchase._id), key });
   }
 
   for (const customer of customerDocs as any[]) {
-    const key = keyOf(people, customer.createdBy);
+    const key = repKeyOf(people, customer.createdBy);
     if (!key) continue;
     events.push({
       id: String(customer._id),
@@ -851,7 +865,7 @@ function rankRows<T extends { name: string; kpis: LeaderboardKpis }>(rows: T[], 
 
 export function buildEntries(data: PeriodData, metric: RankMetric, previous?: PeriodData): LeaderboardEntry[] {
   const byPerson = kpisByPerson(data);
-  const visible = Array.from(data.people.people.values()).filter((person) => person.active || byPerson.has(person.key));
+  const visible = Array.from(data.people.people.values()).filter((person) => (person.active && !person.assistant) || byPerson.has(person.key));
   const ranked = rankRows(visible.map((person) => ({ person, name: person.name, kpis: byPerson.get(person.key) || emptyKpis() })), metric);
 
   const previousRanks = new Map<string, number>();
@@ -901,7 +915,7 @@ export function buildCheckpoints(data: PeriodData, period: ResolvedPeriod, now: 
     byKey.set(event.key, list);
   }
   const rows = Array.from(data.people.people.values())
-    .filter((person) => person.active || byKey.has(person.key))
+    .filter((person) => (person.active && !person.assistant) || byKey.has(person.key))
     .map((person) => {
       const times = byKey.get(person.key) || [];
       return {
@@ -1057,11 +1071,15 @@ export async function awardBadges(orgId: string, now: Date = new Date()): Promis
   ]);
   const windows = periods.map((item, index) => {
     const data = datas[index] as PeriodData;
+    const kpis = kpisByPerson(data);
+    const scored = Array.from(data.people.people.values())
+      .filter((person) => !person.assistant && (kpis.get(person.key)?.totalScore || 0) > 0)
+      .map((person) => ({ person, name: person.name, kpis: kpis.get(person.key)! }));
     return {
       kind: item.kind,
       periodKey: item.kind === 'weekly' ? `week-${item.period.fromDate}` : `month-${item.period.fromDate.slice(0, 7)}`,
-      kpis: kpisByPerson(data),
-      ranks: new Map(buildEntries(data, 'score').filter((entry) => entry.kpis.totalScore > 0).map((entry) => [entry.user._id, entry.rank])),
+      kpis,
+      ranks: new Map(rankRows(scored, 'score').map((row) => [row.person.primaryId, row.rank])),
     };
   });
   const people = (datas[0] as PeriodData).people;
@@ -1079,7 +1097,7 @@ export async function awardBadges(orgId: string, now: Date = new Date()): Promis
   };
 
   for (const person of people.people.values()) {
-    if (!person.active || !mongoose.isValidObjectId(person.primaryId)) continue;
+    if (!person.active || person.assistant || !mongoose.isValidObjectId(person.primaryId)) continue;
     for (const badge of BADGE_DEFINITIONS) {
       const cond = badge.condition;
       if (cond.period === 'alltime') {

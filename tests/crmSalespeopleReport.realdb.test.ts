@@ -235,6 +235,48 @@ describe('Real-DB proof: CRM report by salesperson (local dev MongoDB only)', ()
     }
   });
 
+  it('keeps sold leads with the saved seller after a hand-off, and never gives the online rep a row', async () => {
+    const octFrom = new Date('2026-10-05T06:00:00.000Z');
+    const octRange = { from: octFrom.toISOString(), to: new Date('2026-10-12T05:59:59.999Z').toISOString() };
+    const created = new Date(octFrom.getTime() + 5 * 60 * 60 * 1000);
+    const reconUser = new mongoose.Types.ObjectId();
+    const onlineUser = new mongoose.Types.ObjectId();
+    const savedAt = new Date(octFrom.getTime() + 6 * 60 * 60 * 1000);
+    await User.collection.insertMany([
+      { _id: reconUser, name: 'Rex Recon', email: 'rex.recon@example.com', role: 'employee', isActive: true, organizationId: org },
+      { _id: onlineUser, name: 'Ola Online', email: 'ola.online@example.com', role: 'employee', isActive: true, organizationId: org },
+    ] as any[]);
+    await Lead.collection.insertMany([
+      lead('HandedOff', { assignedTo: reconUser, onlineRep: onlineUser, status: 'Sold', createdAt: created, soldCredit: { sellerId: ids.anaUser, partnerId: null, savedAt } }),
+      lead('SavedSplit', { assignedTo: reconUser, status: 'In Finance', createdAt: created, soldCredit: { sellerId: ids.anaUser, partnerId: ids.benUser, savedAt } }),
+      lead('Reopened', { assignedTo: ids.benUser, status: 'Contacted', createdAt: created, soldCredit: { sellerId: ids.anaUser, partnerId: null, savedAt } }),
+      lead('Legacy', { assignedTo: ids.benUser, onlineRep: onlineUser, status: 'Sold', createdAt: created }),
+      lead('OnlineOnly', { onlineRep: onlineUser, status: 'New', createdAt: created }),
+      lead('SoldNoSeller', { assignedTo: reconUser, status: 'Sold', createdAt: created, soldCredit: { sellerId: null, partnerId: null, savedAt } }),
+    ] as any[]);
+    const added = ['HandedOff', 'SavedSplit', 'Reopened', 'Legacy', 'OnlineOnly', 'SoldNoSeller'].map((name) => leadIds[name]);
+    try {
+      const res = await request(app).get('/api/crm/reports/salespeople').query({ ...octRange, leads: '1' }).set(as('manager'));
+      expect(res.status).toBe(200);
+      const report = res.body.data;
+      expect(report.rows.map((row: any) => row.name)).toEqual(['Ana Sales', 'Ben Lot', 'Unassigned']);
+      const byName = new Map<string, any>(report.rows.map((row: any) => [row.name, row]));
+      expect(byName.get('Ana Sales')).toMatchObject({ leads: 2, sold: 1.5, soldLeads: 2, working: 0 });
+      expect(byName.get('Ben Lot')).toMatchObject({ leads: 2, sold: 1.5, soldLeads: 1, working: 1 });
+      expect(byName.get('Unassigned')).toMatchObject({ leads: 2, sold: 1, soldLeads: 1, notWorked: 1 });
+      expect(report.totals).toMatchObject({ leads: 6, sold: 4, soldLeads: 4, working: 1, notWorked: 1 });
+      const rows = report.leads.map((row: any) => `${row.salesperson}:${row.firstName}:${row.splitWith}`);
+      expect(rows.sort()).toEqual([
+        'Ana Sales:HandedOff:', 'Ana Sales:SavedSplit:Ben Lot',
+        'Ben Lot:Legacy:', 'Ben Lot:Reopened:', 'Ben Lot:SavedSplit:Ana Sales',
+        'Unassigned:OnlineOnly:', 'Unassigned:SoldNoSeller:',
+      ]);
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: added } });
+      await User.collection.deleteMany({ _id: { $in: [reconUser, onlineUser] } });
+    }
+  });
+
   it('refuses a missing or too long date range', async () => {
     const missing = await request(app).get('/api/crm/reports/salespeople').query({ from: range.from }).set(as('manager'));
     expect(missing.status).toBe(400);

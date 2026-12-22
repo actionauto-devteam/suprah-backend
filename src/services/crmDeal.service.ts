@@ -7,6 +7,7 @@ import { CrmStaff, isManagerOrAdmin, listStaffTeam, orgIdVariants, requireTeamMe
 import { isContactRestrictedStatus } from '../constants/leadStatus';
 import User from '../models/User.model';
 import { recordPurchaseFromDeal, removeDealPurchase } from './customerPurchase.service';
+import { entersSoldGroup, saveSoldCredit } from './leadSoldCredit.service';
 
 export const DEAL_STAGE_LABELS: Record<CrmDealStage, string> = {
   new: 'New',
@@ -231,6 +232,7 @@ async function markLeadSold(orgId: string, leadId: unknown, by: DealActor): Prom
     { $set: { status: 'Sold', isPending: false }, $push: { statusHistory: { from: lead.status, to: 'Sold', changedAt: new Date(), changedBy, reason: `Deal won (by ${by.name})` } } },
   );
   if (!updated.modifiedCount) return 'conflict';
+  if (entersSoldGroup(lead.status, 'Sold')) await saveSoldCredit(orgId, lead._id);
   await clearLeadAwaitingReply(lead._id, orgId, new Date());
   return 'changed';
 }

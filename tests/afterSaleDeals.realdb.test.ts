@@ -357,6 +357,29 @@ describe('Real-DB proof: Phase 42 feedback, support, deals and assign steps (loc
     expect(await searchDealLeads(org, 'W')).toEqual([]);
   });
 
+  it('6b. Won saves the sale credit on the lead, the online rep gets none, and In Finance to Sold keeps the saved credit', async () => {
+    const manager = await resolveCrmStaff(org, crmUserOf(managerId, 'manager', 'Morgan Manager', `manager-${managerId}@example.com`));
+    const selling = await lead({ firstName: 'Cora', status: 'Negotiating', assignedTo: rep1, onlineRep: adminId, splitRep: { userId: rep2, name: 'Sam Two', markedAt: new Date() } });
+    const deal = await createDeal(org, manager, { leadId: String(selling._id) });
+    const won = await updateDeal(org, manager, deal.id, { stage: 'won', markLeadSold: true });
+    expect(won.leadSold).toBe('changed');
+    const sold: any = await Lead.findById(selling._id).lean();
+    expect(sold.status).toBe('Sold');
+    expect(sold.soldCredit).toMatchObject({ sellerId: rep1, partnerId: rep2 });
+    expect(sold.soldCredit.savedAt).toBeInstanceOf(Date);
+    expect(Object.keys(sold.soldCredit).sort()).toEqual(['partnerId', 'savedAt', 'sellerId']);
+
+    const savedAt = new Date(Date.now() - DAY);
+    const financed = await lead({ firstName: 'Fin', status: 'In Finance', assignedTo: rep2, soldCredit: { sellerId: rep1, partnerId: null, savedAt } });
+    const financedDeal = await createDeal(org, manager, { leadId: String(financed._id) });
+    const financedWon = await updateDeal(org, manager, financedDeal.id, { stage: 'won', markLeadSold: true });
+    expect(financedWon.leadSold).toBe('changed');
+    const kept: any = await Lead.findById(financed._id).lean();
+    expect(kept.status).toBe('Sold');
+    expect(kept.soldCredit).toMatchObject({ sellerId: rep1, partnerId: null });
+    expect(kept.soldCredit.savedAt.getTime()).toBe(savedAt.getTime());
+  });
+
   it('7. the builder accepts the new steps only with a real Lead Group and a valid stage, and lists groups and stages', async () => {
     const group = await CrmLeadGroup.create({ organizationId: orgId, name: 'Sales floor', memberIds: [rep1, rep2], createdBy: crmRep2 });
     const otherGroup = await CrmLeadGroup.create({ organizationId: otherOrgId, name: 'Elsewhere', memberIds: [], createdBy: crmRep2 });

@@ -365,4 +365,33 @@ describe('Real-DB proof: Automation builder endpoints (local dev MongoDB only)',
     expect(list).not.toContain('Missed call text v2');
     expect((await request(app).get(base).set(as('otherAdmin'))).body.data.items).toEqual([]);
   });
+
+  it('7. an Online Team member can be picked in the assign steps and the automation turns on', async () => {
+    const onlineId = new mongoose.Types.ObjectId();
+    const email = `auto-online-${onlineId}@example.com`;
+    await CrmUser.collection.insertOne({ _id: onlineId, organizationId: orgA, fullName: 'Auto online', username: `auto-${onlineId}`, email, role: 'employee', isActive: true, password: 'x', department: 'OnlineTeam' } as any);
+    await User.collection.insertOne({ _id: onlineId, organizationId: orgA, name: 'Main online', email, role: 'employee', isActive: true } as any);
+    try {
+      const options = await request(app).get(`${base}/options`).set(as('admin'));
+      expect(options.body.data.team.map((item: any) => item.id)).toContain(String(onlineId));
+      const created = await request(app).post(base).set(as('admin')).send(draft({
+        name: 'Online team welcome',
+        steps: [
+          { id: 'o-1', type: 'send_message', config: { body: 'Hi {first_name}!', assignTo: String(onlineId), timing: { when: 'on' } } },
+          { id: 'o-2', type: 'assign_team_member', config: { userId: String(onlineId) } },
+        ],
+      }));
+      expect(created.status).toBe(201);
+      const automation = created.body.data.automation;
+      expect(automation.steps.map((step: any) => step.type)).toEqual(['send_message', 'assign_team_member']);
+      expect(automation.steps[0].config.assignTo).toBe(String(onlineId));
+      expect(automation.steps[1].config).toEqual({ userId: String(onlineId) });
+      const turnOn = await request(app).post(`${base}/${automation.id}/status`).set(as('admin')).send({ status: 'active' });
+      expect(turnOn.status).toBe(200);
+      expect(turnOn.body.data.automation.status).toBe('active');
+    } finally {
+      await CrmUser.collection.deleteOne({ _id: onlineId });
+      await User.collection.deleteOne({ _id: onlineId });
+    }
+  });
 });

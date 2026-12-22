@@ -5,8 +5,11 @@ import CrmUser from '../models/CrmUser.model';
 import activityService from './activity.service';
 import { LEAD_STATUS_CATEGORIES, LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
 import { orgIdVariants, staffTeamQuery } from '../utils/crmStaff';
+import { isAssistantEmail } from '../utils/assistantAccounts';
 import { getSocketIO } from '../utils/socketEmitter';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
+import { repSlotForUser } from '../utils/leadRepSlot';
+import { saveEmptySoldCreditIfSoldBefore } from './leadSoldCredit.service';
 import logger from '../utils/logger';
 
 export type AutoAssignSender = { userId?: unknown; email?: unknown };
@@ -60,10 +63,9 @@ function emitLead(orgId: string, lead: any, emit?: boolean) {
   if (io) io.to(crmStaffRoom(orgId)).emit('lead:update', lead);
 }
 
-async function claimFor(orgId: string, leadId: string, member: TeamMember, input: RepReplyInput): Promise<any | null> {
-  const now = new Date();
+async function claimSalesSpot(orgId: string, leadId: string, member: TeamMember, input: RepReplyInput, now: Date): Promise<any | null> {
   const lead: any = await Lead.findOneAndUpdate(
-    { _id: leadId, organizationId: orgId, assignedTo: null, ...OPEN_LEAD },
+    { _id: leadId, organizationId: orgId, assignedTo: null, onlineRep: { $ne: member.id }, ...OPEN_LEAD },
     {
       $set: { assignedTo: member.id, assignedAt: now, assignmentUnseenBy: null },
       $push: { assignmentHistory: { to: member.id, changedAt: now, changedBy: member.id } },
@@ -71,6 +73,8 @@ async function claimFor(orgId: string, leadId: string, member: TeamMember, input
     { new: true },
   );
   if (!lead) return null;
+  await saveEmptySoldCreditIfSoldBefore(orgId, lead, now)
+    .catch((err: unknown) => logger.warn({ err, leadId }, 'Could not save the sale credit after the automatic assignment'));
   await activityService.createActivity({
     userId: String(member.id),
     organizationId: orgId,
@@ -80,6 +84,38 @@ async function claimFor(orgId: string, leadId: string, member: TeamMember, input
     metadata: { leadId: String(lead._id), assignedTo: String(member.id), autoAssigned: true, channel: input.channel },
     ipAddress: input.ipAddress,
   }).catch((err: unknown) => logger.warn({ err, leadId }, 'Could not record the automatic assignment'));
+  return lead;
+}
+
+async function claimOnlineSpot(orgId: string, leadId: string, member: TeamMember, input: RepReplyInput, now: Date): Promise<any | null> {
+  const lead: any = await Lead.findOneAndUpdate(
+    { _id: leadId, organizationId: orgId, onlineRep: null, assignedTo: { $ne: member.id }, 'splitRep.userId': { $ne: member.id }, ...OPEN_LEAD },
+    {
+      $set: { onlineRep: member.id },
+      $push: { onlineRepHistory: { to: member.id, changedAt: now, changedBy: member.id, via: 'first_text' } },
+    },
+    { new: true },
+  );
+  if (!lead) return null;
+  await activityService.createActivity({
+    userId: String(member.id),
+    organizationId: orgId,
+    type: 'other',
+    title: 'Online rep added',
+    description: `${customerNameOf(lead)}: ${member.name} added as online rep after they sent the first ${messageWord(input.channel)}`,
+    metadata: { leadId: String(lead._id), onlineRep: String(member.id), autoAssigned: true, channel: input.channel },
+    ipAddress: input.ipAddress,
+  }).catch((err: unknown) => logger.warn({ err, leadId }, 'Could not record the automatic online rep'));
+  return lead;
+}
+
+async function claimFor(orgId: string, leadId: string, member: TeamMember, input: RepReplyInput): Promise<any | null> {
+  const now = new Date();
+  const slot = await repSlotForUser(orgId, member.id);
+  const lead = slot === 'online'
+    ? await claimOnlineSpot(orgId, leadId, member, input, now)
+    : await claimSalesSpot(orgId, leadId, member, input, now);
+  if (!lead) return null;
   emitLead(orgId, lead, input.emit);
   return lead;
 }
@@ -89,7 +125,7 @@ export async function claimUnassignedLeadForSender(input: RepReplyInput): Promis
   const leadId = input.leadId ? String(input.leadId) : '';
   if (!mongoose.isValidObjectId(orgId) || !mongoose.isValidObjectId(leadId)) return null;
   const member = await teamMemberForSender(orgId, input.sender);
-  if (!member) return null;
+  if (!member || (await isAssistantEmail(orgId, member.email))) return null;
   return claimFor(orgId, leadId, member, input);
 }
 
