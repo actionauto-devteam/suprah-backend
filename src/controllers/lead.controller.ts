@@ -68,7 +68,7 @@ import { clearSplitAfterOwnerChange, isSoldStatus, setLeadSplit } from '../servi
 import { leadOnlineRepPayload, setLeadOnlineRep } from '../services/leadOnlineRep.service';
 import { leadPersonCondition } from '../utils/leadAssignees';
 import { onlineTeamUserIds } from '../utils/leadRepSlot';
-import { LEAD_INBOX_SCOPE, TAKE_OVER_REFUSED_MESSAGE, inboxScopeCondition, isPlainSalesRep, salesRepTakeOverFilter, type LeadViewer } from '../utils/leadRepAccess';
+import { LEAD_INBOX_SCOPE, TAKE_OVER_REFUSED_MESSAGE, inboxScopeCondition, isPlainSalesRep, salesRepTakeOverFilter, viewerSeesAllLeads, type LeadViewer } from '../utils/leadRepAccess';
 import { ensureSoldCreditSaved, entersSoldGroup, saveSoldCredit } from '../services/leadSoldCredit.service';
 import { attemptedToContactEnabled, replyStatusChange } from '../services/contactAttempt.service';
 import { canMergeLeads } from '../services/leadIntakeReview.service';
@@ -2459,8 +2459,11 @@ async function leadRepActor(req: Request) {
 }
 
 async function leadViewer(req: Request): Promise<LeadViewer | null> {
+  const raw: any = (req as any).crmUser || (req as any).user;
   const actor = await leadRepActor(req);
-  return actor ? { userId: actor.userId, actorId: actor.actorId, canManage: actor.canManage, role: (req as any).crmUser?.role } : null;
+  if (!actor) return null;
+  const seesAll = await viewerSeesAllLeads(String(req.orgId), raw, actor.userId, actor.canManage);
+  return { userId: actor.userId, actorId: actor.actorId, canManage: seesAll, role: raw?.role };
 }
 
 async function leadInboxScope(req: Request): Promise<Record<string, unknown> | null> {

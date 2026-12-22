@@ -1,4 +1,8 @@
 import mongoose from 'mongoose';
+import CrmUser from '../models/CrmUser.model';
+import User from '../models/User.model';
+import { DealDeskSettings } from '../models/DealDeskSupport.model';
+import { orgIdVariants } from './crmStaff';
 import { repSlotForUser } from './leadRepSlot';
 import { leadPersonIdOf } from './leadAssignees';
 import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
@@ -29,6 +33,52 @@ export function customerWaitedForTakeOver(lead: any, now: Date = new Date()): bo
 export async function isPlainSalesRep(orgId: string, viewer: LeadViewer | null): Promise<boolean> {
   if (!viewer || viewer.canManage || MANAGER_ROLES.includes(String(viewer.role ?? ''))) return false;
   return (await repSlotForUser(orgId, viewer.userId || viewer.actorId)) === 'sales';
+}
+
+const ACCOUNT_ADMIN_ROLES = ['admin', 'super_admin'];
+const ORG_SEES_ALL_ROLES = ['admin', 'manager', 'owner'];
+const emailKey = (value: unknown): string => String(value ?? '').trim().toLowerCase();
+const idListHas = (list: unknown, ids: string[]) =>
+  Array.isArray(list) && list.some((value) => ids.includes(String(value ?? '')));
+
+/** Managers, admins and Deal Desk roles keep the full Lead Inbox. Sales reps stay on the limited list. */
+export async function viewerSeesAllLeads(orgId: string, actor: any, userId: string | null, canManage: boolean): Promise<boolean> {
+  if (canManage) return true;
+  if (MANAGER_ROLES.includes(String(actor?.role ?? ''))) return true;
+  if (!actor || !mongoose.isValidObjectId(String(orgId))) return false;
+  try {
+    const variants = orgIdVariants(String(orgId));
+    const actorId = String(actor._id || actor.id || '');
+    const email = emailKey(actor.email);
+    const ids = [actorId, userId || ''].filter((id) => mongoose.isValidObjectId(id));
+    const crm: any = mongoose.isValidObjectId(actorId)
+      ? await CrmUser.findOne({ _id: actorId, organizationId: { $in: variants } }).select('role email').lean()
+      : email
+        ? await CrmUser.findOne({ email, organizationId: { $in: variants } }).select('role email _id').lean()
+        : null;
+    if (MANAGER_ROLES.includes(String(crm?.role ?? ''))) return true;
+    if (crm?._id) ids.push(String(crm._id));
+
+    const userQuery: Record<string, unknown>[] = [];
+    if (userId && mongoose.isValidObjectId(userId)) userQuery.push({ _id: userId });
+    if (mongoose.isValidObjectId(actorId)) userQuery.push({ _id: actorId });
+    const linkedEmail = emailKey(crm?.email) || email;
+    if (linkedEmail) userQuery.push({ email: linkedEmail });
+    const main: any = userQuery.length
+      ? await User.findOne({ organizationId: { $in: variants }, isActive: { $ne: false }, $or: userQuery }).select('role organizationRole').lean()
+      : null;
+    if (ACCOUNT_ADMIN_ROLES.includes(String(main?.role ?? ''))) return true;
+    if (ORG_SEES_ALL_ROLES.includes(String(main?.organizationRole ?? ''))) return true;
+
+    const settings: any = await DealDeskSettings.findOne({ organizationId: { $in: variants } })
+      .select('managerIds reviewerIds financeManagerIds')
+      .lean();
+    const uniqueIds = [...new Set(ids)];
+    return idListHas(settings?.managerIds, uniqueIds) || idListHas(settings?.reviewerIds, uniqueIds) || idListHas(settings?.financeManagerIds, uniqueIds);
+  } catch (err) {
+    logger.warn({ err, orgId }, '[LeadInbox] Full-inbox role lookup failed; keeping the current viewer role');
+    return false;
+  }
 }
 
 function viewerPersonIds(userId: string | null, crmUserId?: string | null): string[] {
