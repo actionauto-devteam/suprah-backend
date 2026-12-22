@@ -32,7 +32,7 @@ async function loadDeal(req: Request) {
   const ctx = await contextFromRequest(req);
   const deal = await DealDeskDeal.findOne({ _id: id, organizationId: ctx.actor.orgId });
   if (!deal) throw new ApiError(404, 'Deal not found');
-  assertCanView(ctx.actor, ctx.roles, deal);
+  await assertCanView(ctx.actor, ctx.roles, deal);
   return { ...ctx, deal };
 }
 

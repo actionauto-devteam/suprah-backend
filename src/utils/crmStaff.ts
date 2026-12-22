@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import User from '../models/User.model';
 import { ApiError } from './ApiError';
+import logger from './logger';
+
+const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export type CrmStaffRole = 'admin' | 'manager' | 'employee';
 
@@ -29,11 +32,29 @@ export async function resolveCrmStaff(orgId: string, crmUser: any): Promise<CrmS
   const actorId = String(crmUser._id);
   const name = String(crmUser.fullName || crmUser.name || crmUser.email || 'Team member');
   let userId: string | null = null;
-  if (mongoose.isValidObjectId(actorId) && (await User.exists({ _id: actorId, organizationId: { $in: orgIdVariants(orgId) } }))) {
-    userId = actorId;
-  } else if (crmUser.email) {
-    const user: any = await User.findOne({ email: String(crmUser.email).trim().toLowerCase(), organizationId: { $in: orgIdVariants(orgId) } }).select('_id').lean();
-    userId = user ? String(user._id) : null;
+  const orgFilter = { organizationId: { $in: orgIdVariants(orgId) } };
+  const userIdIfInOrg = async (value: unknown): Promise<string | null> => {
+    const id = String(value || '');
+    if (!mongoose.isValidObjectId(id)) return null;
+    return (await User.exists({ _id: id, ...orgFilter })) ? id : null;
+  };
+  userId = await userIdIfInOrg(actorId);
+  if (!userId) userId = await userIdIfInOrg(crmUser.userId);
+  if (!userId && crmUser.email) {
+    const email = String(crmUser.email).trim();
+    if (email) {
+      const user: any = await User.findOne({
+        ...orgFilter,
+        email: { $regex: `^${escapeRegex(email)}$`, $options: 'i' },
+      }).select('_id').lean();
+      userId = user ? String(user._id) : null;
+    }
+  }
+  if (!userId) {
+    logger.warn(
+      { orgId, actorId, email: crmUser.email ? String(crmUser.email).trim() : undefined },
+      '[crmStaff] Could not map CRM user to a staff User id; lead access will fall back to the CRM user id',
+    );
   }
   return { userId, actorId, name, role };
 }
