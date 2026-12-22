@@ -86,3 +86,28 @@ export async function ownerFromLead(
   }
   return null;
 }
+
+/**
+ * Owner for a deal started from a lead. The lead's sales rep, then online rep.
+ * The person who clicked is used only when the lead has no rep and they are a salesperson.
+ */
+export async function ownerForLeadDeal(
+  organizationId: string,
+  lead: LeadOwnerFields | null | undefined,
+  requester: { id: string; name: string; role?: string },
+): Promise<DealOwner | null> {
+  const fromLead = await ownerFromLead(organizationId, lead);
+  if (fromLead) return fromLead;
+  if (requester.role === 'employee' && requester.id) return { id: requester.id, name: requester.name };
+  return null;
+}
+
+/** Map an Assign-dialog id (CRM user or staff User) onto the deal salesperson field. */
+export async function resolveDealSalesperson(
+  organizationId: string,
+  userId: string,
+): Promise<DealOwner | null> {
+  if (!mongoose.isValidObjectId(userId)) return null;
+  const staff = await loadOrgStaff(organizationId);
+  return staffById(organizationId, userId, staff);
+}

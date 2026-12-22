@@ -81,12 +81,13 @@ From `in_fi` on, plus `signed`, `funded`, `cancelled`, and Dead, the previous st
 
 ## Owner fallback
 
-When a credit app names no matching salesperson, the deal owner is:
+When a deal is created from a lead — Start Deal (`POST /deals/from-lead/:leadId`), `POST /deals` with `customer.leadId`, or a DealersCloud / CarGurus credit app — the owner is the lead's rep, not the person who clicked:
 
 1. Lead sales rep: `assignedTo`
 2. Lead online rep: `onlineRep`
+3. The requester, only when the lead has no rep and the requester is a salesperson (`role: employee`)
 
-There is no `salesRep` field on the lead. `worksheet.salesRepName` is a display string only.
+There is no `salesRep` field on the lead. `worksheet.salesRepName` is a display string only. Assigning a salesperson (`POST /deals/:id/assign` with `role: "salesperson"`) writes `salesperson` `{ id, name }`, which summary and detail return, and also updates `worksheet.salesRepName`.
 
 ## Nudge
 

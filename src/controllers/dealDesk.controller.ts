@@ -68,6 +68,9 @@ import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
 import { startDealForLead } from '../services/dealDesk/fromLead';
+import { ownerForLeadDeal, resolveDealSalesperson } from '../services/dealDesk/ownerFallback';
+import Lead from '../models/lead.model';
+import { orgIdVariants } from '../utils/crmStaff';
 import { takeDealSalesperson } from '../services/dealDesk/takeSalesperson';
 import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
 import { submitProblems } from '../services/dealDesk/submit';
@@ -730,7 +733,15 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   }
   const { set } = buildDealSet(input, req);
 
-  let salesperson = { id: new Types.ObjectId(actor.id), name: actor.name };
+  let salesperson: { id: Types.ObjectId; name: string } | undefined = { id: new Types.ObjectId(actor.id), name: actor.name };
+  const leadId = input.customer?.leadId;
+  if (leadId && mongoose.isValidObjectId(leadId)) {
+    const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(actor.orgId) } })
+      .select('assignedTo onlineRep')
+      .lean();
+    const owner = lead ? await ownerForLeadDeal(actor.orgId, lead, actor) : null;
+    salesperson = owner ? { id: new Types.ObjectId(owner.id), name: owner.name } : undefined;
+  }
   if (input.salespersonId && input.salespersonId !== actor.id) {
     if (!roles.isReviewer) throw new ApiError(403, 'Only the online sales team can create deals for someone else.');
     const sp: any = await CrmUser.findOne({ _id: input.salespersonId, organizationId: actor.orgId }).select('fullName').lean();
@@ -747,11 +758,12 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
     stage: 'draft',
     stageEnteredAt: now,
     stageHistory: [{ stage: 'draft', enteredAt: now, actorId: new Types.ObjectId(actor.id), actorName: actor.name }],
-    salesperson,
+    ...(salesperson ? { salesperson } : {}),
     createdBy: { id: new Types.ObjectId(actor.id), name: actor.name },
     lastActivityAt: now,
   });
   deal.set(set);
+  if (leadId && salesperson?.name) deal.set('worksheet.salesRepName', salesperson.name);
   syncDealLocalityTax(deal, {
     defaultTaxRate: settings.defaultTaxRate,
     dealerTaxCity: settings.dealerTaxCity,
@@ -1834,15 +1846,18 @@ export const assignDealHandler = asyncHandler(async (req: Request, res: Response
   const allowed = role === 'fm' ? perms.assignFm : role === 'reviewer' ? perms.assignReviewer : perms.assignSalesperson;
   if (!allowed) throw new ApiError(403, 'You can’t make that assignment at this stage.');
 
-  const user: any = await CrmUser.findOne({ _id: userId, organizationId: actor.orgId, isActive: { $ne: false } }).select('fullName email role').lean();
-  if (!user) throw new ApiError(400, 'That person isn’t an active CRM user in this dealership.');
-  const target = { id: String(user._id), name: user.fullName || user.email || 'User' };
+  const user: any = await CrmUser.findOne({ _id: userId, organizationId: { $in: orgIdVariants(actor.orgId) }, isActive: { $ne: false } }).select('fullName email role').lean();
+  const mapped = user
+    ? { id: String(user._id), name: user.fullName || user.email || 'User', role: user.role }
+    : await resolveDealSalesperson(actor.orgId, userId);
+  if (!mapped) throw new ApiError(400, 'That person isn’t an active CRM user in this dealership.');
+  const target = { id: mapped.id, name: mapped.name };
 
   // An FM moving their own in-F&I deal to a colleague is fine; anything else needs the desk.
   if (role === 'fm' && (deal.stage === 'in_fi' || deal.stage === 'working') && !roles.isReviewer && String(deal.financeManager?.id) !== actor.id)
     throw new ApiError(403, 'Only the deal’s Finance Manager or a manager can hand it to someone else.');
   if (role === 'reviewer') {
-    const targetRoles = rolesFor({ id: target.id, name: target.name, role: user.role, orgId: actor.orgId }, settings);
+    const targetRoles = rolesFor({ id: target.id, name: target.name, role: user?.role === 'admin' || user?.role === 'manager' ? user.role : 'employee', orgId: actor.orgId }, settings);
     if (!targetRoles.isStaff && !note) {
       // Allowed (they'll get access to this deal only) — but make it deliberate.
       throw new ApiError(400, `${target.name} isn’t on the Deal Desk team. Add a short note on why they’re working this deal, or add them in Settings.`);

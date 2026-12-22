@@ -352,7 +352,14 @@ export async function assignDeal(
     if (['funded', 'cancelled'].includes(stage)) throw new ApiError(400, 'This deal is closed.');
     const prev = String(deal.salesperson?.id || '');
     if (prev === target.id) throw new ApiError(400, `${target.name} is already the salesperson.`);
-    updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { salesperson: person, lastActivityAt: now } }, { new: true });
+    updated = await DealDeskDeal.findOneAndUpdate(
+      { _id: deal._id },
+      { $set: { salesperson: person, 'worksheet.salesRepName': target.name, lastActivityAt: now } },
+      { new: true },
+    );
+    if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+    const savedId = String(updated.salesperson?.id || '');
+    if (savedId !== String(target.id)) throw new ApiError(500, 'The salesperson change did not save. Refresh and try again.');
     await logEvent(updated, actor, 'reassigned_salesperson', { from: prev || undefined, fromName: deal.salesperson?.name, to: target.id, toName: target.name, note: opts.note });
     await postSystemMessage(updated, `${actor.name} set the salesperson to ${target.name}${note}.`);
     emitDealChanged(updated, 'reassigned');
