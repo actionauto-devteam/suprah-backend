@@ -126,6 +126,7 @@ import oneRoomRoute from "./oneRoom.routes";
 import onlineBookingRoute from "./onlineBooking.routes";
 import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 import repoUpdateRoute from "./repoUpdate.route";
+import employeeDocumentsRoute from "./employeeDocuments.routes";
 
 
 const router = express.Router();
@@ -394,6 +395,11 @@ const defaultRoutes = [
   {
     path: "/crm/push",
     route: crmPushRoute,
+  },
+  // Employee Documents (HR packets, form fill, e-sign). Must stay ABOVE "/crm".
+  {
+    path: "/crm/hr/documents",
+    route: employeeDocumentsRoute,
   },
   {
     path: "/crm",

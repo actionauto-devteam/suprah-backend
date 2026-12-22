@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "cross-env NODE_OPTIONS=--max-old-space-size=4096 ts-node-dev --transpile-only --respawn --no-notify src/server.ts",
     "dev:ftp": "dotenv -e .env -- cross-env NODE_OPTIONS=--max-old-space-size=4096 ts-node-dev --transpile-only --respawn --no-notify src/ftp-worker.ts",
-    "build": "cross-env NODE_OPTIONS=--max-old-space-size=4096 tsc",
+    "build": "cross-env NODE_OPTIONS=--max-old-space-size=4096 tsc && node -e \"require('fs').cpSync('src/assets','dist/assets',{recursive:true})\"",
     "start": "ts-node --transpile-only -r tsconfig-paths/register src/server.ts",
     "start:ftp": "node dist/ftp-worker.js",
     "seed": "ts-node --transpile-only scripts/seed.ts",
@@ -81,6 +81,7 @@
     "passport": "^0.7.0",
     "passport-google-oauth20": "^2.0.0",
     "passport-jwt": "^4.0.1",
+    "pdf-lib": "^1.17.1",
     "pdfkit": "^0.21.0",
     "pidusage": "^4.0.1",
     "pino": "^10.3.1",
