@@ -51,6 +51,11 @@ export const createAssignments = asyncHandler(async (req: Request, res: Response
   res.status(201).json({ success: true, data });
 });
 
+export const updateAssignmentAccess = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.updateAssignmentAccess(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data: { assignment } });
+});
+
 export const listMine = asyncHandler(async (req: Request, res: Response) => {
   const assignments = await docs.listMyAssignments(actor(req));
   res.json({ success: true, data: { assignments } });
