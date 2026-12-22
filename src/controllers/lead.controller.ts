@@ -2460,7 +2460,7 @@ async function leadRepActor(req: Request) {
 
 async function leadViewer(req: Request): Promise<LeadViewer | null> {
   const actor = await leadRepActor(req);
-  return actor ? { userId: actor.userId, canManage: actor.canManage, role: (req as any).crmUser?.role } : null;
+  return actor ? { userId: actor.userId, actorId: actor.actorId, canManage: actor.canManage, role: (req as any).crmUser?.role } : null;
 }
 
 async function leadInboxScope(req: Request): Promise<Record<string, unknown> | null> {

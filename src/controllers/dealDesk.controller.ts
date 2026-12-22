@@ -43,6 +43,8 @@ import {
   assertReviewer,
   contextFromRequest,
   invalidateSettings,
+  leadIdsVisibleToSalesperson,
+  salespersonDraftListOr,
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
@@ -66,6 +68,7 @@ import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
 import { startDealForLead } from '../services/dealDesk/fromLead';
+import { takeDealSalesperson } from '../services/dealDesk/takeSalesperson';
 import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
 import { submitProblems } from '../services/dealDesk/submit';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
@@ -378,7 +381,7 @@ async function loadDeal(req: Request, id: string = String(req.params.id)) {
   const ctx = await contextFromRequest(req);
   const deal = await DealDeskDeal.findOne({ _id: id, organizationId: new Types.ObjectId(ctx.actor.orgId) });
   if (!deal) throw new ApiError(404, 'Deal not found');
-  assertCanView(ctx.actor, ctx.roles, deal);
+  await assertCanView(ctx.actor, ctx.roles, deal);
   return { ...ctx, deal };
 }
 
@@ -477,8 +480,11 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
 
   const involvesMe = [{ 'salesperson.id': me }, { 'createdBy.id': me }, { 'reviewer.id': me }, { 'financeManager.id': me }];
   // Everyone can see every deal now (all open, closed and dead deals). "My deals" is still
-  // just yours, and other people's drafts stay private unless you're on the desk.
-  if (scope === 'mine' || (scope === 'drafts' && !roles.isStaff)) filter.$or = involvesMe;
+  // just yours. Salespeople can also see unassigned drafts, and drafts on leads they own or that are free.
+  if (scope === 'mine') filter.$or = involvesMe;
+  else if (scope === 'drafts' && !roles.isStaff) {
+    filter.$or = salespersonDraftListOr(actor.id, await leadIdsVisibleToSalesperson(actor));
+  }
 
   // Dead deals live on their own tab and are left out of everything else.
   if (scope === 'dead') filter['dead.at'] = { $ne: null };
@@ -1082,6 +1088,17 @@ export const claimHandler = asyncHandler(async (req: Request, res: Response) => 
   await claimDeal(String(deal._id), actor, { isManager: roles.isManager });
   const fresh = await DealDeskDeal.findById(deal._id);
   ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, 'Deal claimed — it’s yours');
+});
+
+export const takeSalespersonHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const id = String(req.params.id || '');
+  if (!mongoose.isValidObjectId(id)) throw new ApiError(404, 'Deal not found');
+  const existing = await DealDeskDeal.findOne({ _id: id, organizationId: new Types.ObjectId(actor.orgId) });
+  if (!existing) throw new ApiError(404, 'Deal not found');
+  await assertCanView(actor, roles, existing);
+  const deal = await takeDealSalesperson(actor, id);
+  ok(res, { deal: toDealDetail(deal), permissions: permissionsFor(deal, actor, roles) }, 'Deal claimed — it’s yours');
 });
 
 export const acceptOfferHandler = asyncHandler(async (req: Request, res: Response) => {

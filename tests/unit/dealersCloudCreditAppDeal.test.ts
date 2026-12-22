@@ -87,7 +87,7 @@ jest.mock('../../src/utils/logger', () => ({
   default: mockLogger,
 }));
 
-import { ensureDealersCloudCreditDeal, finishDealersCloudCreditApp, maybeAutoSubmitCreditAppDraft } from '../../src/services/dealersCloud/creditAppDeal';
+import { ensureDealersCloudCreditDeal, finishDealersCloudCreditApp, maybeAutoSubmitCreditAppDraft, resolveCreditAppSalesperson } from '../../src/services/dealersCloud/creditAppDeal';
 import { dealersCloudCreditAppAutoSubmitEnabled } from '../../src/services/dealersCloud/creditAppDetection';
 import { toDealSummary } from '../../src/services/dealDesk/serialize';
 
@@ -258,6 +258,23 @@ describe('DealersCloud credit app deal creation', () => {
       expect.objectContaining({ salesperson: 'Not On The Roster', reason: 'no_match' }),
       expect.stringContaining('did not match'),
     );
+  });
+
+  it('falls back to the lead assignee when the named salesperson does not match', async () => {
+    mockLeadFindOne.mockReturnValue({ select: () => ({ lean: async () => ({ ...leadDoc, assignedTo: USER }) }) });
+    await expect(resolveCreditAppSalesperson(ORG, 'Not On The Roster', USER)).resolves.toEqual({
+      id: USER,
+      name: 'Leonardo Filadoro',
+    });
+    const result = await ensureDealersCloudCreditDeal({
+      organizationId: ORG,
+      leadId: LEAD,
+      dealersCloud: { id: '6366812', source: 'DealersCloud' },
+      salespersonName: 'Not On The Roster',
+    });
+    expect(result.status).toBe('created');
+    expect(mockSaved[0].salesperson).toMatchObject({ name: 'Leonardo Filadoro' });
+    expect(String(mockSaved[0].salesperson.id)).toBe(USER);
   });
 
   it('stamps the lead and still will not duplicate an existing deal', async () => {
