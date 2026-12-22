@@ -19,6 +19,13 @@ export interface ISession extends Document {
      * theft and all of the user's sessions are revoked.
      */
     rotatedAt?: Date;
+    /**
+     * CRM tokens rotated out by /api/crm/token-refresh. Each hash stays
+     * valid until validUntil (AUTH_REFRESH_GRACE_SECONDS, default 60) so
+     * concurrent tabs keep working. Logout and revocation delete the
+     * session immediately, which drops every grace hash with it.
+     */
+    crmGraceTokens?: { hash: string; validUntil: Date }[];
     createdAt: Date;
     updatedAt: Date;
 }
@@ -54,6 +61,13 @@ const SessionSchema = new Schema(
         },
         rotatedAt: {
             type: Date,
+        },
+        crmGraceTokens: {
+            type: [{
+                hash: { type: String, required: true },
+                validUntil: { type: Date, required: true },
+            }],
+            default: undefined,
         },
     },
     {

@@ -10,7 +10,13 @@ import { CallRecordingMediaSession } from '../models/CallRecording.model';
 
 export async function revokeRecordingMediaForLogin(req: Request) {
   const tokens = [req.cookies?.crm_token, req.header('authorization')?.replace(/^Bearer /, '')].filter((value): value is string => Boolean(value));
-  const sessions = await Session.find({ refreshTokenHash: { $in: [...tokens, req.cookies?.refreshToken].filter(Boolean).map(authTokenHash) } });
+  const hashes = [...tokens, req.cookies?.refreshToken].filter(Boolean).map(authTokenHash);
+  const sessions = await Session.find({
+    $or: [
+      { refreshTokenHash: { $in: hashes } },
+      { 'crmGraceTokens.hash': { $in: hashes } },
+    ],
+  });
   const ids = sessions.map(session => String(session.authKind === 'crm' ? session._id : session.familyId || session._id));
   if (ids.length) await CallRecordingMediaSession.deleteMany({ authSessionId: { $in: ids } });
 }
