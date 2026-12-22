@@ -65,6 +65,13 @@ jest.mock('../../src/models/Session.model', () => ({
   __esModule: true,
   default: {
     findOne: jest.fn(async (query: Record<string, any>) => sessions.find((doc) => matches(doc, query)) || null),
+    find: jest.fn((query: Record<string, any>) => {
+      const found = sessions.filter((doc) => matches(doc, query));
+      const chain: any = Promise.resolve(found);
+      chain.sort = () => chain;
+      chain.select = () => chain;
+      return chain;
+    }),
     findOneAndUpdate: jest.fn(async (query: Record<string, any>, update: Record<string, any>) => {
       const doc = sessions.find((item) => matches(item, query));
       if (!doc) return null;

@@ -30,6 +30,7 @@ import {
   renewCrmSessionToken,
   CRM_TOKEN_COOKIE,
 } from "../middleware/crmAuth.middleware";
+import { crmCookieOptions, crmCookieSetOptions } from "../utils/authCookies";
 import emailService from "../services/email.service";
 import { extensionMessagingServerEnabled } from "../utils/extensionMessagingSwitch";
 import {
@@ -106,13 +107,7 @@ import { invalidateUserCache } from "../utils/cache.util";
 import CrmLeadGroup from "../models/CrmLeadGroup.model";
 import { cleanAiHandoffTopicTeams } from "../constants/aiHandoffTopics";
 
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
-  path: "/",
-  maxAge: 12 * 60 * 60 * 1000,
-};
+const COOKIE_OPTIONS = crmCookieSetOptions();
 
 const CRM_AVATAR_FILENAME = /^\d{13}-\d{1,10}\.(?:jpe?g|png|webp|gif)$/i;
 const CRM_AVATAR_DATABASE_ID = /^db-([a-f\d]{24})$/i;
@@ -177,12 +172,7 @@ const login = asyncHandler(async (req: Request, res: Response) => {
 const logout = asyncHandler(async (req: Request, res: Response) => {
   await revokeRecordingMediaForLogin(req);
   await revokeCrmSession(req, res);
-  res.clearCookie(CRM_TOKEN_COOKIE, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-  });
+  res.clearCookie(CRM_TOKEN_COOKIE, crmCookieOptions());
 
   res.json(new ApiResponse(200, null, "Logged out successfully"));
 });

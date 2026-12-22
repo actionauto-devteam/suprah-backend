@@ -23,7 +23,7 @@ export async function recordingMediaAuth(req: Request, expected?: RecordingPrinc
     if (!user) throw new ApiError(401, 'CRM account unavailable');
     const p = await recordingPrincipal(userId, String(user.organizationId), 'crm');
     if (session.parentSessionFamilyId) {
-      const parent = await Session.findOne({ $or: [{ familyId: session.parentSessionFamilyId }, { _id: session.parentSessionFamilyId }], expiresAt: { $gt: new Date() }, rotatedAt: { $exists: false }, revokedAt: { $exists: false } });
+      const parent = await Session.findOne({ $or: [{ familyId: session.parentSessionFamilyId }, { _id: session.parentSessionFamilyId }], expiresAt: { $gt: new Date() }, revokedAt: { $exists: false } });
       if (!parent || !await User.exists({ _id: parent.userId, isActive: true, organizationId: p.orgId })) throw new ApiError(401, 'Login account unavailable');
     }
     if (expected && (p.id !== expected.id || p.kind !== expected.kind || p.orgId !== expected.orgId)) throw new ApiError(401, 'Login identity changed');
