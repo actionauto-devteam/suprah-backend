@@ -28,6 +28,7 @@ import {
   lenderDoesntQualify,
   readyMessage,
   readyRecipients,
+  shouldSkipBuilder,
   structureFingerprint,
   builderFailureLabel,
 } from '../../src/services/dealDesk/autoAdvanceDecision';
@@ -220,6 +221,80 @@ describe('stage decisions', () => {
     const second = decideAdvance(chosen);
     expect(second).toMatchObject({ action: 'move', to: 'ready_for_fi' });
     expect(second.blockers).toEqual([]);
+  });
+
+  test('a financed deal with documents still runs the builder when gross monthly income is missing', () => {
+    const deal = {
+      ...financePacket,
+      stage: 'picked_up',
+      creditApp: { ...financePacket.creditApp, grossMonthlyIncome: undefined },
+      analysis: undefined,
+      lenderMatches: [],
+    };
+    expect(decideAdvance(deal)).toMatchObject({ action: 'run_builder' });
+  });
+
+  test('after the builder prices a financed deal, missing income stays a needed item', () => {
+    const deal = {
+      ...financePacket,
+      stage: 'picked_up',
+      creditApp: { ...financePacket.creditApp, grossMonthlyIncome: undefined },
+      analysis: { ...financePacket.analysis, computedAt: new Date() },
+    };
+    const decision = decideAdvance(deal);
+    expect(decision.action).toBe('wait');
+    expect(decision.blockers.map((item) => item.code)).toContain('gross_monthly_income');
+    expect(decision.blockers.map((item) => item.label)).toContain('Gross monthly income');
+    expect(autoAdvanceStatus(deal).label).toMatch(/Gross monthly income/);
+    expect(autoAdvanceStatus(deal).label).not.toMatch(/needs a change/);
+  });
+
+  test('a stuck gate failure with unchanged data re-runs the builder instead of asking for a change', () => {
+    const deal = {
+      ...financePacket,
+      stage: 'picked_up',
+      creditApp: { ...financePacket.creditApp, grossMonthlyIncome: undefined },
+      analysis: undefined,
+      lenderMatches: [],
+      autoAdvance: {
+        builderResult: 'failed',
+        builderFingerprint: undefined as string | undefined,
+      },
+    };
+    deal.autoAdvance.builderFingerprint = structureFingerprint(deal);
+    expect(shouldSkipBuilder(deal)).toBe(false);
+    expect(decideAdvance(deal)).toMatchObject({ action: 'run_builder' });
+    expect(autoAdvanceStatus(deal).label).not.toMatch(/needs a change/);
+  });
+
+  test('a real builder exception stays failed and names the error', () => {
+    const deal = {
+      ...financePacket,
+      stage: 'picked_up',
+      autoAdvance: {
+        builderResult: 'failed',
+        builderFingerprint: undefined as string | undefined,
+        builderError: 'Lender matrix timed out',
+      },
+    };
+    deal.autoAdvance.builderFingerprint = structureFingerprint(deal);
+    expect(shouldSkipBuilder(deal)).toBe(true);
+    const decision = decideAdvance(deal);
+    expect(decision.action).toBe('wait');
+    expect(decision.blockers[0].label).toBe('Deal Builder stopped: Lender matrix timed out');
+    expect(autoAdvanceStatus(deal).waitingOn[0]).toBe('Deal Builder stopped: Lender matrix timed out');
+  });
+
+  test('missing income still blocks Ready for F&I after the deal is structured', () => {
+    const deal = {
+      ...financePacket,
+      stage: 'structured',
+      selectedLender: financePacket.lenderMatches[0],
+      creditApp: { ...financePacket.creditApp, grossMonthlyIncome: undefined },
+    };
+    const decision = decideAdvance(deal);
+    expect(decision.action).toBe('wait');
+    expect(decision.blockers.map((item) => item.code)).toContain('gross_monthly_income');
   });
 
   test('a cash deal waiting on a payment method does not re-run the builder after totals are in', () => {

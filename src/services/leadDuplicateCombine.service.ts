@@ -11,6 +11,7 @@ import LeadCombineRun from '../models/LeadCombineRun.model';
 import LeadCombineRecord from '../models/LeadCombineRecord.model';
 import LeadIntakeAudit from '../models/LeadIntakeAudit.model';
 import LeadIntakeControl from '../models/LeadIntakeControl.model';
+import User from '../models/User.model';
 import { LIFECYCLE_ACTIVE_STATUSES } from '../constants/leadStatus';
 import { effectiveContact } from './leadLifecycle.service';
 import { newestFirst } from './leadIntakeDecision';
@@ -21,6 +22,7 @@ import { moveLeadAwaitingReply } from '../utils/leadActivity';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { clearSplitAfterOwnerChange, isSoldStatus } from './leadSplit.service';
+import { ensureSoldCreditSaved } from './leadSoldCredit.service';
 
 export const MAX_COMBINE_GROUP_SIZE = 10;
 const MAX_SCANNED_LEADS = 50_000;
@@ -28,7 +30,7 @@ const RUN_LEASE_MS = 10 * 60 * 1000;
 export const MAX_COMBINE_RUN_ATTEMPTS = 3;
 const UPCOMING_APPOINTMENT_STATUSES = ['scheduled', 'confirmed'];
 const GROUP_FIELDS = '_id phone email normalizedPhone normalizedEmail identityEmailExcluded createdAt';
-const COMBINE_FIELDS = `${GROUP_FIELDS} status assignedTo inquiryCount lastInquiryAt`;
+const COMBINE_FIELDS = `${GROUP_FIELDS} status assignedTo onlineRep splitRep inquiryCount lastInquiryAt`;
 
 export interface GroupableLead {
   leadId: string;
@@ -157,7 +159,12 @@ async function combineWithinLock(
     mainLeadId: main._id,
     combinedLeads: duplicates.map((doc) => ({ leadId: doc._id, previousStatus: doc.status })),
     moved: { appointments: [], aiTasks: [], conversations: [], webChatSessions: [], followUps: [] },
-    mainBefore: { assignedTo: main.assignedTo || null, inquiryCount: main.inquiryCount ?? null, intakeIdentity: main.intakeIdentity || null },
+    mainBefore: {
+      assignedTo: main.assignedTo || null,
+      inquiryCount: main.inquiryCount ?? null,
+      intakeIdentity: main.intakeIdentity || null,
+      onlineRep: main.onlineRep || null,
+    },
     mainAfter: {},
     state: 'applying',
   });
@@ -198,7 +205,18 @@ async function combineWithinLock(
   const lastInquiryAt = [main, ...combined]
     .map((doc) => new Date(doc.lastInquiryAt || doc.createdAt || 0).getTime())
     .reduce((latest, time) => Math.max(latest, time), 0);
-  const newAssignee = main.assignedTo ? null : combined.find((doc) => doc.assignedTo)?.assignedTo || null;
+  const mainOnlineId = String(main.onlineRep || '');
+  let newAssignee = main.assignedTo
+    ? null
+    : combined.find((doc) => doc.assignedTo && String(doc.assignedTo) !== mainOnlineId)?.assignedTo || null;
+  const salesIds = [String(newAssignee || main.assignedTo || ''), String(main.splitRep?.userId || '')];
+  const onlineCandidates = main.onlineRep
+    ? []
+    : combined.map((doc) => doc.onlineRep).filter((id) => id && !salesIds.includes(String(id)));
+  const activeOnline = onlineCandidates.length
+    ? new Set((await User.find({ _id: { $in: onlineCandidates }, isActive: { $ne: false } }).select('_id').lean()).map((user: any) => String(user._id)))
+    : new Set<string>();
+  let newOnline = onlineCandidates.find((id) => activeOnline.has(String(id))) || null;
   const mainContact = effectiveContact(main);
   const phoneDonor = !mainContact.normalizedPhone && !String(main.phone || '').trim()
     ? combined.find((doc) => effectiveContact(doc).normalizedPhone)
@@ -216,13 +234,41 @@ async function combineWithinLock(
         ...(confirmsChat ? { 'customerLink.status': 'pending', 'customerLink.nextRetryAt': now } : {}),
         inquiryCount,
         ...(lastInquiryAt ? { lastInquiryAt: new Date(lastInquiryAt) } : {}),
-        ...(newAssignee ? { assignedTo: newAssignee, assignedAt: now } : {}),
         ...(phoneDonor ? { phone: phoneDonor.phone, normalizedPhone: effectiveContact(phoneDonor).normalizedPhone } : {}),
         ...(emailDonor ? { email: emailDonor.email, normalizedEmail: effectiveContact(emailDonor).normalizedEmail } : {}),
       },
-      ...(newAssignee ? { $push: { assignmentHistory: { from: null, to: newAssignee, changedAt: now } } } : {}),
     },
   );
+  if (newAssignee) {
+    await ensureSoldCreditSaved(organizationId, main._id, now);
+    const filled = await Lead.updateOne(
+      { _id: main._id, organizationId, assignedTo: null, onlineRep: { $ne: newAssignee } },
+      {
+        $set: { assignedTo: newAssignee, assignedAt: now },
+        $push: { assignmentHistory: { from: null, to: newAssignee, changedAt: now } },
+      },
+    );
+    if (filled.modifiedCount === 0) newAssignee = null;
+  }
+  if (newOnline) {
+    const filled = await Lead.updateOne(
+      { _id: main._id, organizationId, onlineRep: null, assignedTo: { $ne: newOnline }, 'splitRep.userId': { $ne: newOnline } },
+      {
+        $set: { onlineRep: newOnline },
+        $push: {
+          onlineRepHistory: {
+            from: null,
+            to: newOnline,
+            changedAt: now,
+            ...(changedBy ? { changedBy } : {}),
+            ...(staff?.name ? { changedByName: String(staff.name).slice(0, 120) } : {}),
+            via: 'combine',
+          },
+        },
+      },
+    );
+    if (filled.modifiedCount === 0) newOnline = null;
+  }
   await moveLeadAwaitingReply(combinedIds, main._id, organizationId);
 
   await LeadCombineRecord.updateOne(
@@ -232,7 +278,7 @@ async function combineWithinLock(
         state: 'applied',
         combinedLeads: combined.map((doc) => ({ leadId: doc._id, previousStatus: doc.status })),
         moved: { appointments, aiTasks, conversations, webChatSessions, followUps },
-        mainAfter: { assignedTo: newAssignee || main.assignedTo || null, inquiryCount },
+        mainAfter: { assignedTo: newAssignee || main.assignedTo || null, inquiryCount, onlineRep: newOnline || main.onlineRep || null },
         filledContact,
       },
     },
@@ -572,10 +618,11 @@ export async function undoLeadCombine(
     await moveBack(WebChatSession, record.moved?.webChatSessions || []);
     await moveBack(LeadFollowUpTask, record.moved?.followUps || []);
 
-    const main: any = await Lead.findOne({ _id: record.mainLeadId, organizationId }).select('inquiryCount assignedTo phone email').lean();
+    const main: any = await Lead.findOne({ _id: record.mainLeadId, organizationId }).select('inquiryCount assignedTo onlineRep phone email').lean();
     if (main) {
       const set: Record<string, unknown> = {};
       const unset: Record<string, 1> = {};
+      const push: Record<string, unknown> = {};
       if (main.inquiryCount === record.mainAfter?.inquiryCount) {
         if (record.mainBefore?.inquiryCount == null) unset.inquiryCount = 1;
         else set.inquiryCount = record.mainBefore.inquiryCount;
@@ -594,10 +641,28 @@ export async function undoLeadCombine(
         unset.normalizedEmail = 1;
       }
       if (record.mainBefore?.intakeIdentity === 'unverified') set.intakeIdentity = 'unverified';
+      const onlineByCombine = record.mainAfter?.onlineRep && String(record.mainAfter.onlineRep) !== String(record.mainBefore?.onlineRep || '');
+      if (onlineByCombine && String(main.onlineRep || '') === String(record.mainAfter.onlineRep)) {
+        if (record.mainBefore?.onlineRep) set.onlineRep = record.mainBefore.onlineRep;
+        else unset.onlineRep = 1;
+        push.onlineRepHistory = {
+          from: main.onlineRep,
+          to: record.mainBefore?.onlineRep || null,
+          changedAt: now,
+          ...(changedBy ? { changedBy } : {}),
+          ...(actor.name ? { changedByName: String(actor.name).slice(0, 120) } : {}),
+          via: 'undo',
+        };
+      }
       if (Object.keys(set).length || Object.keys(unset).length) {
+        if ('assignedTo' in set || 'assignedTo' in unset) await ensureSoldCreditSaved(organizationId, record.mainLeadId, now);
         await Lead.findOneAndUpdate(
           { _id: record.mainLeadId, organizationId },
-          { ...(Object.keys(set).length ? { $set: set } : {}), ...(Object.keys(unset).length ? { $unset: unset } : {}) },
+          {
+            ...(Object.keys(set).length ? { $set: set } : {}),
+            ...(Object.keys(unset).length ? { $unset: unset } : {}),
+            ...(Object.keys(push).length ? { $push: push } : {}),
+          },
         );
       }
       if ('assignedTo' in set || 'assignedTo' in unset) {

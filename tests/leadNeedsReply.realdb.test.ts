@@ -783,6 +783,22 @@ describe('Real-DB: leads that are waiting for a reply (local MongoDB only)', () 
       expect(await needsReplyCount('other')).toBe(0);
     });
 
+    it('counts a waiting lead for its online rep too, and lists it under their name', async () => {
+      const phone = nextPhone();
+      const onlineLead = await makeLead({ phone }, { assignedTo: ids.owner, onlineRep: ids.rep });
+      const countBefore = await needsReplyCount();
+      await text(phone, 'Is it still there?');
+      await wait(20);
+      expect(await waitingSince(onlineLead._id)).toBeInstanceOf(Date);
+      expect(await needsReplyCount()).toBe(countBefore + 1);
+      const mineOnly = (await listed({ needsReply: 'true', assignedTo: String(ids.rep) })).map((item) => String(item._id));
+      expect(mineOnly).toContain(String(onlineLead._id));
+      const onlineOnly = (await listed({ needsReply: 'true', onlineRep: String(ids.rep) })).map((item) => String(item._id));
+      expect(onlineOnly).toEqual([String(onlineLead._id)]);
+      const salesOnly = (await listed({ needsReply: 'true', salesRep: String(ids.rep) })).map((item) => String(item._id));
+      expect(salesOnly).not.toContain(String(onlineLead._id));
+    });
+
     it('puts a lead we already texted back below the ones still waiting in Longest waiting', async () => {
       const waitingPhone = nextPhone();
       const answeredPhone = nextPhone();

@@ -31,6 +31,7 @@ import { submitLeadInquiry } from '../src/services/leadIntake.service';
 import { clearLeadIntakeModeCache, setLeadIntakeMode } from '../src/services/leadIntakeControl.service';
 import {
   MAX_COMBINE_GROUP_SIZE,
+  combineLeadsManually,
   previewDuplicateLeads,
   runDuplicateCombine,
   runPendingDuplicateCombines,
@@ -48,6 +49,8 @@ const ids = {
   owner: new mongoose.Types.ObjectId(),
   rep: new mongoose.Types.ObjectId(),
   rep2: new mongoose.Types.ObjectId(),
+  online1: new mongoose.Types.ObjectId(),
+  online2: new mongoose.Types.ObjectId(),
   crmAdmin: new mongoose.Types.ObjectId(),
   crmEmployee: new mongoose.Types.ObjectId(),
 };
@@ -101,6 +104,8 @@ describe('Real-DB: combining existing duplicate leads (local MongoDB only)', () 
       { _id: ids.owner, name: 'Olivia Owner', email: `combine-owner-${ids.owner}@example.com`, password: 'x', role: 'admin', organizationRole: 'admin', isActive: true },
       { _id: ids.rep, name: 'Ryan Rep', email: `combine-rep-${ids.rep}@example.com`, password: 'x', role: 'employee', isActive: true },
       { _id: ids.rep2, name: 'Rita Rep', email: `combine-rep2-${ids.rep2}@example.com`, password: 'x', role: 'employee', isActive: true },
+      { _id: ids.online1, name: 'Owen Online', email: `combine-online1-${ids.online1}@example.com`, password: 'x', role: 'employee', isActive: true },
+      { _id: ids.online2, name: 'Opal Online', email: `combine-online2-${ids.online2}@example.com`, password: 'x', role: 'employee', isActive: true },
     ] as any[]);
   });
 
@@ -368,5 +373,218 @@ describe('Real-DB: combining existing duplicate leads (local MongoDB only)', () 
     expect(audit.actor).toMatchObject({ kind: 'staff', userId: String(ids.crmEmployee) });
     expect((await request(app).post(`/api/crm/lead-intake/leads/${main._id}/undo-combine`).set(auth('admin'))).status).toBe(404);
     await CrmUser.collection.deleteMany({ _id: { $in: [ids.crmAdmin, ids.crmEmployee] } });
+  });
+
+  it('gives the main lead the online rep of a combined card when it has none, and undo takes it away again', async () => {
+    const { orgId, ORG } = await newOrg();
+    const phone = nextPhone();
+    const older = await makeLead(orgId, { phone }, { createdAt: daysAgo(2), assignedTo: ids.rep, onlineRep: ids.online1 });
+    const main = await makeLead(orgId, { phone }, { createdAt: daysAgo(1) });
+    await activate(orgId);
+    await runDuplicateCombine(ORG);
+
+    const combined: any = await Lead.findById(main._id).lean();
+    expect(String(combined.assignedTo)).toBe(String(ids.rep));
+    expect(String(combined.onlineRep)).toBe(String(ids.online1));
+    expect(combined.onlineRepHistory).toHaveLength(1);
+    expect(combined.onlineRepHistory[0]).toMatchObject({ from: null, via: 'combine' });
+    expect(String(combined.onlineRepHistory[0].to)).toBe(String(ids.online1));
+    expect(combined.assignmentHistory.map((entry: any) => String(entry.to))).toEqual([String(ids.rep)]);
+    expect(combined.additionalAssignees).toBeUndefined();
+    expect(combined.soldCredit).toBeUndefined();
+    const record: any = await LeadCombineRecord.findOne({ organizationId: orgId }).lean();
+    expect(record.mainBefore.onlineRep).toBeNull();
+    expect(String(record.mainAfter.onlineRep)).toBe(String(ids.online1));
+    expect(String(record.mainAfter.assignedTo)).toBe(String(ids.rep));
+    expect(record.mainBefore.additionalAssignees).toBeUndefined();
+    expect(record.mainAfter.additionalAssignees).toBeUndefined();
+
+    await undoLeadCombine(ORG, String(main._id), admin);
+    const undone: any = await Lead.findById(main._id).lean();
+    expect(undone.assignedTo).toBeUndefined();
+    expect(undone.onlineRep).toBeUndefined();
+    expect(undone.onlineRepHistory).toHaveLength(2);
+    expect(undone.onlineRepHistory[1]).toMatchObject({ to: null, via: 'undo', changedByName: 'Ada Admin' });
+    expect(String(undone.onlineRepHistory[1].from)).toBe(String(ids.online1));
+    expect(String(undone.onlineRepHistory[1].changedBy)).toBe(String(ids.crmAdmin));
+    const restored: any = await Lead.findById(older._id).lean();
+    expect(String(restored.onlineRep)).toBe(String(ids.online1));
+    expect(String(restored.assignedTo)).toBe(String(ids.rep));
+  });
+
+  it('keeps the main lead’s own online rep, and never makes the sales rep or the split partner the online rep', async () => {
+    const own = await newOrg();
+    const ownPhone = nextPhone();
+    await makeLead(own.orgId, { phone: ownPhone }, { createdAt: daysAgo(2), onlineRep: ids.online1 });
+    const ownMain = await makeLead(own.orgId, { phone: ownPhone }, { createdAt: daysAgo(1), onlineRep: ids.online2 });
+    await activate(own.orgId);
+    await runDuplicateCombine(own.ORG);
+    const kept: any = await Lead.findById(ownMain._id).lean();
+    expect(String(kept.onlineRep)).toBe(String(ids.online2));
+    expect(kept.onlineRepHistory).toBeUndefined();
+    const ownRecord: any = await LeadCombineRecord.findOne({ organizationId: own.orgId }).lean();
+    expect(String(ownRecord.mainBefore.onlineRep)).toBe(String(ids.online2));
+    expect(String(ownRecord.mainAfter.onlineRep)).toBe(String(ids.online2));
+    await undoLeadCombine(own.ORG, String(ownMain._id), admin);
+    expect(String((await Lead.findById(ownMain._id).lean() as any).onlineRep)).toBe(String(ids.online2));
+
+    const sales = await newOrg();
+    const salesPhone = nextPhone();
+    await makeLead(sales.orgId, { phone: salesPhone }, { createdAt: daysAgo(3), assignedTo: ids.rep, onlineRep: ids.online1 });
+    await makeLead(sales.orgId, { phone: salesPhone }, { createdAt: daysAgo(2), onlineRep: ids.rep });
+    const salesMain = await makeLead(sales.orgId, { phone: salesPhone }, { createdAt: daysAgo(1) });
+    await activate(sales.orgId);
+    await runDuplicateCombine(sales.ORG);
+    const salesAfter: any = await Lead.findById(salesMain._id).lean();
+    expect(String(salesAfter.assignedTo)).toBe(String(ids.rep));
+    expect(String(salesAfter.onlineRep)).toBe(String(ids.online1));
+
+    const split = await newOrg();
+    const splitPhone = nextPhone();
+    await makeLead(split.orgId, { phone: splitPhone }, { createdAt: daysAgo(2), onlineRep: ids.online1 });
+    const splitMain = await makeLead(split.orgId, { phone: splitPhone }, { createdAt: daysAgo(1), assignedTo: ids.rep2 });
+    await Lead.collection.updateOne({ _id: splitMain._id }, { $set: { splitRep: { userId: ids.online1, name: 'Owen Online', markedAt: new Date() } } });
+    await activate(split.orgId);
+    await runDuplicateCombine(split.ORG);
+    const splitAfter: any = await Lead.findById(splitMain._id).lean();
+    expect(String(splitAfter.assignedTo)).toBe(String(ids.rep2));
+    expect(splitAfter.onlineRep).toBeUndefined();
+    expect(String(splitAfter.splitRep.userId)).toBe(String(ids.online1));
+
+    const online = await newOrg();
+    const onlinePhone = nextPhone();
+    await makeLead(online.orgId, { phone: onlinePhone }, { createdAt: daysAgo(3), assignedTo: ids.rep2 });
+    await makeLead(online.orgId, { phone: onlinePhone }, { createdAt: daysAgo(2), assignedTo: ids.online1 });
+    const onlineMain = await makeLead(online.orgId, { phone: onlinePhone }, { createdAt: daysAgo(1), onlineRep: ids.online1 });
+    await activate(online.orgId);
+    await runDuplicateCombine(online.ORG);
+    const onlineAfter: any = await Lead.findById(onlineMain._id).lean();
+    expect(String(onlineAfter.assignedTo)).toBe(String(ids.rep2));
+    expect(String(onlineAfter.onlineRep)).toBe(String(ids.online1));
+  });
+
+  it('skips a former team member when it copies the online rep from a combined card', async () => {
+    const goneOnline = new mongoose.Types.ObjectId();
+    await User.collection.insertOne({ _id: goneOnline, name: 'Gail Gone', email: `combine-gone-${goneOnline}@example.com`, password: 'x', role: 'employee', isActive: false } as any);
+    const { orgId, ORG } = await newOrg();
+    const phone = nextPhone();
+    await makeLead(orgId, { phone }, { createdAt: daysAgo(3), onlineRep: ids.online2 });
+    await makeLead(orgId, { phone }, { createdAt: daysAgo(2), onlineRep: goneOnline });
+    const main = await makeLead(orgId, { phone }, { createdAt: daysAgo(1) });
+    await activate(orgId);
+    await runDuplicateCombine(ORG);
+    const after: any = await Lead.findById(main._id).lean();
+    expect(String(after.onlineRep)).toBe(String(ids.online2));
+    expect(after.onlineRepHistory).toHaveLength(1);
+
+    const only = await newOrg();
+    const onlyPhone = nextPhone();
+    await makeLead(only.orgId, { phone: onlyPhone }, { createdAt: daysAgo(2), onlineRep: goneOnline });
+    const onlyMain = await makeLead(only.orgId, { phone: onlyPhone }, { createdAt: daysAgo(1) });
+    await activate(only.orgId);
+    await runDuplicateCombine(only.ORG);
+    const onlyAfter: any = await Lead.findById(onlyMain._id).lean();
+    expect(onlyAfter.onlineRep).toBeUndefined();
+    expect(onlyAfter.onlineRepHistory).toBeUndefined();
+    const record: any = await LeadCombineRecord.findOne({ organizationId: only.orgId }).lean();
+    expect(record.mainAfter.onlineRep).toBeNull();
+  });
+
+  it('never replaces a sales rep or online rep picked while the combine is running', async () => {
+    const { orgId, ORG } = await newOrg();
+    const phone = nextPhone();
+    const older = await makeLead(orgId, { phone }, { createdAt: daysAgo(2), assignedTo: ids.rep, onlineRep: ids.online1 });
+    const original = Lead.findOneAndUpdate.bind(Lead);
+    let claimed = false;
+    const spy = jest.spyOn(Lead, 'findOneAndUpdate').mockImplementation(((filter: any, update: any, ...rest: any[]) => {
+      if (!claimed && String(filter?._id) !== String(older._id) && update?.$set?.inquiryCount !== undefined) {
+        claimed = true;
+        return Lead.collection.updateOne({ _id: filter._id }, { $set: { assignedTo: ids.rep2, onlineRep: ids.online2 } })
+          .then(() => (original as any)(filter, update, ...rest));
+      }
+      return (original as any)(filter, update, ...rest);
+    }) as any);
+    try {
+      const main = await makeLead(orgId, { phone }, { createdAt: daysAgo(1) });
+      await activate(orgId);
+      await runDuplicateCombine(ORG);
+      expect(claimed).toBe(true);
+      const after: any = await Lead.findById(main._id).lean();
+      expect(String(after.assignedTo)).toBe(String(ids.rep2));
+      expect(String(after.onlineRep)).toBe(String(ids.online2));
+      expect(after.assignmentHistory || []).toHaveLength(0);
+      expect(after.onlineRepHistory).toBeUndefined();
+      const record: any = await LeadCombineRecord.findOne({ organizationId: orgId }).lean();
+      expect(record.mainAfter.assignedTo).toBeNull();
+      expect(record.mainAfter.onlineRep).toBeNull();
+      spy.mockRestore();
+      await undoLeadCombine(ORG, String(main._id), admin);
+      const undone: any = await Lead.findById(main._id).lean();
+      expect(String(undone.assignedTo)).toBe(String(ids.rep2));
+      expect(String(undone.onlineRep)).toBe(String(ids.online2));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('leaves the online rep alone when undoing an older combine that did not track it', async () => {
+    const { orgId, ORG } = await newOrg();
+    const phone = nextPhone();
+    await makeLead(orgId, { phone }, { createdAt: daysAgo(2), onlineRep: ids.online1 });
+    const main = await makeLead(orgId, { phone }, { createdAt: daysAgo(1) });
+    await activate(orgId);
+    await runDuplicateCombine(ORG);
+    await LeadCombineRecord.collection.updateOne({ organizationId: orgId }, { $unset: { 'mainBefore.onlineRep': '', 'mainAfter.onlineRep': '' } });
+    await undoLeadCombine(ORG, String(main._id), admin);
+    const after: any = await Lead.findById(main._id).lean();
+    expect(String(after.onlineRep)).toBe(String(ids.online1));
+    expect(after.onlineRepHistory).toHaveLength(1);
+  });
+
+  it('saves the sale credit before a combine or its undo changes the sales rep on a lead that was sold before', async () => {
+    const reopened = await newOrg();
+    const reopenedPhone = nextPhone();
+    await makeLead(reopened.orgId, { phone: reopenedPhone }, { createdAt: daysAgo(2), assignedTo: ids.rep });
+    const reopenedMain = await makeLead(reopened.orgId, { phone: reopenedPhone }, {
+      createdAt: daysAgo(1),
+      statusHistory: [
+        { from: 'New', to: 'Sold', changedAt: daysAgo(1), changedBy: ids.owner },
+        { from: 'Sold', to: 'New', changedAt: daysAgo(1), changedBy: ids.owner },
+      ],
+    });
+    await activate(reopened.orgId);
+    await runDuplicateCombine(reopened.ORG);
+    const reopenedAfter: any = await Lead.findById(reopenedMain._id).lean();
+    expect(String(reopenedAfter.assignedTo)).toBe(String(ids.rep));
+    expect(reopenedAfter.soldCredit).toMatchObject({ sellerId: null, partnerId: null });
+
+    const sold = await newOrg();
+    const soldPhone = nextPhone();
+    await makeLead(sold.orgId, { phone: soldPhone }, { createdAt: daysAgo(2), assignedTo: ids.rep });
+    const soldMain = await makeLead(sold.orgId, { phone: soldPhone }, { createdAt: daysAgo(1) });
+    await activate(sold.orgId);
+    await runDuplicateCombine(sold.ORG);
+    expect((await Lead.findById(soldMain._id).lean() as any).soldCredit).toBeUndefined();
+    await Lead.collection.updateOne(
+      { _id: soldMain._id },
+      { $set: { status: 'Sold' }, $push: { statusHistory: { from: 'New', to: 'Sold', changedAt: new Date(), changedBy: ids.rep } } as any },
+    );
+    await undoLeadCombine(sold.ORG, String(soldMain._id), admin);
+    const soldAfter: any = await Lead.findById(soldMain._id).lean();
+    expect(soldAfter.assignedTo).toBeUndefined();
+    expect(String(soldAfter.soldCredit.sellerId)).toBe(String(ids.rep));
+    expect(soldAfter.soldCredit.partnerId).toBeNull();
+  });
+
+  it('merging by hand moves the online rep to the kept lead only when it has none', async () => {
+    const { orgId, ORG } = await newOrg();
+    const keep = await makeLead(orgId, { phone: nextPhone() }, { assignedTo: ids.rep2 });
+    const merge = await makeLead(orgId, { phone: nextPhone() }, { assignedTo: ids.rep, onlineRep: ids.online1 });
+    await combineLeadsManually({ organizationId: ORG, keepLeadId: String(keep._id), mergeLeadId: String(merge._id), actor: admin });
+    const kept: any = await Lead.findById(keep._id).lean();
+    expect(String(kept.assignedTo)).toBe(String(ids.rep2));
+    expect(String(kept.onlineRep)).toBe(String(ids.online1));
+    expect(kept.onlineRepHistory[0]).toMatchObject({ via: 'combine', changedByName: 'Ada Admin' });
+    expect(String(kept.onlineRepHistory[0].changedBy)).toBe(String(ids.crmAdmin));
   });
 });

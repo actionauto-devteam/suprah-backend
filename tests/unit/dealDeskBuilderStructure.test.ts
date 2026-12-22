@@ -183,6 +183,6 @@ describe('Deal Builder structures a normal deal and names real gaps', () => {
     expect(structureHoldMessage(
       [{ code: 'gross_monthly_income', label: 'Gross monthly income' }, { code: 'credit_authorization', label: 'Credit authorization' }],
       { fourSquare: { purchaseType: 'finance' } },
-    )).toBe('Deal Builder priced this deal. Add these before it can move to Structured: Gross monthly income, Credit authorization.');
+    )).toBe('Deal Builder finished. Still needed: Gross monthly income, Credit authorization.');
   });
 });

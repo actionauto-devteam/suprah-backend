@@ -28,6 +28,7 @@ import { LEAD_SOURCE } from '../constants/leadSource';
 import { firstContactForStaffLead } from '../utils/leadType';
 import { resolveLeadStore } from '../utils/leadStore';
 import { resolveCrmStaff } from '../utils/crmStaff';
+import { repSlotForUser } from '../utils/leadRepSlot';
 import { notifyLeadPeople } from './leadNoticeRouting.service';
 import { notificationTemplates } from '../utils/notificationTemplates';
 import { getSocketIO } from '../utils/socketEmitter';
@@ -570,6 +571,9 @@ export async function createExtensionLead(orgId: string, crmUser: any, input: Ex
   const context = hasVehicle ? await resolveLeadStore(orgId, vehicle).catch(() => null) : null;
   const now = new Date();
   const assignee = staff.userId ? new mongoose.Types.ObjectId(staff.userId) : null;
+  const slot = assignee ? await repSlotForUser(orgId, assignee) : 'sales';
+  const salesAssignee = slot === 'sales' ? assignee : null;
+  const onlineAssignee = slot === 'online' ? assignee : null;
   const addedFrom = `Added from the Chrome extension${host ? ` on ${host}` : ''}.`;
   const channel = normalizedPhone ? 'sms' : 'email';
 
@@ -594,10 +598,13 @@ export async function createExtensionLead(orgId: string, crmUser: any, input: Ex
     ...firstContactForStaffLead(LEAD_SOURCE.MANUAL_ENTRY),
     channel,
     status: 'New',
-    assignedTo: assignee,
-    assignedAt: assignee ? now : null,
+    assignedTo: salesAssignee,
+    assignedAt: salesAssignee ? now : null,
     assignmentUnseenBy: null,
-    assignmentHistory: assignee ? [{ to: assignee, changedAt: now, changedBy: crmUser._id }] : [],
+    assignmentHistory: salesAssignee ? [{ to: salesAssignee, changedAt: now, changedBy: crmUser._id }] : [],
+    ...(onlineAssignee
+      ? { onlineRep: onlineAssignee, onlineRepHistory: [{ to: onlineAssignee, changedAt: now, changedBy: crmUser._id, via: 'extension' }] }
+      : {}),
     followUp: { lastCustomerActivityAt: now, reminderCount: 0, reminderHistory: [] },
     notes: [{
       text: extraNote ? `${extraNote}\n\n${addedFrom}` : addedFrom,

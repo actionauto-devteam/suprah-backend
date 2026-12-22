@@ -21,6 +21,7 @@ export const LEAD_STATUS_CATEGORIES: Record<LeadStatusCategory, string[]> = {
     'In Process',
     'Attempted to Contact',
     'Contact in Future',
+    'Follow Up',
     'Declined',
     'Appointment Scheduled',
     'Rescheduled',

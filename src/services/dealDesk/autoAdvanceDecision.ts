@@ -130,16 +130,21 @@ export function structureFingerprint(deal: any): string {
   ].join('|');
 }
 
+const STRUCTURE_GATE_ERROR = /can't move to Structured until these are complete/i;
+
 /**
- * Skip another automatic run only when this exact worksheet already failed
- * and we stored why. Older failures have no reason: they were the F&I gate
- * being thrown as a crash, and locking them hid the missing items.
+ * Skip another automatic run only after a real builder exception on the same
+ * inputs. A Structured-gate refusal is not a failure. Older failures with no
+ * stored reason were that gate thrown as a crash, so they can run again.
  */
 export function shouldSkipBuilder(deal: any): boolean {
   const auto = deal?.autoAdvance;
   if (auto?.builderResult !== 'failed') return false;
-  if (!String(auto?.builderError || '').trim()) return false;
-  return auto?.builderFingerprint === structureFingerprint(deal);
+  if (auto?.builderFingerprint !== structureFingerprint(deal)) return false;
+  const error = String(auto?.builderError || '').trim();
+  if (!error) return false;
+  if (STRUCTURE_GATE_ERROR.test(error)) return false;
+  return true;
 }
 
 /** Short, safe text from a builder exception. Never a stack or a secret. */
@@ -156,6 +161,11 @@ export function builderFailureLabel(deal: any): string {
     return 'Deal Builder stopped before it could structure this deal. Add the selling price, income, credit authorization, or missing documents and it will run again.';
   }
   return `Deal Builder stopped: ${reason}`;
+}
+
+/** Upstream name for the same builder-failure label. */
+export function builderFailedLabel(deal: any): string {
+  return builderFailureLabel(deal);
 }
 
 const PAYMENT_METHOD_LABEL = "Pick the payment method (cash, check, cashier's check, or card)";

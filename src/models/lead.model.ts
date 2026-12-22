@@ -81,6 +81,16 @@ export interface ILead extends Document {
     changedByName?: string;
     reason?: 'reassigned' | 'unassigned';
   }>;
+  onlineRep?: mongoose.Types.ObjectId | null;
+  onlineRepHistory?: Array<{
+    from?: mongoose.Types.ObjectId | null;
+    to?: mongoose.Types.ObjectId | null;
+    changedAt: Date;
+    changedBy?: mongoose.Types.ObjectId;
+    changedByName?: string;
+    via: 'first_text' | 'manual' | 'automation' | 'extension' | 'combine' | 'undo' | 'became_sales_rep' | 'move_script';
+  }>;
+  soldCredit?: { sellerId?: mongoose.Types.ObjectId | null; partnerId?: mongoose.Types.ObjectId | null; savedAt: Date };
   firstContactBy?: 'customer' | 'team' | null;
   firstContactVia?: 'team_text' | 'team_call' | 'added_by_team' | null;
   campaignSentAt?: {
@@ -422,6 +432,44 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
           { _id: false },
         ),
       ],
+      default: undefined,
+    },
+
+    onlineRep: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+
+    onlineRepHistory: {
+      type: [
+        new mongoose.Schema(
+          {
+            from: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            to: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            changedAt: { type: Date, required: true },
+            changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            changedByName: { type: String, trim: true, maxlength: 120 },
+            via: {
+              type: String,
+              enum: ['first_text', 'manual', 'automation', 'extension', 'combine', 'undo', 'became_sales_rep', 'move_script'],
+              required: true,
+            },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+
+    soldCredit: {
+      type: new mongoose.Schema(
+        {
+          sellerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          partnerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          savedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
       default: undefined,
     },
 
@@ -956,6 +1004,10 @@ LeadSchema.index(
 LeadSchema.index(
   { organizationId: 1, 'splitRep.userId': 1 },
   { partialFilterExpression: { 'splitRep.userId': { $exists: true } }, name: 'lead_org_split_rep' },
+);
+LeadSchema.index(
+  { organizationId: 1, onlineRep: 1 },
+  { partialFilterExpression: { onlineRep: { $exists: true } }, name: 'lead_org_online_rep' },
 );
 LeadSchema.index(
   { organizationId: 1, 'combinedInto.leadId': 1 },

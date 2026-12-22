@@ -15,7 +15,7 @@ import { ApiError } from '../../utils/ApiError';
 import { analyzeDeal } from './analysis';
 import { manualMoveBackActive } from './autoAdvanceHolds';
 import { packetBlockers, structureFingerprint } from './autoAdvanceDecision';
-import { applyPendingSet } from './completeness';
+import { applyPendingSet, fiAdvanceProblems } from './completeness';
 import { isCashDeal } from './constants';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
@@ -47,13 +47,18 @@ export function cashBuilderNeededMessage(problems: Array<{ code?: string; label?
     : 'Deal Builder finished. A few desk items are still needed.';
 }
 
+/** Packet gaps on a financed deal stay labeled needed items after the builder prices the deal. */
+export function financeBuilderNeededMessage(problems: Array<{ code?: string; label?: string }>): string {
+  const labels = problems.map((item) => item.label || item.code || 'item');
+  return labels.length
+    ? `Deal Builder finished. Still needed: ${labels.join(', ')}.`
+    : 'Deal Builder finished. A few desk items are still needed.';
+}
+
 /** Chat line when the numbers are in but Structured is still blocked. Names every open item. */
 export function structureHoldMessage(problems: Array<{ code?: string; label?: string }>, deal?: { fourSquare?: { purchaseType?: string } | null } | null): string {
   if (isCashDeal(deal) || isPurchaseContract(deal)) return cashBuilderNeededMessage(problems);
-  const labels = problems.map((item) => item.label || item.code || 'item').filter(Boolean);
-  if (!labels.length) return 'Deal Builder priced this deal. A few items are still needed before it can move to Structured.';
-  if (labels.length === 1) return `Deal Builder priced this deal. Add ${labels[0]} before it can move to Structured.`;
-  return `Deal Builder priced this deal. Add these before it can move to Structured: ${labels.join(', ')}.`;
+  return financeBuilderNeededMessage(problems);
 }
 
 /** Lender ids are 24 hex characters. A partner key or other string must not crash the save. */
@@ -239,12 +244,12 @@ async function runPipeline(dealId: string, actor: Actor) {
   }
   const pendingDeal = applyPendingSet(fresh, mergeSet);
   const cashLike = isCashDeal(pendingDeal) || isPurchaseContract(pendingDeal);
-  // Missing packet items are a desk task, not a crashed builder. Save the
-  // numbers and name each item. A thrown gate used to lock the deal on
-  // "Deal Builder needs a change before it can structure this deal".
-  const heldFor = returnStage === 'structured' ? packetBlockers(pendingDeal) : [];
-  if (heldFor.length) {
-    const needed = structureHoldMessage(heldFor, pendingDeal);
+  // A missing packet item (gross monthly income, credit app, payment method, …)
+  // is a still-needed label, not a builder crash. Save the numbers and stay in review.
+  const problems = returnStage === 'structured' ? fiAdvanceProblems(pendingDeal) : [];
+  if (problems.length) {
+    const heldFor = packetBlockers(pendingDeal);
+    const needed = cashLike ? cashBuilderNeededMessage(problems) : financeBuilderNeededMessage(problems);
     const held = await transition(fresh, 'picked_up', null, {
       set: {
         ...mergeSet,
@@ -260,10 +265,14 @@ async function runPipeline(dealId: string, actor: Actor) {
       },
       unset: [...(rulesOn ? [] : ['doesntQualify']), 'autoAdvance.builderError'],
       action: 'analysis_completed',
-      meta: { readiness: tracked.readiness, heldFor: heldFor.map((item) => item.code), cashDeal: isCashDeal(pendingDeal) },
+      meta: { readiness: tracked.readiness, heldFor: problems.map((item) => item.code), cashDeal: isCashDeal(pendingDeal) },
       quietConflict: true,
     });
-    if (held) await postSystemMessageOnce(held, needed, 'ai');
+    if (held) {
+      await postSystemMessageOnce(held, needed, 'ai');
+      const { noteBuilderHeld } = await import('./autoAdvance');
+      await noteBuilderHeld(String(held._id)).catch(() => {});
+    }
     progress('done');
     return;
   }

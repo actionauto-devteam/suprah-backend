@@ -497,6 +497,18 @@ export async function onDealStructured(deal: any) {
   if (autoAdvanceEnabled()) await advanceDeal(fresh._id);
 }
 
+/** Builder priced the deal and left it in review because a packet item is still needed. */
+export async function noteBuilderHeld(dealId: string) {
+  await DealDeskDeal.updateOne(
+    { _id: dealId },
+    {
+      $set: { 'autoAdvance.builderResult': 'held', 'autoAdvance.lastEvaluatedAt': new Date() },
+      $unset: { 'autoAdvance.builderError': '' },
+    },
+  );
+  kickAutoAdvance(dealId);
+}
+
 /** The Deal Builder threw. Remember why, and don't retry the same worksheet. */
 export async function noteBuilderFailed(dealId: string, err?: unknown) {
   const deal = await DealDeskDeal.findById(dealId);

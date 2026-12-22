@@ -1,3 +1,5 @@
+jest.mock('../src/config/db', () => ({ __esModule: true, default: jest.fn().mockResolvedValue(undefined), disconnectDB: jest.fn().mockResolvedValue(undefined) }));
+
 import request from 'supertest';
 import mongoose from 'mongoose';
 import app from '../src/server';
@@ -9,6 +11,7 @@ import Appointment from '../src/models/Appointment.model';
 import { CallLog, CommunicationMessage, Conversation } from '../src/models/communication.model';
 import tokenService from '../src/services/token.service';
 import { CUSTOMER_IDENTITY_INDEXES } from '../src/constants/customerIdentityIndexes';
+import { identityDatabase } from '../src/services/customerIdentityIndexes.service';
 
 const stamp = Date.now();
 const mail = (name: string) => `${name}.${stamp}@example.com`;
@@ -33,9 +36,8 @@ describe('Customer Records (real database)', () => {
 
     beforeAll(async () => {
         if (mongoose.connection.readyState !== 1) await mongoose.connection.asPromise();
-        const db = mongoose.connection.db!;
         for (const index of CUSTOMER_IDENTITY_INDEXES) {
-            await db.collection(index.collection).createIndex(index.key, {
+            await identityDatabase(index.collection).collection(index.collection).createIndex(index.key, {
                 name: index.name,
                 ...(index.unique ? { unique: true } : {}),
                 ...(index.partialFilterExpression ? { partialFilterExpression: index.partialFilterExpression } : {}),
@@ -113,6 +115,26 @@ describe('Customer Records (real database)', () => {
         const res = await profile(ids.customerSingle._id).expect(200);
         expect(res.body.data.relatedLeads).toHaveLength(1);
         expect(res.body.data.summary.leads).toEqual({ total: 1, open: 1, closed: 0 });
+    });
+
+    it('shows the sales rep and the online rep on each related lead', async () => {
+        const online = await User.create({
+            email: `records-online-${stamp}@example.com`, password: 'Password123!', name: 'Ola Online', role: 'employee',
+            organizationId: org._id, emailVerified: true, onboardingCompleted: true, isActive: true,
+        });
+        try {
+            await Lead.updateOne({ _id: ids.single._id }, { $set: { assignedTo: admin._id, onlineRep: online._id } });
+            const res = await profile(ids.customerSingle._id).expect(200);
+            expect(res.body.data.relatedLeads[0]).toMatchObject({ assignedTo: 'Records Admin', onlineRep: 'Ola Online' });
+            const others = await profile(ids.customerA._id).expect(200);
+            expect(others.body.data.relatedLeads.every((lead: any) => lead.onlineRep === '' && lead.assignedTo === '')).toBe(true);
+            await User.deleteOne({ _id: online._id });
+            const gone = await profile(ids.customerSingle._id).expect(200);
+            expect(gone.body.data.relatedLeads[0]).toMatchObject({ assignedTo: 'Records Admin', onlineRep: '' });
+        } finally {
+            await User.deleteOne({ _id: online._id });
+            await Lead.updateOne({ _id: ids.single._id }, { $unset: { assignedTo: '', onlineRep: '' } });
+        }
     });
 
     it('shows multiple linked leads split into open and closed', async () => {

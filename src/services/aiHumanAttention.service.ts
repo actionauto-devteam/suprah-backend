@@ -21,6 +21,7 @@ import { isDemoPhone } from '../utils/demoPhone';
 import { resolveGroupMemberIds, addLeadNoteAndNotify, shouldSuppressHandoffNoteNotification } from '../utils/leadNote';
 import { crmNotificationRecipients } from '../utils/crmNotificationRecipients';
 import { AiHandoffRouting, resolveAiHandoffRouting } from './aiHandoffRouting.service';
+import { leadExtraRepIds } from '../utils/leadAssignees';
 import logger from '../utils/logger';
 import notificationService from './notification.service';
 import { emitToOrg } from '../utils/socketEmitter';
@@ -341,8 +342,8 @@ async function ensureHandoffNote(
   }
 }
 
-async function activeSplitIds(organizationId: string, lead: any): Promise<string[]> {
-  const ids = [String(lead?.splitRep?.userId || '')].filter((id) => mongoose.isValidObjectId(id));
+async function activeExtraRepIds(organizationId: string, lead: any): Promise<string[]> {
+  const ids = leadExtraRepIds(lead);
   if (!ids.length) return [];
   const active = await User.find({ _id: { $in: ids }, organizationId, isActive: true }).select('_id').lean();
   return (active as any[]).map((user) => String(user._id));
@@ -350,24 +351,26 @@ async function activeSplitIds(organizationId: string, lead: any): Promise<string
 
 async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention, leadId: string, agentName: string): Promise<void> {
   const lead = await Lead.findOne({ _id: leadId, organizationId: input.organizationId })
-    .select('firstName lastName assignedTo splitRep').lean();
+    .select('firstName lastName assignedTo splitRep onlineRep').lean();
   if (!lead) throw new Error('Human-attention lead is not in this organization');
   const kind = attentionKindOf(attention);
   const quiet = kind === 'technical' && (await resolveAiChannelMode(input.organizationId, input.channel)).mode === 'training';
+  const extraIds = leadExtraRepIds(lead);
   const routing = quiet
     ? null
     : await resolveAiHandoffRouting({
       organizationId: input.organizationId,
       assignedTo: lead.assignedTo,
       topic: kind === 'technical' ? null : 'person',
+      additionalIds: extraIds,
     }).catch((err: any) => {
       logger.warn({ organizationId: input.organizationId, errorName: err?.name }, '[AiHumanAttention] Could not work out who to tag');
       return null;
     });
-  const routedIds = routing?.assigneeIds.length
+  const routedIds = routing?.assigneeIds.some((id) => !extraIds.includes(id))
     ? routing.assigneeIds
     : await recipients(input.organizationId, lead.assignedTo);
-  const assigneeIds = [...new Set([...routedIds, ...(await activeSplitIds(input.organizationId, lead))])];
+  const assigneeIds = [...new Set([...routedIds, ...(await activeExtraRepIds(input.organizationId, lead))])];
   await AiAgentTask.findOneAndUpdate({ _id: attention.taskId, organizationId: input.organizationId }, {
     $setOnInsert: {
       organizationId: input.organizationId, leadId, channel: input.channel,
