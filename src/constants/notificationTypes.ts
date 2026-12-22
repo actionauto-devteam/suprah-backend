@@ -70,6 +70,10 @@ export const NOTIFICATION_TYPES = [
   'deal_desk_vehicle_sold',
   'deal_desk_turn_cars',
   'deal_desk_customer_pick',
+  'employee_document_assigned',
+  'employee_document_reminder',
+  'employee_document_submitted',
+  'employee_document_completed',
 ] as const;
 
 export type NotificationType = typeof NOTIFICATION_TYPES[number];

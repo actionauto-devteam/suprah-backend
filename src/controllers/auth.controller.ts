@@ -183,7 +183,9 @@ class AuthController {
     });
 
     refreshTokens = asyncHandler(async (req: Request, res: Response) => {
-        const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
+        const cookieToken = typeof req.cookies?.refreshToken === 'string' ? req.cookies.refreshToken : '';
+        const bodyToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
+        const refreshToken = cookieToken || bodyToken;
 
         if (!refreshToken) {
             // FIXED: previously sent HTTP 401 with a body code of 419,
@@ -192,12 +194,29 @@ class AuthController {
             return res.status(401).json(new ApiResponse(401, null, 'Refresh token missing'));
         }
 
-        const tokens = await authService.refreshTokens(refreshToken);
+        let tokens;
+        try {
+            tokens = await authService.refreshTokens(refreshToken);
+        } catch (error) {
+            // Cookie and body can diverge when one tab still holds the
+            // previous refresh token. Prefer the cookie, then fall back
+            // to a different body token before rejecting the session.
+            const canFallback = Boolean(
+                cookieToken
+                && bodyToken
+                && cookieToken !== bodyToken
+                && error instanceof ApiError
+                && error.statusCode === 401,
+            );
+            if (!canFallback) throw error;
+            tokens = await authService.refreshTokens(bodyToken);
+        }
 
         res.cookie('refreshToken', tokens.refreshToken, refreshCookieSetOptions());
 
         res.json(new ApiResponse(200, {
-            accessToken: tokens.accessToken
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
         }, 'Tokens refreshed successfully'));
     });
 
