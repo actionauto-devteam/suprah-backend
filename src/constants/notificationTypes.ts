@@ -74,6 +74,10 @@ export const NOTIFICATION_TYPES = [
   'employee_document_reminder',
   'employee_document_submitted',
   'employee_document_completed',
+  'time_off_requested',
+  'time_off_approved',
+  'time_off_denied',
+  'time_off_canceled',
 ] as const;
 
 export type NotificationType = typeof NOTIFICATION_TYPES[number];
