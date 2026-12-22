@@ -91,6 +91,16 @@ export const remindAssignment = asyncHandler(async (req: Request, res: Response)
   res.json({ success: true, data: { assignment } });
 });
 
+export const sendAssignmentSms = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.sendAssignmentSms(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data });
+});
+
+export const getSigningLink = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.getAssignmentSigningLink(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
 export const streamAssignmentPdf = asyncHandler(async (req: Request, res: Response) => {
   const kind = String(req.query.kind || 'signed');
   const { stream, filename } = await docs.streamAssignmentPdf(actor(req), req.params.id, kind);

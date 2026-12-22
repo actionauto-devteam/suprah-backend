@@ -127,6 +127,7 @@ import onlineBookingRoute from "./onlineBooking.routes";
 import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 import repoUpdateRoute from "./repoUpdate.route";
 import employeeDocumentsRoute from "./employeeDocuments.routes";
+import employeeDocumentsPublicRoute from "./employeeDocumentsPublic.routes";
 import teamShiftsRoute from "./teamShifts.routes";
 import timeOffRoute from "./timeOff.routes";
 
@@ -355,6 +356,11 @@ const defaultRoutes = [
   {
     path: "/public/files",
     route: publicFilesRoute,
+  },
+  // Public new-hire fill-and-sign links. Token in the URL is the credential.
+  {
+    path: "/public/employee-documents",
+    route: employeeDocumentsPublicRoute,
   },
   {
     path: "/crm/booking",

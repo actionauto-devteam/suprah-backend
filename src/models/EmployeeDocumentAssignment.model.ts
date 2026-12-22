@@ -1,9 +1,17 @@
 import mongoose, { Document, Schema } from 'mongoose';
-import { ASSIGNMENT_STATUSES, AssignmentStatus } from '../services/employeeDocs/types';
+import {
+  ASSIGNMENT_STATUSES,
+  AssignmentStatus,
+  RECIPIENT_TYPES,
+  RecipientType,
+  SMS_DELIVERY_STATUSES,
+  SmsDeliveryStatus,
+} from '../services/employeeDocs/types';
 
 export interface EmployeeSignatureRecord {
   signerName: string;
   signerEmail: string;
+  signerPhone?: string;
   signedAt: Date;
   ipAddress?: string;
   userAgent?: string;
@@ -20,6 +28,15 @@ export interface ManagerCountersignRecord {
   note?: string;
 }
 
+export interface SmsDeliveryRecord {
+  status: SmsDeliveryStatus;
+  lastSentAt?: Date;
+  sendCount: number;
+  lastError?: string;
+  providerMessageId?: string;
+  toPhone?: string;
+}
+
 export interface IEmployeeDocumentAssignment extends Document {
   organizationId: mongoose.Types.ObjectId;
   dealershipId?: mongoose.Types.ObjectId;
@@ -27,9 +44,20 @@ export interface IEmployeeDocumentAssignment extends Document {
   templateId: mongoose.Types.ObjectId;
   templateVersion: number;
   templateTitle: string;
-  employeeId: mongoose.Types.ObjectId;
+  employeeId?: mongoose.Types.ObjectId;
+  employeeUserId?: mongoose.Types.ObjectId;
   employeeName: string;
   employeeEmail: string;
+  recipientType: RecipientType;
+  recipientName: string;
+  recipientPhone?: string;
+  recipientEmail?: string;
+  packetGroupId?: string;
+  publicTokenHash?: string;
+  publicTokenEncrypted?: string;
+  publicTokenExpiresAt?: Date;
+  openedAt?: Date;
+  smsDelivery: SmsDeliveryRecord;
   assignedBy: mongoose.Types.ObjectId;
   authorizedReviewerIds: mongoose.Types.ObjectId[];
   dueDate?: Date;
@@ -60,9 +88,27 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
     templateId: { type: Schema.Types.ObjectId, ref: 'EmployeeDocumentTemplate', required: true, index: true },
     templateVersion: { type: Number, required: true },
     templateTitle: { type: String, required: true },
-    employeeId: { type: Schema.Types.ObjectId, ref: 'CrmUser', required: true, index: true },
+    employeeId: { type: Schema.Types.ObjectId, ref: 'CrmUser', required: false, index: true },
+    employeeUserId: { type: Schema.Types.ObjectId, ref: 'CrmUser', required: false, index: true },
     employeeName: { type: String, required: true },
-    employeeEmail: { type: String, required: true },
+    employeeEmail: { type: String, required: false, default: '' },
+    recipientType: { type: String, enum: RECIPIENT_TYPES, default: 'employee', index: true },
+    recipientName: { type: String, default: '' },
+    recipientPhone: { type: String },
+    recipientEmail: { type: String },
+    packetGroupId: { type: String, index: true },
+    publicTokenHash: { type: String },
+    publicTokenEncrypted: { type: String },
+    publicTokenExpiresAt: { type: Date },
+    openedAt: { type: Date },
+    smsDelivery: {
+      status: { type: String, enum: SMS_DELIVERY_STATUSES, default: 'not_sent' },
+      lastSentAt: { type: Date },
+      sendCount: { type: Number, default: 0 },
+      lastError: { type: String },
+      providerMessageId: { type: String },
+      toPhone: { type: String },
+    },
     assignedBy: { type: Schema.Types.ObjectId, ref: 'CrmUser', required: true },
     authorizedReviewerIds: [{ type: Schema.Types.ObjectId, ref: 'CrmUser' }],
     dueDate: { type: Date },
@@ -75,6 +121,7 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
     employeeSignature: {
       signerName: String,
       signerEmail: String,
+      signerPhone: String,
       signedAt: Date,
       ipAddress: String,
       userAgent: String,
@@ -105,6 +152,10 @@ EmployeeDocumentAssignmentSchema.index({ organizationId: 1, templateId: 1, statu
 EmployeeDocumentAssignmentSchema.index({ dealershipId: 1, employeeId: 1, status: 1 });
 EmployeeDocumentAssignmentSchema.index({ organizationId: 1, authorizedReviewerIds: 1 });
 EmployeeDocumentAssignmentSchema.index({ ownerId: 1, organizationId: 1 });
+EmployeeDocumentAssignmentSchema.index({ publicTokenHash: 1 }, { unique: true, sparse: true });
+EmployeeDocumentAssignmentSchema.index({ packetGroupId: 1, createdAt: 1 });
+EmployeeDocumentAssignmentSchema.index({ dealershipId: 1, recipientPhone: 1 });
+EmployeeDocumentAssignmentSchema.index({ dealershipId: 1, recipientName: 1 });
 
 const EmployeeDocumentAssignment = (mongoose.models.EmployeeDocumentAssignment
   || mongoose.model<IEmployeeDocumentAssignment>('EmployeeDocumentAssignment', EmployeeDocumentAssignmentSchema)) as mongoose.Model<IEmployeeDocumentAssignment>;
