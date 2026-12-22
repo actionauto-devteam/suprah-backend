@@ -30,7 +30,7 @@ const envVarsSchema = Joi.object()
     JWT_REFRESH_SECRET: Joi.string()
       .when('NODE_ENV', { is: 'production', then: Joi.required(), otherwise: Joi.allow('') })
       .description('JWT refresh secret key'),
-    JWT_REFRESH_EXPIRATION: Joi.string().default('7d').description('expiration time for refresh token'),
+    JWT_REFRESH_EXPIRATION: Joi.string().default('90d').description('expiration time for refresh token'),
 
     CORS_ORIGIN: Joi.string().default('http://localhost:3000').description('CORS allowed origin'),
     DEALERSCLOUD_FTP_HOST: Joi.string().allow('').default(''),

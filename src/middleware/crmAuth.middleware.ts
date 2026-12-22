@@ -8,6 +8,8 @@ import tokenService from '../services/token.service';
 import { resolveCrmJwtSecret } from '../utils/crmJwtSecret';
 import Session from '../models/Session.model';
 import { createHash, randomBytes } from 'crypto';
+import { CRM_SESSION_TTL } from '../utils/sessionTtl';
+import { crmCookieOptions } from '../utils/authCookies';
 
 declare global {
   namespace Express {
@@ -33,7 +35,7 @@ export const generateCrmToken = (
 
 export const authTokenHash = (token: string) => createHash('sha256').update(token).digest('hex');
 
-export async function issueCrmSessionToken(userId: string, expiresIn: string | number = '12h', parentSessionFamilyId?: mongoose.Types.ObjectId) {
+export async function issueCrmSessionToken(userId: string, expiresIn: string | number = CRM_SESSION_TTL, parentSessionFamilyId?: mongoose.Types.ObjectId) {
   const id = new mongoose.Types.ObjectId();
   const token = generateCrmToken(userId, expiresIn, String(id));
   const payload = jwt.decode(token) as { exp: number };
@@ -52,7 +54,7 @@ export async function activeCrmSession(token: string) {
   if (payload.type !== 'crm' || !payload.sid || !mongoose.isValidObjectId(payload.sid)) throw new ApiError(401, 'Please sign in again to access recording media');
   const session = await Session.findOne({ _id: payload.sid, authKind: 'crm', crmUserId: payload.id, refreshTokenHash: authTokenHash(token), expiresAt: { $gt: new Date() } });
   if (!session) throw new ApiError(401, 'CRM session is no longer active');
-  if (session.parentSessionFamilyId && (await Session.exists({ $or: [{ familyId: session.parentSessionFamilyId }, { _id: session.parentSessionFamilyId }], revokedAt: { $exists: true } }) || !await Session.exists({ $or: [{ familyId: session.parentSessionFamilyId }, { _id: session.parentSessionFamilyId }], expiresAt: { $gt: new Date() }, rotatedAt: { $exists: false }, revokedAt: { $exists: false } }))) throw new ApiError(401, 'Login session is no longer active');
+  if (session.parentSessionFamilyId && (await Session.exists({ $or: [{ familyId: session.parentSessionFamilyId }, { _id: session.parentSessionFamilyId }], revokedAt: { $exists: true } }) || !await Session.exists({ $or: [{ familyId: session.parentSessionFamilyId }, { _id: session.parentSessionFamilyId }], expiresAt: { $gt: new Date() }, revokedAt: { $exists: false } }))) throw new ApiError(401, 'Login session is no longer active');
   return { session, userId: payload.id };
 }
 
@@ -60,14 +62,14 @@ export async function revokeCrmSession(req: Request, res: Response) {
   const bearer = req.header('authorization')?.replace(/^Bearer /, '');
   const tokens = [req.cookies?.[CRM_TOKEN_COOKIE], bearer].filter((value): value is string => Boolean(value));
   await Session.deleteMany({ authKind: 'crm', refreshTokenHash: { $in: tokens.map(authTokenHash) } });
-  res.clearCookie(CRM_TOKEN_COOKIE, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
+  res.clearCookie(CRM_TOKEN_COOKIE, crmCookieOptions());
 }
 
 export async function renewCrmSessionToken(token: string, userId: string) {
   const decoded = jwt.decode(token) as { sid?: string } | null;
   if (!decoded?.sid) return issueCrmSessionToken(userId);
   const { session } = await activeCrmSession(token);
-  const renewed = generateCrmToken(userId, '12h', String(session._id));
+  const renewed = generateCrmToken(userId, CRM_SESSION_TTL, String(session._id));
   const payload = jwt.decode(renewed) as { exp: number };
   const result = await Session.updateOne({ _id: session._id, refreshTokenHash: authTokenHash(token) }, { $set: { refreshTokenHash: authTokenHash(renewed), expiresAt: new Date(payload.exp * 1000) } });
   if (!result.matchedCount) throw new ApiError(401, 'CRM session is no longer active');
@@ -171,12 +173,7 @@ const crmAuth = () => async (req: Request, res: Response, next: NextFunction) =>
 
   } catch (error) {
     if (error instanceof jwt.TokenExpiredError) {
-      res.clearCookie(CRM_TOKEN_COOKIE, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-      });
+      res.clearCookie(CRM_TOKEN_COOKIE, crmCookieOptions());
       return next(new ApiError(401, 'CRM session expired. Please log in again.'));
     }
 

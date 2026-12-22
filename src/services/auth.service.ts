@@ -14,6 +14,10 @@ import notificationService from './notification.service';
 import { codeEmail } from '../utils/codeEmail';
 import { INVITATION_MESSAGES } from '../utils/invitationAcceptance';
 import { refreshGraceMs } from '../utils/refreshGrace';
+import {
+    MAX_SESSIONS_PER_USER,
+    refreshSessionExpiry,
+} from '../utils/sessionTtl';
 
 const OTP_LIFETIME_MS = 15 * 60 * 1000;
 // A code with at least this long left is emailed again instead of replaced.
@@ -403,6 +407,28 @@ class AuthService {
         // agreement wizard). Once they've actually submitted it — the
         // DriverProfile has reached "under_review" — there's nothing left for
         // them to do, so login is blocked until an admin approves the account.
+        await this.assertDriverMayLogin(user);
+
+        const tokens = await this.generateAuthTokens(user);
+        return { user: this.sanitizeUser(user), ...tokens };
+    }
+
+    /**
+     * Issue the same persistent session payload as password login.
+     * Used by passkey login after the authenticator assertion is verified.
+     */
+    async issueLoginSession(user: IUser) {
+        await this.assertDriverMayLogin(user);
+        const tokens = await this.generateAuthTokens(user);
+        return { user: this.sanitizeUser(user), ...tokens };
+    }
+
+    private async assertDriverMayLogin(user: IUser) {
+        // An unapproved driver may still log in WHILE their application is
+        // incomplete (they need to be able to resume the documents/compliance/
+        // agreement wizard). Once they've actually submitted it — the
+        // DriverProfile has reached "under_review" — there's nothing left for
+        // them to do, so login is blocked until an admin approves the account.
         if (user.role === 'driver' && !user.isApproved) {
             const profile = await DriverProfile.findOne({ userId: user._id })
                 .select('verificationStatus')
@@ -412,9 +438,6 @@ class AuthService {
                 throw new ApiError(403, 'Your driver application has been submitted and is awaiting admin approval. You will be able to log in once it is approved.');
             }
         }
-
-        const tokens = await this.generateAuthTokens(user);
-        return { user: this.sanitizeUser(user), ...tokens };
     }
 
     /**
@@ -540,8 +563,13 @@ class AuthService {
 
             if (sinceRotation > graceMs) {
                 // Token was already rotated and is being replayed outside grace.
-                // Treat as compromise: revoke every session for this user.
-                await Session.deleteMany({ userId: payload.sub });
+                // Treat as compromise of THIS device/family only so a stale tab
+                // cannot sign the user out of every other phone or computer.
+                const familyId = session.familyId || session._id;
+                await Session.deleteMany({
+                    userId: payload.sub,
+                    $or: [{ familyId }, { _id: familyId }],
+                });
                 throw new ApiError(401, 'Invalid refresh token');
             }
 
@@ -740,18 +768,53 @@ class AuthService {
         const refreshToken = tokenService.generateRefreshToken(user);
 
         const refreshTokenHash = this.hashToken(refreshToken);
-        const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        const expiresAt = refreshSessionExpiry();
+        const sessionFamilyId = familyId || new mongoose.Types.ObjectId();
+
+        if (!familyId) {
+            await this.enforceSessionCap(user._id as mongoose.Types.ObjectId);
+        }
 
         await Session.create({
             userId: user._id,
-            familyId: familyId || new mongoose.Types.ObjectId(),
+            familyId: sessionFamilyId,
             refreshTokenHash,
             expiresAt
         });
 
         if (familyId && await Session.exists({ $or: [{ familyId }, { _id: familyId }], revokedAt: { $exists: true } })) throw new ApiError(401, 'Login session revoked');
 
-        return { accessToken, refreshToken };
+        return { accessToken, refreshToken, familyId: sessionFamilyId };
+    }
+
+    /**
+     * Keep the most recent device sessions and drop the oldest families when
+     * a user is already at the concurrent-session cap. Signing in on a phone
+     * must not invalidate a desktop session.
+     */
+    private async enforceSessionCap(userId: mongoose.Types.ObjectId) {
+        const active = await Session.find({
+            userId,
+            authKind: { $ne: 'crm' },
+            revokedAt: { $exists: false },
+            rotatedAt: { $exists: false },
+            expiresAt: { $gt: new Date() },
+        }).sort({ createdAt: 1 }).select('familyId createdAt');
+
+        const families: string[] = [];
+        for (const session of active) {
+            const family = String(session.familyId || session._id);
+            if (!families.includes(family)) families.push(family);
+        }
+
+        const overflow = families.length - (MAX_SESSIONS_PER_USER - 1);
+        if (overflow <= 0) return;
+
+        const drop = families.slice(0, overflow).map((id) => new mongoose.Types.ObjectId(id));
+        await Session.deleteMany({
+            userId,
+            $or: [{ familyId: { $in: drop } }, { _id: { $in: drop } }],
+        });
     }
 
     private hashToken(token: string): string {
