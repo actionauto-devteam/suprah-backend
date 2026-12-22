@@ -496,8 +496,9 @@ class AuthService {
      * - First use: atomically mark rotated, shorten TTL, issue a new pair.
      * - Reuse WITHIN the window: benign multi-tab/script race → issue fresh
      *   tokens without rotating again.
-     * - Reuse AFTER the window: possible token theft → revoke ALL of the
-     *   user's sessions and reject.
+     * - Reuse AFTER the window: reject the stale token, but leave the
+     *   successor session alive so another tab that already rotated is
+     *   not signed out. Logout still revokes the family.
      * - Grace 0: restore the old rotate-once behaviour (reuse is rejected).
      */
     async refreshTokens(refreshToken: string) {
@@ -562,14 +563,10 @@ class AuthService {
             const sinceRotation = Date.now() - session.rotatedAt.getTime();
 
             if (sinceRotation > graceMs) {
-                // Token was already rotated and is being replayed outside grace.
-                // Treat as compromise of THIS device/family only so a stale tab
-                // cannot sign the user out of every other phone or computer.
-                const familyId = session.familyId || session._id;
-                await Session.deleteMany({
-                    userId: payload.sub,
-                    $or: [{ familyId }, { _id: familyId }],
-                });
+                // A stale tab can replay the previous cookie after the grace
+                // window, especially on the second 15-minute access-token
+                // cycle. Reject that replay, but keep the successor session
+                // so the tab that already rotated stays signed in.
                 throw new ApiError(401, 'Invalid refresh token');
             }
 
