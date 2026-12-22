@@ -51,7 +51,7 @@ describe('flags off leave the API unchanged', () => {
     const keys = summaryKeys(baseSummary());
     expect(keys).not.toEqual(expect.arrayContaining(['trades', 'tradeCount', 'tradeValue', 'tradePayoff', 'netTradeEquity', 'contract']));
     expect(keys).toEqual([
-      'id', 'dealNumber', 'source', 'creditAppReceived', 'missingItems', 'stage', 'stageLabel', 'closedAs', 'dead',
+      'id', 'dealNumber', 'source', 'creditAppReceived', 'missingItems', 'incomplete', 'missing', 'submitOverride', 'stage', 'stageLabel', 'closedAs', 'dead',
       'stageEnteredAt', 'customerName', 'vehicleLabel', 'stockNumber', 'purchaseType', 'outOfState', 'salesperson',
       'createdBy', 'reviewer', 'financeManager', 'offer', 'rotations', 'escalated', 'amountFinanced', 'ltv', 'dti',
       'pti', 'readiness', 'estPayment', 'bestLender', 'selectedLender', 'blockingFlags', 'warningFlags', 'docCount',
@@ -252,13 +252,15 @@ describe('purchase contract', () => {
       documents: [],
     };
     expect(missingItems(deal).map((item) => item.code)).toEqual([
+      'down_payment',
       'gross_monthly_income',
       'rate',
       'term',
       'monthly_payment',
       'drivers_license',
     ]);
-    expect(missingItems(deal).every((item) => item.blocksSubmit === false && item.blocksFi === true)).toBe(true);
+    expect(missingItems(deal).find((item) => item.code === 'down_payment')).toMatchObject({ blocksSubmit: true });
+    expect(missingItems(deal).filter((item) => item.code !== 'down_payment').every((item) => item.blocksSubmit === false && item.blocksFi === true)).toBe(true);
     expect(missingItems(deal).map((item) => item.code)).not.toEqual(expect.arrayContaining(['credit_app', 'credit_authorization']));
 
     deal.creditApp = { grossMonthlyIncome: 4200 };

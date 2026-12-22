@@ -77,7 +77,7 @@ const TYPE_CATEGORY_MAP: Record<string, NotificationCategory> = {
   lead_split_deal: 'crm',
   automation_alert: 'crm',
   suprah_meet_invited: 'crm', suprah_meet_reminder: 'crm', suprah_meet_live: 'crm',
-  deal_desk_ready: 'crm', deal_desk_options: 'crm',
+  deal_desk_ready: 'crm', deal_desk_options: 'crm', deal_desk_missing_info: 'crm',
 
   feed_mention_post: 'feeds', feed_mention_comment: 'feeds', feed_comment_on_post: 'feeds', feed_announcement: 'feeds',
 

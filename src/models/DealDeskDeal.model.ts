@@ -218,6 +218,8 @@ export interface IDealDeskDeal extends Document {
     allowance?: number;
     desiredValue?: number;
     payoff?: number;
+    /** True when the trade has no lien. Counts as payoff recorded. */
+    noPayoff?: boolean;
     payoffPerDiem?: number;
     payoffGoodThrough?: Date;
     lienholder?: string;
@@ -239,6 +241,7 @@ export interface IDealDeskDeal extends Document {
     allowance?: number;
     desiredValue?: number;
     payoff?: number;
+    noPayoff?: boolean;
     payoffPerDiem?: number;
     payoffGoodThrough?: Date;
     lienholder?: string;
@@ -287,6 +290,8 @@ export interface IDealDeskDeal extends Document {
     monthlyDebt?: number;
     creditScore?: number;
     creditScoreSource?: 'self_reported' | 'bureau' | 'lender';
+    /** Self-reported or desk-entered credit tier when a numeric score is not on file. */
+    creditTier?: string;
     isFirstTimeBuyer?: boolean;
     /** Age of the credit file, in months. */
     creditHistoryMonths?: number;
@@ -348,6 +353,13 @@ export interface IDealDeskDeal extends Document {
     cancelledAt?: Date;
   };
   needsInfoNote?: string;
+  /** Staff override that put an incomplete deal on the desk. */
+  submitOverride?: {
+    reason: string;
+    at: Date;
+    by?: IDealPersonRef;
+    missing?: { code: string; label: string }[];
+  } | null;
   /** Optional structured needs-info items. Unresolved rows block auto-advance. */
   needsInfoItems?: { label?: string; status?: string; resolved?: boolean; done?: boolean }[];
   /** Open price / discount / pricing-approval request. Open status blocks auto-advance. */
@@ -756,6 +768,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       allowance: Number,
       desiredValue: Number,
       payoff: Number,
+      noPayoff: Boolean,
       payoffPerDiem: Number,
       payoffGoodThrough: Date,
       lienholder: String,
@@ -775,6 +788,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
             allowance: Number,
             desiredValue: Number,
             payoff: Number,
+            noPayoff: Boolean,
             payoffPerDiem: Number,
             payoffGoodThrough: Date,
             lienholder: String,
@@ -820,6 +834,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       monthlyDebt: Number,
       creditScore: Number,
       creditScoreSource: { type: String, enum: ['self_reported', 'bureau', 'lender'] },
+      creditTier: { type: String, trim: true },
       isFirstTimeBuyer: Boolean,
       creditHistoryMonths: Number,
       creditUnionMember: Boolean,
@@ -879,6 +894,12 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       cancelledAt: Date,
     },
     needsInfoNote: String,
+    submitOverride: {
+      reason: String,
+      at: Date,
+      by: PersonRef,
+      missing: [{ code: String, label: String, _id: false }],
+    },
     needsInfoItems: { type: [{ label: String, status: String, resolved: Boolean, done: Boolean, _id: false }], default: undefined },
     priceRequest: {
       status: String,

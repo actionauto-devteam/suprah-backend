@@ -31,6 +31,11 @@ jest.mock('../../src/services/dealDesk/takeSalesperson', () => ({
   takeDealSalesperson: (...args: unknown[]) => mockTakeDealSalesperson(...args),
 }));
 
+jest.mock('../../src/services/dealDesk/ownerFallback', () => ({
+  ownerFromLead: jest.fn().mockResolvedValue(null),
+  ownerForLeadDeal: jest.fn().mockResolvedValue(null),
+}));
+
 import mongoose from 'mongoose';
 import { startDealForLead } from '../../src/services/dealDesk/fromLead';
 import { rolesFor, type Actor } from '../../src/services/dealDesk/access';
