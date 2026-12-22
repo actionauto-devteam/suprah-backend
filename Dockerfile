@@ -32,6 +32,8 @@ RUN npm install -g npm@11 && npm ci --omit=dev
 
 # Copy built files from builder
 COPY --from=builder /app/dist ./dist
+# Fillable HR PDFs used to seed default employee-document templates
+COPY --from=builder /app/src/assets ./dist/assets
 
 # Create upload directory (if API needs to access it)
 RUN mkdir -p /app/ftp-uploads && chmod 755 /app/ftp-uploads
