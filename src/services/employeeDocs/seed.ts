@@ -4,16 +4,18 @@ import { readBundledEmployeeDoc } from './assets';
 import { BUILTIN_TEMPLATES } from './builtinCatalog';
 import { labelExtractedFields } from './labeling';
 import { extractPdfFields } from './pdfExtract';
-import { putEmployeeDocFile, sha256Hex } from './storage';
+import { backfillTemplateScope, dealershipScopeFilter, resolveDealershipScope } from './scope';
+import { putEmployeeDocAtKey, sha256Hex, templatePdfKey } from './storage';
 
 export async function seedDefaultTemplates(organizationId: string, createdBy?: string) {
   const created = [];
   const existing = [];
+  const scope = await resolveDealershipScope(organizationId);
 
   for (const spec of BUILTIN_TEMPLATES) {
-    const found = await EmployeeDocumentTemplate.findOne({ organizationId, slug: spec.slug });
+    const found = await EmployeeDocumentTemplate.findOne({ ...dealershipScopeFilter(scope), slug: spec.slug });
     if (found) {
-      existing.push(found);
+      existing.push(await backfillTemplateScope(found, scope));
       continue;
     }
 
@@ -28,14 +30,19 @@ export async function seedDefaultTemplates(organizationId: string, createdBy?: s
       policySections: spec.policySections,
       builtIn: true,
     });
-    const storageKey = await putEmployeeDocFile(organizationId, 'templates', spec.slug, {
+    const templateId = new Types.ObjectId();
+    const storageKey = await putEmployeeDocAtKey(templatePdfKey(scope, String(templateId)), {
       buffer: bytes,
-      originalname: spec.filename,
+      originalname: `${templateId}.pdf`,
       mimetype: 'application/pdf',
     });
 
     const template = await EmployeeDocumentTemplate.create({
-      organizationId,
+      _id: templateId,
+      organizationId: scope.organizationId,
+      dealershipId: scope.dealershipId,
+      ownerId: scope.ownerId,
+      defaultReviewerIds: [],
       title: spec.title,
       slug: spec.slug,
       description: spec.description,
@@ -59,7 +66,10 @@ export async function seedDefaultTemplates(organizationId: string, createdBy?: s
 }
 
 export async function ensureDefaultTemplates(organizationId: string, createdBy?: string) {
-  const count = await EmployeeDocumentTemplate.countDocuments({ organizationId });
+  const scope = await resolveDealershipScope(organizationId);
+  const count = await EmployeeDocumentTemplate.countDocuments(dealershipScopeFilter(scope));
   if (count === 0) return seedDefaultTemplates(organizationId, createdBy);
-  return { created: [], existing: [], templates: await EmployeeDocumentTemplate.find({ organizationId }).sort({ title: 1 }) };
+  const templates = await EmployeeDocumentTemplate.find(dealershipScopeFilter(scope)).sort({ title: 1 });
+  for (const template of templates) await backfillTemplateScope(template, scope);
+  return { created: [], existing: [], templates };
 }

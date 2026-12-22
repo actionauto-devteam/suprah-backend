@@ -22,6 +22,8 @@ export interface ManagerCountersignRecord {
 
 export interface IEmployeeDocumentAssignment extends Document {
   organizationId: mongoose.Types.ObjectId;
+  dealershipId?: mongoose.Types.ObjectId;
+  ownerId?: mongoose.Types.ObjectId;
   templateId: mongoose.Types.ObjectId;
   templateVersion: number;
   templateTitle: string;
@@ -29,6 +31,7 @@ export interface IEmployeeDocumentAssignment extends Document {
   employeeName: string;
   employeeEmail: string;
   assignedBy: mongoose.Types.ObjectId;
+  authorizedReviewerIds: mongoose.Types.ObjectId[];
   dueDate?: Date;
   note?: string;
   status: AssignmentStatus;
@@ -52,6 +55,8 @@ export interface IEmployeeDocumentAssignment extends Document {
 const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>(
   {
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+    dealershipId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
+    ownerId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
     templateId: { type: Schema.Types.ObjectId, ref: 'EmployeeDocumentTemplate', required: true, index: true },
     templateVersion: { type: Number, required: true },
     templateTitle: { type: String, required: true },
@@ -59,6 +64,7 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
     employeeName: { type: String, required: true },
     employeeEmail: { type: String, required: true },
     assignedBy: { type: Schema.Types.ObjectId, ref: 'CrmUser', required: true },
+    authorizedReviewerIds: [{ type: Schema.Types.ObjectId, ref: 'CrmUser' }],
     dueDate: { type: Date },
     note: { type: String },
     status: { type: String, enum: ASSIGNMENT_STATUSES, default: 'assigned', index: true },
@@ -96,6 +102,9 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
 
 EmployeeDocumentAssignmentSchema.index({ organizationId: 1, employeeId: 1, status: 1 });
 EmployeeDocumentAssignmentSchema.index({ organizationId: 1, templateId: 1, status: 1 });
+EmployeeDocumentAssignmentSchema.index({ dealershipId: 1, employeeId: 1, status: 1 });
+EmployeeDocumentAssignmentSchema.index({ organizationId: 1, authorizedReviewerIds: 1 });
+EmployeeDocumentAssignmentSchema.index({ ownerId: 1, organizationId: 1 });
 
 const EmployeeDocumentAssignment = (mongoose.models.EmployeeDocumentAssignment
   || mongoose.model<IEmployeeDocumentAssignment>('EmployeeDocumentAssignment', EmployeeDocumentAssignmentSchema)) as mongoose.Model<IEmployeeDocumentAssignment>;

@@ -4,14 +4,38 @@ import CrmUser, { ICrmUser } from '../../models/CrmUser.model';
 import EmployeeDocumentAssignment, { IEmployeeDocumentAssignment } from '../../models/EmployeeDocumentAssignment.model';
 import EmployeeDocumentTemplate, { IEmployeeDocumentTemplate } from '../../models/EmployeeDocumentTemplate.model';
 import { ApiError } from '../../utils/ApiError';
-import { canAccessAssignment, isHrDocumentManager, requireCrmUser, requireHrDocumentManager } from './access';
+import {
+  canAccessAssignment,
+  canManageAssignment,
+  hasFullDealershipDocumentAccess,
+  requireCrmUser,
+  requireDealershipOwnerOrAdmin,
+  requireFullDealershipDocumentAccess,
+} from './access';
 import { writeEmployeeDocAudit } from './audit';
 import { canonicalFieldCatalog, labelExtractedFields } from './labeling';
 import { notifyEmployeeDocument } from './notify';
 import { decodeSignatureDataUrl, extractPdfFields } from './pdfExtract';
 import { fillAndCertifyPdf } from './pdfFill';
 import { ensureDefaultTemplates, seedDefaultTemplates } from './seed';
-import { getEmployeeDocBuffer, getEmployeeDocStream, putEmployeeDocFile, sha256Hex } from './storage';
+import {
+  backfillTemplateScope,
+  dealershipScopeFilter,
+  loadScopedAssignment,
+  loadScopedTemplate,
+  resolveDealershipScope,
+  storageKeyInScope,
+  DealershipScope,
+} from './scope';
+import {
+  getEmployeeDocBuffer,
+  getEmployeeDocStream,
+  putEmployeeDocAtKey,
+  sha256Hex,
+  signatureObjectKey,
+  signedPdfKey,
+  templatePdfKey,
+} from './storage';
 import {
   EmployeeDocumentField,
   TARGET_AUDIENCES,
@@ -41,11 +65,26 @@ function serializeTemplate(template: IEmployeeDocumentTemplate) {
   return {
     ...obj,
     id: String(template._id),
+    organizationId: String(template.organizationId),
+    dealershipId: String(template.dealershipId || template.organizationId),
+    ownerId: template.ownerId ? String(template.ownerId) : undefined,
+    defaultReviewerIds: (template.defaultReviewerIds || []).map((id) => String(id)),
     canonicalFields: canonicalFieldCatalog(template.fields || []),
   };
 }
 
-function serializeAssignment(
+async function loadReviewerProfiles(ids: Array<mongoose.Types.ObjectId | string>) {
+  const unique = [...new Set(ids.map((id) => String(id)).filter((id) => mongoose.isValidObjectId(id)))];
+  if (!unique.length) return [] as Array<{ id: string; name: string; email: string }>;
+  const users = await CrmUser.find({ _id: { $in: unique } }).select('fullName email');
+  const byId = new Map(users.map((user) => [String(user._id), user]));
+  return unique.map((id) => {
+    const user = byId.get(id);
+    return { id, name: user?.fullName || '', email: user?.email || '' };
+  });
+}
+
+async function serializeAssignment(
   assignment: IEmployeeDocumentAssignment,
   options: { includeSensitive?: boolean; fields?: EmployeeDocumentField[] } = {},
 ) {
@@ -56,9 +95,15 @@ function serializeAssignment(
   const values = options.includeSensitive && options.fields
     ? decryptAssignmentValues(options.fields, assignment.fieldValues, assignment.encryptedFieldValues)
     : { ...(assignment.fieldValues || {}) };
+  const authorizedReviewerIds = (assignment.authorizedReviewerIds || []).map((id) => String(id));
   return {
     ...obj,
     id: String(assignment._id),
+    organizationId: String(assignment.organizationId),
+    dealershipId: String(assignment.dealershipId || assignment.organizationId),
+    ownerId: assignment.ownerId ? String(assignment.ownerId) : undefined,
+    authorizedReviewerIds,
+    authorizedReviewers: await loadReviewerProfiles(authorizedReviewerIds),
     fieldValues: options.includeSensitive ? values : assignment.fieldValues,
     values: options.includeSensitive ? values : undefined,
     overdue: Boolean(
@@ -73,18 +118,119 @@ function slugify(title: string): string {
   return title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 80) || `template-${Date.now()}`;
 }
 
-async function loadTemplate(orgId: string, id: string) {
-  if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid template id');
-  const template = await EmployeeDocumentTemplate.findOne({ _id: id, organizationId: orgId });
-  if (!template) throw new ApiError(404, 'Template not found');
-  return template;
+async function scopeFor(user: ICrmUser): Promise<DealershipScope> {
+  return resolveDealershipScope(orgIdOf(user));
 }
 
-async function loadAssignment(orgId: string, id: string) {
-  if (!mongoose.isValidObjectId(id)) throw new ApiError(400, 'Invalid assignment id');
-  const assignment = await EmployeeDocumentAssignment.findOne({ _id: id, organizationId: orgId });
-  if (!assignment) throw new ApiError(404, 'Assignment not found');
-  return assignment;
+function parseIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((id) => String(id)).filter((id) => mongoose.isValidObjectId(id)))];
+}
+
+async function resolveSameDealershipReviewerIds(scope: DealershipScope, ids: string[]): Promise<mongoose.Types.ObjectId[]> {
+  if (!ids.length) return [];
+  const users = await CrmUser.find({
+    _id: { $in: ids },
+    organizationId: scope.organizationId,
+    isActive: true,
+  }).select('_id');
+  if (users.length !== ids.length) {
+    throw new ApiError(400, 'Reviewers must be active people in this dealership.');
+  }
+  return users.map((user) => user._id as mongoose.Types.ObjectId);
+}
+
+function mergeReviewerIds(...groups: Array<Array<mongoose.Types.ObjectId | string> | undefined>): mongoose.Types.ObjectId[] {
+  const ids = new Set<string>();
+  for (const group of groups) {
+    for (const id of group || []) {
+      if (id && mongoose.isValidObjectId(String(id))) ids.add(String(id));
+    }
+  }
+  return [...ids].map((id) => new mongoose.Types.ObjectId(id));
+}
+
+async function actorAccess(user: ICrmUser) {
+  const actor = requireCrmUser(user);
+  const scope = await scopeFor(actor);
+  const fullDealershipAccess = await hasFullDealershipDocumentAccess(actor);
+  return { actor, scope, fullDealershipAccess };
+}
+
+async function loadTemplateForActor(user: ICrmUser, id: string) {
+  const { actor, scope, fullDealershipAccess } = await actorAccess(user);
+  const template = await loadScopedTemplate(scope, id);
+  return { actor, scope, fullDealershipAccess, template };
+}
+
+async function loadAssignmentForActor(user: ICrmUser, id: string) {
+  const { actor, scope, fullDealershipAccess } = await actorAccess(user);
+  const assignment = await loadScopedAssignment(scope, id);
+  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
+  if (template) await backfillTemplateScope(template, scope);
+  return { actor, scope, fullDealershipAccess, assignment, template };
+}
+
+function assertCanViewAssignment(
+  actor: ICrmUser,
+  assignment: IEmployeeDocumentAssignment,
+  template: IEmployeeDocumentTemplate | null,
+  fullDealershipAccess: boolean,
+) {
+  if (!canAccessAssignment(actor, assignment, {
+    fullDealershipAccess,
+    templateDefaultReviewerIds: template?.defaultReviewerIds || [],
+  })) {
+    throw new ApiError(403, 'You cannot view this assignment.');
+  }
+}
+
+function assertCanManageAssignment(
+  actor: ICrmUser,
+  assignment: IEmployeeDocumentAssignment,
+  template: IEmployeeDocumentTemplate | null,
+  fullDealershipAccess: boolean,
+) {
+  if (!canManageAssignment(actor, assignment, {
+    fullDealershipAccess,
+    templateDefaultReviewerIds: template?.defaultReviewerIds || [],
+  })) {
+    throw new ApiError(403, 'You cannot manage this assignment.');
+  }
+}
+
+function assertStorageKey(scope: DealershipScope, key: string | undefined, missingMessage: string) {
+  if (!key) throw new ApiError(404, missingMessage);
+  if (!storageKeyInScope(key, scope)) {
+    throw new ApiError(403, 'You cannot access documents from another dealership.');
+  }
+  return key;
+}
+
+async function assignmentVisibilityFilter(
+  actor: ICrmUser,
+  scope: DealershipScope,
+  fullDealershipAccess: boolean,
+): Promise<Record<string, unknown>> {
+  const tenant = dealershipScopeFilter(scope);
+  if (fullDealershipAccess) return tenant;
+  const reviewerTemplates = await EmployeeDocumentTemplate.find({
+    ...dealershipScopeFilter(scope),
+    defaultReviewerIds: actor._id,
+  }).select('_id');
+  return {
+    $and: [
+      tenant,
+      {
+        $or: [
+          { employeeId: actor._id },
+          { assignedBy: actor._id },
+          { authorizedReviewerIds: actor._id },
+          { templateId: { $in: reviewerTemplates.map((template) => template._id) } },
+        ],
+      },
+    ],
+  };
 }
 
 function prefillFor(user: ICrmUser) {
@@ -102,21 +248,25 @@ function prefillFor(user: ICrmUser) {
 }
 
 export async function listTemplates(user: ICrmUser) {
-  const actor = requireHrDocumentManager(user);
+  const actor = await requireFullDealershipDocumentAccess(user);
+  const scope = await scopeFor(actor);
   await ensureDefaultTemplates(orgIdOf(actor), String(actor._id));
-  const templates = await EmployeeDocumentTemplate.find({ organizationId: actor.organizationId }).sort({ title: 1 });
+  const templates = await EmployeeDocumentTemplate.find(dealershipScopeFilter(scope)).sort({ title: 1 });
+  for (const template of templates) await backfillTemplateScope(template, scope);
   return templates.map(serializeTemplate);
 }
 
 export async function seedTemplates(user: ICrmUser) {
-  const actor = requireHrDocumentManager(user);
+  const actor = await requireFullDealershipDocumentAccess(user);
+  const scope = await scopeFor(actor);
   const result = await seedDefaultTemplates(orgIdOf(actor), String(actor._id));
-  const templates = await EmployeeDocumentTemplate.find({ organizationId: actor.organizationId }).sort({ title: 1 });
+  const templates = await EmployeeDocumentTemplate.find(dealershipScopeFilter(scope)).sort({ title: 1 });
   return { createdCount: result.created.length, templates: templates.map(serializeTemplate) };
 }
 
 export async function createTemplate(user: ICrmUser, file: Express.Multer.File | undefined, body: Record<string, any>) {
-  const actor = requireHrDocumentManager(user);
+  const actor = await requireFullDealershipDocumentAccess(user);
+  const scope = await scopeFor(actor);
   if (!file?.buffer) throw new ApiError(400, 'Upload a fillable PDF as multipart field "file".');
   if (file.mimetype !== 'application/pdf' && !file.originalname.toLowerCase().endsWith('.pdf')) {
     throw new ApiError(400, 'Only PDF templates can be uploaded.');
@@ -127,18 +277,24 @@ export async function createTemplate(user: ICrmUser, file: Express.Multer.File |
   const slugBase = slugify(String(body.slug || title));
   let slug = slugBase;
   let n = 2;
-  while (await EmployeeDocumentTemplate.exists({ organizationId: actor.organizationId, slug })) {
+  while (await EmployeeDocumentTemplate.exists({ ...dealershipScopeFilter(scope), slug })) {
     slug = `${slugBase}-${n}`;
     n += 1;
   }
   const fields = labelExtractedFields(extracted.fields, { builtIn: false });
-  const storageKey = await putEmployeeDocFile(orgIdOf(actor), 'templates', slug, {
+  const defaultReviewerIds = await resolveSameDealershipReviewerIds(scope, parseIdList(body.defaultReviewerIds));
+  const templateId = new mongoose.Types.ObjectId();
+  const storageKey = await putEmployeeDocAtKey(templatePdfKey(scope, String(templateId)), {
     buffer: file.buffer,
-    originalname: file.originalname || `${slug}.pdf`,
+    originalname: `${templateId}.pdf`,
     mimetype: 'application/pdf',
   });
   const template = await EmployeeDocumentTemplate.create({
+    _id: templateId,
     organizationId: actor.organizationId,
+    dealershipId: scope.dealershipId,
+    ownerId: scope.ownerId,
+    defaultReviewerIds,
     title,
     slug,
     description: String(body.description || ''),
@@ -166,8 +322,9 @@ export async function createTemplate(user: ICrmUser, file: Express.Multer.File |
 }
 
 export async function updateTemplate(user: ICrmUser, id: string, body: Record<string, any>) {
-  const actor = requireHrDocumentManager(user);
-  const template = await loadTemplate(orgIdOf(actor), id);
+  const actor = await requireFullDealershipDocumentAccess(user);
+  const scope = await scopeFor(actor);
+  const template = await loadScopedTemplate(scope, id);
   if (typeof body.title === 'string' && body.title.trim()) template.title = body.title.trim();
   if (typeof body.description === 'string') template.description = body.description;
   if (TEMPLATE_CATEGORIES.includes(body.category)) template.category = body.category;
@@ -175,6 +332,9 @@ export async function updateTemplate(user: ICrmUser, id: string, body: Record<st
   if (typeof body.requiresCountersign === 'boolean') template.requiresCountersign = body.requiresCountersign;
   if (typeof body.isActive === 'boolean') template.isActive = body.isActive;
   if (Array.isArray(body.policySections)) template.policySections = body.policySections;
+  if (Array.isArray(body.defaultReviewerIds)) {
+    template.defaultReviewerIds = await resolveSameDealershipReviewerIds(scope, parseIdList(body.defaultReviewerIds));
+  }
   if (Array.isArray(body.fields)) {
     const fields = template.fields as EmployeeDocumentField[];
     const byName = new Map(fields.map((field) => [field.name, field]));
@@ -203,8 +363,9 @@ export async function updateTemplate(user: ICrmUser, id: string, body: Record<st
 }
 
 export async function archiveTemplate(user: ICrmUser, id: string) {
-  const actor = requireHrDocumentManager(user);
-  const template = await loadTemplate(orgIdOf(actor), id);
+  const actor = await requireFullDealershipDocumentAccess(user);
+  const scope = await scopeFor(actor);
+  const template = await loadScopedTemplate(scope, id);
   template.isActive = false;
   await template.save();
   await writeEmployeeDocAudit({
@@ -218,26 +379,40 @@ export async function archiveTemplate(user: ICrmUser, id: string) {
 }
 
 export async function streamTemplatePdf(user: ICrmUser, id: string) {
-  const actor = requireCrmUser(user);
-  const template = await loadTemplate(orgIdOf(actor), id);
-  if (!template.isActive && !isHrDocumentManager(actor)) throw new ApiError(404, 'Template not found');
-  const streamed = await getEmployeeDocStream(template.storageKey);
+  const { actor, scope, fullDealershipAccess, template } = await loadTemplateForActor(user, id);
+  if (!fullDealershipAccess) {
+    const assignment = await EmployeeDocumentAssignment.findOne({
+      ...dealershipScopeFilter(scope),
+      templateId: template._id,
+      $or: [
+        { employeeId: actor._id },
+        { assignedBy: actor._id },
+        { authorizedReviewerIds: actor._id },
+      ],
+    });
+    const defaultReviewer = (template.defaultReviewerIds || []).some((reviewerId) => String(reviewerId) === String(actor._id));
+    if (!assignment && !defaultReviewer) throw new ApiError(403, 'You cannot download this template.');
+  }
+  if (!template.isActive && !fullDealershipAccess) throw new ApiError(404, 'Template not found');
+  const key = assertStorageKey(scope, template.storageKey, 'Template PDF not found');
+  const streamed = await getEmployeeDocStream(key);
   if (!streamed) throw new ApiError(404, 'Template PDF not found');
   return { template, ...streamed };
 }
 
 export async function listAssignments(user: ICrmUser, query: Record<string, any>) {
-  const actor = requireHrDocumentManager(user);
-  const filter: Record<string, any> = { organizationId: actor.organizationId };
-  if (query.status) filter.status = query.status;
-  if (query.employeeId && mongoose.isValidObjectId(query.employeeId)) filter.employeeId = query.employeeId;
-  if (query.templateId && mongoose.isValidObjectId(query.templateId)) filter.templateId = query.templateId;
+  const { actor, scope, fullDealershipAccess } = await actorAccess(user);
+  const visibility = await assignmentVisibilityFilter(actor, scope, fullDealershipAccess);
+  const filter: Record<string, any> = { $and: [visibility] };
+  if (query.status) filter.$and.push({ status: query.status });
+  if (query.employeeId && mongoose.isValidObjectId(query.employeeId)) filter.$and.push({ employeeId: query.employeeId });
+  if (query.templateId && mongoose.isValidObjectId(query.templateId)) filter.$and.push({ templateId: query.templateId });
   if (query.search) {
     const rx = new RegExp(String(query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    filter.$or = [{ employeeName: rx }, { employeeEmail: rx }, { templateTitle: rx }];
+    filter.$and.push({ $or: [{ employeeName: rx }, { employeeEmail: rx }, { templateTitle: rx }] });
   }
   const assignments = await EmployeeDocumentAssignment.find(filter).sort({ createdAt: -1 }).limit(500);
-  const all = await EmployeeDocumentAssignment.find({ organizationId: actor.organizationId }).select('status dueDate');
+  const all = await EmployeeDocumentAssignment.find(visibility).select('status dueDate');
   const stats = {
     total: all.length,
     assigned: all.filter((item) => item.status === 'assigned').length,
@@ -246,12 +421,16 @@ export async function listAssignments(user: ICrmUser, query: Record<string, any>
     completed: all.filter((item) => item.status === 'completed').length,
     overdue: all.filter((item) => item.dueDate && item.dueDate.getTime() < Date.now() && !['completed', 'voided'].includes(item.status)).length,
   };
-  return { assignments: assignments.map((item) => serializeAssignment(item)), stats };
+  return {
+    assignments: await Promise.all(assignments.map((item) => serializeAssignment(item))),
+    stats,
+  };
 }
 
 export async function createAssignments(user: ICrmUser, body: Record<string, any>) {
-  const actor = requireHrDocumentManager(user);
-  const template = await loadTemplate(orgIdOf(actor), String(body.templateId || ''));
+  const actor = await requireFullDealershipDocumentAccess(user);
+  const scope = await scopeFor(actor);
+  const template = await loadScopedTemplate(scope, String(body.templateId || ''));
   if (!template.isActive) throw new ApiError(400, 'That template is archived.');
 
   const query: Record<string, any> = {
@@ -270,10 +449,19 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
   const employees = await CrmUser.find(query);
   if (!employees.length) throw new ApiError(400, 'No matching active employees were found.');
 
+  const requestedReviewers = await resolveSameDealershipReviewerIds(scope, parseIdList(body.authorizedReviewerIds));
+  const authorizedReviewerIds = mergeReviewerIds(
+    template.defaultReviewerIds,
+    requestedReviewers,
+    [actor._id],
+  );
+
   const created = [];
   for (const employee of employees) {
     const assignment = await EmployeeDocumentAssignment.create({
       organizationId: actor.organizationId,
+      dealershipId: scope.dealershipId,
+      ownerId: scope.ownerId,
       templateId: template._id,
       templateVersion: template.version,
       templateTitle: template.title,
@@ -281,6 +469,7 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
       employeeName: employee.fullName,
       employeeEmail: employee.email,
       assignedBy: actor._id,
+      authorizedReviewerIds,
       dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
       note: body.note,
       status: 'assigned',
@@ -305,29 +494,51 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
     changes: { createdCount: created.length },
   });
 
-  return { assignments: created.map((item) => serializeAssignment(item)), createdCount: created.length };
+  return {
+    assignments: await Promise.all(created.map((item) => serializeAssignment(item))),
+    createdCount: created.length,
+  };
+}
+
+export async function updateAssignmentAccess(user: ICrmUser, id: string, body: Record<string, any>) {
+  const actor = await requireDealershipOwnerOrAdmin(user);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, id);
+  if (!Array.isArray(body.authorizedReviewerIds)) {
+    throw new ApiError(400, 'authorizedReviewerIds must be an array.');
+  }
+  assignment.authorizedReviewerIds = await resolveSameDealershipReviewerIds(scope, parseIdList(body.authorizedReviewerIds));
+  await assignment.save();
+  await writeEmployeeDocAudit({
+    entityId: String(assignment._id),
+    action: 'UPDATE',
+    reason: `${actor.fullName} updated reviewers for ${assignment.templateTitle}`,
+    performedBy: String(actor._id),
+    organizationId: orgIdOf(actor),
+    changes: { authorizedReviewerIds: assignment.authorizedReviewerIds.map((reviewerId) => String(reviewerId)) },
+  });
+  return serializeAssignment(assignment);
 }
 
 export async function listMyAssignments(user: ICrmUser) {
   const actor = requireCrmUser(user);
+  const scope = await scopeFor(actor);
   const assignments = await EmployeeDocumentAssignment.find({
-    organizationId: actor.organizationId,
+    ...dealershipScopeFilter(scope),
     employeeId: actor._id,
   }).sort({ createdAt: -1 });
-  return assignments.map((item) => serializeAssignment(item));
+  return Promise.all(assignments.map((item) => serializeAssignment(item)));
 }
 
 export async function getAssignmentDetail(user: ICrmUser, id: string) {
-  const actor = requireCrmUser(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
-  if (!canAccessAssignment(actor, assignment)) throw new ApiError(403, 'You cannot view this assignment.');
-  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
+  const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanViewAssignment(actor, assignment, template, fullDealershipAccess);
   if (!template) throw new ApiError(404, 'Template not found');
   assignment.lastViewedAt = new Date();
   await assignment.save();
   const employee = await CrmUser.findById(assignment.employeeId);
   return {
-    assignment: serializeAssignment(assignment, { includeSensitive: true, fields: template.fields }),
+    assignment: await serializeAssignment(assignment, { includeSensitive: true, fields: template.fields }),
     template: serializeTemplate(template),
     prefill: employee ? prefillFor(employee) : prefillFor(actor),
   };
@@ -368,7 +579,8 @@ async function saveDraftInternal(
 
 export async function saveDraft(user: ICrmUser, id: string, body: Record<string, any>) {
   const actor = requireCrmUser(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, id);
   const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
   if (!template) throw new ApiError(404, 'Template not found');
   await saveDraftInternal(actor, assignment, template, body, false);
@@ -411,7 +623,8 @@ async function rebuildSignedPdf(
 
 export async function submitAssignment(user: ICrmUser, id: string, body: Record<string, any>, req: Request) {
   const actor = requireCrmUser(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, id);
   if (String(assignment.employeeId) !== String(actor._id)) {
     throw new ApiError(403, 'Only the assigned employee can submit this document.');
   }
@@ -436,12 +649,10 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
     throw new ApiError(400, `Fill required fields: ${missing.slice(0, 8).map((field) => field.label).join(', ')}`);
   }
 
-  const signatureKey = await putEmployeeDocFile(orgIdOf(actor), 'signatures', String(assignment._id), {
-    buffer: png,
-    originalname: 'employee-signature.png',
-    mimetype: 'image/png',
-  });
-  assignment.employeeSignatureStorageKey = signatureKey;
+  assignment.employeeSignatureStorageKey = await putEmployeeDocAtKey(
+    signatureObjectKey(scope, String(assignment.employeeId), String(assignment._id), 'employee'),
+    { buffer: png, originalname: 'employee-signature.png', mimetype: 'image/png' },
+  );
   assignment.employeeSignature = {
     signerName,
     signerEmail: actor.email,
@@ -453,11 +664,10 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
   };
 
   const filled = await rebuildSignedPdf(assignment, template, merged, png);
-  assignment.signedPdfStorageKey = await putEmployeeDocFile(orgIdOf(actor), 'assignments', String(assignment._id), {
-    buffer: filled.bytes,
-    originalname: 'signed.pdf',
-    mimetype: 'application/pdf',
-  });
+  assignment.signedPdfStorageKey = await putEmployeeDocAtKey(
+    signedPdfKey(scope, String(assignment.employeeId), String(assignment._id)),
+    { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
+  );
   assignment.signedPdfSha256 = filled.sha256;
   assignment.status = template.requiresCountersign ? 'submitted' : 'completed';
   await assignment.save();
@@ -475,10 +685,9 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
 }
 
 export async function countersignAssignment(user: ICrmUser, id: string, body: Record<string, any>, req: Request) {
-  const actor = requireHrDocumentManager(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
+  const { actor, scope, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
   if (assignment.status !== 'submitted') throw new ApiError(400, 'Only submitted documents can be countersigned.');
-  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
   if (!template) throw new ApiError(404, 'Template not found');
   let png: Buffer;
   try {
@@ -486,12 +695,10 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
   } catch (error) {
     throw new ApiError(400, error instanceof Error ? error.message : 'Invalid signature');
   }
-  const managerKey = await putEmployeeDocFile(orgIdOf(actor), 'signatures', String(assignment._id), {
-    buffer: png,
-    originalname: 'manager-signature.png',
-    mimetype: 'image/png',
-  });
-  assignment.managerSignatureStorageKey = managerKey;
+  assignment.managerSignatureStorageKey = await putEmployeeDocAtKey(
+    signatureObjectKey(scope, String(assignment.employeeId), String(assignment._id), 'manager'),
+    { buffer: png, originalname: 'manager-signature.png', mimetype: 'image/png' },
+  );
   assignment.managerCountersign = {
     signerId: actor._id,
     signerName: String(body.signerName || actor.fullName),
@@ -506,11 +713,10 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     ? await getEmployeeDocBuffer(assignment.employeeSignatureStorageKey)
     : undefined;
   const filled = await rebuildSignedPdf(assignment, template, values, employeePng, png);
-  assignment.signedPdfStorageKey = await putEmployeeDocFile(orgIdOf(actor), 'assignments', String(assignment._id), {
-    buffer: filled.bytes,
-    originalname: 'signed.pdf',
-    mimetype: 'application/pdf',
-  });
+  assignment.signedPdfStorageKey = await putEmployeeDocAtKey(
+    signedPdfKey(scope, String(assignment.employeeId), String(assignment._id)),
+    { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
+  );
   assignment.signedPdfSha256 = filled.sha256;
   assignment.status = 'completed';
   await assignment.save();
@@ -535,8 +741,8 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
 }
 
 export async function voidAssignment(user: ICrmUser, id: string, reason?: string) {
-  const actor = requireHrDocumentManager(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
+  const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
   assignment.status = 'voided';
   assignment.voidReason = reason;
   await assignment.save();
@@ -551,8 +757,8 @@ export async function voidAssignment(user: ICrmUser, id: string, reason?: string
 }
 
 export async function remindAssignment(user: ICrmUser, id: string) {
-  const actor = requireHrDocumentManager(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
+  const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
   if (['completed', 'voided'].includes(assignment.status)) {
     throw new ApiError(400, 'Completed or voided documents do not need a reminder.');
   }
@@ -570,14 +776,20 @@ export async function remindAssignment(user: ICrmUser, id: string) {
 }
 
 export async function streamAssignmentPdf(user: ICrmUser, id: string, kind: string) {
-  const actor = requireCrmUser(user);
-  const assignment = await loadAssignment(orgIdOf(actor), id);
-  if (!canAccessAssignment(actor, assignment)) throw new ApiError(403, 'You cannot download this document.');
-  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
+  const { actor, scope, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  if (!canAccessAssignment(actor, assignment, {
+    fullDealershipAccess,
+    templateDefaultReviewerIds: template?.defaultReviewerIds || [],
+  })) {
+    throw new ApiError(403, 'You cannot download this document.');
+  }
   if (!template) throw new ApiError(404, 'Template not found');
   const wantSigned = kind === 'signed';
-  const key = wantSigned ? assignment.signedPdfStorageKey : template.storageKey;
-  if (!key) throw new ApiError(404, wantSigned ? 'Signed PDF is not available yet.' : 'Template PDF not found');
+  const key = assertStorageKey(
+    scope,
+    wantSigned ? assignment.signedPdfStorageKey : template.storageKey,
+    wantSigned ? 'Signed PDF is not available yet.' : 'Template PDF not found',
+  );
   const streamed = await getEmployeeDocStream(key);
   if (!streamed) throw new ApiError(404, 'PDF not found');
   await writeEmployeeDocAudit({

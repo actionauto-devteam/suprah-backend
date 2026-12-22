@@ -10,6 +10,9 @@ import {
 
 export interface IEmployeeDocumentTemplate extends Document {
   organizationId: mongoose.Types.ObjectId;
+  dealershipId?: mongoose.Types.ObjectId;
+  ownerId?: mongoose.Types.ObjectId;
+  defaultReviewerIds: mongoose.Types.ObjectId[];
   title: string;
   slug: string;
   description: string;
@@ -66,6 +69,9 @@ const PolicySectionSchema = new Schema<PolicySection>(
 const EmployeeDocumentTemplateSchema = new Schema<IEmployeeDocumentTemplate>(
   {
     organizationId: { type: Schema.Types.ObjectId, ref: 'Organization', required: true, index: true },
+    dealershipId: { type: Schema.Types.ObjectId, ref: 'Organization', index: true },
+    ownerId: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    defaultReviewerIds: [{ type: Schema.Types.ObjectId, ref: 'CrmUser' }],
     title: { type: String, required: true, trim: true },
     slug: { type: String, required: true, trim: true },
     description: { type: String, default: '' },
@@ -86,6 +92,8 @@ const EmployeeDocumentTemplateSchema = new Schema<IEmployeeDocumentTemplate>(
 );
 
 EmployeeDocumentTemplateSchema.index({ organizationId: 1, slug: 1 }, { unique: true });
+EmployeeDocumentTemplateSchema.index({ dealershipId: 1, slug: 1 });
+EmployeeDocumentTemplateSchema.index({ ownerId: 1, organizationId: 1 });
 
 const EmployeeDocumentTemplate = (mongoose.models.EmployeeDocumentTemplate
   || mongoose.model<IEmployeeDocumentTemplate>('EmployeeDocumentTemplate', EmployeeDocumentTemplateSchema)) as mongoose.Model<IEmployeeDocumentTemplate>;
