@@ -71,7 +71,7 @@ import { submitProblems } from '../services/dealDesk/submit';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
-import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes } from '../services/dealDesk/pipeline';
+import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes, previewBuilderRun } from '../services/dealDesk/pipeline';
 import { getQueueMetrics, MetricsRange } from '../services/dealDesk/metrics';
 import { toDealDetail, toDealSummary, toMessageDTO } from '../services/dealDesk/serialize';
 import { duplicateStockWarningEnabled, normalizeStockNumber, updateChangesStock } from '../services/dealDesk/duplicateStock';
@@ -1029,8 +1029,15 @@ export const returnToQueue = asyncHandler(async (req: Request, res: Response) =>
 export const analyzeDealHandler = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
-  const updated = await startAnalysis(String(deal._id), actor);
-  ok(res, { deal: toDealDetail(updated) }, 'Deal Builder started', 202);
+  try {
+    const preview = previewBuilderRun(deal);
+    const updated = await startAnalysis(String(deal._id), actor);
+    ok(res, { deal: toDealDetail(updated), missing: preview.missing, assumptions: preview.assumptions }, 'Deal Builder started', 202);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    const { builderFatalMessage } = await import('../services/dealDesk/builderRun');
+    throw new ApiError(503, builderFatalMessage(err).message);
+  }
 });
 
 export const requestInfo = asyncHandler(async (req: Request, res: Response) => {

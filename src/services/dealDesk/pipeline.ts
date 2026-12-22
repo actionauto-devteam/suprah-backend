@@ -29,6 +29,15 @@ import { emitToUser } from './realtime';
 import { decorateAnalysisWithTrackRecord } from './approvalAccuracy.service';
 import { applyFundingNotes, selectedLenderWithPoi } from './fundingNotes';
 import { syncDealLocalityTax } from './localityTax';
+import {
+  BUILDER_TIMEOUT_MS,
+  BuilderRunError,
+  builderFatalMessage,
+  collectBuilderMissing,
+  logBuilderRun,
+  previewBuilderRun,
+  withTimeout,
+} from './builderRun';
 
 const running = new Set<string>();
 /** True while this server process is running the Deal Builder for the deal. */
@@ -109,33 +118,72 @@ function setPath(obj: any, path: string, value: unknown) {
 
 export async function startAnalysis(dealId: string, actor: Actor, opts?: { automatic?: boolean }) {
   const deal = await DealDeskDeal.findById(dealId);
-  if (!deal || (!opts?.automatic && String(deal.organizationId) !== actor.orgId)) throw new ApiError(404, 'Deal not found');
+  if (!deal || (!opts?.automatic && String(deal.organizationId) !== actor.orgId)) {
+    logBuilderRun({ dealId, outcome: 'rejected', missingFields: [], errorCode: 'DEAL_NOT_FOUND', durationMs: 0 });
+    throw new ApiError(404, 'Deal not found');
+  }
+  if (deal.stage === 'processing' || running.has(dealId)) {
+    logBuilderRun({ dealId, outcome: 'rejected', missingFields: collectBuilderMissing(deal).map((item) => item.field), errorCode: 'BUILDER_RUNNING', durationMs: 0 });
+    throw new ApiError(409, 'The Deal Builder is already running on this deal.');
+  }
+  if (deal.stage === 'needs_info') {
+    logBuilderRun({ dealId, outcome: 'rejected', missingFields: collectBuilderMissing(deal).map((item) => item.field), errorCode: 'NEEDS_INFO', durationMs: 0 });
+    throw new ApiError(409, 'This deal is waiting on more info. Move it back to In review before running the Deal Builder.');
+  }
   if (!['picked_up', 'structured'].includes(deal.stage)) {
+    logBuilderRun({ dealId, outcome: 'rejected', missingFields: collectBuilderMissing(deal).map((item) => item.field), errorCode: 'NOT_PICKED_UP', durationMs: 0 });
     throw new ApiError(409, 'Pick up the deal before running the Deal Builder.');
   }
-  if (running.has(dealId)) throw new ApiError(409, 'The Deal Builder is already running on this deal.');
 
   const stageActor = opts?.automatic ? { ...actor, id: 'auto', name: 'Auto', orgId: String(deal.organizationId) } : actor;
-  const processing = await transition(deal, 'processing', stageActor, {
-    action: opts?.automatic ? 'auto_analysis_started' : 'analysis_started',
-    systemMessage: opts?.automatic ? 'System: Auto started the Deal Builder.' : `System: ${actor.name} started the Deal Builder.`,
-  });
+  let processing;
+  try {
+    processing = await transition(deal, 'processing', stageActor, {
+      action: opts?.automatic ? 'auto_analysis_started' : 'analysis_started',
+      systemMessage: opts?.automatic ? 'System: Auto started the Deal Builder.' : `System: ${actor.name} started the Deal Builder.`,
+    });
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    const fatal = builderFatalMessage(err);
+    throw new ApiError(409, fatal.message);
+  }
 
+  const startedAt = Date.now();
   running.add(dealId);
   setImmediate(() => {
-    runPipeline(dealId, actor)
+    withTimeout(
+      runPipeline(dealId, actor),
+      BUILDER_TIMEOUT_MS,
+      'Deal Builder took too long to finish. The deal is back in review. Try running it again.',
+    )
+      .then((outcome) => {
+        logBuilderRun({
+          dealId,
+          outcome: outcome?.outcome || 'priced',
+          missingFields: outcome?.missingFields || [],
+          durationMs: Date.now() - startedAt,
+        });
+      })
       .catch(async (err) => {
-        console.error('[deal-desk] pipeline failed', err);
+        const fatal = builderFatalMessage(err);
+        console.error('[deal-desk] pipeline failed', fatal.code, err);
+        logBuilderRun({
+          dealId,
+          outcome: fatal.code === 'BUILDER_TIMEOUT' ? 'timeout' : 'failed',
+          missingFields: collectBuilderMissing(deal).map((item) => item.field),
+          errorCode: fatal.code,
+          durationMs: Date.now() - startedAt,
+        });
         const fresh = await DealDeskDeal.findById(dealId);
         if (fresh?.stage === 'processing') {
           await transition(fresh, 'picked_up', null, {
             action: 'analysis_failed',
-            meta: { error: String(err?.message || err).slice(0, 300) },
-            systemMessage: `The Deal Builder hit an error and stopped. The deal is back in review. (${String(err?.message || err).slice(0, 180)})`,
+            meta: { error: fatal.message, errorCode: fatal.code },
+            systemMessage: /back in review/i.test(fatal.message) ? fatal.message : `${fatal.message} The deal is back in review.`,
             quietConflict: true,
           });
           const { noteBuilderFailed } = await import('./autoAdvance');
-          await noteBuilderFailed(dealId, err).catch(() => {});
+          await noteBuilderFailed(dealId, new Error(fatal.message)).catch(() => {});
         }
       })
       .finally(() => running.delete(dealId));
@@ -144,13 +192,25 @@ export async function startAnalysis(dealId: string, actor: Actor, opts?: { autom
   return processing;
 }
 
-async function runPipeline(dealId: string, actor: Actor) {
+export { previewBuilderRun };
+
+async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'priced' | 'priced_with_gaps' | 'held' | 'no_lender'; missingFields: string[] } | void> {
   const deal = await DealDeskDeal.findById(dealId).lean();
   if (!deal) return;
   const orgId = String(deal.organizationId);
-  const settings = await getSettings(orgId);
+  let settings;
+  try {
+    settings = await getSettings(orgId);
+  } catch (err) {
+    throw new BuilderRunError('BUILDER_SETTINGS', 'Deal Builder could not load store settings. The deal is back in review. Try again in a moment.');
+  }
   const working: any = JSON.parse(JSON.stringify(deal));
-  const taxChanged = syncDealLocalityTax(working, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity });
+  let taxChanged = false;
+  try {
+    taxChanged = syncDealLocalityTax(working, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity });
+  } catch (err) {
+    console.error('[deal-desk] locality tax lookup failed — continuing with the entered tax rate', err);
+  }
   const progress = (step: string) => {
     if (actor?.id && /^[a-f0-9]{24}$/i.test(actor.id)) emitToUser(actor.id, 'deal:progress', { dealId, step });
   };
@@ -183,17 +243,32 @@ async function runPipeline(dealId: string, actor: Actor) {
 
   /* 3–5 — rules engine + lender matrix */
   progress('analyze');
-  const lenders = await attachStoredEligibilityRules(
-    deal.organizationId,
-    await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean(),
-  );
-  const result = analyzeDeal(working, lenders as any, {
-    defaultTaxRate: settings.defaultTaxRate,
-    defaultDocFee: settings.defaultDocFee,
-    maxRateMarkup: settings.maxRateMarkup,
-    dealershipState: settings.dealershipState || 'UT',
-    staleDays: settings.lenderRuleStaleDays || 90,
-  });
+  let storedLenders: any[] = [];
+  try {
+    storedLenders = await DealDeskLender.find({ organizationId: deal.organizationId, active: true }).lean();
+  } catch (err) {
+    throw new BuilderRunError('BUILDER_DB', 'Deal Builder could not load the lender list. The deal is back in review. Try again in a moment.');
+  }
+  let lenders = storedLenders;
+  try {
+    lenders = await attachStoredEligibilityRules(deal.organizationId, storedLenders);
+  } catch (err) {
+    console.error('[deal-desk] lender rules lookup failed — pricing without saved rules', err);
+    lenders = storedLenders;
+  }
+  let result;
+  try {
+    result = analyzeDeal(working, lenders as any, {
+      defaultTaxRate: settings.defaultTaxRate,
+      defaultDocFee: settings.defaultDocFee,
+      maxRateMarkup: settings.maxRateMarkup,
+      dealershipState: settings.dealershipState || 'UT',
+      staleDays: settings.lenderRuleStaleDays || 90,
+    });
+  } catch (err) {
+    console.error('[deal-desk] analyzeDeal failed', err);
+    throw new BuilderRunError('BUILDER_ANALYZE', 'Deal Builder could not price this deal from the numbers on the worksheet. Check the sale price and lender setup, then try again.');
+  }
   for (const c of conflicts) result.flags.push({ level: 'warn', code: 'doc_conflict', message: c });
   if (conflicts.length) result.readiness = Math.max(0, result.readiness - conflicts.length * 8);
   const tracked = applyFundingNotes(await decorateAnalysisWithTrackRecord(orgId, result), {
@@ -274,7 +349,7 @@ async function runPipeline(dealId: string, actor: Actor) {
       await noteBuilderHeld(String(held._id)).catch(() => {});
     }
     progress('done');
-    return;
+    return { outcome: 'held', missingFields: (tracked.missing || []).map((item) => item.field) };
   }
   const structured = await transition(fresh, returnStage, null, {
     set: {
@@ -301,6 +376,13 @@ async function runPipeline(dealId: string, actor: Actor) {
     invalidateTurnCarsCache(dealId);
     await maybeComputeTurnCarsAfterBuilder(structured).catch((err) => console.error('[deal-desk] turn cars after structure failed', (err as any)?.message || err));
   }
+  const missingFields = (tracked.missing || []).map((item) => item.field);
+  const finance = !isCashDeal(pendingDeal) && !isPurchaseContract(pendingDeal);
+  const noLender = finance && !(lenderMatches || []).some((match) => match.fit !== 'fail');
+  return {
+    outcome: noLender ? 'no_lender' : missingFields.length ? 'priced_with_gaps' : 'priced',
+    missingFields,
+  };
 }
 
 /**

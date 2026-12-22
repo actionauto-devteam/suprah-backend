@@ -320,6 +320,9 @@ export interface IDealDeskDeal extends Document {
     aiSummary?: string;
     aiProvider?: string;
     extraction?: Record<string, unknown>;
+    missing?: { field: string; label: string; why: string }[];
+    assumptions?: { field: string; label: string; value: string | number; why: string }[];
+    lenderReasons?: { name: string; fit?: string; reasons: string[] }[];
   };
   lenderMatches: IDealLenderMatch[];
   /** Lenders that hard-failed eligibility. Absent when the rules flag is off. */
@@ -852,6 +855,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       aiSummary: String,
       aiProvider: String,
       extraction: Schema.Types.Mixed,
+      missing: { type: [{ field: String, label: String, why: String, _id: false }], default: undefined },
+      assumptions: { type: [{ field: String, label: String, value: Schema.Types.Mixed, why: String, _id: false }], default: undefined },
+      lenderReasons: { type: [{ name: String, fit: String, reasons: [String], _id: false }], default: undefined },
     },
     lenderMatches: { type: [LenderMatchSchema], default: [] },
     doesntQualify: { type: [LenderMatchSchema], default: undefined },
