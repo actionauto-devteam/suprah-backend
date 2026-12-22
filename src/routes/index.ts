@@ -128,6 +128,8 @@ import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 import repoUpdateRoute from "./repoUpdate.route";
 import employeeDocumentsRoute from "./employeeDocuments.routes";
 import employeeDocumentsPublicRoute from "./employeeDocumentsPublic.routes";
+import teamShiftsRoute from "./teamShifts.routes";
+import timeOffRoute from "./timeOff.routes";
 
 
 const router = express.Router();
@@ -406,6 +408,15 @@ const defaultRoutes = [
   {
     path: "/crm/hr/documents",
     route: employeeDocumentsRoute,
+  },
+  // Team shifts, days off, and time-off requests. Must stay ABOVE "/crm".
+  {
+    path: "/crm/hr/shifts",
+    route: teamShiftsRoute,
+  },
+  {
+    path: "/crm/hr/time-off",
+    route: timeOffRoute,
   },
   {
     path: "/crm",
