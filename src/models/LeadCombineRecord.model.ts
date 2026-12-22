@@ -17,8 +17,13 @@ export interface ILeadCombineRecord extends Document {
     webChatSessions?: LeadCombineMove[];
     followUps?: LeadCombineMove[];
   };
-  mainBefore: { assignedTo?: Types.ObjectId | null; inquiryCount?: number | null; intakeIdentity?: string | null };
-  mainAfter: { assignedTo?: Types.ObjectId | null; inquiryCount?: number | null };
+  mainBefore: {
+    assignedTo?: Types.ObjectId | null;
+    inquiryCount?: number | null;
+    intakeIdentity?: string | null;
+    onlineRep?: Types.ObjectId | null;
+  };
+  mainAfter: { assignedTo?: Types.ObjectId | null; inquiryCount?: number | null; onlineRep?: Types.ObjectId | null };
   filledContact: { phone?: string | null; email?: string | null };
   state: 'applying' | 'applied' | 'undone';
   undoneAt?: Date | null;
@@ -60,10 +65,12 @@ const LeadCombineRecordSchema = new Schema<ILeadCombineRecord>(
       assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null },
       inquiryCount: { type: Number, default: null },
       intakeIdentity: { type: String, default: null },
+      onlineRep: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
     },
     mainAfter: {
       assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null },
       inquiryCount: { type: Number, default: null },
+      onlineRep: { type: Schema.Types.ObjectId, ref: 'User', default: undefined },
     },
     filledContact: {
       phone: { type: String, default: null },

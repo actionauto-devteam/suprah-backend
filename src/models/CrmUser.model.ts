@@ -62,6 +62,7 @@ export interface ICrmUser extends Document {
   hourlyRate?: number;
   payrollAccess?: boolean;
   leadReviewAccess?: boolean;
+  isAssistant?: boolean;
   payrollLocation?: 'Utah' | 'Philippines';
   googleCalendar?: {
     calendarConnected: boolean;
@@ -263,6 +264,10 @@ const CrmUserSchema = new Schema<ICrmUser>(
       type: Boolean,
     },
     leadReviewAccess: {
+      type: Boolean,
+      default: false,
+    },
+    isAssistant: {
       type: Boolean,
       default: false,
     },

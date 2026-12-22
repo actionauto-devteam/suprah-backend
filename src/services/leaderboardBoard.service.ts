@@ -17,7 +17,7 @@ import { isGenuineDemoLead } from '../constants/leadSource';
 import { COMPANY_TZ, addDaysToDateStr, isValidTimeZone, zoneDateStr, zoneDayRange } from '../utils/companyTimezone';
 import { normalizeLocationKey } from '../utils/locationKey';
 import { storeForLabel } from '../utils/leadStore';
-import { soldCreditShares } from '../utils/soldCredit';
+import { creditOwnerId, leadSoldCreditShares } from '../utils/soldCredit';
 import { ApiError } from '../utils/ApiError';
 
 export type BoardTab = 'employees' | 'locations';
@@ -297,6 +297,7 @@ interface BoardPerson {
   title: string;
   avatar: string;
   active: boolean;
+  assistant: boolean;
 }
 
 interface PeopleIndex {
@@ -310,8 +311,9 @@ async function loadBoardPeople(orgId: string): Promise<PeopleIndex> {
   const orgObjectId = new mongoose.Types.ObjectId(orgId);
   const [users, crmUsers] = await Promise.all([
     User.find({ organizationId: orgObjectId, role: { $in: STAFF_ROLES } }).select('name email avatar isActive personalInfo.jobTitle').lean(),
-    CrmUser.find({ organizationId: orgObjectId, isSystem: { $ne: true } }).select('fullName email avatar isActive isOffboarded department').lean(),
+    CrmUser.find({ organizationId: orgObjectId, isSystem: { $ne: true } }).select('fullName email avatar isActive isOffboarded department isAssistant').lean(),
   ]);
+  const assistantKeys = new Set((crmUsers as any[]).filter((crm) => crm.isAssistant === true).map((crm) => emailKey(crm.email)).filter(Boolean));
   const people = new Map<string, BoardPerson>();
   const idToKey = new Map<string, string>();
   for (const user of users as any[]) {
@@ -330,6 +332,7 @@ async function loadBoardPeople(orgId: string): Promise<PeopleIndex> {
       title: String(user.personalInfo?.jobTitle || '').trim(),
       avatar: String(user.avatar || ''),
       active: user.isActive !== false,
+      assistant: assistantKeys.has(key),
     });
   }
   for (const crm of crmUsers as any[]) {
@@ -352,6 +355,7 @@ async function loadBoardPeople(orgId: string): Promise<PeopleIndex> {
       title: String(crm.department || '').trim(),
       avatar: String(crm.avatar || ''),
       active,
+      assistant: assistantKeys.has(key),
     });
   }
   return { people, idToKey };
@@ -362,6 +366,11 @@ function personKey(index: PeopleIndex, id: unknown, email?: unknown): string | n
   if (byId) return byId;
   const byEmail = emailKey(email);
   return byEmail && index.people.has(byEmail) ? byEmail : null;
+}
+
+function repKey(index: PeopleIndex, id: unknown, email?: unknown): string | null {
+  const key = personKey(index, id, email);
+  return key && !index.people.get(key)?.assistant ? key : null;
 }
 
 interface BoardStore {
@@ -403,6 +412,7 @@ interface LeadInfo {
   location: string;
   assignedTo: unknown;
   splitRep: unknown;
+  soldCredit: unknown;
   combinedInto: string | null;
 }
 
@@ -414,7 +424,7 @@ async function loadLeadInfo(orgId: string, ids: string[]): Promise<Map<string, L
     const next: string[] = [];
     for (let i = 0; i < pending.length; i += LEAD_CHUNK) {
       const docs = await Lead.find({ _id: { $in: pending.slice(i, i + LEAD_CHUNK) }, organizationId: orgObjectId })
-        .select('status source phone location assignedTo splitRep combinedInto')
+        .select('status source phone location assignedTo splitRep soldCredit combinedInto')
         .lean();
       for (const doc of docs as any[]) {
         const info: LeadInfo = {
@@ -425,6 +435,7 @@ async function loadLeadInfo(orgId: string, ids: string[]): Promise<Map<string, L
           location: String(doc.location || ''),
           assignedTo: doc.assignedTo || null,
           splitRep: doc.splitRep || null,
+          soldCredit: doc.soldCredit || null,
           combinedInto: doc.combinedInto?.leadId ? String(doc.combinedInto.leadId) : null,
         };
         byId.set(info._id, info);
@@ -506,7 +517,7 @@ async function loadConversations(orgId: string, start: Date, end: Date, index: P
   const everyStore = new Set<string>();
   const note = (personId: string, email: unknown, customer: string | null, lead: LeadInfo | null, lineCode: string | null = null) => {
     if (!customer) return;
-    const key = personKey(index, personId, email);
+    const key = repKey(index, personId, email);
     if (key) {
       if (!peopleSets.has(key)) peopleSets.set(key, new Set());
       peopleSets.get(key)!.add(customer);
@@ -581,13 +592,13 @@ async function loadCalls(orgId: string, start: Date, end: Date, index: PeopleInd
       if (!id.answered) continue;
       allAnswered += row.count;
       add(storeAnswered, store, row.count);
-      const key = STAFF_ID.test(String(id.answeredBy || '')) ? personKey(index, id.answeredBy) : null;
+      const key = STAFF_ID.test(String(id.answeredBy || '')) ? repKey(index, id.answeredBy) : null;
       if (key) {
         add(answered, key, row.count);
         teamAnswered += row.count;
       }
     } else {
-      const key = STAFF_ID.test(String(id.placedBy || '')) ? personKey(index, id.placedBy) : null;
+      const key = STAFF_ID.test(String(id.placedBy || '')) ? repKey(index, id.placedBy) : null;
       if (!key && !STAFF_ID.test(String(id.placedBy || ''))) continue;
       allMade += row.count;
       add(storeMade, store, row.count);
@@ -625,9 +636,10 @@ async function loadReviews(orgId: string, start: Date, end: Date, index: PeopleI
   const placeOf = (row: any) => {
     const appointment = row.appointmentId ? appointments.get(String(row.appointmentId)) : null;
     const lead = leads.get(String(row.leadId || appointment?.leadId || '')) || null;
+    const ownerId = lead ? creditOwnerId(lead, SOLD_STATUSES) : '';
     const person = (appointment?.salesperson?.crmUserId && personKey(index, appointment.salesperson.crmUserId))
       || (appointment?.salesperson?.userId && personKey(index, appointment.salesperson.userId))
-      || (lead?.assignedTo ? personKey(index, lead.assignedTo) : null);
+      || (ownerId ? personKey(index, ownerId) : null);
     const store = (lead && storeCodeForLabel(stores, lead.location)) || (appointment?.location && storeCodeForLabel(stores, appointment.location)) || UNKNOWN_LOCATION.id;
     return { person, store };
   };
@@ -682,7 +694,7 @@ async function loadSales(orgId: string, start: Date, end: Date, index: PeopleInd
     organizationId: new mongoose.Types.ObjectId(orgId),
     statusHistory: { $elemMatch: { to: { $in: SOLD_STATUSES }, changedAt: { $gte: start, $lt: end } } },
   })
-    .select('status source phone location assignedTo splitRep combinedInto statusHistory')
+    .select('status source phone location assignedTo splitRep onlineRep soldCredit combinedInto statusHistory')
     .lean();
   const credit: Tally = new Map();
   const storeSold: Tally = new Map();
@@ -699,11 +711,12 @@ async function loadSales(orgId: string, start: Date, end: Date, index: PeopleInd
     if (soldAt < start || soldAt >= end) continue;
     allSold += 1;
     add(storeSold, storeCodeForLabel(stores, lead.location) || UNKNOWN_LOCATION.id);
-    const shares = soldCreditShares(lead.assignedTo, lead.splitRep);
+    const shares = leadSoldCreditShares(lead);
     const credits = shares.length ? shares : firstSold.changedBy ? [{ userId: String(firstSold.changedBy), credit: 1 }] : [];
+    const onlineKey = lead.onlineRep ? personKey(index, lead.onlineRep) : null;
     for (const share of credits) {
-      const key = personKey(index, share.userId);
-      if (!key) continue;
+      const key = shares.length ? personKey(index, share.userId) : repKey(index, share.userId);
+      if (!key || (!shares.length && key === onlineKey)) continue;
       add(credit, key, share.credit);
       teamCredit += share.credit;
     }
@@ -812,11 +825,11 @@ export async function buildBoard(
       const values: Record<string, number | null> = {};
       for (const metric of metrics) values[metric] = valueFor(merged.people, person.key, metric);
       const busy = metrics.some((metric) => (values[metric] ?? 0) > 0);
-      if (!person.active && !busy) continue;
+      if ((!person.active || person.assistant) && !busy) continue;
       rows.push({
         id: person.key,
         name: person.name,
-        subtitle: person.active ? person.title : 'Former team member',
+        subtitle: !person.active ? 'Former team member' : person.assistant ? 'Assistant' : person.title,
         avatar: person.avatar,
         former: !person.active,
         values,

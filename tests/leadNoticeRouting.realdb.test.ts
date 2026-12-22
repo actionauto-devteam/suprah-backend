@@ -363,4 +363,59 @@ describe('Real-DB: who gets a lead notice (local test DB only)', () => {
       lookup.mockRestore();
     }
   });
+
+  async function repLead(fields: Record<string, unknown>) {
+    const _id = new mongoose.Types.ObjectId();
+    await Lead.collection.insertOne({
+      _id, organizationId: orgId, createdBy: mary, status: 'New', source: 'Website', channel: 'sms',
+      firstName: 'Rhea', lastName: 'Reps', phone: '+18015556120', createdAt: new Date(), updatedAt: new Date(), ...fields,
+    } as any);
+    return _id;
+  }
+
+  it('a customer reply reaches the sales rep, the split partner and the online rep, once each', async () => {
+    const leadId = await repLead({ assignedTo: mary, splitRep: { userId: sam, name: 'Sam Sales', markedAt: new Date() }, onlineRep: olive });
+    expect(await notifyLeadPeople(notice('lead_message', { leadId, topicText: 'Still available?' }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenCalledTimes(1);
+    expect(mockNotifyUsers).toHaveBeenCalledWith([String(maryCrm), String(sam), String(oliveCrm)], ORG, 'lead_message', 'Title', 'Message', { tag: 'lead_message' });
+    jest.clearAllMocks();
+    expect(await notifyLeadPeople(notice('missed_call', { leadId, ringTeamIds: [String(fran)] }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenCalledWith([String(maryCrm), String(sam), String(oliveCrm)], ORG, 'missed_call', 'Title', 'Message', expect.any(Object));
+    jest.clearAllMocks();
+    expect(await notifyLeadPeople(notice('appointment_updated', { leadId, excludeUserId: oliveCrm }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenCalledWith([String(maryCrm), String(sam)], ORG, 'appointment_updated', 'Title', 'Message', expect.any(Object));
+    expect(await notesOf(leadId)).toHaveLength(0);
+    expect(mockNotifyOrgAdmins).not.toHaveBeenCalled();
+  });
+
+  it('an online rep who left is skipped, and a lead with only an online rep reaches that online rep, not a team', async () => {
+    const goneOnline = await repLead({ assignedTo: sam, onlineRep: owen });
+    expect(await notifyLeadPeople(notice('lead_message', { leadId: goneOnline }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenLastCalledWith([String(sam)], ORG, 'lead_message', 'Title', 'Message', expect.any(Object));
+
+    const onlineOnly = await repLead({ onlineRep: olive, comments: 'Is the 2021 Tacoma still available?' });
+    jest.clearAllMocks();
+    expect(await notifyLeadPeople(notice('lead_message', { leadId: onlineOnly, topicText: 'Can I get financing?' }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenCalledTimes(1);
+    expect(mockNotifyUsers).toHaveBeenCalledWith([String(oliveCrm)], ORG, 'lead_message', 'Title', 'Message', expect.any(Object));
+    expect(await notifyLeadPeople(notice('missed_call', { leadId: onlineOnly, ringTeamIds: [String(sam), String(fran)] }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenLastCalledWith([String(oliveCrm)], ORG, 'missed_call', 'Title', 'Message', expect.any(Object));
+    expect(await notesOf(onlineOnly)).toHaveLength(0);
+
+    const goneOnlineOnly = await repLead({ onlineRep: owen });
+    jest.clearAllMocks();
+    expect(await notifyLeadPeople(notice('lead_message', { leadId: goneOnlineOnly, topicText: 'Hello?' }))).toBe('team');
+    expect(mockNotifyUsers).toHaveBeenCalledWith([String(fran)], ORG, 'lead_message', 'Title', 'Message', expect.any(Object));
+    expect(mockNotifyOrgAdmins).not.toHaveBeenCalled();
+  });
+
+  it('never tells the same person twice when one person shows up in two spots', async () => {
+    const leadId = await repLead({ assignedTo: mary, onlineRep: maryCrm, splitRep: { userId: mary, name: 'Mary Cruz', markedAt: new Date() } });
+    expect(await notifyLeadPeople(notice('lead_message', { leadId }))).toBe('owner');
+    expect(mockNotifyUsers).toHaveBeenCalledTimes(1);
+    expect(mockNotifyUsers).toHaveBeenCalledWith([String(maryCrm)], ORG, 'lead_message', 'Title', 'Message', expect.any(Object));
+    jest.clearAllMocks();
+    expect(await notifyLeadPeople(notice('appointment_updated', { leadId, excludeUserId: mary }))).toBe('nobody');
+    expect(mockNotifyUsers).not.toHaveBeenCalled();
+  });
 });

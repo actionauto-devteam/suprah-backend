@@ -271,4 +271,87 @@ describe('Real-DB: Phase 95 Leaderboard rebuild (local test DB only)', () => {
     const bad = await request(app).get('/api/analytics/leaderboard/employees?period=custom&from=2026-12-02&to=2026-12-01').set(as('miaCrm'));
     expect(bad.status).toBe(400);
   });
+
+  it('keeps cars sold and review invites with the saved seller after a hand-off, and never credits the online rep', async () => {
+    const reconUser = oid();
+    const onlineUser = oid();
+    const handedOff = oid();
+    const splitSaved = oid();
+    const legacy = oid();
+    const reopened = oid();
+    const soldAt = mst('2026-10-14T15:00:00');
+    const savedAt = mst('2026-10-14T15:00:01');
+    await User.collection.insertMany([
+      { _id: reconUser, name: 'Rex Recon', email: 'rex@p95.test', password: 'x', role: 'employee', organizationId: org, isActive: true },
+      { _id: onlineUser, name: 'Ola Online', email: 'ola@p95.test', password: 'x', role: 'employee', organizationId: org, isActive: true },
+    ] as any[]);
+    await Lead.collection.insertMany([
+      lead(handedOff, { assignedTo: reconUser, onlineRep: onlineUser, location: 'Orem', status: 'Sold', soldCredit: { sellerId: ids.anaUser, partnerId: null, savedAt }, statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: ids.anaUser }] }),
+      lead(splitSaved, { assignedTo: reconUser, location: 'Lehi', status: 'In Finance', soldCredit: { sellerId: ids.anaUser, partnerId: ids.benUser, savedAt }, statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt }, { from: 'Sold', to: 'In Finance', changedAt: mst('2026-10-14T16:00:00') }] }),
+      lead(legacy, { assignedTo: ids.benUser, onlineRep: onlineUser, location: 'Lehi', status: 'Sold', statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt }] }),
+      lead(reopened, { assignedTo: ids.benUser, location: 'Orem', status: 'Contacted', soldCredit: { sellerId: ids.anaUser, partnerId: null, savedAt } }),
+    ] as any[]);
+    const invite = (leadId: mongoose.Types.ObjectId) => ({ organizationId: ORG, channel: 'sms', source: 'appointment', contact: { name: 'Pat', phone: '+18015550001', email: '' }, tokenHash: `t-${oid()}`, status: 'requested', rating: null, comment: '', answeredAt: null, expiresAt: new Date('2027-01-01'), leadId, createdAt: mst('2026-10-14T17:00:00') });
+    const invites = await CustomerFeedback.collection.insertMany([invite(handedOff), invite(legacy), invite(reopened)] as any[]);
+    try {
+      clearBoardCache(ORG);
+      const board = await buildBoard(ORG, 'employees', { period: 'custom', from: '2026-10-14', to: '2026-10-14', metrics: 'review_invites,cars_sold' }, NOW);
+      const byName = new Map(board.rows.map((row) => [row.name, row]));
+      expect(byName.get('Ana Seller')?.values).toMatchObject({ review_invites: 1, cars_sold: 1.5 });
+      expect(byName.get('Ben Online')?.values).toMatchObject({ review_invites: 2, cars_sold: 1.5 });
+      for (const name of ['Rex Recon', 'Ola Online']) {
+        expect(byName.get(name)?.values.cars_sold ?? 0).toBe(0);
+        expect(byName.get(name)?.values.review_invites ?? 0).toBe(0);
+      }
+      expect(board.totals).toMatchObject({ review_invites: 3, cars_sold: 3 });
+      const stores = await buildBoard(ORG, 'locations', { period: 'custom', from: '2026-10-14', to: '2026-10-14', metrics: 'cars_sold' }, NOW);
+      expect(stores.totals).toMatchObject({ cars_sold: 3 });
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: [handedOff, splitSaved, legacy, reopened] } });
+      await CustomerFeedback.collection.deleteMany({ _id: { $in: Object.values(invites.insertedIds) } });
+      await User.collection.deleteMany({ _id: { $in: [reconUser, onlineUser] } });
+      clearBoardCache(ORG);
+    }
+  });
+
+  it('gives no car to an online rep who marks their own lead Sold, and keeps review invites off a hand-off when no seller was saved', async () => {
+    const reconUser = oid();
+    const onlineUser = oid();
+    const onlineCrm = oid();
+    const soldByMain = oid();
+    const soldByCrm = oid();
+    const emptySeller = oid();
+    const soldAt = mst('2026-10-15T15:00:00');
+    const emptyCredit = { sellerId: null, partnerId: null, savedAt: mst('2026-10-15T15:00:01') };
+    await User.collection.insertMany([
+      { _id: reconUser, name: 'Rex Recon', email: 'rex@p95.test', password: 'x', role: 'employee', organizationId: org, isActive: true },
+      { _id: onlineUser, name: 'Ola Online', email: 'ola@p95.test', password: 'x', role: 'employee', organizationId: org, isActive: true },
+    ] as any[]);
+    await CrmUser.collection.insertOne({ _id: onlineCrm, organizationId: org, fullName: 'Ola Online', username: `u-${onlineCrm}`, email: 'ola@p95.test', password: 'x', role: 'employee', department: 'OnlineTeam', isActive: true, isOffboarded: false, isSystem: false } as any);
+    await Lead.collection.insertMany([
+      lead(soldByMain, { onlineRep: onlineUser, location: 'Orem', status: 'Sold', soldCredit: emptyCredit, statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: onlineUser }] }),
+      lead(soldByCrm, { onlineRep: onlineUser, location: 'Orem', status: 'Sold', soldCredit: emptyCredit, statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: onlineCrm }] }),
+      lead(emptySeller, { assignedTo: reconUser, onlineRep: onlineUser, location: 'Lehi', status: 'Sold', soldCredit: emptyCredit, statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: ids.anaUser }] }),
+    ] as any[]);
+    const invite = await CustomerFeedback.collection.insertOne({ organizationId: ORG, channel: 'sms', source: 'appointment', contact: { name: 'Pat', phone: '+18015550001', email: '' }, tokenHash: `t-${oid()}`, status: 'requested', rating: null, comment: '', answeredAt: null, expiresAt: new Date('2027-01-01'), leadId: emptySeller, createdAt: mst('2026-10-15T17:00:00') } as any);
+    try {
+      clearBoardCache(ORG);
+      const board = await buildBoard(ORG, 'employees', { period: 'custom', from: '2026-10-15', to: '2026-10-15', metrics: 'review_invites,cars_sold' }, NOW);
+      const byName = new Map(board.rows.map((row) => [row.name, row]));
+      expect(byName.get('Ana Seller')?.values).toMatchObject({ cars_sold: 1 });
+      for (const name of ['Rex Recon', 'Ola Online']) {
+        expect(byName.get(name)?.values.cars_sold ?? 0).toBe(0);
+        expect(byName.get(name)?.values.review_invites ?? 0).toBe(0);
+      }
+      expect(board.totals).toMatchObject({ review_invites: 0, cars_sold: 1 });
+      const stores = await buildBoard(ORG, 'locations', { period: 'custom', from: '2026-10-15', to: '2026-10-15', metrics: 'review_invites,cars_sold' }, NOW);
+      expect(stores.totals).toMatchObject({ review_invites: 1, cars_sold: 3 });
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: [soldByMain, soldByCrm, emptySeller] } });
+      await CustomerFeedback.collection.deleteOne({ _id: invite.insertedId });
+      await User.collection.deleteMany({ _id: { $in: [reconUser, onlineUser] } });
+      await CrmUser.collection.deleteOne({ _id: onlineCrm });
+      clearBoardCache(ORG);
+    }
+  });
 });

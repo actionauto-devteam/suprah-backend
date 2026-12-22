@@ -2,6 +2,7 @@ import User from '../models/User.model';
 import EmployeeLocation from '../models/EmployeeLocation.model';
 import { invalidateUserCache } from './cache.util';
 import { emitToOrg } from './socketEmitter';
+import { forgetRepSlots } from './leadRepSlot';
 
 type CascadeParams = {
   email?: string | null;
@@ -29,6 +30,7 @@ export async function cascadeDepartmentToLinkedUser(params: CascadeParams): Prom
       $set: { 'personalInfo.department': department || undefined },
     });
     invalidateUserCache((linkedUser._id as any).toString());
+    if (organizationId) forgetRepSlots(String(organizationId));
 
     const targetIds = [linkedUser._id, crmUserId].filter(Boolean);
     if (targetIds.length > 0) {

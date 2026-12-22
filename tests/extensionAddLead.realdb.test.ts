@@ -19,6 +19,8 @@ jest.mock('../src/services/activity.service', () => ({
 
 import mongoose from 'mongoose';
 import Lead from '../src/models/lead.model';
+import CrmUser from '../src/models/CrmUser.model';
+import { forgetRepSlots } from '../src/utils/leadRepSlot';
 import { notifyOrgAdmins, notifyUsers } from '../src/utils/safeNotification';
 import activityService from '../src/services/activity.service';
 import { createExtensionLead, lookupLeadsByName, lookupLeadsByPhone, nameLookupConditions } from '../src/services/crmExtension.service';
@@ -28,6 +30,8 @@ const ORG = String(orgId);
 const staffUserId = new mongoose.Types.ObjectId();
 const adder = { _id: new mongoose.Types.ObjectId(), fullName: 'Robin Tester', email: 'p53-adder@local.test', role: 'employee' };
 const stranger = { _id: new mongoose.Types.ObjectId(), fullName: 'Sam Unlinked', email: 'p53-nobody@local.test', role: 'employee' };
+const onlineUserId = new mongoose.Types.ObjectId();
+const onlineAdder = { _id: new mongoose.Types.ObjectId(), fullName: 'Nina Online', email: `p129-online-${orgId}@local.test`, role: 'employee' };
 const vehicleId = new mongoose.Types.ObjectId();
 const SITE = 'https://actionauto.autodealerscloud.com';
 
@@ -46,6 +50,9 @@ describe('Real-DB: add a customer to Suprah CRM from the Chrome extension (local
     const db = mongoose.connection;
     await Lead.collection.deleteMany({ organizationId: orgId });
     await db.collection('users').insertOne({ _id: staffUserId, email: adder.email, name: 'Robin Tester', organizationId: orgId, role: 'employee', isActive: true } as any);
+    await db.collection('users').insertOne({ _id: onlineUserId, email: onlineAdder.email, name: 'Nina Online', organizationId: orgId, role: 'employee', isActive: true } as any);
+    await CrmUser.collection.insertOne({ _id: onlineAdder._id, organizationId: orgId, fullName: 'Nina Online', username: `p129-${onlineAdder._id}`, email: onlineAdder.email, role: 'employee', isActive: true, password: 'x', department: 'OnlineTeam' } as any);
+    forgetRepSlots(ORG);
     const actor = { userId: String(staffUserId), name: 'Robin Tester', role: 'admin' };
     const now = new Date();
     await db.collection('crmlocations').insertMany([
@@ -58,7 +65,8 @@ describe('Real-DB: add a customer to Suprah CRM from the Chrome extension (local
   afterAll(async () => {
     const db = mongoose.connection;
     await Lead.collection.deleteMany({ organizationId: orgId });
-    await db.collection('users').deleteMany({ _id: staffUserId });
+    await db.collection('users').deleteMany({ _id: { $in: [staffUserId, onlineUserId] } });
+    await CrmUser.collection.deleteMany({ organizationId: orgId });
     await db.collection('crmlocations').deleteMany({ organizationId: ORG });
     await db.collection('vehicles').deleteMany({ _id: vehicleId });
   });
@@ -99,6 +107,8 @@ describe('Real-DB: add a customer to Suprah CRM from the Chrome extension (local
     expect(lead.assignmentUnseenBy).toBeNull();
     expect(lead.assignmentHistory).toHaveLength(1);
     expect(String(lead.assignmentHistory[0].to)).toBe(String(staffUserId));
+    expect(lead.onlineRep ?? null).toBeNull();
+    expect(lead.onlineRepHistory).toBeUndefined();
     expect(String(lead.vehicleId)).toBe(String(vehicleId));
     expect(lead.vehicle).toMatchObject({ year: '2025', make: 'Honda', model: 'Accord', vin: '1HGCY1F28SA017325' });
     expect(lead.notes).toHaveLength(1);
@@ -149,6 +159,8 @@ describe('Real-DB: add a customer to Suprah CRM from the Chrome extension (local
     const lead: any = await Lead.findById(result.leadId).lean();
     expect(lead.assignedTo ?? null).toBeNull();
     expect(lead.assignmentHistory).toHaveLength(0);
+    expect(lead.onlineRep ?? null).toBeNull();
+    expect(lead.onlineRepHistory).toBeUndefined();
     expect(lead.notes[0].authorName).toBe('Sam Unlinked');
     expect(result.lookup.matches[0].assignedTo).toBe('');
   });
@@ -193,5 +205,24 @@ describe('Real-DB: add a customer to Suprah CRM from the Chrome extension (local
   it('shows the phone or email on phone lookups too', async () => {
     const byPhone: any = await lookupLeadsByPhone(ORG, '208-555-0119');
     expect(byPhone.matches[0].contact).toBe('(208) 555-0119');
+  });
+
+  it('puts an Online Team adder in the online rep spot and leaves the sales rep empty', async () => {
+    const result: any = await createExtensionLead(ORG, onlineAdder, { firstName: 'Tara', lastName: 'Nguyen', phone: '801-555-0142' });
+    expect(result.created).toBe(true);
+    const lead: any = await Lead.findById(result.leadId).lean();
+    expect(String(lead.createdBy)).toBe(String(onlineAdder._id));
+    expect(lead.assignedTo ?? null).toBeNull();
+    expect(lead.assignedAt ?? null).toBeNull();
+    expect(lead.assignmentUnseenBy ?? null).toBeNull();
+    expect(lead.assignmentHistory).toHaveLength(0);
+    expect(String(lead.onlineRep)).toBe(String(onlineUserId));
+    expect(lead.onlineRepHistory).toHaveLength(1);
+    expect(lead.onlineRepHistory[0].via).toBe('extension');
+    expect(String(lead.onlineRepHistory[0].to)).toBe(String(onlineUserId));
+    expect(String(lead.onlineRepHistory[0].changedBy)).toBe(String(onlineAdder._id));
+    expect(lead.notes[0].authorName).toBe('Nina Online');
+    expect(result.lookup.matches[0]).toMatchObject({ id: result.leadId, name: 'Tara Nguyen', assignedTo: '' });
+    expect(emitted).toEqual([{ room: expect.stringContaining(ORG), event: 'lead:new' }]);
   });
 });

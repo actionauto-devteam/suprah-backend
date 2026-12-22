@@ -28,10 +28,42 @@ export interface AiHandoffRouting {
   assigneeIds: string[];
 }
 
+async function activeAdditionalPeople(organizationId: string, ids: unknown[] | undefined, skipId: string): Promise<Array<{ id: string; name: string }>> {
+  const wanted: string[] = [];
+  for (const raw of ids || []) {
+    const id = raw ? String((raw as any)?._id ?? raw) : '';
+    if (!id || id === skipId || !mongoose.isValidObjectId(id) || wanted.includes(id)) continue;
+    wanted.push(id);
+  }
+  if (!wanted.length) return [];
+  const found = new Map<string, any>();
+  const users: any[] = await User.find({ _id: { $in: wanted }, organizationId }).select('fullName name isActive').lean();
+  for (const user of users) found.set(String(user._id), user);
+  const missing = wanted.filter((id) => !found.has(id));
+  if (missing.length) {
+    const crmUsers: any[] = await CrmUser.find({ _id: { $in: missing }, organizationId }).select('fullName name isActive').lean();
+    for (const user of crmUsers) found.set(String(user._id), user);
+  }
+  const people: Array<{ id: string; name: string }> = [];
+  for (const id of wanted) {
+    const person = found.get(id);
+    if (person && person.isActive !== false) people.push({ id, name: String(person.fullName || person.name || 'Team member').trim() });
+  }
+  return people;
+}
+
+export async function leadExtraRepIdsFor(organizationId: string, leadId: unknown): Promise<string[]> {
+  if (!leadId || !mongoose.isValidObjectId(String(leadId))) return [];
+  const [{ default: Lead }, { leadExtraRepIds }] = await Promise.all([import('../models/lead.model'), import('../utils/leadAssignees')]);
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo splitRep.userId onlineRep').lean();
+  return leadExtraRepIds(lead);
+}
+
 export async function resolveAiHandoffRouting(input: {
   organizationId: string;
   assignedTo?: unknown;
   topic?: AiHandoffTopic | null;
+  additionalIds?: unknown[];
 }): Promise<AiHandoffRouting> {
   const organizationId = String(input.organizationId);
   const topic = input.topic || null;
@@ -46,6 +78,7 @@ export async function resolveAiHandoffRouting(input: {
       rep = { id: assignedId, name: String(person.fullName || person.name || 'Assigned rep').trim(), active: person.isActive !== false };
     }
   }
+  const extras = await activeAdditionalPeople(organizationId, input.additionalIds, assignedId);
 
   const org: any = await Organization.findById(organizationId).select('metadata').lean();
   const metadata = org?.metadata || {};
@@ -65,17 +98,17 @@ export async function resolveAiHandoffRouting(input: {
   }
 
   const teamMemberIds = team ? await resolveGroupMemberIds(organizationId, [team.id]) : [];
-  const mentions = [...(team ? [`@${team.name}`] : []), ...(rep ? [`@${rep.name}`] : [])];
+  const mentions = [...(team ? [`@${team.name}`] : []), ...(rep ? [`@${rep.name}`] : []), ...extras.map((person) => `@${person.name}`)];
 
   return {
     topic,
     topicLabel: aiHandoffTopicLabel(topic),
     rep,
     team,
-    mentionedUserIds: rep ? [rep.id] : [],
+    mentionedUserIds: [...(rep ? [rep.id] : []), ...extras.map((person) => person.id)],
     mentionedGroupIds: team ? [team.id] : [],
     mentionPrefix: mentions.length ? `${mentions.join(', ')}, ` : '',
-    assigneeIds: Array.from(new Set([...(rep?.active ? [rep.id] : []), ...teamMemberIds])),
+    assigneeIds: Array.from(new Set([...(rep?.active ? [rep.id] : []), ...extras.map((person) => person.id), ...teamMemberIds])),
   };
 }
 
@@ -124,6 +157,7 @@ export async function writeAiHandoff(input: {
       organizationId: input.organizationId,
       assignedTo: input.assignedTo,
       topic: input.topic || guessAiHandoffTopic(reason),
+      additionalIds: await leadExtraRepIdsFor(input.organizationId, input.leadId).catch(() => []),
     });
   } catch (err) {
     logger.error({ err, leadId: input.leadId }, '[AiHandoff] Could not work out who to tag');

@@ -65,6 +65,11 @@ import { activeLeadStores, labelsForStore, resolveLeadStore, storeForLabel, stor
 import { stockLetterCountsFrom, stockLetterCountsStages, stockLetterFilterCondition } from '../utils/leadStockLetter';
 import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
 import { clearSplitAfterOwnerChange, isSoldStatus, setLeadSplit } from '../services/leadSplit.service';
+import { leadOnlineRepPayload, setLeadOnlineRep } from '../services/leadOnlineRep.service';
+import { leadPersonCondition } from '../utils/leadAssignees';
+import { onlineTeamUserIds } from '../utils/leadRepSlot';
+import { LEAD_INBOX_SCOPE, TAKE_OVER_REFUSED_MESSAGE, inboxScopeCondition, isPlainSalesRep, salesRepTakeOverFilter, type LeadViewer } from '../utils/leadRepAccess';
+import { ensureSoldCreditSaved, entersSoldGroup, saveSoldCredit } from '../services/leadSoldCredit.service';
 import { attemptedToContactEnabled, replyStatusChange } from '../services/contactAttempt.service';
 import { canMergeLeads } from '../services/leadIntakeReview.service';
 import { getCompanyDayRange } from '../utils/companyTimezone';
@@ -167,6 +172,10 @@ function appendLeadCondition(query: any, condition: Record<string, unknown>) {
   if (!query.$and) query.$and = [];
   query.$and.push(condition);
 }
+
+const ASSIGNED_REP_FILTER = 'assigned';
+const UNASSIGNED_REP_FILTER = 'unassigned';
+const isRepFilterId = (value: string): boolean => /^[a-f0-9]{24}$/i.test(value);
 
 function leadNeedsReplySince(lead: any): Date | null {
   const since = lead?.followUp?.awaitingReplySince;
@@ -941,8 +950,29 @@ export const getAllLeads = async (req: Request, res: Response) => {
       if (!mongoose.isValidObjectId(assignedTo)) {
         return res.status(400).json({ message: 'Pick a team member from the list' });
       }
-      appendLeadCondition(query, { $or: [{ assignedTo }, { 'splitRep.userId': assignedTo }] });
+      appendLeadCondition(query, leadPersonCondition(assignedTo));
     }
+
+    const salesRepFilter = typeof req.query.salesRep === 'string' ? req.query.salesRep.trim() : '';
+    const onlineRepFilter = typeof req.query.onlineRep === 'string' ? req.query.onlineRep.trim() : '';
+    if (salesRepFilter === ASSIGNED_REP_FILTER) {
+      appendLeadCondition(query, { assignedTo: { $ne: null } });
+    } else if (salesRepFilter === UNASSIGNED_REP_FILTER) {
+      appendLeadCondition(query, { assignedTo: null });
+    } else if (salesRepFilter) {
+      if (!isRepFilterId(salesRepFilter)) return res.status(400).json({ message: 'Pick a team member from the list' });
+      appendLeadCondition(query, { $or: [{ assignedTo: salesRepFilter }, { 'splitRep.userId': salesRepFilter }] });
+    }
+    if (onlineRepFilter === ASSIGNED_REP_FILTER) {
+      appendLeadCondition(query, { onlineRep: { $exists: true, $ne: null } });
+    } else if (onlineRepFilter === UNASSIGNED_REP_FILTER) {
+      appendLeadCondition(query, { onlineRep: null });
+    } else if (onlineRepFilter) {
+      if (!isRepFilterId(onlineRepFilter)) return res.status(400).json({ message: 'Pick a team member from the list' });
+      appendLeadCondition(query, { onlineRep: onlineRepFilter });
+    }
+    const inboxScope = searchCondition ? null : await leadInboxScope(req);
+    if (inboxScope) appendLeadCondition(query, inboxScope);
 
     const handledBy = typeof req.query.handledBy === 'string' ? req.query.handledBy.trim() : '';
     if (handledBy) {
@@ -1037,7 +1067,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
       'source sourceProvider status vehicle vehicleId location dealershipLine address tags opportunityValue appointment createdAt updatedAt ' +
       'centralIngestion labels followUp assignedTo assignedAt assignmentUnseenBy aiSummaryGeneratedAt ' +
       'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt ' +
-      'firstContactBy firstContactVia campaignSentAt openedBy splitRep' +
+      'firstContactBy firstContactVia campaignSentAt openedBy splitRep onlineRep soldCredit' +
       (req.query.include === 'comments' ? ' comments' : '');
     const listColumns: Record<string, 1> = Object.fromEntries(listFields.split(' ').filter(Boolean).map((field) => [field, 1]));
     const listProjection = { ...listColumns, statusHistory: { $slice: -1 } };
@@ -1156,8 +1186,10 @@ export const getLeadStatusCounts = async (req: Request, res: Response) => {
       const viewerId = await viewerUserId(req);
       if (!mongoose.isValidObjectId(viewerId)) return res.json(new ApiResponse(200, { counts: {} }));
       const viewer = new mongoose.Types.ObjectId(viewerId);
-      match.$or = [{ assignedTo: viewer }, { 'splitRep.userId': viewer }];
+      match.$or = leadPersonCondition(viewer).$or;
     }
+    const inboxScope = await leadInboxScope(req);
+    if (inboxScope) match.$and = [inboxScope];
 
     const results = await Lead.aggregate([
       { $match: match },
@@ -1189,8 +1221,9 @@ export const getLeadLocationCounts = async (req: Request, res: Response) => {
       });
     }
 
+    const inboxScope = await leadInboxScope(req);
     const results = await Lead.aggregate([
-      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter() } },
+      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter(), ...(inboxScope ? { $and: [inboxScope] } : {}) } },
       {
         $group: {
           _id: {
@@ -1230,8 +1263,9 @@ export const getLeadTypeCounts = async (req: Request, res: Response) => {
     if (!orgId || !mongoose.isValidObjectId(orgId)) {
       return res.status(400).json({ message: 'Organization context missing' });
     }
+    const inboxScope = await leadInboxScope(req);
     const [row] = await Lead.aggregate([
-      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter() } },
+      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter(), ...(inboxScope ? { $and: [inboxScope] } : {}) } },
       { $group: leadTypeCountsGroup() },
     ]);
     res.json(new ApiResponse(200, { counts: leadTypeCountsFromGroup(row) }));
@@ -1247,8 +1281,9 @@ export const getLeadStockCounts = async (req: Request, res: Response) => {
     if (!orgId || !mongoose.isValidObjectId(orgId)) {
       return res.status(400).json({ message: 'Organization context missing' });
     }
+    const inboxScope = await leadInboxScope(req);
     const rows = await Lead.aggregate([
-      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter() } },
+      { $match: { organizationId: new mongoose.Types.ObjectId(orgId), ...countedLeadFilter(), ...(inboxScope ? { $and: [inboxScope] } : {}) } },
       ...stockLetterCountsStages,
     ]);
     res.json(new ApiResponse(200, { counts: stockLetterCountsFrom(rows) }));
@@ -1277,12 +1312,12 @@ export const getAssignedNewCount = async (req: Request, res: Response) => {
       }),
       Lead.countDocuments({
         organizationId: orgId,
-        $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
+        ...leadPersonCondition(viewerId),
         ...countedLeadFilter(),
       }),
       Lead.countDocuments({
         organizationId: orgId,
-        $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
+        ...leadPersonCondition(viewerId),
         ...countedLeadFilter(),
         status: leadStatusBucketCondition('open'),
       }),
@@ -1291,6 +1326,25 @@ export const getAssignedNewCount = async (req: Request, res: Response) => {
   } catch (error) {
     console.error('[ERROR] Error counting newly assigned leads:', error);
     res.status(500).json({ message: 'Error counting newly assigned leads' });
+  }
+};
+
+export const getRepSlotsHandler = async (req: Request, res: Response) => {
+  try {
+    const orgId = req.orgId;
+    if (!orgId || !mongoose.isValidObjectId(String(orgId))) {
+      return res.status(400).json({ message: 'Organization context missing' });
+    }
+    const [ids, viewer] = await Promise.all([onlineTeamUserIds(String(orgId)), leadViewer(req)]);
+    const me = viewer?.userId || '';
+    return res.json(new ApiResponse(200, {
+      onlineRepIds: Array.from(ids),
+      mySlot: me && ids.has(me) ? 'online' : 'sales',
+      limitedInbox: await isPlainSalesRep(String(orgId), viewer),
+    }));
+  } catch (error) {
+    console.error('[ERROR] Error loading the rep spots:', error);
+    return res.status(500).json({ message: 'Error loading the rep spots' });
   }
 };
 
@@ -1336,7 +1390,7 @@ export const getLeadById = async (req: Request, res: Response) => {
         'parsedContent threadId messageId isRead isPending channel ' +
         'source sourceProvider status vehicle vehicleId location dealershipLine comments address tags opportunityValue appointment createdAt updatedAt ' +
         'centralIngestion labels followUp statusHistory notes assignedTo assignedAt assignmentUnseenBy aiSummary aiSummaryGeneratedAt ' +
-        'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt combinedInto openedBy splitRep smsConsent'
+        'aiPausedAt aiPausedBy aiAutoPausedUntil intakeIdentity sourceInquiryId inquiryCount lastInquiryAt combinedInto openedBy splitRep onlineRep soldCredit smsConsent'
       )
       .lean();
 
@@ -1809,7 +1863,8 @@ export const assignLead = async (req: Request, res: Response) => {
       return res.status(400).json({ message: 'Organization context missing' });
     }
 
-    const { assignedTo } = req.body || {};
+    const body = req.body || {};
+    const { assignedTo, expectedAssignedTo } = body;
 
     const lead = await Lead.findOne({ _id: id, organizationId: orgId });
     if (!lead) {
@@ -1817,6 +1872,13 @@ export const assignLead = async (req: Request, res: Response) => {
     }
     if (isSoldStatus(lead.status) && !(await canMergeLeads((req as any).crmUser || actingUser, String(orgId)))) {
       return res.status(403).json({ message: 'This lead is sold, so only a manager or an admin can change its rep.' });
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'expectedAssignedTo') && String(expectedAssignedTo || '') !== String(lead.assignedTo || '')) {
+      return res.status(409).json({ message: 'This lead just changed. Refresh and try again.' });
+    }
+    const takeOverFilter = await salesRepTakeOverFilter(String(orgId), lead, assignedTo, await leadViewer(req));
+    if (!takeOverFilter) {
+      return res.status(403).json({ message: TAKE_OVER_REFUSED_MESSAGE });
     }
 
     let assigneeUser: IUser | null = null;
@@ -1828,26 +1890,42 @@ export const assignLead = async (req: Request, res: Response) => {
     }
 
     const previousAssignee = lead.assignedTo;
-
-    lead.assignmentHistory = lead.assignmentHistory || [];
-    lead.assignmentHistory.push({
-      from: previousAssignee || undefined,
-      to: assigneeUser?._id || undefined,
-      changedAt: new Date(),
-      changedBy: (actingUser as any)._id,
-    });
-
-    lead.assignedTo = assigneeUser?._id;
-    lead.assignedAt = assigneeUser ? new Date() : undefined;
     const actingUserId = await viewerUserId(req);
-    lead.assignmentUnseenBy =
-      assigneeUser && String(assigneeUser._id) !== actingUserId ? assigneeUser._id : null;
-    await lead.save();
-    const splitEntry = await clearSplitAfterOwnerChange(String(orgId), lead._id, assigneeUser ? String(assigneeUser._id) : null, {
+    const now = new Date();
+    const historyEntry: Record<string, unknown> = { changedAt: now, changedBy: (actingUser as any)._id };
+    if (previousAssignee) historyEntry.from = previousAssignee;
+    if (assigneeUser) historyEntry.to = assigneeUser._id;
+    const unseen = assigneeUser && String(assigneeUser._id) !== actingUserId ? assigneeUser._id : null;
+    const movesOnline = Boolean(assigneeUser) && String(lead.onlineRep || '') === String(assigneeUser!._id);
+    const onlineEntry: Record<string, unknown> | null = movesOnline
+      ? { from: assigneeUser!._id, to: null, changedAt: now, via: 'became_sales_rep' }
+      : null;
+    if (onlineEntry && mongoose.isValidObjectId(actingUserId)) onlineEntry.changedBy = new mongoose.Types.ObjectId(actingUserId);
+
+    await ensureSoldCreditSaved(String(orgId), lead._id);
+    const saved = await Lead.findOneAndUpdate(
+      {
+        _id: lead._id,
+        organizationId: orgId,
+        assignedTo: previousAssignee ?? null,
+        ...takeOverFilter,
+        ...(assigneeUser ? { onlineRep: movesOnline ? assigneeUser._id : { $ne: assigneeUser._id } } : {}),
+      },
+      {
+        $set: { assignedTo: assigneeUser?._id ?? null, assignedAt: assigneeUser ? now : null, assignmentUnseenBy: unseen },
+        $push: { assignmentHistory: historyEntry, ...(onlineEntry ? { onlineRepHistory: onlineEntry } : {}) },
+        ...(movesOnline ? { $unset: { onlineRep: '' } } : {}),
+      },
+      { new: true },
+    );
+    if (!saved) {
+      return res.status(409).json({ message: 'This lead just changed. Refresh and try again.' });
+    }
+    const splitEntry = await clearSplitAfterOwnerChange(String(orgId), saved._id, assigneeUser ? String(assigneeUser._id) : null, {
       userId: actingUserId || null,
       name: String((actingUser as any).fullName || (actingUser as any).name || (actingUser as any).email || ''),
     });
-    if (splitEntry) lead.set('splitRep', undefined);
+    if (splitEntry) saved.set('splitRep', undefined);
 
     await activityService.createActivity({
       userId: (actingUser as any)._id.toString(),
@@ -1888,7 +1966,7 @@ export const assignLead = async (req: Request, res: Response) => {
 
     const io = getSocketIO();
     if (io) {
-      io.to(crmStaffRoom(String(orgId))).emit('lead:update', lead);
+      io.to(crmStaffRoom(String(orgId))).emit('lead:update', saved);
     }
     if (assigneeUser) {
       emitToUser(assigneeUser._id.toString(), 'lead:assigned', {
@@ -1898,7 +1976,7 @@ export const assignLead = async (req: Request, res: Response) => {
       });
     }
 
-    return res.json(new ApiResponse(200, lead, assigneeUser ? 'Lead assigned' : 'Lead unassigned'));
+    return res.json(new ApiResponse(200, saved, assigneeUser ? 'Lead assigned' : 'Lead unassigned'));
   } catch (error) {
     console.error('[ERROR] Error assigning lead:', error);
     return res.status(500).json({ message: 'Error assigning lead' });
@@ -1976,6 +2054,7 @@ export const updateLead = async (req: Request, res: Response) => {
       }
       return res.status(409).json({ message: CONTACT_RESTRICTION_MESSAGES.statusChanged, code: LEAD_STATUS_CHANGED_CODE });
     }
+    if (entersSoldGroup(fromStatus, status)) await saveSoldCredit(String(orgId), lead._id);
     if (statusSet['followUp.lastRepResponseAt']) await recordLeadAnswered(lead._id, orgId);
     else if (LIFECYCLE_TERMINAL_STATUSES.includes(status)) await clearLeadAwaitingReply(lead._id, orgId, new Date());
     if (status !== fromStatus && (status === NOT_A_LEAD_STATUS || fromStatus === NOT_A_LEAD_STATUS)) {
@@ -2223,7 +2302,7 @@ export const getNeedsReplyCount = async (req: Request, res: Response) => {
     }
     const count = await Lead.countDocuments({
       organizationId: orgId,
-      $or: [{ assignedTo: viewerId }, { 'splitRep.userId': viewerId }],
+      ...leadPersonCondition(viewerId),
       'followUp.awaitingReplySince': { $ne: null },
       status: { $nin: LIFECYCLE_TERMINAL_STATUSES },
       'combinedInto.leadId': { $exists: false },
@@ -2364,6 +2443,61 @@ export const setLeadSplitHandler = async (req: Request, res: Response) => {
     if (error instanceof ApiError) return res.status(error.statusCode).json({ message: error.message });
     console.error('[ERROR] Error saving the split deal:', error);
     return res.status(500).json({ message: 'Error saving the split deal' });
+  }
+};
+
+async function leadRepActor(req: Request) {
+  const actor: any = (req as any).crmUser || (req as any).user;
+  if (!actor) return null;
+  const [canManage, userId] = await Promise.all([canMergeLeads(actor, String(req.orgId)), viewerUserId(req)]);
+  return {
+    userId: userId || null,
+    actorId: String(actor._id),
+    name: String(actor.fullName || actor.name || actor.email || 'Team member'),
+    canManage,
+  };
+}
+
+async function leadViewer(req: Request): Promise<LeadViewer | null> {
+  const actor = await leadRepActor(req);
+  return actor ? { userId: actor.userId, canManage: actor.canManage, role: (req as any).crmUser?.role } : null;
+}
+
+async function leadInboxScope(req: Request): Promise<Record<string, unknown> | null> {
+  if (req.query?.listScope !== LEAD_INBOX_SCOPE) return null;
+  return inboxScopeCondition(String(req.orgId), await leadViewer(req));
+}
+
+export const setLeadOnlineRepHandler = async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const orgId = req.orgId;
+    if (!orgId || !mongoose.isValidObjectId(String(id))) {
+      return res.status(404).json({ message: 'Lead not found' });
+    }
+    const body = req.body || {};
+    const raw = body.userId;
+    if (raw !== null && raw !== undefined && typeof raw !== 'string') {
+      return res.status(400).json({ message: 'Pick a team member from the list' });
+    }
+    const actor = await leadRepActor(req);
+    if (!actor) return res.status(401).json({ message: 'Please authenticate' });
+    const result = await setLeadOnlineRep({
+      orgId: String(orgId),
+      leadId: String(id),
+      userId: typeof raw === 'string' ? raw.trim() : null,
+      expectedUserId: body.expectedUserId,
+      hasExpected: Object.prototype.hasOwnProperty.call(body, 'expectedUserId'),
+      actor,
+      ipAddress: req.ip,
+    });
+    const saved: any = result.lead;
+    const message = !result.changed ? 'No change' : saved.onlineRep ? 'Online rep saved' : 'Online rep removed';
+    return res.json(new ApiResponse(200, leadOnlineRepPayload(saved), message));
+  } catch (error) {
+    if (error instanceof ApiError) return res.status(error.statusCode).json({ message: error.message });
+    console.error('[ERROR] Error saving the online rep:', error);
+    return res.status(500).json({ message: 'Error saving the online rep' });
   }
 };
 

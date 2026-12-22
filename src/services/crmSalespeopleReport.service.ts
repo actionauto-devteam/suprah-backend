@@ -4,15 +4,16 @@ import User from '../models/User.model';
 import CrmUser from '../models/CrmUser.model';
 import Appointment from '../models/Appointment.model';
 import { CallLog, CommunicationMessage } from '../models/communication.model';
-import { LEAD_STATUS_CATEGORY_OF, countedLeadFilter } from '../constants/leadStatus';
+import { LEAD_STATUS_CATEGORIES, LEAD_STATUS_CATEGORY_OF, countedLeadFilter } from '../constants/leadStatus';
 import { isGenuineDemoLead, normalizeLeadSourceForDisplay, UNMAPPED_LEAD_SOURCE_LABEL } from '../constants/leadSource';
-import { soldCreditShares } from '../utils/soldCredit';
+import { creditOwnerId, leadSoldCreditShares, soldCreditShares } from '../utils/soldCredit';
 
 export const UNASSIGNED_KEY = 'unassigned';
 export const MAX_SALESPEOPLE_LEAD_ROWS = 5000;
 const STAFF_ROLES = ['employee', 'admin', 'super_admin'];
 const EVERYONE_ROLES = new Set(['manager', 'admin', 'super_admin']);
 const NOT_APPOINTMENTS = ['event', 'task', 'reminder'];
+const SOLD_STATUSES = LEAD_STATUS_CATEGORIES.Sold;
 
 const COUNT_KEYS = ['leads', 'notWorked', 'working', 'appointments', 'sold', 'lost', 'textsSent', 'callsMade', 'callsAnswered', 'soldLeads'] as const;
 type CountKey = (typeof COUNT_KEYS)[number];
@@ -101,7 +102,7 @@ export async function buildSalespeopleReport(input: {
 
   const [leadDocs, textRows, placedRows, answeredRows] = await Promise.all([
     Lead.find({ organizationId: orgObjectId, createdAt: created, ...countedLeadFilter() })
-      .select('firstName lastName phone email source sourceProvider channel status location assignedTo splitRep createdAt')
+      .select('firstName lastName phone email source sourceProvider channel status location assignedTo splitRep soldCredit createdAt')
       .sort({ createdAt: -1 })
       .lean(),
     CommunicationMessage.aggregate([
@@ -119,14 +120,14 @@ export async function buildSalespeopleReport(input: {
   ]);
 
   const leads = (leadDocs as any[]).filter((lead) => !isGenuineDemoLead(lead.source, lead.phone));
-  const assignedIds = Array.from(new Set(leads.flatMap((lead) => [lead.assignedTo, lead.splitRep?.userId]).filter(Boolean).map(String)))
+  const assignedIds = Array.from(new Set(leads.flatMap((lead) => [lead.assignedTo, lead.splitRep?.userId, lead.soldCredit?.sellerId, lead.soldCredit?.partnerId]).filter(Boolean).map(String)))
     .filter((id) => mongoose.isValidObjectId(id));
 
   const [users, crmUsers, appointmentLeadIds] = await Promise.all([
     User.find({ $or: [{ organizationId: { $in: orgIds }, role: { $in: STAFF_ROLES } }, { _id: { $in: assignedIds } }] })
       .select('name email isActive')
       .lean(),
-    CrmUser.find({ organizationId: orgObjectId }).select('fullName email isActive').lean(),
+    CrmUser.find({ organizationId: orgObjectId }).select('fullName email isActive isAssistant').lean(),
     leads.length
       ? Appointment.distinct('leadId', {
         organizationId: orgId,
@@ -137,6 +138,7 @@ export async function buildSalespeopleReport(input: {
       : Promise.resolve([]),
   ]);
 
+  const assistantKeys = new Set((crmUsers as any[]).filter((crmUser) => crmUser.isAssistant === true).map((crmUser) => emailKey(crmUser.email)).filter(Boolean));
   const people = new Map<string, Person>();
   const idToKey = new Map<string, string>();
   const addPerson = (id: unknown, name: unknown, email: unknown, active: unknown, prefix: string) => {
@@ -166,9 +168,9 @@ export async function buildSalespeopleReport(input: {
     return row;
   };
   const leadKey = (lead: any): string => {
-    if (!lead.assignedTo) return UNASSIGNED_KEY;
-    const id = String(lead.assignedTo);
-    return idToKey.get(id) || `user:${id}`;
+    const ownerId = creditOwnerId(lead, SOLD_STATUSES);
+    if (!ownerId) return UNASSIGNED_KEY;
+    return idToKey.get(ownerId) || `user:${ownerId}`;
   };
   const actorKey = (id: unknown, email: unknown): string | null => {
     const byId = idToKey.get(String(id || ''));
@@ -178,7 +180,7 @@ export async function buildSalespeopleReport(input: {
   };
 
   const partnerKeyOf = (lead: any): string | null => {
-    const shares = soldCreditShares(lead.assignedTo, lead.splitRep);
+    const shares = leadStatusBucket(lead.status) === 'sold' ? leadSoldCreditShares(lead) : soldCreditShares(lead.assignedTo, lead.splitRep);
     if (shares.length !== 2) return null;
     const key = idToKey.get(shares[1].userId) || `user:${shares[1].userId}`;
     return key === leadKey(lead) ? null : key;
@@ -203,7 +205,7 @@ export async function buildSalespeopleReport(input: {
   const addActivity = (groups: any[], field: 'textsSent' | 'callsMade' | 'callsAnswered') => {
     for (const group of groups) {
       const key = actorKey(group._id?.userId, group._id?.email);
-      if (key) rowFor(key)[field] += group.count;
+      if (key && !assistantKeys.has(key)) rowFor(key)[field] += group.count;
     }
   };
   addActivity(textRows, 'textsSent');
