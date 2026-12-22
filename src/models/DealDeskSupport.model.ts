@@ -204,6 +204,7 @@ export interface IDealDeskLenderRule extends Document {
   membershipRequirement?: string;
   geographicEligibility?: string;
   states?: string[];
+  residencyStates?: string[];
   employerEligibility?: string;
   employers?: string[];
   requirement?: string;
@@ -262,6 +263,7 @@ const DealDeskLenderRuleSchema = new Schema<IDealDeskLenderRule>(
     membershipRequirement: String,
     geographicEligibility: String,
     states: { type: [String], default: undefined },
+    residencyStates: { type: [String], default: undefined },
     employerEligibility: String,
     employers: { type: [String], default: undefined },
     requirement: String,
