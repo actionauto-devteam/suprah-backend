@@ -124,7 +124,8 @@ export function rateForScore(score: number | undefined, tiers = DEFAULT_RATE_TIE
   const sorted = [...tiers].sort((a, b) => b.minScore - a.minScore);
   if (score == null || !Number.isFinite(score)) return sorted[Math.min(3, sorted.length - 1)].rate;
   const tier = sorted.find((t) => score >= t.minScore);
-  return tier ? tier.rate : undefined;
+  // Below every listed band: use the lowest tier instead of leaving the rate blank.
+  return tier ? tier.rate : sorted[sorted.length - 1].rate;
 }
 
 /** Self-reported credit band → representative score for estimates. */

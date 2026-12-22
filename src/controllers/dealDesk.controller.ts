@@ -68,13 +68,18 @@ import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
 import { startDealForLead } from '../services/dealDesk/fromLead';
+import { ownerForLeadDeal, resolveDealSalesperson } from '../services/dealDesk/ownerFallback';
+import Lead from '../models/lead.model';
+import { orgIdVariants } from '../utils/crmStaff';
 import { takeDealSalesperson } from '../services/dealDesk/takeSalesperson';
 import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
 import { submitProblems } from '../services/dealDesk/submit';
+import { submitMissing } from '../services/dealDesk/completeness';
+import { nudgeOwnerMissingInfo } from '../services/dealDesk/completenessNudge';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
-import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes } from '../services/dealDesk/pipeline';
+import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes, previewBuilderRun } from '../services/dealDesk/pipeline';
 import { getQueueMetrics, MetricsRange } from '../services/dealDesk/metrics';
 import { toDealDetail, toDealSummary, toMessageDTO } from '../services/dealDesk/serialize';
 import { duplicateStockWarningEnabled, normalizeStockNumber, updateChangesStock } from '../services/dealDesk/duplicateStock';
@@ -177,6 +182,7 @@ function dealInputSchema() {
       allowance: num,
       desiredValue: num,
       payoff: num,
+      noPayoff: bool,
       payoffPerDiem: num,
       payoffGoodThrough: str(30),
       lienholder: str(120),
@@ -202,6 +208,7 @@ function dealInputSchema() {
                 allowance: num,
                 desiredValue: num,
                 payoff: num,
+                noPayoff: bool,
                 payoffPerDiem: num,
                 payoffGoodThrough: str(30),
                 lienholder: str(120),
@@ -247,6 +254,7 @@ function dealInputSchema() {
       residenceMonths: num,
       monthlyDebt: num,
       creditScore: num,
+      creditTier: str(40),
       creditScoreSource: z.enum(['self_reported', 'bureau', 'lender']).optional(),
       isFirstTimeBuyer: bool,
       creditHistoryMonths: num,
@@ -371,7 +379,8 @@ function buildDealSet(input: DealInput, req: Request, existing?: any): { set: Re
   return { set, unset };
 }
 
-const EDITABLE_BY_SALES: DealStage[] = ['draft', 'needs_info', 'submitted'];
+/** Owner can keep working their own deal through every open stage before In F&I. */
+const EDITABLE_BY_SALES: DealStage[] = ['draft', 'needs_info', 'submitted', 'picked_up', 'processing', 'structured', 'ready_for_fi', 'offered', 'working'];
 const EDITABLE_BY_REVIEWER: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi'];
 /** The desk, Finance Managers and managers can edit ANY deal in these stages (every change is logged). */
 const EDITABLE_BY_STAFF: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed'];
@@ -671,7 +680,8 @@ function basePermissions(deal: any, actor: any, roles: any) {
       (isMyFi && (stage === 'working' || stage === 'in_fi')) ||
       // desk, FMs and managers can edit anyone's deal
       (roles.isStaff && EDITABLE_BY_STAFF.includes(stage)),
-    submit: (isOwner || desk) && ['draft', 'needs_info'].includes(stage),
+    submit: (isOwner || desk || roles.isStaff) && ['draft', 'needs_info'].includes(stage),
+    submitOverride: roles.isStaff && ['draft', 'needs_info'].includes(stage),
     pickup: (roles.isReviewer || roles.isFm) && stage === 'submitted',
     // FMs can take a waiting deal themselves, or grab one that is being offered to someone else
     claim: (roles.isFm || roles.isManager) && (stage === 'ready_for_fi' || (stage === 'offered' && String(deal.offer?.fmId) !== actor.id)),
@@ -705,7 +715,8 @@ function basePermissions(deal: any, actor: any, roles: any) {
     selectLender: (desk || isMyFi || roles.isManager) && ['structured', 'working', 'ready_for_fi', 'offered', 'in_fi', 'signed'].includes(stage) && (deal.lenderMatches || []).length > 0,
     downloadSummary: roles.isStaff || isOwner || isMyFi || desk,
     revealSsn: (isMyFi || roles.isManager) && !!deal.creditApp?.ssnLast4,
-    uploadDocs: (isOwner || roles.isStaff) && !['funded', 'cancelled'].includes(stage),
+    uploadDocs:
+      ((isOwner && EDITABLE_BY_SALES.includes(stage)) || (roles.isStaff && !['funded', 'cancelled'].includes(stage))),
     message: true,
     // Drafts never reached the desk, so the person who started one (or a manager) can throw it away
     deleteDraft: stage === 'draft' && (isOwner || roles.isManager),
@@ -722,7 +733,15 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
   }
   const { set } = buildDealSet(input, req);
 
-  let salesperson = { id: new Types.ObjectId(actor.id), name: actor.name };
+  let salesperson: { id: Types.ObjectId; name: string } | undefined = { id: new Types.ObjectId(actor.id), name: actor.name };
+  const leadId = input.customer?.leadId;
+  if (leadId && mongoose.isValidObjectId(leadId)) {
+    const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(actor.orgId) } })
+      .select('assignedTo onlineRep')
+      .lean();
+    const owner = lead ? await ownerForLeadDeal(actor.orgId, lead, actor) : null;
+    salesperson = owner ? { id: new Types.ObjectId(owner.id), name: owner.name } : undefined;
+  }
   if (input.salespersonId && input.salespersonId !== actor.id) {
     if (!roles.isReviewer) throw new ApiError(403, 'Only the online sales team can create deals for someone else.');
     const sp: any = await CrmUser.findOne({ _id: input.salespersonId, organizationId: actor.orgId }).select('fullName').lean();
@@ -739,11 +758,12 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
     stage: 'draft',
     stageEnteredAt: now,
     stageHistory: [{ stage: 'draft', enteredAt: now, actorId: new Types.ObjectId(actor.id), actorName: actor.name }],
-    salesperson,
+    ...(salesperson ? { salesperson } : {}),
     createdBy: { id: new Types.ObjectId(actor.id), name: actor.name },
     lastActivityAt: now,
   });
   deal.set(set);
+  if (leadId && salesperson?.name) deal.set('worksheet.salesRepName', salesperson.name);
   syncDealLocalityTax(deal, {
     defaultTaxRate: settings.defaultTaxRate,
     dealerTaxCity: settings.dealerTaxCity,
@@ -779,6 +799,8 @@ export const startDealFromLead = asyncHandler(async (req: Request, res: Response
       systemMessage: `${actor.name} submitted Deal #${current.dealNumber}.`,
     });
     queueAutoAdvance(current?._id);
+  } else if (current.stage === 'draft' || current.stage === 'needs_info') {
+    await nudgeOwnerMissingInfo(current).catch(() => undefined);
   }
   ok(
     res,
@@ -987,14 +1009,42 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
 
 export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles, settings } = await loadDeal(req);
-  if (!permissionsFor(deal, actor, roles).submit) throw new ApiError(403, 'You can’t submit this deal.');
+  const perms = permissionsFor(deal, actor, roles);
+  if (!perms.submit) throw new ApiError(403, 'You can’t submit this deal.');
   const problems = submitProblems(deal, settings.requireDocsToSubmit);
-  if (problems.length) throw new ApiError(400, `Complete these before submitting: ${problems.join(', ')}.`);
+  const missing = submitMissing(deal);
+  const override = req.body?.override === true || req.body?.override === 'true';
+  const overrideReason = String(req.body?.overrideReason || req.body?.reason || '').trim();
+  if (problems.length) {
+    if (!override) {
+      await nudgeOwnerMissingInfo(deal).catch(() => undefined);
+      throw new ApiError(400, `Complete these before submitting: ${problems.join(', ')}.`);
+    }
+    if (!perms.submitOverride) throw new ApiError(403, 'Only Deal Desk staff or a manager can override the submit gate.');
+    if (overrideReason.length < 3) throw new ApiError(400, 'Say why this incomplete deal is going to the desk.');
+  }
   const resubmit = deal.stage === 'needs_info';
+  const overrideSet = problems.length
+    ? {
+        submitOverride: {
+          reason: overrideReason,
+          at: new Date(),
+          by: { id: new Types.ObjectId(actor.id), name: actor.name },
+          missing: missing.map((item) => ({ code: item.code, label: item.label })),
+        },
+      }
+    : undefined;
   const updated = await transition(deal, 'submitted', actor, {
-    action: resubmit ? 'resubmitted' : 'submitted',
+    action: problems.length ? 'submit_override' : resubmit ? 'resubmitted' : 'submitted',
+    submitOverride: problems.length > 0,
+    set: overrideSet,
     unset: resubmit ? ['needsInfoNote'] : [],
-    systemMessage: resubmit ? `${actor.name} updated the deal and sent it back to the queue.` : `${actor.name} submitted Deal #${deal.dealNumber}.`,
+    meta: problems.length ? { overrideReason, missing: missing.map((item) => item.code) } : undefined,
+    systemMessage: problems.length
+      ? `${actor.name} submitted Deal #${deal.dealNumber} with an override: ${overrideReason}. Missing: ${problems.join(', ')}.`
+      : resubmit
+        ? `${actor.name} updated the deal and sent it back to the queue.`
+        : `${actor.name} submitted Deal #${deal.dealNumber}.`,
   });
   if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
   const duplicateStock = await warnDuplicateStock(updated);
@@ -1035,8 +1085,15 @@ export const returnToQueue = asyncHandler(async (req: Request, res: Response) =>
 export const analyzeDealHandler = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
-  const updated = await startAnalysis(String(deal._id), actor);
-  ok(res, { deal: toDealDetail(updated) }, 'Deal Builder started', 202);
+  try {
+    const preview = previewBuilderRun(deal);
+    const updated = await startAnalysis(String(deal._id), actor);
+    ok(res, { deal: toDealDetail(updated), missing: preview.missing, assumptions: preview.assumptions }, 'Deal Builder started', 202);
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    const { builderFatalMessage } = await import('../services/dealDesk/builderRun');
+    throw new ApiError(503, builderFatalMessage(err).message);
+  }
 });
 
 export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
@@ -1796,15 +1853,18 @@ export const assignDealHandler = asyncHandler(async (req: Request, res: Response
   const allowed = role === 'fm' ? perms.assignFm : role === 'reviewer' ? perms.assignReviewer : perms.assignSalesperson;
   if (!allowed) throw new ApiError(403, 'You can’t make that assignment at this stage.');
 
-  const user: any = await CrmUser.findOne({ _id: userId, organizationId: actor.orgId, isActive: { $ne: false } }).select('fullName email role').lean();
-  if (!user) throw new ApiError(400, 'That person isn’t an active CRM user in this dealership.');
-  const target = { id: String(user._id), name: user.fullName || user.email || 'User' };
+  const user: any = await CrmUser.findOne({ _id: userId, organizationId: { $in: orgIdVariants(actor.orgId) }, isActive: { $ne: false } }).select('fullName email role').lean();
+  const mapped = user
+    ? { id: String(user._id), name: user.fullName || user.email || 'User', role: user.role }
+    : await resolveDealSalesperson(actor.orgId, userId);
+  if (!mapped) throw new ApiError(400, 'That person isn’t an active CRM user in this dealership.');
+  const target = { id: mapped.id, name: mapped.name };
 
   // An FM moving their own in-F&I deal to a colleague is fine; anything else needs the desk.
   if (role === 'fm' && (deal.stage === 'in_fi' || deal.stage === 'working') && !roles.isReviewer && String(deal.financeManager?.id) !== actor.id)
     throw new ApiError(403, 'Only the deal’s Finance Manager or a manager can hand it to someone else.');
   if (role === 'reviewer') {
-    const targetRoles = rolesFor({ id: target.id, name: target.name, role: user.role, orgId: actor.orgId }, settings);
+    const targetRoles = rolesFor({ id: target.id, name: target.name, role: user?.role === 'admin' || user?.role === 'manager' ? user.role : 'employee', orgId: actor.orgId }, settings);
     if (!targetRoles.isStaff && !note) {
       // Allowed (they'll get access to this deal only) — but make it deliberate.
       throw new ApiError(400, `${target.name} isn’t on the Deal Desk team. Add a short note on why they’re working this deal, or add them in Settings.`);

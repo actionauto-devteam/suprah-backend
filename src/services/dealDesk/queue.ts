@@ -11,7 +11,7 @@ import { Types } from 'mongoose';
 import DealDeskDeal, { IDealDeskDeal } from '../../models/DealDeskDeal.model';
 import { DealDeskEvent, DealDeskMessage } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
-import { assertFiAdvance } from './completeness';
+import { assertFiAdvance, assertSubmitComplete } from './completeness';
 import { DealStage, STAGE_LABELS, STAGE_TRANSITIONS } from './constants';
 import { emitDealChanged, emitDealMessage } from './realtime';
 import { trackApprovalTransition } from './approvalAccuracy.service';
@@ -34,6 +34,8 @@ export interface TransitionOptions {
   force?: boolean;
   /** Return null instead of throwing when the lock is lost (scheduler use). */
   quietConflict?: boolean;
+  /** Staff override: allow Submitted even when the intake gate is short. */
+  submitOverride?: boolean;
 }
 
 const MILESTONE: Partial<Record<DealStage, { field: string; firstOnly: boolean }>> = {
@@ -92,6 +94,11 @@ export async function transition(
   // Pending $set paths count, so the Deal Builder can fill fields from documents
   // in the same transition that tries to structure the deal.
   assertFiAdvance(deal, from, to, opts.set);
+  // Entering Submitted is the live-desk gate. Deals already past Submitted
+  // are not pulled back here. Auto-advance and every other source use this path.
+  if (to === 'submitted' && (from === 'draft' || from === 'needs_info') && !opts.submitOverride) {
+    assertSubmitComplete(deal, opts.set);
+  }
 
   const now = new Date();
   const history = (deal.stageHistory || []).map((h: any) => (typeof h.toObject === 'function' ? h.toObject() : { ...h }));

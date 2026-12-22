@@ -36,6 +36,7 @@ Comprehensive documentation for the ActionAuto automotive CRM and logistics plat
 - [Customer Management](./features/customer-management.md) - Customer profiles, booking, service history
 - [CRM Users](./features/crm-users.md) - CRM-specific user management
 - [Appointments](./features/appointments.md) - Service appointment scheduling
+- [Deal Desk completeness gate](./deal-desk-completeness-gate-api.md) - Submit gate, missing list, override, owner edit access
 
 #### Logistics & Transportation
 - [Shipment Management](./features/shipment-management.md) - Shipment lifecycle, tracking

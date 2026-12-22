@@ -5,7 +5,7 @@
  *   Waiting pickup → In review → (Deal Builder) → Structured → Ready for F&I.
  * It stops at Ready for F&I. A paused deal is left where a person put the hold.
  */
-import { enteredNumber, fiAdvanceProblems, fiGateMessage, missingItems } from './completeness';
+import { enteredNumber, fiAdvanceProblems, fiGateMessage, submitMissing } from './completeness';
 import { isCashDeal, STAGE_LABELS } from './constants';
 import { autoAdvanceMinReadiness, autoSigningTextEnabled, isPurchaseContract } from './flags';
 import { evaluateAutoAdvanceHolds, holdPayload, type HoldContext, type HoldReason } from './autoAdvanceHolds';
@@ -241,7 +241,7 @@ function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): Advance
   if (!['submitted', 'picked_up', 'structured'].includes(stage)) return stop('stopped');
 
   if (stage === 'submitted') {
-    const blocks = missingItems(deal).filter((item) => item.blocksSubmit);
+    const blocks = submitMissing(deal);
     if (blocks.length) return wait(blocks.map((item) => ({ code: item.code, label: item.label })));
     return { action: 'move', to: 'picked_up', reasons: ['Required intake items are in'], blockers: [], status: 'advancing' };
   }

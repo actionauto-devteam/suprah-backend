@@ -77,7 +77,7 @@ const TYPE_CATEGORY_MAP: Record<string, NotificationCategory> = {
   lead_split_deal: 'crm',
   automation_alert: 'crm',
   suprah_meet_invited: 'crm', suprah_meet_reminder: 'crm', suprah_meet_live: 'crm',
-  deal_desk_ready: 'crm', deal_desk_options: 'crm',
+  deal_desk_ready: 'crm', deal_desk_options: 'crm', deal_desk_missing_info: 'crm',
 
   feed_mention_post: 'feeds', feed_mention_comment: 'feeds', feed_comment_on_post: 'feeds', feed_announcement: 'feeds',
 
@@ -100,6 +100,7 @@ const TYPE_CATEGORY_MAP: Record<string, NotificationCategory> = {
 
   team_invite_sent: 'team', team_member_joined: 'team', team_member_left: 'team', role_changed: 'team',
   board_note_posted: 'team', absence_requested: 'team', absence_approved: 'team', absence_rejected: 'team', ping: 'team',
+  time_off_requested: 'team', time_off_approved: 'team', time_off_denied: 'team', time_off_canceled: 'team',
   eotm_winner_announced: 'team',
 
   password_changed: 'account', email_changed: 'account', profile_updated: 'account', login_alert: 'account',
