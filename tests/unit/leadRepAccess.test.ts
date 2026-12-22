@@ -95,6 +95,19 @@ describe('plainSalesRepLeadCondition', () => {
       expect(condition.$or[1].status).toEqual({ $nin: LIFECYCLE_TERMINAL_STATUSES });
     }
   });
+
+  it('still shows a rep their own leads when the staff User id is missing but the CRM user id is known', () => {
+    const condition = plainSalesRepLeadCondition(null, now, me) as any;
+    expect(condition.$or).toHaveLength(5);
+    expect(String(condition.$or[1].assignedTo)).toBe(me);
+    expect(String(condition.$or[2]['splitRep.userId'])).toBe(me);
+    expect(String(condition.$or[3].onlineRep)).toBe(me);
+  });
+
+  it('matches both the staff User id and the CRM user id when they differ', () => {
+    const condition = plainSalesRepLeadCondition(me, now, other) as any;
+    expect(condition.$or[1].assignedTo.$in.map(String).sort()).toEqual([me, other].sort());
+  });
 });
 
 describe('isPlainSalesRep', () => {
@@ -128,6 +141,15 @@ describe('inboxScopeCondition', () => {
 
   it('is the plain sales rep condition for a sales rep', async () => {
     expect(await inboxScopeCondition(orgId, rep(), now)).toEqual(plainSalesRepLeadCondition(me, now));
+  });
+
+  it('keeps the Dec 22 inbox rule and still shows own leads when staff mapping failed', async () => {
+    const viewer = { userId: null, actorId: me, canManage: false, role: 'employee' };
+    expect(await inboxScopeCondition(orgId, viewer, now)).toEqual(plainSalesRepLeadCondition(null, now, me));
+    const condition = (await inboxScopeCondition(orgId, viewer, now)) as any;
+    expect(String(condition.$or[1].assignedTo)).toBe(me);
+    expect(condition.$or[0]).toEqual({ assignedTo: null });
+    expect(condition.$or).toHaveLength(5);
   });
 });
 

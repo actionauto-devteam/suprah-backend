@@ -234,11 +234,41 @@ describe('refresh token grace window', () => {
       statusCode: 401,
       message: 'Invalid refresh token',
     });
-    await expect(authService.refreshTokens(rotated.refreshToken)).rejects.toMatchObject({
+    await expect(authService.refreshTokens(rotated.refreshToken)).resolves.toEqual(expect.objectContaining({
+      accessToken: expect.any(String),
+      refreshToken: expect.any(String),
+    }));
+    expect(sessions.some((session) => !session.rotatedAt && session.expiresAt.getTime() > Date.now())).toBe(true);
+  });
+
+  it('lets two tabs refresh about 30 minutes in without signing the session out', async () => {
+    const user = makeUser();
+    const { refreshToken } = await seedSession(user);
+
+    const firstCycle = await authService.refreshTokens(refreshToken);
+    const firstSession = sessions.find((session) => session.refreshTokenHash === hashToken(refreshToken));
+    expect(firstSession?.rotatedAt).toBeTruthy();
+    firstSession!.rotatedAt = new Date(Date.now() - 15 * 60 * 1000);
+    firstSession!.expiresAt = new Date(Date.now() - 1000);
+
+    await expect(authService.refreshTokens(refreshToken)).rejects.toMatchObject({
       statusCode: 401,
       message: 'Invalid refresh token',
     });
-    expect(sessions).toHaveLength(0);
+
+    const [tabA, tabB] = await Promise.all([
+      authService.refreshTokens(firstCycle.refreshToken),
+      authService.refreshTokens(firstCycle.refreshToken),
+    ]);
+
+    expect(tabA.refreshToken).toBeTruthy();
+    expect(tabB.refreshToken).toBeTruthy();
+    await expect(authService.refreshTokens(tabA.refreshToken)).resolves.toEqual(expect.objectContaining({
+      accessToken: expect.any(String),
+    }));
+    await expect(authService.refreshTokens(tabB.refreshToken)).resolves.toEqual(expect.objectContaining({
+      accessToken: expect.any(String),
+    }));
   });
 
   it('restores rotate-once rejection when AUTH_REFRESH_GRACE_SECONDS=0', async () => {

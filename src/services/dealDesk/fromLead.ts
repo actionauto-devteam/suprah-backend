@@ -6,9 +6,10 @@ import Vehicle from '../../models/Vehicle.model';
 import Customer from '../../models/Customer.model';
 import { ApiError } from '../../utils/ApiError';
 import { orgIdVariants } from '../../utils/crmStaff';
-import { canViewDeal, Actor, Roles } from './access';
+import { canViewDeal, isUnassignedSalesperson, Actor, Roles } from './access';
 import { logEvent } from './queue';
 import { emitDealChanged } from './realtime';
+import { takeDealSalesperson } from './takeSalesperson';
 import { syncDealLocalityTax } from './localityTax';
 import { lookupSmsConsentBadge } from '../smsConsent';
 
@@ -164,6 +165,10 @@ export async function startDealForLead(
   const organizationId = new Types.ObjectId(actor.orgId);
   const open = await DealDeskDeal.findOne({ organizationId, 'customer.leadId': lead._id, stage: { $nin: FINISHED_STAGES } }).sort({ createdAt: -1 });
   if (open) {
+    if (isUnassignedSalesperson(open)) {
+      const claimed = await takeDealSalesperson(actor, String(open._id));
+      return { deal: claimed, reused: true };
+    }
     if (!canViewDeal(actor, roles, open)) {
       throw new ApiError(409, `Deal #${open.dealNumber} for this customer is already open with ${open.salesperson?.name || 'another salesperson'}.`);
     }

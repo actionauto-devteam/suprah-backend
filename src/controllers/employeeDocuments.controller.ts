@@ -1,0 +1,110 @@
+import { Request, Response } from 'express';
+import { asyncHandler } from '../utils/asyncHandler';
+import { ApiError } from '../utils/ApiError';
+import * as docs from '../services/employeeDocs/service';
+
+function actor(req: Request) {
+  if (!req.crmUser) throw new ApiError(401, 'CRM authentication required. Please log in.');
+  return req.crmUser;
+}
+
+export const listTemplates = asyncHandler(async (req: Request, res: Response) => {
+  const templates = await docs.listTemplates(actor(req));
+  res.json({ success: true, data: { templates } });
+});
+
+export const createTemplate = asyncHandler(async (req: Request, res: Response) => {
+  const template = await docs.createTemplate(actor(req), req.file, req.body || {});
+  res.status(201).json({ success: true, data: { template } });
+});
+
+export const updateTemplate = asyncHandler(async (req: Request, res: Response) => {
+  const template = await docs.updateTemplate(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data: { template } });
+});
+
+export const deleteTemplate = asyncHandler(async (req: Request, res: Response) => {
+  const template = await docs.archiveTemplate(actor(req), req.params.id);
+  res.json({ success: true, data: { template } });
+});
+
+export const streamTemplatePdf = asyncHandler(async (req: Request, res: Response) => {
+  const { stream, contentType, template } = await docs.streamTemplatePdf(actor(req), req.params.id);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${template.slug}.pdf"`);
+  if (contentType && contentType !== 'application/pdf') res.setHeader('Content-Type', 'application/pdf');
+  stream.pipe(res);
+});
+
+export const seedDefaults = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.seedTemplates(actor(req));
+  res.json({ success: true, data });
+});
+
+export const listAssignments = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.listAssignments(actor(req), req.query as Record<string, any>);
+  res.json({ success: true, data });
+});
+
+export const createAssignments = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.createAssignments(actor(req), req.body || {});
+  res.status(201).json({ success: true, data });
+});
+
+export const updateAssignmentAccess = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.updateAssignmentAccess(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data: { assignment } });
+});
+
+export const listMine = asyncHandler(async (req: Request, res: Response) => {
+  const assignments = await docs.listMyAssignments(actor(req));
+  res.json({ success: true, data: { assignments } });
+});
+
+export const getAssignment = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.getAssignmentDetail(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
+export const saveDraft = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.saveDraft(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data: { assignment } });
+});
+
+export const submitAssignment = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.submitAssignment(actor(req), req.params.id, req.body || {}, req);
+  res.json({ success: true, data: { assignment } });
+});
+
+export const countersignAssignment = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.countersignAssignment(actor(req), req.params.id, req.body || {}, req);
+  res.json({ success: true, data: { assignment } });
+});
+
+export const voidAssignment = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.voidAssignment(actor(req), req.params.id, req.body?.reason);
+  res.json({ success: true, data: { assignment } });
+});
+
+export const remindAssignment = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.remindAssignment(actor(req), req.params.id);
+  res.json({ success: true, data: { assignment } });
+});
+
+export const sendAssignmentSms = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.sendAssignmentSms(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data });
+});
+
+export const getSigningLink = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.getAssignmentSigningLink(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
+export const streamAssignmentPdf = asyncHandler(async (req: Request, res: Response) => {
+  const kind = String(req.query.kind || 'signed');
+  const { stream, filename } = await docs.streamAssignmentPdf(actor(req), req.params.id, kind);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+  stream.pipe(res);
+});

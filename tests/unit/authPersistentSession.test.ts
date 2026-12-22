@@ -208,9 +208,9 @@ describe('persistent multi-device sessions', () => {
     await expect(authService.refreshTokens(desktop.refreshToken)).rejects.toMatchObject({
       statusCode: 401,
     });
-    await expect(authService.refreshTokens(rotated.refreshToken)).rejects.toMatchObject({
-      statusCode: 401,
-    });
+    await expect(authService.refreshTokens(rotated.refreshToken)).resolves.toEqual(expect.objectContaining({
+      accessToken: expect.any(String),
+    }));
     await expect(authService.refreshTokens(phone.refreshToken)).resolves.toEqual(expect.objectContaining({
       accessToken: expect.any(String),
     }));

@@ -79,9 +79,8 @@ export async function resolveCreditAppSalesperson(
     if (match.status === 'matched') return { id: match.id, name: match.name };
     logger.info(
       { organizationId, salesperson: provided.slice(0, 80), reason: match.reason },
-      '[DealersCloud] Credit app salesperson did not match a Suprah user; deal left unassigned',
+      '[DealersCloud] Credit app salesperson did not match a Suprah user; falling back to the lead assignee',
     );
-    return null;
   }
   if (!assignedTo || !mongoose.isValidObjectId(String(assignedTo))) return null;
   const assigneeId = String(assignedTo);
