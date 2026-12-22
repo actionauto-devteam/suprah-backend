@@ -28,6 +28,7 @@ import {
   DealershipScope,
 } from './scope';
 import {
+  assignmentStorageOwnerId,
   getEmployeeDocBuffer,
   getEmployeeDocStream,
   putEmployeeDocAtKey,
@@ -37,10 +38,31 @@ import {
   templatePdfKey,
 } from './storage';
 import {
+  AWAITING_COUNTERSIGN_STATUSES,
   EmployeeDocumentField,
+  LOCKED_ASSIGNMENT_STATUSES,
   TARGET_AUDIENCES,
   TEMPLATE_CATEGORIES,
 } from './types';
+import {
+  clampExpiresInDays,
+  decryptPublicToken,
+  DEFAULT_PUBLIC_TOKEN_DAYS,
+  encryptPublicToken,
+  generatePublicToken,
+  hashPublicToken,
+  isPublicTokenExpired,
+  publicTokenExpiry,
+  signingUrlForToken,
+} from './publicToken';
+import {
+  buildOnboardingSmsBody,
+  normalizeRecipientPhone,
+  OnboardingSmsResult,
+  sendOnboardingDocumentSms,
+} from './sms';
+import Organization from '../../models/Organization.model';
+import crypto from 'crypto';
 import {
   collectCanonicalValues,
   decryptAssignmentValues,
@@ -60,7 +82,7 @@ function clientIp(req: Request): string {
   return req.ip || req.socket.remoteAddress || '';
 }
 
-function serializeTemplate(template: IEmployeeDocumentTemplate) {
+export function serializeTemplate(template: IEmployeeDocumentTemplate) {
   const obj = template.toObject();
   return {
     ...obj,
@@ -84,27 +106,75 @@ async function loadReviewerProfiles(ids: Array<mongoose.Types.ObjectId | string>
   });
 }
 
-async function serializeAssignment(
+export function isAwaitingCountersign(status: string): boolean {
+  return (AWAITING_COUNTERSIGN_STATUSES as readonly string[]).includes(status);
+}
+
+export function isLockedAssignmentStatus(status: string): boolean {
+  return (LOCKED_ASSIGNMENT_STATUSES as readonly string[]).includes(status);
+}
+
+function defaultSmsDelivery(assignment: IEmployeeDocumentAssignment) {
+  return {
+    status: assignment.smsDelivery?.status || 'not_sent',
+    lastSentAt: assignment.smsDelivery?.lastSentAt,
+    sendCount: assignment.smsDelivery?.sendCount || 0,
+    lastError: assignment.smsDelivery?.lastError,
+    providerMessageId: assignment.smsDelivery?.providerMessageId,
+    toPhone: assignment.smsDelivery?.toPhone,
+  };
+}
+
+export async function serializeAssignment(
   assignment: IEmployeeDocumentAssignment,
-  options: { includeSensitive?: boolean; fields?: EmployeeDocumentField[] } = {},
+  options: { includeSensitive?: boolean; fields?: EmployeeDocumentField[]; maskSensitive?: boolean } = {},
 ) {
   const obj = assignment.toObject();
   delete obj.encryptedFieldValues;
   delete obj.employeeSignatureStorageKey;
   delete obj.managerSignatureStorageKey;
-  const values = options.includeSensitive && options.fields
+  delete obj.publicTokenHash;
+  delete obj.publicTokenEncrypted;
+  const decrypted = options.fields
     ? decryptAssignmentValues(options.fields, assignment.fieldValues, assignment.encryptedFieldValues)
     : { ...(assignment.fieldValues || {}) };
+  const values = options.includeSensitive
+    ? decrypted
+    : options.maskSensitive && options.fields
+      ? {
+        ...(assignment.fieldValues || {}),
+        ...Object.fromEntries(
+          options.fields
+            .filter((field) => field.sensitive)
+            .map((field) => [field.name, assignment.maskedSensitiveSummary?.[field.name] || '']),
+        ),
+      }
+      : { ...(assignment.fieldValues || {}) };
   const authorizedReviewerIds = (assignment.authorizedReviewerIds || []).map((id) => String(id));
+  const recipientName = assignment.recipientName || assignment.employeeName || '';
+  const recipientEmail = assignment.recipientEmail || assignment.employeeEmail || '';
   return {
     ...obj,
     id: String(assignment._id),
     organizationId: String(assignment.organizationId),
     dealershipId: String(assignment.dealershipId || assignment.organizationId),
     ownerId: assignment.ownerId ? String(assignment.ownerId) : undefined,
+    employeeId: assignment.employeeId ? String(assignment.employeeId) : undefined,
+    employeeUserId: assignment.employeeUserId || assignment.employeeId
+      ? String(assignment.employeeUserId || assignment.employeeId)
+      : undefined,
+    recipientType: assignment.recipientType || 'employee',
+    recipientName,
+    recipientPhone: assignment.recipientPhone,
+    recipientEmail,
+    packetGroupId: assignment.packetGroupId,
+    openedAt: assignment.openedAt,
+    smsDelivery: defaultSmsDelivery(assignment),
+    hasPublicLink: Boolean(assignment.publicTokenHash),
+    publicTokenExpiresAt: assignment.publicTokenExpiresAt,
     authorizedReviewerIds,
     authorizedReviewers: await loadReviewerProfiles(authorizedReviewerIds),
-    fieldValues: options.includeSensitive ? values : assignment.fieldValues,
+    fieldValues: options.includeSensitive || options.maskSensitive ? values : assignment.fieldValues,
     values: options.includeSensitive ? values : undefined,
     overdue: Boolean(
       assignment.dueDate
@@ -409,94 +479,356 @@ export async function listAssignments(user: ICrmUser, query: Record<string, any>
   if (query.templateId && mongoose.isValidObjectId(query.templateId)) filter.$and.push({ templateId: query.templateId });
   if (query.search) {
     const rx = new RegExp(String(query.search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    filter.$and.push({ $or: [{ employeeName: rx }, { employeeEmail: rx }, { templateTitle: rx }] });
+    filter.$and.push({
+      $or: [
+        { employeeName: rx },
+        { employeeEmail: rx },
+        { templateTitle: rx },
+        { recipientName: rx },
+        { recipientPhone: rx },
+        { recipientEmail: rx },
+      ],
+    });
   }
+  if (query.recipientType === 'employee' || query.recipientType === 'external_new_hire') {
+    filter.$and.push({ recipientType: query.recipientType });
+  }
+  if (query.packetGroupId) filter.$and.push({ packetGroupId: String(query.packetGroupId) });
   const assignments = await EmployeeDocumentAssignment.find(filter).sort({ createdAt: -1 }).limit(500);
   const all = await EmployeeDocumentAssignment.find(visibility).select('status dueDate');
+  const awaitingCountersign = all.filter((item) => isAwaitingCountersign(item.status)).length;
   const stats = {
     total: all.length,
     assigned: all.filter((item) => item.status === 'assigned').length,
     in_progress: all.filter((item) => item.status === 'in_progress').length,
     submitted: all.filter((item) => item.status === 'submitted').length,
+    awaiting_countersign: awaitingCountersign,
     completed: all.filter((item) => item.status === 'completed').length,
     overdue: all.filter((item) => item.dueDate && item.dueDate.getTime() < Date.now() && !['completed', 'voided'].includes(item.status)).length,
+  };
+  const summary = {
+    totalAssigned: all.length,
+    inProgress: stats.in_progress,
+    awaitingCountersign,
+    completed: stats.completed,
+    overdue: stats.overdue,
   };
   return {
     assignments: await Promise.all(assignments.map((item) => serializeAssignment(item))),
     stats,
+    summary,
   };
+}
+
+function collectTemplateIds(body: Record<string, any>): string[] {
+  const ids = [
+    ...(Array.isArray(body.templateIds) ? body.templateIds : []),
+    body.templateId,
+  ].map((id) => String(id || '')).filter((id) => mongoose.isValidObjectId(id));
+  return [...new Set(ids)];
+}
+
+async function loadActiveTemplates(scope: DealershipScope, ids: string[]) {
+  if (!ids.length) throw new ApiError(400, 'Choose at least one document template.');
+  const templates = [];
+  for (const id of ids) {
+    const template = await loadScopedTemplate(scope, id);
+    if (!template.isActive) throw new ApiError(400, 'That template is archived.');
+    templates.push(template);
+  }
+  return templates;
+}
+
+async function issuePublicToken(
+  assignment: IEmployeeDocumentAssignment,
+  expiresInDays: number,
+  regenerate = false,
+): Promise<string> {
+  const existing = !regenerate && assignment.publicTokenEncrypted && !isPublicTokenExpired(assignment.publicTokenExpiresAt)
+    ? await decryptPublicToken(assignment.publicTokenEncrypted)
+    : null;
+  if (existing) {
+    assignment.publicTokenExpiresAt = publicTokenExpiry(expiresInDays);
+    await assignment.save();
+    return existing;
+  }
+  const token = generatePublicToken();
+  assignment.publicTokenHash = hashPublicToken(token);
+  assignment.publicTokenEncrypted = await encryptPublicToken(token);
+  assignment.publicTokenExpiresAt = publicTokenExpiry(expiresInDays);
+  await assignment.save();
+  return token;
+}
+
+async function dealershipNameFor(organizationId: string): Promise<string> {
+  const org = mongoose.isValidObjectId(organizationId)
+    ? await Organization.findById(organizationId).select('name').lean()
+    : null;
+  return org?.name || 'Your dealership';
+}
+
+async function deliverAssignmentSms(params: {
+  actor: ICrmUser;
+  assignments: IEmployeeDocumentAssignment[];
+  recipientName: string;
+  phone?: string;
+  customMessage?: string;
+  expiresInDays: number;
+}): Promise<{ signingUrl?: string; smsResult: OnboardingSmsResult; token?: string }> {
+  const primary = params.assignments[0];
+  if (!primary) {
+    return { smsResult: { sent: false, status: 'not_sent' } };
+  }
+  const tokens: string[] = [];
+  for (const assignment of params.assignments) {
+    tokens.push(await issuePublicToken(assignment, params.expiresInDays));
+  }
+  const token = tokens[0];
+  const signingUrl = signingUrlForToken(token);
+  const phone = normalizeRecipientPhone(params.phone);
+  if (!phone) {
+    const smsResult: OnboardingSmsResult = {
+      sent: false,
+      status: 'failed',
+      error: 'Add a valid phone number before sending a text.',
+    };
+    for (const assignment of params.assignments) {
+      assignment.smsDelivery = {
+        status: 'failed',
+        sendCount: assignment.smsDelivery?.sendCount || 0,
+        lastError: smsResult.error,
+        toPhone: params.phone ? String(params.phone) : undefined,
+      };
+      assignment.markModified('smsDelivery');
+      await assignment.save();
+    }
+    return { signingUrl, smsResult, token };
+  }
+
+  const dealershipName = await dealershipNameFor(orgIdOf(params.actor));
+  const body = buildOnboardingSmsBody({
+    recipientName: params.recipientName,
+    dealershipName,
+    signingUrl,
+    customMessage: params.customMessage,
+  });
+  const smsResult = await sendOnboardingDocumentSms({
+    organizationId: orgIdOf(params.actor),
+    toPhone: phone,
+    body,
+  });
+  const now = new Date();
+  for (const assignment of params.assignments) {
+    assignment.recipientPhone = phone;
+    assignment.smsDelivery = {
+      status: smsResult.status,
+      lastSentAt: smsResult.sent ? now : assignment.smsDelivery?.lastSentAt,
+      sendCount: (assignment.smsDelivery?.sendCount || 0) + (smsResult.sent ? 1 : 0),
+      lastError: smsResult.sent ? undefined : smsResult.error,
+      providerMessageId: smsResult.providerMessageId,
+      toPhone: phone,
+    };
+    assignment.markModified('smsDelivery');
+    await assignment.save();
+  }
+  return { signingUrl, smsResult, token };
 }
 
 export async function createAssignments(user: ICrmUser, body: Record<string, any>) {
   const actor = await requireFullDealershipDocumentAccess(user);
   const scope = await scopeFor(actor);
-  const template = await loadScopedTemplate(scope, String(body.templateId || ''));
-  if (!template.isActive) throw new ApiError(400, 'That template is archived.');
-
-  const query: Record<string, any> = {
-    organizationId: actor.organizationId,
-    isActive: true,
-    isOffboarded: { $ne: true },
-    isSystem: { $ne: true },
-    isBot: { $ne: true },
-  };
-  if (Array.isArray(body.employeeIds) && body.employeeIds.length) {
-    query._id = { $in: body.employeeIds.filter((id: string) => mongoose.isValidObjectId(id)) };
-  } else {
-    if (body.department) query.department = body.department;
-    if (body.payrollLocation) query.payrollLocation = body.payrollLocation;
-  }
-  const employees = await CrmUser.find(query);
-  if (!employees.length) throw new ApiError(400, 'No matching active employees were found.');
-
+  const templates = await loadActiveTemplates(scope, collectTemplateIds(body));
+  const recipientType = body.recipientType === 'external_new_hire' ? 'external_new_hire' : 'employee';
+  const expiresInDays = clampExpiresInDays(body.expiresInDays);
+  const sendSms = body.sendSms === true || (recipientType === 'external_new_hire' && body.sendSms !== false);
+  const recipientPhone = normalizeRecipientPhone(body.recipientPhone) || (body.recipientPhone ? String(body.recipientPhone).trim() : undefined);
+  const recipientEmail = typeof body.recipientEmail === 'string' ? body.recipientEmail.trim() : undefined;
   const requestedReviewers = await resolveSameDealershipReviewerIds(scope, parseIdList(body.authorizedReviewerIds));
-  const authorizedReviewerIds = mergeReviewerIds(
-    template.defaultReviewerIds,
-    requestedReviewers,
-    [actor._id],
-  );
 
-  const created = [];
-  for (const employee of employees) {
-    const assignment = await EmployeeDocumentAssignment.create({
+  const created: IEmployeeDocumentAssignment[] = [];
+  let signingUrl: string | undefined;
+  let smsResult: OnboardingSmsResult = { sent: false, status: 'not_sent' };
+
+  if (recipientType === 'external_new_hire') {
+    const recipientName = String(body.recipientName || '').trim();
+    if (!recipientName) throw new ApiError(400, 'Enter the new hire\'s full name.');
+    const packetGroupId = templates.length > 1 ? crypto.randomUUID() : undefined;
+    for (const template of templates) {
+      const authorizedReviewerIds = mergeReviewerIds(template.defaultReviewerIds, requestedReviewers, [actor._id]);
+      const assignment = await EmployeeDocumentAssignment.create({
+        organizationId: actor.organizationId,
+        dealershipId: scope.dealershipId,
+        ownerId: scope.ownerId,
+        templateId: template._id,
+        templateVersion: template.version,
+        templateTitle: template.title,
+        employeeName: recipientName,
+        employeeEmail: recipientEmail || '',
+        recipientType: 'external_new_hire',
+        recipientName,
+        recipientPhone,
+        recipientEmail,
+        packetGroupId,
+        assignedBy: actor._id,
+        authorizedReviewerIds,
+        dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
+        note: body.note,
+        status: 'assigned',
+        smsDelivery: { status: 'not_sent', sendCount: 0 },
+      });
+      created.push(assignment);
+    }
+    if (sendSms) {
+      const delivered = await deliverAssignmentSms({
+        actor,
+        assignments: created,
+        recipientName,
+        phone: body.recipientPhone,
+        customMessage: body.customSmsMessage,
+        expiresInDays,
+      });
+      signingUrl = delivered.signingUrl;
+      smsResult = delivered.smsResult;
+    } else {
+      const tokens = [];
+      for (const assignment of created) tokens.push(await issuePublicToken(assignment, expiresInDays));
+      signingUrl = tokens[0] ? signingUrlForToken(tokens[0]) : undefined;
+    }
+  } else {
+    const query: Record<string, any> = {
       organizationId: actor.organizationId,
-      dealershipId: scope.dealershipId,
-      ownerId: scope.ownerId,
-      templateId: template._id,
-      templateVersion: template.version,
-      templateTitle: template.title,
-      employeeId: employee._id,
-      employeeName: employee.fullName,
-      employeeEmail: employee.email,
-      assignedBy: actor._id,
-      authorizedReviewerIds,
-      dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
-      note: body.note,
-      status: 'assigned',
-    });
-    created.push(assignment);
-    await notifyEmployeeDocument(
-      String(employee._id),
-      orgIdOf(actor),
-      'employee_document_assigned',
-      'Document to complete',
-      `Please complete and sign: ${template.title}`,
-      String(assignment._id),
-    );
+      isActive: true,
+      isOffboarded: { $ne: true },
+      isSystem: { $ne: true },
+      isBot: { $ne: true },
+    };
+    if (Array.isArray(body.employeeIds) && body.employeeIds.length) {
+      query._id = { $in: body.employeeIds.filter((id: string) => mongoose.isValidObjectId(id)) };
+    } else {
+      if (body.department) query.department = body.department;
+      if (body.payrollLocation) query.payrollLocation = body.payrollLocation;
+    }
+    const employees = await CrmUser.find(query);
+    if (!employees.length) throw new ApiError(400, 'No matching active employees were found.');
+
+    for (const employee of employees) {
+      const packetGroupId = templates.length > 1 ? crypto.randomUUID() : undefined;
+      const employeeAssignments: IEmployeeDocumentAssignment[] = [];
+      for (const template of templates) {
+        const authorizedReviewerIds = mergeReviewerIds(template.defaultReviewerIds, requestedReviewers, [actor._id]);
+        const assignment = await EmployeeDocumentAssignment.create({
+          organizationId: actor.organizationId,
+          dealershipId: scope.dealershipId,
+          ownerId: scope.ownerId,
+          templateId: template._id,
+          templateVersion: template.version,
+          templateTitle: template.title,
+          employeeId: employee._id,
+          employeeUserId: employee._id,
+          employeeName: employee.fullName,
+          employeeEmail: employee.email,
+          recipientType: 'employee',
+          recipientName: String(body.recipientName || employee.fullName),
+          recipientPhone,
+          recipientEmail: recipientEmail || employee.email,
+          packetGroupId,
+          assignedBy: actor._id,
+          authorizedReviewerIds,
+          dueDate: body.dueDate ? new Date(body.dueDate) : undefined,
+          note: body.note,
+          status: 'assigned',
+          smsDelivery: { status: 'not_sent', sendCount: 0 },
+        });
+        created.push(assignment);
+        employeeAssignments.push(assignment);
+        await notifyEmployeeDocument(
+          String(employee._id),
+          orgIdOf(actor),
+          'employee_document_assigned',
+          'Document to complete',
+          `Please complete and sign: ${template.title}`,
+          String(assignment._id),
+        );
+      }
+      if (sendSms) {
+        const delivered = await deliverAssignmentSms({
+          actor,
+          assignments: employeeAssignments,
+          recipientName: employee.fullName,
+          phone: body.recipientPhone,
+          customMessage: body.customSmsMessage,
+          expiresInDays,
+        });
+        if (!signingUrl) signingUrl = delivered.signingUrl;
+        smsResult = delivered.smsResult;
+      }
+    }
   }
 
   await writeEmployeeDocAudit({
-    entityId: String(template._id),
+    entityId: String(templates[0]._id),
     action: 'CREATE',
-    reason: `${actor.fullName} assigned ${template.title} to ${created.length} employee(s)`,
+    reason: recipientType === 'external_new_hire'
+      ? `${actor.fullName} assigned onboarding documents to new hire ${created[0]?.recipientName || ''}`
+      : `${actor.fullName} assigned ${templates.map((template) => template.title).join(', ')} to ${created.length} assignment(s)`,
     performedBy: String(actor._id),
     organizationId: orgIdOf(actor),
-    changes: { createdCount: created.length },
+    changes: { createdCount: created.length, recipientType, sendSms, smsStatus: smsResult.status },
   });
 
+  const assignments = await Promise.all(created.map((item) => serializeAssignment(item)));
   return {
-    assignments: await Promise.all(created.map((item) => serializeAssignment(item))),
+    assignment: assignments[0],
+    assignments,
     createdCount: created.length,
+    signingUrl,
+    smsResult,
+  };
+}
+
+export async function sendAssignmentSms(user: ICrmUser, id: string, body: Record<string, any>) {
+  const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
+  if (['completed', 'voided'].includes(assignment.status)) {
+    throw new ApiError(400, 'Completed or voided documents cannot be texted.');
+  }
+  const expiresInDays = clampExpiresInDays(body.expiresInDays);
+  const regenerate = body.regenerateToken === true || isPublicTokenExpired(assignment.publicTokenExpiresAt);
+  await issuePublicToken(assignment, expiresInDays, regenerate || !assignment.publicTokenHash);
+  const packet = assignment.packetGroupId
+    ? await EmployeeDocumentAssignment.find({
+      packetGroupId: assignment.packetGroupId,
+      organizationId: assignment.organizationId,
+      status: { $nin: ['voided'] },
+    }).sort({ createdAt: 1 })
+    : [assignment];
+  const delivered = await deliverAssignmentSms({
+    actor,
+    assignments: packet.length ? packet : [assignment],
+    recipientName: assignment.recipientName || assignment.employeeName,
+    phone: body.phone || assignment.recipientPhone,
+    customMessage: body.customMessage,
+    expiresInDays,
+  });
+  const refreshed = await EmployeeDocumentAssignment.findById(assignment._id);
+  const requestedToken = refreshed
+    ? await issuePublicToken(refreshed, expiresInDays, false)
+    : delivered.token;
+  return {
+    assignment: await serializeAssignment(refreshed || assignment),
+    signingUrl: requestedToken ? signingUrlForToken(requestedToken) : delivered.signingUrl,
+    smsResult: delivered.smsResult,
+  };
+}
+
+export async function getAssignmentSigningLink(user: ICrmUser, id: string) {
+  const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
+  if (assignment.status === 'voided') throw new ApiError(400, 'This document was voided.');
+  const token = await issuePublicToken(assignment, DEFAULT_PUBLIC_TOKEN_DAYS, isPublicTokenExpired(assignment.publicTokenExpiresAt) || !assignment.publicTokenHash);
+  return {
+    signingUrl: signingUrlForToken(token),
+    expiresAt: assignment.publicTokenExpiresAt,
   };
 }
 
@@ -536,11 +868,21 @@ export async function getAssignmentDetail(user: ICrmUser, id: string) {
   if (!template) throw new ApiError(404, 'Template not found');
   assignment.lastViewedAt = new Date();
   await assignment.save();
-  const employee = await CrmUser.findById(assignment.employeeId);
+  const employee = assignment.employeeId ? await CrmUser.findById(assignment.employeeId) : null;
+  const recipientName = assignment.recipientName || assignment.employeeName || '';
+  const parts = recipientName.trim().split(/\s+/);
   return {
     assignment: await serializeAssignment(assignment, { includeSensitive: true, fields: template.fields }),
     template: serializeTemplate(template),
-    prefill: employee ? prefillFor(employee) : prefillFor(actor),
+    prefill: employee ? prefillFor(employee) : {
+      fullName: recipientName,
+      firstName: parts[0] || '',
+      lastName: parts.slice(1).join(' '),
+      email: assignment.recipientEmail || assignment.employeeEmail || '',
+      hireDate: null,
+      payrollLocation: null,
+      department: null,
+    },
   };
 }
 
@@ -554,7 +896,7 @@ async function saveDraftInternal(
   if (String(assignment.employeeId) !== String(actor._id)) {
     throw new ApiError(403, 'Only the assigned employee can update this document.');
   }
-  if (['submitted', 'completed', 'voided'].includes(assignment.status)) {
+  if (isLockedAssignmentStatus(assignment.status)) {
     throw new ApiError(400, 'This document can no longer be edited.');
   }
   const incomingValues = (body.values && typeof body.values === 'object') ? body.values : {};
@@ -604,8 +946,9 @@ async function rebuildSignedPdf(
     certificate: {
       documentTitle: template.title,
       assignmentId: String(assignment._id),
-      employeeName: assignment.employeeName,
-      employeeEmail: assignment.employeeEmail,
+      employeeName: assignment.recipientName || assignment.employeeName,
+      employeeEmail: assignment.recipientEmail || assignment.employeeEmail,
+      employeePhone: assignment.recipientPhone || assignment.employeeSignature?.signerPhone,
       employeeSignedAt: assignment.employeeSignature?.signedAt,
       employeeIp: assignment.employeeSignature?.ipAddress,
       employeeUserAgent: assignment.employeeSignature?.userAgent,
@@ -628,7 +971,7 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
   if (String(assignment.employeeId) !== String(actor._id)) {
     throw new ApiError(403, 'Only the assigned employee can submit this document.');
   }
-  if (['submitted', 'completed', 'voided'].includes(assignment.status)) {
+  if (isLockedAssignmentStatus(assignment.status)) {
     throw new ApiError(400, 'This document has already been submitted.');
   }
   if (body.consentAccepted !== true) throw new ApiError(400, 'Electronic signature consent is required.');
@@ -650,7 +993,7 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
   }
 
   assignment.employeeSignatureStorageKey = await putEmployeeDocAtKey(
-    signatureObjectKey(scope, String(assignment.employeeId), String(assignment._id), 'employee'),
+    signatureObjectKey(scope, assignmentStorageOwnerId(assignment), String(assignment._id), 'employee'),
     { buffer: png, originalname: 'employee-signature.png', mimetype: 'image/png' },
   );
   assignment.employeeSignature = {
@@ -665,7 +1008,7 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
 
   const filled = await rebuildSignedPdf(assignment, template, merged, png);
   assignment.signedPdfStorageKey = await putEmployeeDocAtKey(
-    signedPdfKey(scope, String(assignment.employeeId), String(assignment._id)),
+    signedPdfKey(scope, assignmentStorageOwnerId(assignment), String(assignment._id)),
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
@@ -687,7 +1030,7 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
 export async function countersignAssignment(user: ICrmUser, id: string, body: Record<string, any>, req: Request) {
   const { actor, scope, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
   assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
-  if (assignment.status !== 'submitted') throw new ApiError(400, 'Only submitted documents can be countersigned.');
+  if (!isAwaitingCountersign(assignment.status)) throw new ApiError(400, 'Only submitted documents can be countersigned.');
   if (!template) throw new ApiError(404, 'Template not found');
   let png: Buffer;
   try {
@@ -696,7 +1039,7 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     throw new ApiError(400, error instanceof Error ? error.message : 'Invalid signature');
   }
   assignment.managerSignatureStorageKey = await putEmployeeDocAtKey(
-    signatureObjectKey(scope, String(assignment.employeeId), String(assignment._id), 'manager'),
+    signatureObjectKey(scope, assignmentStorageOwnerId(assignment), String(assignment._id), 'manager'),
     { buffer: png, originalname: 'manager-signature.png', mimetype: 'image/png' },
   );
   assignment.managerCountersign = {
@@ -714,7 +1057,7 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     : undefined;
   const filled = await rebuildSignedPdf(assignment, template, values, employeePng, png);
   assignment.signedPdfStorageKey = await putEmployeeDocAtKey(
-    signedPdfKey(scope, String(assignment.employeeId), String(assignment._id)),
+    signedPdfKey(scope, assignmentStorageOwnerId(assignment), String(assignment._id)),
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
@@ -729,14 +1072,16 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     organizationId: orgIdOf(actor),
     changes: { status: 'completed', signedPdfSha256: assignment.signedPdfSha256 },
   });
-  await notifyEmployeeDocument(
-    String(assignment.employeeId),
-    orgIdOf(actor),
-    'employee_document_completed',
-    'Document completed',
-    `${template.title} was countersigned and is complete.`,
-    String(assignment._id),
-  );
+  if (assignment.employeeId) {
+    await notifyEmployeeDocument(
+      String(assignment.employeeId),
+      orgIdOf(actor),
+      'employee_document_completed',
+      'Document completed',
+      `${template.title} was countersigned and is complete.`,
+      String(assignment._id),
+    );
+  }
   return serializeAssignment(assignment, { includeSensitive: true, fields: template.fields });
 }
 
@@ -764,14 +1109,18 @@ export async function remindAssignment(user: ICrmUser, id: string) {
   }
   assignment.remindedAt = new Date();
   await assignment.save();
-  await notifyEmployeeDocument(
-    String(assignment.employeeId),
-    orgIdOf(actor),
-    'employee_document_reminder',
-    'Reminder: document to complete',
-    `Please complete and sign: ${assignment.templateTitle}`,
-    String(assignment._id),
-  );
+  if (assignment.employeeId) {
+    await notifyEmployeeDocument(
+      String(assignment.employeeId),
+      orgIdOf(actor),
+      'employee_document_reminder',
+      'Reminder: document to complete',
+      `Please complete and sign: ${assignment.templateTitle}`,
+      String(assignment._id),
+    );
+  } else if (assignment.recipientPhone) {
+    await sendAssignmentSms(user, id, {});
+  }
   return serializeAssignment(assignment);
 }
 

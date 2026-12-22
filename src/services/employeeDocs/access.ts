@@ -17,7 +17,7 @@ type AccessUser = {
 };
 
 type AssignmentAccessRecord = {
-  employeeId: { toString(): string };
+  employeeId?: { toString(): string } | null;
   organizationId?: { toString(): string } | null;
   dealershipId?: { toString(): string } | null;
   assignedBy?: { toString(): string } | null;

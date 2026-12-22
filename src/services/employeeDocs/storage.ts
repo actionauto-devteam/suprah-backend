@@ -32,6 +32,11 @@ export function templatePdfKey(scope: DealershipScope | string, templateId: stri
   return `employee-docs/${dealershipStorageScope(scope)}/templates/${templateId}.pdf`;
 }
 
+export function assignmentStorageOwnerId(assignment: { employeeId?: unknown; _id?: unknown }): string {
+  if (assignment.employeeId) return String(assignment.employeeId);
+  return `external-${String(assignment._id || 'new-hire')}`;
+}
+
 export function signedPdfKey(scope: DealershipScope | string, employeeId: string, assignmentId: string): string {
   return `employee-docs/${dealershipStorageScope(scope)}/${employeeId}/${assignmentId}.pdf`;
 }
