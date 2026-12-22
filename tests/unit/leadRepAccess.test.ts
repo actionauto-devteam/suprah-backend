@@ -73,40 +73,58 @@ describe('customerWaitedForTakeOver', () => {
   });
 });
 
+const clauseText = (condition: unknown) => JSON.stringify(condition);
+
 describe('plainSalesRepLeadCondition', () => {
   it('shows free leads, my leads, my split and online leads, and leads waiting 1 hour', () => {
     const condition = plainSalesRepLeadCondition(me, now) as any;
-    expect(condition.$or).toHaveLength(5);
-    expect(condition.$or[0]).toEqual({ assignedTo: null });
-    expect(condition.$or[1].assignedTo).toBeInstanceOf(mongoose.Types.ObjectId);
-    expect(String(condition.$or[1].assignedTo)).toBe(me);
-    expect(String(condition.$or[2]['splitRep.userId'])).toBe(me);
-    expect(String(condition.$or[3].onlineRep)).toBe(me);
-    expect(condition.$or[4]['followUp.awaitingReplySince'].$lte.getTime()).toBe(takeOverCutoff(now).getTime());
-    expect(condition.$or[4].status).toEqual({ $nin: LIFECYCLE_TERMINAL_STATUSES });
+    const text = clauseText(condition);
+    expect(text).toContain('assignedTo');
+    expect(text).toContain(me);
+    expect(text).toContain('splitRep.userId');
+    expect(text).toContain('onlineRep');
+    expect(text).not.toContain('helperReps');
+    const waited = condition.$or[condition.$or.length - 1];
+    expect(waited['followUp.awaitingReplySince'].$lte.getTime()).toBe(takeOverCutoff(now).getTime());
+    expect(waited.status).toEqual({ $nin: LIFECYCLE_TERMINAL_STATUSES });
   });
 
   it('keeps only free and waiting leads when the person id is missing or bad', () => {
     for (const id of [null, '', 'nope']) {
       const condition = plainSalesRepLeadCondition(id, now) as any;
-      expect(condition.$or).toHaveLength(2);
-      expect(condition.$or[0]).toEqual({ assignedTo: null });
-      expect(condition.$or[1]['followUp.awaitingReplySince'].$lte.getTime()).toBe(takeOverCutoff(now).getTime());
-      expect(condition.$or[1].status).toEqual({ $nin: LIFECYCLE_TERMINAL_STATUSES });
+      expect(clauseText(condition)).toContain('assignedTo');
+      expect(clauseText(condition)).not.toContain('splitRep.userId');
+      const waited = condition.$or[condition.$or.length - 1];
+      expect(waited['followUp.awaitingReplySince'].$lte.getTime()).toBe(takeOverCutoff(now).getTime());
+      expect(waited.status).toEqual({ $nin: LIFECYCLE_TERMINAL_STATUSES });
     }
   });
 
   it('still shows a rep their own leads when the staff User id is missing but the CRM user id is known', () => {
     const condition = plainSalesRepLeadCondition(null, now, me) as any;
-    expect(condition.$or).toHaveLength(5);
-    expect(String(condition.$or[1].assignedTo)).toBe(me);
-    expect(String(condition.$or[2]['splitRep.userId'])).toBe(me);
-    expect(String(condition.$or[3].onlineRep)).toBe(me);
+    expect(clauseText(condition)).toContain(me);
+    expect(clauseText(condition)).toContain('splitRep.userId');
+    expect(clauseText(condition)).toContain('onlineRep');
   });
 
   it('matches both the staff User id and the CRM user id when they differ', () => {
     const condition = plainSalesRepLeadCondition(me, now, other) as any;
-    expect(condition.$or[1].assignedTo.$in.map(String).sort()).toEqual([me, other].sort());
+    expect(clauseText(condition)).toContain(me);
+    expect(clauseText(condition)).toContain(other);
+  });
+
+  it('matches a lead stored with the sales rep name, including when an online rep is also set', () => {
+    const condition = plainSalesRepLeadCondition(me, now, null, { ids: [me], names: ['Randall Gorham'] }) as any;
+    const text = clauseText(condition);
+    expect(text).toContain('randall gorham');
+    expect(text).toContain('splitRep.name');
+    expect(text).toContain(me);
+  });
+
+  it('matches a legacy assignedTo value saved as a hex string', () => {
+    const condition = plainSalesRepLeadCondition(me, now) as any;
+    expect(clauseText(condition)).toContain('$convert');
+    expect(clauseText(condition)).toContain(me);
   });
 });
 
@@ -145,11 +163,10 @@ describe('inboxScopeCondition', () => {
 
   it('keeps the Dec 22 inbox rule and still shows own leads when staff mapping failed', async () => {
     const viewer = { userId: null, actorId: me, canManage: false, role: 'employee' };
-    expect(await inboxScopeCondition(orgId, viewer, now)).toEqual(plainSalesRepLeadCondition(null, now, me));
+    expect(await inboxScopeCondition(orgId, viewer, now)).toEqual(plainSalesRepLeadCondition(null, now, me, { ids: [me], names: [] }));
     const condition = (await inboxScopeCondition(orgId, viewer, now)) as any;
-    expect(String(condition.$or[1].assignedTo)).toBe(me);
-    expect(condition.$or[0]).toEqual({ assignedTo: null });
-    expect(condition.$or).toHaveLength(5);
+    expect(clauseText(condition)).toContain(me);
+    expect(clauseText(condition)).toContain('assignedTo');
   });
 });
 

@@ -66,9 +66,9 @@ import { stockLetterCountsFrom, stockLetterCountsStages, stockLetterFilterCondit
 import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
 import { clearSplitAfterOwnerChange, isSoldStatus, setLeadSplit } from '../services/leadSplit.service';
 import { leadOnlineRepPayload, setLeadOnlineRep } from '../services/leadOnlineRep.service';
-import { leadPersonCondition } from '../utils/leadAssignees';
+import { leadOnlineRepFilterCondition, leadPersonMatchCondition, leadSalesRepFilterCondition } from '../utils/leadAssignees';
 import { onlineTeamUserIds } from '../utils/leadRepSlot';
-import { LEAD_INBOX_SCOPE, TAKE_OVER_REFUSED_MESSAGE, inboxScopeCondition, isPlainSalesRep, salesRepTakeOverFilter, type LeadViewer } from '../utils/leadRepAccess';
+import { LEAD_INBOX_SCOPE, TAKE_OVER_REFUSED_MESSAGE, inboxScopeCondition, isPlainSalesRep, resolveLeadPersonMatch, resolveLeadViewerIdentity, salesRepTakeOverFilter, type LeadViewer } from '../utils/leadRepAccess';
 import { ensureSoldCreditSaved, entersSoldGroup, saveSoldCredit } from '../services/leadSoldCredit.service';
 import { attemptedToContactEnabled, replyStatusChange } from '../services/contactAttempt.service';
 import { canMergeLeads } from '../services/leadIntakeReview.service';
@@ -950,7 +950,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
       if (!mongoose.isValidObjectId(assignedTo)) {
         return res.status(400).json({ message: 'Pick a team member from the list' });
       }
-      appendLeadCondition(query, leadPersonCondition(assignedTo));
+      appendLeadCondition(query, leadPersonMatchCondition(await resolveLeadPersonMatch(String(orgId), assignedTo)));
     }
 
     const salesRepFilter = typeof req.query.salesRep === 'string' ? req.query.salesRep.trim() : '';
@@ -961,7 +961,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
       appendLeadCondition(query, { assignedTo: null });
     } else if (salesRepFilter) {
       if (!isRepFilterId(salesRepFilter)) return res.status(400).json({ message: 'Pick a team member from the list' });
-      appendLeadCondition(query, { $or: [{ assignedTo: salesRepFilter }, { 'splitRep.userId': salesRepFilter }] });
+      appendLeadCondition(query, leadSalesRepFilterCondition(await resolveLeadPersonMatch(String(orgId), salesRepFilter)));
     }
     if (onlineRepFilter === ASSIGNED_REP_FILTER) {
       appendLeadCondition(query, { onlineRep: { $exists: true, $ne: null } });
@@ -969,7 +969,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
       appendLeadCondition(query, { onlineRep: null });
     } else if (onlineRepFilter) {
       if (!isRepFilterId(onlineRepFilter)) return res.status(400).json({ message: 'Pick a team member from the list' });
-      appendLeadCondition(query, { onlineRep: onlineRepFilter });
+      appendLeadCondition(query, leadOnlineRepFilterCondition(await resolveLeadPersonMatch(String(orgId), onlineRepFilter)));
     }
     const inboxScope = searchCondition ? null : await leadInboxScope(req);
     if (inboxScope) appendLeadCondition(query, inboxScope);
@@ -1183,10 +1183,9 @@ export const getLeadStatusCounts = async (req: Request, res: Response) => {
 
     const match: Record<string, unknown> = { organizationId: new mongoose.Types.ObjectId(orgId), 'combinedInto.leadId': { $exists: false } };
     if (req.query.mine === 'true') {
-      const viewerId = await viewerUserId(req);
-      if (!mongoose.isValidObjectId(viewerId)) return res.json(new ApiResponse(200, { counts: {} }));
-      const viewer = new mongoose.Types.ObjectId(viewerId);
-      match.$or = leadPersonCondition(viewer).$or;
+      const identity = await resolveLeadViewerIdentity(String(orgId), await leadViewer(req));
+      if (!identity.ids.length && !(identity.names || []).length) return res.json(new ApiResponse(200, { counts: {} }));
+      match.$or = (leadPersonMatchCondition(identity) as any).$or;
     }
     const inboxScope = await leadInboxScope(req);
     if (inboxScope) match.$and = [inboxScope];
@@ -1299,25 +1298,34 @@ export const getAssignedNewCount = async (req: Request, res: Response) => {
     if (!orgId) {
       return res.status(400).json({ message: 'Organization context missing' });
     }
-    const viewerId = await viewerUserId(req);
-    if (!mongoose.isValidObjectId(viewerId)) {
+    const identity = await resolveLeadViewerIdentity(String(orgId), await leadViewer(req));
+    if (!identity.ids.length && !(identity.names || []).length) {
       return res.json(new ApiResponse(200, { count: 0, total: 0, open: 0 }));
     }
+    const mine = leadPersonMatchCondition(identity);
+    const unseen = identity.ids.length
+      ? { $expr: { $in: [{ $convert: { input: '$assignmentUnseenBy', to: 'string', onError: '', onNull: '' } }, identity.ids] } }
+      : { _id: { $in: [] } };
+    const assignedMine = identity.ids.length || (identity.names || []).length
+      ? { $or: [
+          ...(identity.ids.length ? [{ $expr: { $in: [{ $convert: { input: '$assignedTo', to: 'string', onError: '', onNull: '' } }, identity.ids] } }] : []),
+          ...((identity.names || []).length ? [{ $expr: { $in: [{ $toLower: { $trim: { input: { $convert: { input: '$assignedTo', to: 'string', onError: '', onNull: '' } } } } }, (identity.names || []).map((name) => name.toLowerCase())] } }] : []),
+        ] }
+      : { _id: { $in: [] } };
     const [count, total, open] = await Promise.all([
       Lead.countDocuments({
         organizationId: orgId,
-        assignedTo: viewerId,
-        assignmentUnseenBy: viewerId,
+        $and: [assignedMine, unseen],
         ...countedLeadFilter(),
       }),
       Lead.countDocuments({
         organizationId: orgId,
-        ...leadPersonCondition(viewerId),
+        ...mine,
         ...countedLeadFilter(),
       }),
       Lead.countDocuments({
         organizationId: orgId,
-        ...leadPersonCondition(viewerId),
+        ...mine,
         ...countedLeadFilter(),
         status: leadStatusBucketCondition('open'),
       }),
@@ -2296,13 +2304,13 @@ export const getNeedsReplyCount = async (req: Request, res: Response) => {
     if (!orgId) {
       return res.status(400).json({ message: 'Organization context missing' });
     }
-    const viewerId = await viewerUserId(req);
-    if (!mongoose.isValidObjectId(viewerId)) {
+    const identity = await resolveLeadViewerIdentity(String(orgId), await leadViewer(req));
+    if (!identity.ids.length && !(identity.names || []).length) {
       return res.json(new ApiResponse(200, { count: 0 }));
     }
     const count = await Lead.countDocuments({
       organizationId: orgId,
-      ...leadPersonCondition(viewerId),
+      ...leadPersonMatchCondition(identity),
       'followUp.awaitingReplySince': { $ne: null },
       status: { $nin: LIFECYCLE_TERMINAL_STATUSES },
       'combinedInto.leadId': { $exists: false },
@@ -2454,13 +2462,14 @@ async function leadRepActor(req: Request) {
     userId: userId || null,
     actorId: String(actor._id),
     name: String(actor.fullName || actor.name || actor.email || 'Team member'),
+    email: actor.email ? String(actor.email) : null,
     canManage,
   };
 }
 
 async function leadViewer(req: Request): Promise<LeadViewer | null> {
   const actor = await leadRepActor(req);
-  return actor ? { userId: actor.userId, actorId: actor.actorId, canManage: actor.canManage, role: (req as any).crmUser?.role } : null;
+  return actor ? { userId: actor.userId, actorId: actor.actorId, canManage: actor.canManage, role: (req as any).crmUser?.role, name: actor.name, email: actor.email } : null;
 }
 
 async function leadInboxScope(req: Request): Promise<Record<string, unknown> | null> {

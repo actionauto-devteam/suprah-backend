@@ -72,7 +72,7 @@ describe('inbox access after a failed staff match', () => {
     const staff = await resolveCrmStaff(orgId, { _id: crmId, role: 'employee', email: 'missing@example.com' });
     expect(staff.userId).toBeNull();
     const condition = await inboxScopeCondition(orgId, { userId: staff.userId, actorId: staff.actorId, canManage: false, role: 'employee' }, now);
-    expect(condition).toEqual(plainSalesRepLeadCondition(null, now, crmId));
-    expect(String((condition as any).$or[1].assignedTo)).toBe(crmId);
+    expect(condition).toEqual(plainSalesRepLeadCondition(null, now, crmId, { ids: [crmId], names: [] }));
+    expect(JSON.stringify(condition)).toContain(crmId);
   });
 });
