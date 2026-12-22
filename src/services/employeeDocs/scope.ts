@@ -118,6 +118,26 @@ export async function backfillAssignmentScope(
     assignment.authorizedReviewerIds = assignment.assignedBy ? [assignment.assignedBy] : [];
     dirty = true;
   }
+  if (!assignment.recipientType) {
+    assignment.recipientType = 'employee';
+    dirty = true;
+  }
+  if (!assignment.recipientName && assignment.employeeName) {
+    assignment.recipientName = assignment.employeeName;
+    dirty = true;
+  }
+  if (!assignment.recipientEmail && assignment.employeeEmail) {
+    assignment.recipientEmail = assignment.employeeEmail;
+    dirty = true;
+  }
+  if (!assignment.employeeUserId && assignment.employeeId) {
+    assignment.employeeUserId = assignment.employeeId;
+    dirty = true;
+  }
+  if (!assignment.smsDelivery) {
+    assignment.smsDelivery = { status: 'not_sent', sendCount: 0 };
+    dirty = true;
+  }
   if (dirty) await assignment.save();
   return assignment;
 }
