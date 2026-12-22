@@ -113,11 +113,11 @@ describe('own sales rep matching', () => {
     }, condition)).toBe(true);
   });
 
-  it('matches split-rep and helper-rep legacy name fields', () => {
+  it('matches a split-rep legacy name and ignores leftover helper reps', () => {
     const clauses = leadOwnSalesRepCondition(identity);
     const condition = { $or: clauses };
     expect(matchesExpr({ assignedTo: other, splitRep: { userId: other, name: 'Randall Gorham' } }, condition)).toBe(true);
-    expect(matchesExpr({ assignedTo: other, helperReps: [{ userId: other, name: 'Randall Gorham' }] }, condition)).toBe(true);
+    expect(matchesExpr({ assignedTo: other, helperReps: [{ userId: me, name: 'Randall Gorham' }] }, condition)).toBe(false);
   });
 
   it('does not treat another rep assigned lead as unassigned or mine', () => {

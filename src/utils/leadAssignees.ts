@@ -34,35 +34,6 @@ export function leadStoredPersonCondition(field: string, match: LeadPersonMatch)
   return clauses.length === 1 ? clauses[0] : { $or: clauses };
 }
 
-export function leadHelperRepCondition(match: LeadPersonMatch): Record<string, unknown> | null {
-  const ids = uniqueIds(match.ids);
-  const names = uniqueNames(match.names ?? []);
-  if (!ids.length && !names.length) return null;
-  const checks: Record<string, unknown>[] = [];
-  if (ids.length) {
-    checks.push({ $in: [{ $convert: { input: '$$helper.userId', to: 'string', onError: '', onNull: '' } }, ids] });
-  }
-  if (names.length) {
-    checks.push({
-      $in: [
-        { $toLower: { $trim: { input: { $convert: { input: '$$helper.name', to: 'string', onError: '', onNull: '' } } } } },
-        names,
-      ],
-    });
-  }
-  return {
-    $expr: {
-      $anyElementTrue: {
-        $map: {
-          input: { $ifNull: ['$helperReps', []] },
-          as: 'helper',
-          in: checks.length === 1 ? checks[0] : { $or: checks },
-        },
-      },
-    },
-  };
-}
-
 export function leadUnassignedSalesRepCondition(): Record<string, unknown> {
   return {
     $or: [
@@ -78,7 +49,6 @@ export function leadOwnSalesRepCondition(match: LeadPersonMatch): Record<string,
     leadStoredPersonCondition('splitRep.userId', match),
     leadStoredPersonCondition('splitRep.name', { ids: [], names: match.names }),
     leadStoredPersonCondition('onlineRep', match),
-    leadHelperRepCondition(match),
   ].filter((clause): clause is Record<string, unknown> => Boolean(clause));
 }
 

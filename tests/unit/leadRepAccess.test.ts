@@ -83,7 +83,7 @@ describe('plainSalesRepLeadCondition', () => {
     expect(text).toContain(me);
     expect(text).toContain('splitRep.userId');
     expect(text).toContain('onlineRep');
-    expect(text).toContain('helperReps');
+    expect(text).not.toContain('helperReps');
     const waited = condition.$or[condition.$or.length - 1];
     expect(waited['followUp.awaitingReplySince'].$lte.getTime()).toBe(takeOverCutoff(now).getTime());
     expect(waited.status).toEqual({ $nin: LIFECYCLE_TERMINAL_STATUSES });
