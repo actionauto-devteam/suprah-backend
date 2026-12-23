@@ -17,6 +17,7 @@ import { emitDealChanged, emitDealMessage } from './realtime';
 import { trackApprovalTransition } from './approvalAccuracy.service';
 import { shouldClearManualMoveBack } from './stageMoves';
 import { noteCustomerStatusChange } from './customerStatusNotify';
+import { assertFinanceManagerForSigned } from './signedFm';
 import type { Actor } from './access';
 
 export interface TransitionOptions {
@@ -98,6 +99,10 @@ export async function transition(
   // are not pulled back here. Auto-advance and every other source use this path.
   if (to === 'submitted' && (from === 'draft' || from === 'needs_info') && !opts.submitOverride) {
     assertSubmitComplete(deal, opts.set);
+  }
+  // Every Signed path (Mark signed, undo Funded, repairs) needs an FM on the deal.
+  if (to === 'signed') {
+    assertFinanceManagerForSigned(deal, opts.set);
   }
 
   const now = new Date();
