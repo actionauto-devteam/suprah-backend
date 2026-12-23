@@ -8,6 +8,8 @@ export const PERFORMANCE_PERIODS: PerformancePeriodKey[] = [
   'month_to_date',
   'last_month',
   'last_7_days',
+  'pay_period',
+  'last_pay_period',
   'custom',
 ];
 
@@ -17,6 +19,8 @@ const PERIOD_LABELS: Record<PerformancePeriodKey, string> = {
   month_to_date: 'Month to Date',
   last_month: 'Last Month',
   last_7_days: 'Last 7 Days',
+  pay_period: 'Pay Period',
+  last_pay_period: 'Last Pay Period',
   custom: 'Custom',
 };
 
@@ -55,11 +59,12 @@ export function resolvePerformancePeriod(
   timeZone: string,
   now: Date = new Date(),
 ): ResolvedPerformancePeriod {
-  const raw = String(input.period || 'month_to_date');
+  const raw = String(input.period || 'pay_period');
   if (!(PERFORMANCE_PERIODS as readonly string[]).includes(raw)) throw new ApiError(400, 'Unknown period');
   const preset = raw as PerformancePeriodKey;
   const tz = isValidTimeZone(timeZone) ? timeZone : COMPANY_TZ;
   const today = zoneDateStr(now, tz);
+  const day = Number(today.slice(8, 10));
   const firstOfMonth = `${today.slice(0, 8)}01`;
   let fromDate = today;
   let toDate = today;
@@ -73,6 +78,18 @@ export function resolvePerformancePeriod(
     fromDate = `${toDate.slice(0, 8)}01`;
   } else if (preset === 'last_7_days') {
     fromDate = addDaysToDateStr(today, -6);
+  } else if (preset === 'pay_period') {
+    fromDate = day <= 15 ? firstOfMonth : `${today.slice(0, 8)}16`;
+    toDate = today;
+  } else if (preset === 'last_pay_period') {
+    if (day <= 15) {
+      const lastDayPrev = addDaysToDateStr(firstOfMonth, -1);
+      fromDate = `${lastDayPrev.slice(0, 8)}16`;
+      toDate = lastDayPrev;
+    } else {
+      fromDate = firstOfMonth;
+      toDate = `${today.slice(0, 8)}15`;
+    }
   } else if (preset === 'custom') {
     fromDate = String(input.from || '');
     toDate = String(input.to || '');

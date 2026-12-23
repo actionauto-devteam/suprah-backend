@@ -7,6 +7,7 @@ import AnalyticsAggregate from '../models/AnalyticsAggregate.model';
 import { UserBadge, BADGE_DEFINITIONS } from '../models/Badge.model';
 import CrmUser from '../models/CrmUser.model';
 import { ICrmUser } from '../models/CrmUser.model';
+import User from '../models/User.model';
 import Organization from '../models/Organization.model';
 import { rebuildRanks } from '../services/activityLogger.service';
 import { evaluateBadges } from '../services/badge.service';
@@ -125,10 +126,33 @@ export const getLocationsBoard = asyncHandler(async (req: Request, res: ExpressR
   res.json(new ApiResponse(200, await buildBoard(viewer.orgId, 'locations', req.query as any), 'Leaderboard locations'));
 });
 
+async function viewerLaneProfile(actor: ICrmUser, orgId: string): Promise<{ department: string | null; title: string | null }> {
+  const actorAny = actor as any;
+  let department = String(actorAny.department || actorAny.personalInfo?.department || '').trim() || null;
+  let title = String(actorAny.personalInfo?.jobTitle || actorAny.jobTitle || actorAny.title || '').trim() || null;
+  if (department && title) return { department, title };
+  try {
+    if (mongoose.isValidObjectId(String(actor._id))) {
+      const crm: any = await CrmUser.findOne({ _id: actor._id, organizationId: orgId }).select('department email').lean();
+      if (!department && crm?.department) department = String(crm.department).trim() || null;
+      const email = String(crm?.email || actor.email || '').trim();
+      if ((!department || !title) && email) {
+        const main: any = await User.findOne({ email, organizationId: orgId }).select('personalInfo').lean();
+        if (!department && main?.personalInfo?.department) department = String(main.personalInfo.department).trim() || null;
+        if (!title && main?.personalInfo?.jobTitle) title = String(main.personalInfo.jobTitle).trim() || null;
+      }
+    }
+  } catch {
+    return { department, title };
+  }
+  return { department, title };
+}
+
 export const getPerformanceLeaderboard = asyncHandler(async (req: Request, res: ExpressResponse) => {
   const actor = requireCrmUser(req);
   const viewer = await viewerOf(req);
   const access = await performanceLeaderboardAccess(viewer);
+  const profile = await viewerLaneProfile(actor, viewer.orgId);
   const payload = await buildPerformanceLeaderboard(
     viewer.orgId,
     req.query as any,
@@ -137,6 +161,8 @@ export const getPerformanceLeaderboard = asyncHandler(async (req: Request, res: 
       canEditWeights: access.canEditWeights,
       selfIds: [String(actor._id)],
       selfEmail: String(actor.email || ''),
+      department: profile.department,
+      title: profile.title,
     },
   );
   res.setHeader('Cache-Control', 'no-store');

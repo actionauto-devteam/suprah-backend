@@ -7,7 +7,7 @@ import {
   TrackingStatus,
 } from './performanceTypes';
 
-export const STANDINGS_NOTE = 'Daily, Weekly & Monthly standings (3 PM MT)';
+export const STANDINGS_NOTE = 'Pay period resets 1st & 16th · Daily, Weekly & Monthly standings at 3 PM MT';
 
 export const DEFAULT_SALES_WEIGHTS: SalesScoringWeights = {
   inStoreRetailSale: 15,

@@ -8,6 +8,8 @@ export type PerformancePeriodKey =
   | 'month_to_date'
   | 'last_month'
   | 'last_7_days'
+  | 'pay_period'
+  | 'last_pay_period'
   | 'custom';
 
 export interface SalesScoringWeights {
@@ -141,6 +143,7 @@ export interface BiggestClimber {
 
 export interface PerformanceLeaderboardResponse {
   lane: PerformanceLane;
+  defaultLane: PerformanceLane;
   period: PerformancePeriodView;
   standingsNote: string;
   storeFilter: string;

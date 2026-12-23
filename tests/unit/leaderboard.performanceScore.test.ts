@@ -9,6 +9,7 @@ import {
   hustlePoints,
   isEligibleForBottom,
   lotStoreCodeForSale,
+  defaultLaneFromProfile,
   redactPerformanceResponse,
   saleIsOnline,
   scoreFinanceRep,
@@ -210,8 +211,9 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     const ranked = assignRanks(rows);
     const payload = {
       lane: 'sales',
+      defaultLane: 'sales',
       period: { key: 'today', label: 'Today', from: '2026-12-23', to: '2026-12-23', timezone: 'America/Denver' },
-      standingsNote: 'Daily, Weekly & Monthly standings (3 PM MT)',
+      standingsNote: 'Pay period resets 1st & 16th · Daily, Weekly & Monthly standings at 3 PM MT',
       storeFilter: 'all',
       stores: [],
       totals: { units: 0, revenue: null, backendTotal: null, avgBackendPerDeal: null, activeRepCount: 2, dealDeskLinkedCount: 0, dataNotes: [] },
@@ -250,6 +252,63 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     expect(late.from).toBe('2026-12-23');
   });
 
+  it('defaults an omitted period to the current pay period', () => {
+    const now = new Date('2026-12-23T18:00:00.000Z');
+    const omitted = resolvePerformancePeriod({}, 'America/Denver', now);
+    const empty = resolvePerformancePeriod({ period: '' }, 'America/Denver', now);
+    expect(omitted.key).toBe('pay_period');
+    expect(empty.key).toBe('pay_period');
+    expect(omitted.from).toBe('2026-12-16');
+    expect(omitted.to).toBe('2026-12-23');
+    expect(omitted.label).toBe('Pay Period (Dec 16, 2026 - Dec 23, 2026)');
+  });
+
+  it('resets pay periods on the 1st and 16th in America/Denver', () => {
+    const dec1 = resolvePerformancePeriod({ period: 'pay_period' }, 'America/Denver', new Date('2026-12-01T18:00:00.000Z'));
+    expect(dec1.from).toBe('2026-12-01');
+    expect(dec1.to).toBe('2026-12-01');
+    const lastOnDec1 = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2026-12-01T18:00:00.000Z'));
+    expect(lastOnDec1.from).toBe('2026-11-16');
+    expect(lastOnDec1.to).toBe('2026-11-30');
+
+    const dec15Late = resolvePerformancePeriod({ period: 'pay_period' }, 'America/Denver', new Date('2026-12-16T06:30:00.000Z'));
+    expect(dec15Late.from).toBe('2026-12-01');
+    expect(dec15Late.to).toBe('2026-12-15');
+    const lastOnDec15 = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2026-12-16T06:30:00.000Z'));
+    expect(lastOnDec15.from).toBe('2026-11-16');
+    expect(lastOnDec15.to).toBe('2026-11-30');
+    expect(lastOnDec15.label).toBe('Last Pay Period (Nov 16, 2026 - Nov 30, 2026)');
+
+    const dec16Early = resolvePerformancePeriod({ period: 'pay_period' }, 'America/Denver', new Date('2026-12-16T07:30:00.000Z'));
+    expect(dec16Early.from).toBe('2026-12-16');
+    expect(dec16Early.to).toBe('2026-12-16');
+    const lastOnDec16 = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2026-12-16T07:30:00.000Z'));
+    expect(lastOnDec16.from).toBe('2026-12-01');
+    expect(lastOnDec16.to).toBe('2026-12-15');
+    expect(lastOnDec16.label).toBe('Last Pay Period (Dec 1, 2026 - Dec 15, 2026)');
+
+    const dec31 = resolvePerformancePeriod({ period: 'pay_period' }, 'America/Denver', new Date('2026-12-31T18:00:00.000Z'));
+    expect(dec31.from).toBe('2026-12-16');
+    expect(dec31.to).toBe('2026-12-31');
+    const lastOnDec31 = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2026-12-31T18:00:00.000Z'));
+    expect(lastOnDec31.from).toBe('2026-12-01');
+    expect(lastOnDec31.to).toBe('2026-12-15');
+
+    const jan1 = resolvePerformancePeriod({ period: 'pay_period' }, 'America/Denver', new Date('2027-01-01T18:00:00.000Z'));
+    expect(jan1.from).toBe('2027-01-01');
+    expect(jan1.to).toBe('2027-01-01');
+    const lastOnJan1 = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2027-01-01T18:00:00.000Z'));
+    expect(lastOnJan1.from).toBe('2026-12-16');
+    expect(lastOnJan1.to).toBe('2026-12-31');
+
+    const mar1NonLeap = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2026-03-01T18:00:00.000Z'));
+    expect(mar1NonLeap.from).toBe('2026-02-16');
+    expect(mar1NonLeap.to).toBe('2026-02-28');
+    const mar1Leap = resolvePerformancePeriod({ period: 'last_pay_period' }, 'America/Denver', new Date('2024-03-01T18:00:00.000Z'));
+    expect(mar1Leap.from).toBe('2024-02-16');
+    expect(mar1Leap.to).toBe('2024-02-29');
+  });
+
   it('rejects invalid scoring weights', () => {
     expect(() => normalizeScoringWeights({ sales: { inStoreRetailSale: -1 } })).toThrow(ApiError);
     expect(() => normalizeScoringWeights({ sales: { inStoreRetailSale: Number.NaN } })).toThrow(ApiError);
@@ -269,5 +328,14 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     const bottom = bottomRows(ranked, new Set(['a', 'b', 'c']), comparePerformanceRank);
     expect(bottom.map((item) => item.personKey)).toEqual(['b', 'c', 'a']);
     expect(bottomRows(ranked, new Set(['a', 'b', 'c']), compareSalesRank)[0].personKey).toBe('b');
+  });
+
+  it('defaults finance staff to the finance lane and everyone else to sales', () => {
+    expect(defaultLaneFromProfile({ department: 'FundingTeam', title: 'Finance Manager' })).toBe('finance');
+    expect(defaultLaneFromProfile({ department: 'SalesAndFinance', title: 'F&I Manager' })).toBe('finance');
+    expect(defaultLaneFromProfile({ department: 'SalesAndFinance', title: 'Sales Consultant' })).toBe('sales');
+    expect(defaultLaneFromProfile({ department: 'OnlineTeam' })).toBe('sales');
+    expect(defaultLaneFromProfile({ department: null, title: null })).toBe('sales');
+    expect(defaultLaneFromProfile(undefined)).toBe('sales');
   });
 });

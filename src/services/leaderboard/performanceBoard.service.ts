@@ -36,6 +36,7 @@ import {
   comparePerformanceRank,
   compareSalesRank,
   daysOnLotAt,
+  defaultLaneFromProfile,
   findBiggestClimber,
   isEligibleForBottom,
   isFinanceDepartment,
@@ -224,8 +225,20 @@ function parseStoreFilter(value: unknown, stores: StoreRecord[]): string {
 }
 
 function previousPeriod(period: ResolvedPerformancePeriod): { start: Date; end: Date; from: string; to: string } {
-  const to = addDaysToDateStr(period.from, -1);
-  const from = addDaysToDateStr(to, -(period.days - 1));
+  let from: string;
+  let to: string;
+  if (period.key === 'last_pay_period') {
+    if (period.from.slice(8, 10) === '01') {
+      to = addDaysToDateStr(period.from, -1);
+      from = `${to.slice(0, 8)}16`;
+    } else {
+      from = `${period.from.slice(0, 8)}01`;
+      to = `${period.from.slice(0, 8)}15`;
+    }
+  } else {
+    to = addDaysToDateStr(period.from, -1);
+    from = addDaysToDateStr(to, -(period.days - 1));
+  }
   return {
     from,
     to,
@@ -923,7 +936,14 @@ async function assembleLane(
 export async function buildPerformanceLeaderboard(
   orgId: string,
   query: { lane?: unknown; period?: unknown; from?: unknown; to?: unknown; store?: unknown },
-  viewer: { canViewBottom: boolean; canEditWeights: boolean; selfIds: string[]; selfEmail: string },
+  viewer: {
+    canViewBottom: boolean;
+    canEditWeights: boolean;
+    selfIds: string[];
+    selfEmail: string;
+    department?: string | null;
+    title?: string | null;
+  },
   now: Date = new Date(),
 ): Promise<PerformanceLeaderboardResponse> {
   if (!mongoose.isValidObjectId(orgId)) throw new ApiError(400, 'Organization context missing');
@@ -964,6 +984,7 @@ export async function buildPerformanceLeaderboard(
 
   const payload: PerformanceLeaderboardResponse = {
     lane,
+    defaultLane: defaultLaneFromProfile({ department: viewer.department, title: viewer.title }),
     period: { key: period.key, label: period.label, from: period.from, to: period.to, timezone: period.timezone },
     standingsNote: STANDINGS_NOTE,
     storeFilter,

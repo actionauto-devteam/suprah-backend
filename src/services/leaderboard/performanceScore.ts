@@ -118,6 +118,19 @@ export function isFinanceTitle(title: unknown): boolean {
   return /\b(finance|f\s*&\s*i|f and i|funding)\b/.test(value);
 }
 
+export function defaultLaneFromProfile(input: { department?: unknown; title?: unknown } | null | undefined): PerformanceLane {
+  try {
+    if (isFinanceTitle(input?.title)) return 'finance';
+    const department = String(input?.department || '').trim().toLowerCase();
+    if (!department) return 'sales';
+    if (department === 'fundingteam' || department === 'finance' || department === 'fi' || department === 'f&i') return 'finance';
+    if (/\b(finance|f\s*&\s*i|f and i|funding)\b/.test(department) && !/\bsales\b/.test(department)) return 'finance';
+    return 'sales';
+  } catch {
+    return 'sales';
+  }
+}
+
 export function saleIsOnline(input: {
   onlineRep?: unknown;
   sellerDepartments?: Array<string | null | undefined>;

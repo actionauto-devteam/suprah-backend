@@ -55,6 +55,7 @@ describe('performance leaderboard API', () => {
   let employee: any;
   let seller: any;
   let partner: any;
+  let finance: any;
 
   beforeAll(async () => {
     if (mongoose.connection.readyState !== 1) await mongoose.connect(TEST_URI);
@@ -62,6 +63,7 @@ describe('performance leaderboard API', () => {
     employee = await makeCrm(orgId, 'employee', 'Lot Seller');
     seller = employee;
     partner = await makeCrm(orgId, 'employee', 'Split Partner');
+    finance = await makeCrm(orgId, 'employee', 'Desk Finance', { department: 'FundingTeam' });
     await User.create({
       name: 'Lot Seller',
       email: seller.email,
@@ -119,9 +121,11 @@ describe('performance leaderboard API', () => {
     expect(adminRes.status).toBe(200);
     expect(adminRes.body.data.canViewBottom).toBe(true);
     expect(adminRes.body.data.rows.length).toBeGreaterThan(0);
-    expect(adminRes.body.data.standingsNote).toBe('Daily, Weekly & Monthly standings (3 PM MT)');
+    expect(adminRes.body.data.standingsNote).toBe('Pay period resets 1st & 16th · Daily, Weekly & Monthly standings at 3 PM MT');
     expect(adminRes.body.data.dealDeskPenaltiesPaused).toBe(true);
     expect(adminRes.body.data.weights.sales.inStoreRetailSale).toBe(15);
+    expect(adminRes.body.data.defaultLane).toBe('sales');
+    expect(adminRes.body.data.lane).toBe('sales');
     const sellerRow = adminRes.body.data.rows.find((row: any) => row.name === 'Lot Seller');
     expect(sellerRow.primaryMetric).toBe(0.5);
 
@@ -134,6 +138,13 @@ describe('performance leaderboard API', () => {
     expect(employeeRes.body.data.performanceBottom).toEqual([]);
     expect(employeeRes.body.data.self?.name).toBe('Lot Seller');
     expect(employeeRes.body.data.salesTop.length).toBeGreaterThan(0);
+    expect(employeeRes.body.data.defaultLane).toBe('sales');
+
+    signIn(finance);
+    const financeRes = await request(app()).get('/api/analytics/leaderboard/performance?lane=sales&period=today');
+    expect(financeRes.status).toBe(200);
+    expect(financeRes.body.data.lane).toBe('sales');
+    expect(financeRes.body.data.defaultLane).toBe('finance');
   });
 
   it('keeps existing leaderboard settings routes working and accepts playbook weights', async () => {
