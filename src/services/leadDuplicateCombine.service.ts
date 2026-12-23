@@ -12,7 +12,8 @@ import LeadCombineRecord from '../models/LeadCombineRecord.model';
 import LeadIntakeAudit from '../models/LeadIntakeAudit.model';
 import LeadIntakeControl from '../models/LeadIntakeControl.model';
 import User from '../models/User.model';
-import { LIFECYCLE_ACTIVE_STATUSES } from '../constants/leadStatus';
+import { LIFECYCLE_ACTIVE_STATUSES, leadStatusBucketCondition } from '../constants/leadStatus';
+import { staffName } from '../utils/crmStaff';
 import { effectiveContact } from './leadLifecycle.service';
 import { newestFirst } from './leadIntakeDecision';
 import { leadIntakeLockKeys, withLeadIntakeLock } from './leadIntakeLock.service';
@@ -119,6 +120,73 @@ export async function previewDuplicateLeads(organizationId: string) {
     skippedGroups: groups.length - ready.length,
     complete,
   };
+}
+
+export const MAX_POSSIBLE_DUPLICATES = 5;
+
+export interface PossibleDuplicateLead {
+  id: string;
+  name: string;
+  status: string;
+  assignedRepName: string | null;
+  matchedOn: 'phone' | 'email';
+}
+
+const OPEN_LEAD_STATUS = leadStatusBucketCondition('open') as { $nin: string[] };
+
+export const isOpenLeadStatus = (status: unknown) => !OPEN_LEAD_STATUS.$nin.includes(String(status || ''));
+
+export async function findOpenContactMatches(
+  organizationId: string,
+  contact: { normalizedPhone: string | null; normalizedEmail: string | null },
+  options: { excludeLeadId?: string; skipUnverified?: boolean } = {},
+): Promise<PossibleDuplicateLead[]> {
+  const keys: Array<{ field: 'normalizedPhone' | 'normalizedEmail'; value: string; matchedOn: 'phone' | 'email' }> = [];
+  if (contact.normalizedPhone) keys.push({ field: 'normalizedPhone', value: contact.normalizedPhone, matchedOn: 'phone' });
+  if (contact.normalizedEmail) keys.push({ field: 'normalizedEmail', value: contact.normalizedEmail, matchedOn: 'email' });
+  if (!keys.length) return [];
+  const base: Record<string, unknown> = {
+    organizationId,
+    status: OPEN_LEAD_STATUS,
+    'combinedInto.leadId': { $exists: false },
+    ...(options.excludeLeadId ? { _id: { $ne: options.excludeLeadId } } : {}),
+    ...(options.skipUnverified ? { intakeIdentity: { $ne: 'unverified' } } : {}),
+  };
+  const found = await Promise.all(keys.map(async (key) => {
+    const docs = await Lead.find({ ...base, [key.field]: key.value })
+      .select('_id firstName lastName status assignedTo createdAt')
+      .sort({ createdAt: -1 })
+      .limit(MAX_POSSIBLE_DUPLICATES)
+      .lean();
+    return docs.map((doc: any) => ({ doc, matchedOn: key.matchedOn }));
+  }));
+  const byId = new Map<string, { doc: any; matchedOn: 'phone' | 'email' }>();
+  for (const entry of found.flat()) {
+    if (!byId.has(String(entry.doc._id))) byId.set(String(entry.doc._id), entry);
+  }
+  const picked = [...byId.values()]
+    .sort((a, b) => new Date(b.doc.createdAt || 0).getTime() - new Date(a.doc.createdAt || 0).getTime())
+    .slice(0, MAX_POSSIBLE_DUPLICATES);
+  const repIds = [...new Set(picked.map((entry) => entry.doc.assignedTo).filter(Boolean).map(String))];
+  const reps: any[] = repIds.length ? await User.find({ _id: { $in: repIds } }).select('name email').lean() : [];
+  const repNames = new Map(reps.map((rep) => [String(rep._id), staffName(rep)]));
+  return picked.map(({ doc, matchedOn }) => ({
+    id: String(doc._id),
+    name: [doc.firstName, doc.lastName].filter(Boolean).join(' ').trim() || 'No name',
+    status: String(doc.status || ''),
+    assignedRepName: doc.assignedTo ? repNames.get(String(doc.assignedTo)) || null : null,
+    matchedOn,
+  }));
+}
+
+export async function findPossibleDuplicatesForLead(organizationId: string, leadId: string): Promise<PossibleDuplicateLead[]> {
+  if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId })
+    .select(`${GROUP_FIELDS} status intakeIdentity combinedInto`)
+    .lean();
+  if (!lead) throw new ApiError(404, 'Lead not found');
+  if (lead.combinedInto?.leadId || lead.intakeIdentity === 'unverified' || !isOpenLeadStatus(lead.status)) return [];
+  return findOpenContactMatches(organizationId, effectiveContact(lead), { excludeLeadId: leadId, skipUnverified: true });
 }
 
 function lockKeysFor(docs: any[]): string[] {

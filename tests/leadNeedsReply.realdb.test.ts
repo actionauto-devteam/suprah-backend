@@ -63,7 +63,8 @@ import communicationRoutes from '../src/routes/communication.routes';
 import webchatRoutes from '../src/routes/webchat.route';
 import crmWebchatRoutes from '../src/routes/crmWebchat.routes';
 import { encrypt } from '../src/utils/crypto';
-import { handleInboundSms, sendAutomatedSms, sendSmsFromUser, sendStaffAttributedSms } from '../src/services/communication.service';
+import { Conversation, CommunicationMessage } from '../src/models/communication.model';
+import { handleInboundSms, handleSmsStatus, sendAutomatedSms, sendSmsFromUser, sendStaffAttributedSms } from '../src/services/communication.service';
 import { notifyCustomerEmailReply } from '../src/services/orgGmail.service';
 import { processGmailMessageThroughIntake } from '../src/services/gmailLeadIntake';
 import { clearLeadIntakeModeCache } from '../src/services/leadIntakeControl.service';
@@ -393,6 +394,150 @@ describe('Real-DB: leads that are waiting for a reply (local MongoDB only)', () 
       await text(phone, 'Friday at 3pm works');
       expect(mockSendSms).toHaveBeenCalledTimes(1);
       expect(await waitingSince(lead._id)).toBeInstanceOf(Date);
+    });
+
+    it('clears every open card of the customer when the team texts from the SMS tab with no lead picked', async () => {
+      const phone = nextPhone();
+      const closed = await makeLead({ phone }, { status: 'Closed', subject: 'Old Camry inquiry' });
+      const otherDealer = await makeLead({ phone }, {}, otherOrgId);
+      const first = await makeLead({ phone });
+      const second = await makeLead({ phone }, { subject: 'Civic inquiry' });
+      await Lead.collection.updateOne({ _id: closed._id }, { $set: { updatedAt: new Date(Date.now() - 86400000) } });
+      const at = new Date(Date.now() - 60000);
+      for (const lead of [closed, otherDealer, first, second]) await markLeadAwaitingReply(lead._id, at);
+      mockEmit.mockClear();
+
+      await request(app).post('/api/crm/communications/messages').set(auth()).send({ toPhone: phone, body: 'Yes, both are still here.' }).expect(201);
+
+      for (const lead of [first, second]) {
+        const after = await stored(lead._id);
+        expect(after.followUp?.awaitingReplySince).toBeUndefined();
+        expect(after.followUp?.lastAnsweredAt).toBeInstanceOf(Date);
+        expect(mockEmit).toHaveBeenCalledWith(ORG, 'lead:update', { leadId: String(lead._id) });
+      }
+      expect((await waitingSince(closed._id)).getTime()).toBe(at.getTime());
+      expect((await waitingSince(otherDealer._id)).getTime()).toBe(at.getTime());
+      const rows = (await listed()).filter((item) => [String(first._id), String(second._id)].includes(String(item._id)));
+      expect(rows.map((row) => row.needsReplySince)).toEqual([null, null]);
+    });
+
+    it('saves a reply from an open conversation on the lead that conversation belongs to', async () => {
+      const phone = nextPhone();
+      const lead = await makeLead({ phone });
+      await text(phone, 'Is the Tacoma still there?');
+      const conversation: any = await Conversation.findOne({ customerPhone: phone }).lean();
+      expect(String(conversation.leadId)).toBe(String(lead._id));
+      await wait(20);
+      const newer = await makeLead({ phone }, { subject: 'Civic inquiry' });
+      expect(String(newer._id)).not.toBe(String(lead._id));
+
+      await request(app).post(`/api/crm/communications/conversations/${conversation._id}/reply`).set(auth()).send({ body: 'Yes, it is.' }).expect(201);
+
+      const reply: any = await CommunicationMessage.findOne({ conversationId: conversation._id, direction: 'outbound' }).lean();
+      expect(String(reply.leadId)).toBe(String(lead._id));
+      expect(await waitingSince(lead._id)).toBeNull();
+    });
+
+    it('clears it when a text we were not sure about is later confirmed as sent, but only for a text a person wrote', async () => {
+      const phone = nextPhone();
+      const lead = await makeLead({ phone });
+      await text(phone, 'Is the price firm?');
+      const since = await waitingSince(lead._id);
+      const conversation: any = await Conversation.findOne({ customerPhone: phone }).lean();
+      await wait(20);
+      const unsure = (providerMessageId: string, sentBy: { userId: string; name: string }) => CommunicationMessage.create({
+        orgId: ORG, conversationId: conversation._id, leadId: lead._id, direction: 'outbound', body: 'It is firm.',
+        from: COMPANY, to: phone, status: 'pending_reconciliation', providerMessageId, sentBy, sentAt: new Date(),
+      });
+
+      await unsure('tx-unsure-system', { userId: 'system', name: 'Automation - Follow up' });
+      await handleSmsStatus({ id: 'tx-unsure-system', to: [{ status: 'delivered' }] });
+      expect((await waitingSince(lead._id)).getTime()).toBe(since.getTime());
+
+      await unsure('tx-unsure-failed', { userId: String(ids.repCrm), name: 'Riley Rep' });
+      await handleSmsStatus({ id: 'tx-unsure-failed', to: [{ status: 'delivery_failed' }] });
+      expect((await waitingSince(lead._id)).getTime()).toBe(since.getTime());
+
+      await unsure('tx-unsure-person', { userId: String(ids.repCrm), name: 'Riley Rep' });
+      expect((await waitingSince(lead._id)).getTime()).toBe(since.getTime());
+      await handleSmsStatus({ id: 'tx-unsure-person', to: [{ status: 'delivered' }] });
+      const after = await stored(lead._id);
+      expect(after.followUp?.awaitingReplySince).toBeUndefined();
+      expect(after.followUp?.lastAnsweredAt).toBeInstanceOf(Date);
+      expect((await CommunicationMessage.findOne({ providerMessageId: 'tx-unsure-person' }).lean() as any)?.status).toBe('delivered');
+    });
+
+    it('does not mark a reaction text, but a short thank-you still marks it', async () => {
+      const phone = nextPhone();
+      const lead = await makeLead({ phone });
+      await text(phone, 'What is the price?');
+      await sendText(lead._id, phone, 'It is $24,900.').expect(201);
+      expect(await waitingSince(lead._id)).toBeNull();
+
+      await wait(20);
+      const reactions = [
+        'Liked “It is $24,900.”',
+        'Loved "It is $24,900."',
+        'Emphasized “It is $24,900.”',
+        'Laughed at “It is $24,900.”',
+        'Disliked “It is $24,900.”',
+        'Questioned “It is $24,900.”',
+        'Reacted 👍 to “It is $24,900.”',
+        'Reacted ❤️ to your message',
+      ];
+      for (const reaction of reactions) await text(phone, reaction);
+      expect(await waitingSince(lead._id)).toBeNull();
+      const saved = await CommunicationMessage.find({ from: phone, direction: 'inbound', body: { $in: reactions } }).lean();
+      expect(saved).toHaveLength(reactions.length);
+
+      await text(phone, 'ok thanks');
+      expect(await waitingSince(lead._id)).toBeInstanceOf(Date);
+    });
+
+    it('does not mark a reaction text when the newer lead matching is on', async () => {
+      const matchOrg = new mongoose.Types.ObjectId();
+      const MATCH = String(matchOrg);
+      await Organization.collection.insertOne({
+        _id: matchOrg, name: 'Reaction Dealer', slug: `needsreply-react-${matchOrg}`, status: 'active',
+        metadata: { aiAgentModes: { sms: 'off', email: 'off', webchat: 'off' } },
+      } as any);
+      await User.collection.insertOne({ organizationId: matchOrg, name: 'Avery Admin', email: `needsreply-react-${matchOrg}@example.com`, role: 'admin', organizationRole: 'admin', isActive: true } as any);
+      await LeadIntakeControl.collection.insertOne({ organizationId: matchOrg, mode: 'active', reason: 'test', version: 1, createdAt: new Date(), updatedAt: new Date() } as any);
+      clearLeadIntakeModeCache(MATCH);
+      const send = (from: string, body: string) => handleInboundSms({ from, to: COMPANY, text: body, id: `sms-${new mongoose.Types.ObjectId()}` }, MATCH);
+
+      const phone = nextPhone();
+      const lead = await makeLead({ phone }, {}, matchOrg);
+      await send(phone, 'Is the Tacoma still available?');
+      expect(await waitingSince(lead._id)).toBeInstanceOf(Date);
+      await recordLeadAnswered(lead._id, MATCH, new Date());
+      expect(await waitingSince(lead._id)).toBeNull();
+
+      await wait(20);
+      await send(phone, 'Loved “Yes, it is still here.”');
+      await send(phone, 'Reacted 👍 to your message');
+      expect(await waitingSince(lead._id)).toBeNull();
+
+      await send(phone, 'ok thanks');
+      expect(await waitingSince(lead._id)).toBeInstanceOf(Date);
+    });
+
+    it('does not clear the customer\'s other cards after an automatic text, a campaign text or an assistant answer', async () => {
+      const phone = nextPhone();
+      const first = await makeLead({ phone });
+      const second = await makeLead({ phone }, { subject: 'Civic inquiry' });
+      const at = new Date(Date.now() - 60000);
+      await markLeadAwaitingReply(first._id, at, ORG);
+      await markLeadAwaitingReply(second._id, at, ORG);
+
+      expect(await sendAutomatedSms({ orgId: ORG, toPhone: phone, body: 'Sorry we missed your call.', leadId: first._id })).toBe(true);
+      expect(await sendStaffAttributedSms({ orgId: ORG, toPhone: phone, body: 'Price drop this week!', leadId: first._id, actor: { userId: String(ids.rep), name: 'Riley Rep' } })).toBeTruthy();
+      expect((await waitingSince(first._id)).getTime()).toBe(at.getTime());
+      expect((await waitingSince(second._id)).getTime()).toBe(at.getTime());
+
+      await sendSmsFromUser({ orgId: ORG, user: { userId: 'ai-agent', name: 'Anna' }, toPhone: phone, body: 'Yes, it is automatic.', leadId: first._id, answersCustomer: true });
+      expect(await waitingSince(first._id)).toBeNull();
+      expect((await waitingSince(second._id)).getTime()).toBe(at.getTime());
     });
   });
 
