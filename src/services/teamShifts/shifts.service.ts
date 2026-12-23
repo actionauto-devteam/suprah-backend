@@ -16,7 +16,7 @@ import {
   resolveTimezone,
   todayInTimezone,
 } from './dates';
-import { parseWeeklyPattern } from './pattern';
+import { parseWeeklyPattern, toUiWeeklySchedule, weeklyPatternFromBody } from './pattern';
 import { resolveEmployeeDay, TimeOffCover } from './resolve';
 import {
   departmentMatches,
@@ -321,6 +321,7 @@ export async function listShiftSchedules(actorInput: ICrmUser | undefined) {
         departmentId: member.departmentId,
         departmentName: member.departmentName,
         weeklyPattern: schedule?.weeklyPattern || null,
+        weekly: toUiWeeklySchedule(schedule?.weeklyPattern) || null,
         timezone: schedule?.timezone || DEFAULT_TIMEZONE,
         configured: Boolean(schedule),
       };
@@ -347,7 +348,7 @@ export async function updateShiftSchedule(actorInput: ICrmUser | undefined, user
   const actor = await requireTeamShiftManager(actorInput);
   const dealershipId = dealershipIdOf(actor);
   await loadStaffMember(dealershipId, userId);
-  const weeklyPattern = parseWeeklyPattern(body.weeklyPattern);
+  const weeklyPattern = parseWeeklyPattern(weeklyPatternFromBody(body));
   const timezone = body.timezone == null || body.timezone === ''
     ? DEFAULT_TIMEZONE
     : (isValidTimezone(body.timezone) ? String(body.timezone).trim() : (() => { throw new ApiError(400, 'timezone must be a valid IANA timezone.'); })());
@@ -356,29 +357,50 @@ export async function updateShiftSchedule(actorInput: ICrmUser | undefined, user
     schedule: {
       userId,
       weeklyPattern: schedule?.weeklyPattern,
+      weekly: toUiWeeklySchedule(schedule?.weeklyPattern),
       timezone: schedule?.timezone,
       updatedByUserId: String(actor._id),
     },
   };
 }
 
+async function resolveBulkUserIds(dealershipId: string, body: Record<string, unknown>): Promise<string[]> {
+  const userIds = Array.isArray(body.userIds) ? body.userIds.map((id) => String(id)).filter(Boolean) : [];
+  if (userIds.length) return [...new Set(userIds)];
+
+  const departmentId = typeof body.departmentId === 'string' ? body.departmentId.trim() : '';
+  if (!departmentId) throw new ApiError(400, 'userIds must include at least one employee.');
+
+  const department = await resolveDepartment(dealershipId, departmentId);
+  const staff = await toStaffMembers(dealershipId, await loadActiveStaff(dealershipId));
+  const matched = staff
+    .filter((member) => departmentMatches(member, department, departmentId))
+    .map((member) => member.userId);
+  if (!matched.length) throw new ApiError(400, 'No employees found for that department.');
+  return matched;
+}
+
 export async function bulkUpdateShiftSchedules(actorInput: ICrmUser | undefined, body: Record<string, unknown>) {
   const actor = await requireTeamShiftManager(actorInput);
   const dealershipId = dealershipIdOf(actor);
-  const userIds = Array.isArray(body.userIds) ? body.userIds.map((id) => String(id)) : [];
-  if (!userIds.length) throw new ApiError(400, 'userIds must include at least one employee.');
-  const uniqueIds = [...new Set(userIds)];
+  const uniqueIds = await resolveBulkUserIds(dealershipId, body);
   for (const userId of uniqueIds) {
     if (!mongoose.isValidObjectId(userId)) throw new ApiError(400, 'Each userId must be a valid employee id.');
     await loadStaffMember(dealershipId, userId);
   }
-  const weeklyPattern = parseWeeklyPattern(body.weeklyPattern);
+  const weeklyPattern = parseWeeklyPattern(weeklyPatternFromBody(body));
   const timezone = body.timezone == null || body.timezone === ''
     ? DEFAULT_TIMEZONE
     : (isValidTimezone(body.timezone) ? String(body.timezone).trim() : (() => { throw new ApiError(400, 'timezone must be a valid IANA timezone.'); })());
 
   await Promise.all(uniqueIds.map((userId) => upsertSchedule(dealershipId, userId, weeklyPattern, timezone, String(actor._id))));
-  return { updated: uniqueIds.length, userIds: uniqueIds, weeklyPattern, timezone };
+  return {
+    updated: uniqueIds.length,
+    userIds: uniqueIds,
+    weeklyPattern,
+    weekly: toUiWeeklySchedule(weeklyPattern),
+    timezone,
+  };
 }
 
 export async function upsertShiftOverride(actorInput: ICrmUser | undefined, body: Record<string, unknown>) {
