@@ -24,6 +24,12 @@ import {
 } from '../services/leaderboardAccess.service';
 import { buildPerformanceLeaderboard } from '../services/leaderboard/performanceBoard.service';
 import {
+  parsePreferredLaneInput,
+  readPreferredLane,
+  resolveOpeningLane,
+  savePreferredLane,
+} from '../services/leaderboard/performancePreference';
+import {
   resolvePeriod,
   previousPeriod,
   cachedPeriodData,
@@ -153,6 +159,7 @@ export const getPerformanceLeaderboard = asyncHandler(async (req: Request, res: 
   const viewer = await viewerOf(req);
   const access = await performanceLeaderboardAccess(viewer);
   const profile = await viewerLaneProfile(actor, viewer.orgId);
+  const preferredLane = await readPreferredLane(actor, viewer.orgId);
   const payload = await buildPerformanceLeaderboard(
     viewer.orgId,
     req.query as any,
@@ -163,10 +170,24 @@ export const getPerformanceLeaderboard = asyncHandler(async (req: Request, res: 
       selfEmail: String(actor.email || ''),
       department: profile.department,
       title: profile.title,
+      preferredLane,
     },
   );
   res.setHeader('Cache-Control', 'no-store');
   res.json(new ApiResponse(200, payload, 'Performance leaderboard fetched'));
+});
+
+export const saveLeaderboardPreference = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const actor = requireCrmUser(req);
+  const viewer = await viewerOf(req);
+  const preferredLane = parsePreferredLaneInput(req.body?.defaultLane);
+  await savePreferredLane(actor, viewer.orgId, preferredLane);
+  const profile = await viewerLaneProfile(actor, viewer.orgId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, {
+    preferredLane,
+    defaultLane: resolveOpeningLane(preferredLane, profile),
+  }, 'Leaderboard preference saved'));
 });
 
 export const requireAccess = asyncHandler(async (req: Request, _res: ExpressResponse, next: NextFunction) => {
@@ -564,6 +585,7 @@ export default {
   getEmployeesBoard,
   getLocationsBoard,
   getPerformanceLeaderboard,
+  saveLeaderboardPreference,
   getAccessStaff,
   saveAccess,
   getLeaderboard,

@@ -125,6 +125,7 @@ describe('performance leaderboard API', () => {
     expect(adminRes.body.data.dealDeskPenaltiesPaused).toBe(true);
     expect(adminRes.body.data.weights.sales.inStoreRetailSale).toBe(15);
     expect(adminRes.body.data.defaultLane).toBe('sales');
+    expect(adminRes.body.data.preferredLane).toBe('auto');
     expect(adminRes.body.data.lane).toBe('sales');
     const sellerRow = adminRes.body.data.rows.find((row: any) => row.name === 'Lot Seller');
     expect(sellerRow.primaryMetric).toBe(0.5);
@@ -145,6 +146,33 @@ describe('performance leaderboard API', () => {
     expect(financeRes.status).toBe(200);
     expect(financeRes.body.data.lane).toBe('sales');
     expect(financeRes.body.data.defaultLane).toBe('finance');
+    expect(financeRes.body.data.preferredLane).toBe('auto');
+  });
+
+  it('lets staff save their own default lane and rejects invalid values', async () => {
+    signIn(employee);
+    const unset = await request(app()).get('/api/analytics/leaderboard/performance?lane=sales&period=today');
+    expect(unset.status).toBe(200);
+    expect(unset.body.data.preferredLane).toBe('auto');
+    expect(unset.body.data.defaultLane).toBe('sales');
+
+    const saved = await request(app()).put('/api/analytics/leaderboard/preference').send({ defaultLane: 'finance' });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data).toEqual({ preferredLane: 'finance', defaultLane: 'finance' });
+
+    const after = await request(app()).get('/api/analytics/leaderboard/performance?lane=sales&period=today');
+    expect(after.status).toBe(200);
+    expect(after.body.data.preferredLane).toBe('finance');
+    expect(after.body.data.defaultLane).toBe('finance');
+    expect(after.body.data.lane).toBe('sales');
+
+    const invalid = await request(app()).put('/api/analytics/leaderboard/preference').send({ defaultLane: 'service' });
+    expect(invalid.status).toBe(400);
+
+    const stored = await CrmUser.findById(employee._id).select('defaultLeaderboardLane').lean();
+    expect(stored?.defaultLeaderboardLane).toBe('finance');
+    const other = await CrmUser.findById(partner._id).select('defaultLeaderboardLane').lean();
+    expect(other?.defaultLeaderboardLane || 'auto').toBe('auto');
   });
 
   it('keeps existing leaderboard settings routes working and accepts playbook weights', async () => {

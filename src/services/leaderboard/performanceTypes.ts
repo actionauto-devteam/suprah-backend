@@ -1,4 +1,5 @@
 export type PerformanceLane = 'sales' | 'finance';
+export type PreferredLane = 'auto' | 'sales' | 'finance';
 
 export type TrackingStatus = 'live' | 'manual' | 'paused' | 'unavailable';
 
@@ -143,6 +144,7 @@ export interface BiggestClimber {
 
 export interface PerformanceLeaderboardResponse {
   lane: PerformanceLane;
+  preferredLane: PreferredLane;
   defaultLane: PerformanceLane;
   period: PerformancePeriodView;
   standingsNote: string;

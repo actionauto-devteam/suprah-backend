@@ -22,6 +22,7 @@ import {
   normalizeScoringWeights,
 } from '../../src/services/leaderboard/performanceWeights';
 import { LeaderboardRepRow, PerformanceLeaderboardResponse } from '../../src/services/leaderboard/performanceTypes';
+import { parsePreferredLaneInput, resolveOpeningLane } from '../../src/services/leaderboard/performancePreference';
 import mongoose from 'mongoose';
 
 const seller = new mongoose.Types.ObjectId();
@@ -211,6 +212,7 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     const ranked = assignRanks(rows);
     const payload = {
       lane: 'sales',
+      preferredLane: 'auto',
       defaultLane: 'sales',
       period: { key: 'today', label: 'Today', from: '2026-12-23', to: '2026-12-23', timezone: 'America/Denver' },
       standingsNote: 'Pay period resets 1st & 16th · Daily, Weekly & Monthly standings at 3 PM MT',
@@ -337,5 +339,12 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     expect(defaultLaneFromProfile({ department: 'OnlineTeam' })).toBe('sales');
     expect(defaultLaneFromProfile({ department: null, title: null })).toBe('sales');
     expect(defaultLaneFromProfile(undefined)).toBe('sales');
+  });
+
+  it('lets a saved sales or finance preference override the department default', () => {
+    expect(resolveOpeningLane('auto', { department: 'FundingTeam' })).toBe('finance');
+    expect(resolveOpeningLane('finance', { department: 'SalesAndFinance' })).toBe('finance');
+    expect(resolveOpeningLane('sales', { department: 'FundingTeam' })).toBe('sales');
+    expect(() => parsePreferredLaneInput('bdc')).toThrow(ApiError);
   });
 });

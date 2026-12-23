@@ -10,6 +10,8 @@ router.get('/access',              analyticsController.getAccess);
 
 router.get('/leaderboard/performance', analyticsController.getPerformanceLeaderboard);
 
+router.put('/leaderboard/preference', analyticsController.saveLeaderboardPreference);
+
 router.use(analyticsController.requireAccess);
 
 router.get('/access/staff',        analyticsController.getAccessStaff);

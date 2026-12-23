@@ -36,7 +36,6 @@ import {
   comparePerformanceRank,
   compareSalesRank,
   daysOnLotAt,
-  defaultLaneFromProfile,
   findBiggestClimber,
   isEligibleForBottom,
   isFinanceDepartment,
@@ -56,6 +55,7 @@ import {
   topRows,
 } from './performanceScore';
 import { STANDINGS_NOTE, buildRuleMeta, mergeStoredScoringWeights } from './performanceWeights';
+import { PreferredLane, resolveOpeningLane } from './performancePreference';
 import {
   LeaderboardRepRow,
   LeaderboardRepStore,
@@ -943,6 +943,7 @@ export async function buildPerformanceLeaderboard(
     selfEmail: string;
     department?: string | null;
     title?: string | null;
+    preferredLane?: PreferredLane;
   },
   now: Date = new Date(),
 ): Promise<PerformanceLeaderboardResponse> {
@@ -984,7 +985,8 @@ export async function buildPerformanceLeaderboard(
 
   const payload: PerformanceLeaderboardResponse = {
     lane,
-    defaultLane: defaultLaneFromProfile({ department: viewer.department, title: viewer.title }),
+    preferredLane: viewer.preferredLane || 'auto',
+    defaultLane: resolveOpeningLane(viewer.preferredLane || 'auto', { department: viewer.department, title: viewer.title }),
     period: { key: period.key, label: period.label, from: period.from, to: period.to, timezone: period.timezone },
     standingsNote: STANDINGS_NOTE,
     storeFilter,
