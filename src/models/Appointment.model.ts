@@ -128,6 +128,25 @@ export interface IAppointment extends Document {
   }>;
 
   googleCalendarEventId?: string;
+  /**
+   * DealersCloud appointment/task link. Follows Lead.externalRefs.dealersCloud.
+   * Google Calendar fields above stay independent.
+   */
+  externalRefs?: {
+    dealersCloud?: {
+      id?: string;
+      leadId?: string;
+      customerId?: string;
+      attendeeId?: string;
+    };
+  };
+  dealersCloudSync?: {
+    lastSyncedAt?: Date;
+    lastSyncedSuprahHash?: string;
+    lastSyncedDcHash?: string;
+    lastDirection?: 'dc_to_suprah' | 'suprah_to_dc' | 'conflict_suprah_wins' | 'linked' | 'noop';
+    lastError?: string | null;
+  };
   meetingLink?: string;
   /** The store picked in the Schedule form; its address comes from Online booking (2026-12-11). */
   storeCode?: string;
@@ -343,6 +362,24 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
       }],
     }],
     googleCalendarEventId: String,
+    externalRefs: {
+      dealersCloud: {
+        id: { type: String, trim: true },
+        leadId: { type: String, trim: true },
+        customerId: { type: String, trim: true },
+        attendeeId: { type: String, trim: true },
+      },
+    },
+    dealersCloudSync: {
+      lastSyncedAt: Date,
+      lastSyncedSuprahHash: { type: String, trim: true },
+      lastSyncedDcHash: { type: String, trim: true },
+      lastDirection: {
+        type: String,
+        enum: ['dc_to_suprah', 'suprah_to_dc', 'conflict_suprah_wins', 'linked', 'noop'],
+      },
+      lastError: { type: String, trim: true, maxlength: 500, default: null },
+    },
     meetingLink: String,
     storeCode: { type: String, trim: true },
     meetingRoomCode: { type: String, trim: true },
@@ -389,6 +426,18 @@ AppointmentSchema.index({ 'customerBooking.firstName': 1, 'customerBooking.lastN
 AppointmentSchema.index({ 'customerBooking.isCustomerBooking': 1, startTime: -1 });
 AppointmentSchema.index({ organizationId: 1, startTime: 1 });
 AppointmentSchema.index({ organizationId: 1, createdAt: -1 });
+AppointmentSchema.index(
+  { organizationId: 1, 'externalRefs.dealersCloud.id': 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'externalRefs.dealersCloud.id': { $type: 'string' } },
+    name: 'appointment_org_dealerscloud_id_unique',
+  },
+);
+AppointmentSchema.index(
+  { organizationId: 1, 'externalRefs.dealersCloud.leadId': 1, startTime: 1 },
+  { name: 'appointment_org_dealerscloud_lead_start' },
+);
 
 const Appointment = mongoose.model<IAppointment>('Appointment', AppointmentSchema);
 

@@ -40,6 +40,7 @@ Comprehensive documentation for the ActionAuto automotive CRM and logistics plat
 - [Deal Desk completeness gate](./deal-desk-completeness-gate-api.md) - Submit gate, missing list, override, owner edit access
 - [Deal Desk Follow Up](./deal-desk-follow-up-api.md) - Park a deal in Follow Up and return it to the previous stage
 - [DealersCloud dry-run worker](./deal-desk-dc-dry-run-worker.md) - Phase B browser dry-run; never saves a DealersCloud deal
+- [DealersCloud appointment sync](./dealerscloud-appt-sync.md) - Hourly two-way appointment sync; dry-run and DC writes gated by env
 
 #### Logistics & Transportation
 - [Shipment Management](./features/shipment-management.md) - Shipment lifecycle, tracking
