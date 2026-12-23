@@ -93,7 +93,9 @@ import { hasBlockingFlags } from '../services/dealDesk/analysis';
 import { aiProvider } from '../services/dealDesk/ai';
 import { DealDeskFmPresence } from '../models/DealDeskSupport.model';
 import { dealBuilderRankingV2Enabled, multiTradeEnabled, purchaseContractEnabled } from '../services/dealDesk/flags';
-import { applyDealBuilderRanking, structuralDealWarnings } from '../services/dealDesk/rankingV2';
+import { applyDealBuilderRanking, markOverMaxLtv, resolvedMaxLtv, structuralDealWarnings } from '../services/dealDesk/rankingV2';
+import { resolveLtvBasis } from '../services/dealDesk/calc';
+import { syncDealStockFromVin } from '../services/dealDesk/stockSyncByVin';
 import { loadDealApprovalView, orderMatchesByTrackRecord, trackDealDead, trackDealRestored } from '../services/dealDesk/approvalAccuracy.service';
 import { applyMultiTradeWrite, MAX_TRADES } from '../services/dealDesk/trades';
 
@@ -600,7 +602,14 @@ export const stockCheck = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, roles, actor, settings } = await loadDeal(req);
+  const loaded = await loadDeal(req);
+  const { roles, actor, settings } = loaded;
+  let deal = loaded.deal;
+  const syncedStock = await syncDealStockFromVin(deal).catch((err) => {
+    console.error('[deal-desk] stock sync by VIN failed', err);
+    return deal;
+  });
+  if (syncedStock) deal = syncedStock;
   if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) {
     if (deal.analysis?.computedAt) {
       await deal.save();
@@ -1687,6 +1696,7 @@ const quoteSchema = z.object({
   condition: z.enum(['new', 'used', 'cpo']).optional(),
   amountFinanced: num,
   bookValue: num,
+  salePrice: num,
   term: num,
   income: num,
   monthlyDebt: num,
@@ -1721,12 +1731,15 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     (await activeLenders(actor.orgId)).filter((l) => Array.isArray(l.tiers) && l.tiers.length),
   );
   const bookValue = q.bookValue && q.bookValue > 0 ? q.bookValue : undefined;
-  const ltv = bookValue ? Math.round((amount / bookValue) * 1000) / 10 : undefined;
+  const ltvBasis = resolveLtvBasis(bookValue, q.salePrice && q.salePrice > 0 ? q.salePrice : undefined);
+  const ltvEstimatedFromSellingPrice = ltvBasis.source === 'selling_price';
+  const ltv = ltvBasis.value ? Math.round((amount / ltvBasis.value) * 1000) / 10 : undefined;
   if (!amount || !lenders.length) {
     const warnings = dealBuilderRankingV2Enabled()
       ? structuralDealWarnings({
           bookKnown: !!bookValue,
           dtiInputsKnown: (q.income || 0) > 0 && (q.monthlyDebt != null || q.housingPayment != null),
+          ltvEstimatedFromSellingPrice,
         })
       : [];
     return ok(res, { matches: [], fitCount: 0, total: lenders.length, ...(warnings.length ? { warnings } : {}) });
@@ -1775,6 +1788,16 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     kept = split.kept;
     blocked = split.doesntQualify;
   }
+  if (ltv != null) {
+    const gate = (match: QuotedMatch): QuotedMatch => {
+      const lender = lenders.find((row) => (match.lenderId != null && row._id != null && String(row._id) === String(match.lenderId)) || (match.partnerKey && row.partnerKey === match.partnerKey) || row.name === match.name);
+      const maxLtv = resolvedMaxLtv(match, lender as any, q.score);
+      if (maxLtv == null || !(maxLtv > 0) || ltv <= maxLtv) return match;
+      return markOverMaxLtv(match, ltv, maxLtv);
+    };
+    kept = kept.map(gate);
+    blocked = blocked.map(gate);
+  }
   let warnings: { code: string; message: string }[] = [];
   if (dealBuilderRankingV2Enabled()) {
     const applied = applyDealBuilderRanking({
@@ -1782,11 +1805,13 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
       doesntQualify: blocked,
       lenders,
       bookValue,
+      ltvBasis: ltvBasis.value,
       dealLtv: ltv ?? null,
       amountBeforeBackend: amount,
       dtiInputsKnown: (q.income || 0) > 0 && (q.monthlyDebt != null || q.housingPayment != null),
       useLenderRules: rulesOn,
       creditScore: q.score ?? null,
+      ltvEstimatedFromSellingPrice,
     });
     kept = applied.matches;
     blocked = applied.doesntQualify;

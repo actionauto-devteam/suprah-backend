@@ -63,13 +63,16 @@ export function canMoveDealBack(roles: { isReviewer?: boolean; isManager?: boole
   return !!(roles?.isReviewer || roles?.isManager || roles?.isAdmin);
 }
 
+export const DC_DEAL_NUMBER_PATTERN = /^9\d{5}$/;
+export const DC_DEAL_NUMBER_MESSAGE =
+  'DealersCloud deal number must be exactly 6 digits starting with 9 (for example 919674).';
+
 export function parseDcDealNumber(raw: unknown): number {
   if (raw == null || raw === '') throw new ApiError(400, 'A DealersCloud deal number is required to mark signed.');
   const text = String(raw).trim();
   if (!/^\d+$/.test(text)) throw new ApiError(400, 'DealersCloud deal number must be numeric.');
-  const n = Number(text);
-  if (!Number.isSafeInteger(n) || n <= 0) throw new ApiError(400, 'DealersCloud deal number must be a positive number.');
-  return n;
+  if (!DC_DEAL_NUMBER_PATTERN.test(text)) throw new ApiError(400, DC_DEAL_NUMBER_MESSAGE);
+  return Number(text);
 }
 
 export function canMarkSignedFromStage(stage: string): boolean {

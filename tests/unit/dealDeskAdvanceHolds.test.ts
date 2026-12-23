@@ -338,12 +338,15 @@ describe('move back and mark signed', () => {
     expect(canMarkSignedFromStage('funded')).toBe(false);
     expect(canMarkSignedFromStage('cancelled')).toBe(false);
 
-    expect(parseDcDealNumber(12345)).toBe(12345);
-    expect(parseDcDealNumber('90881')).toBe(90881);
+    expect(parseDcDealNumber(919674)).toBe(919674);
+    expect(parseDcDealNumber('919674')).toBe(919674);
     expect(() => parseDcDealNumber(undefined)).toThrow(/DealersCloud deal number is required/);
     expect(() => parseDcDealNumber('')).toThrow(/required/);
     expect(() => parseDcDealNumber('DC-12')).toThrow(/numeric/);
     expect(() => parseDcDealNumber('12.5')).toThrow(/numeric/);
-    expect(() => parseDcDealNumber(0)).toThrow(/positive/);
+    expect(() => parseDcDealNumber(0)).toThrow(/6 digits starting with 9/);
+    expect(() => parseDcDealNumber(12345)).toThrow(/6 digits starting with 9/);
+    expect(() => parseDcDealNumber('90881')).toThrow(/6 digits starting with 9/);
+    expect(() => parseDcDealNumber('471695')).toThrow(/6 digits starting with 9/);
   });
 });

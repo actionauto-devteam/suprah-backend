@@ -10,6 +10,7 @@ import {
   dti as calcDti,
   pti as calcPti,
   rateForScore,
+  resolveLtvBasis,
   round1,
   round2,
   totalMonthlyIncome,
@@ -30,6 +31,8 @@ import type { AppliedLenderRule } from './lenderRuleGovernance';
 import {
   applyDealBuilderRanking,
   backendTargetFromEnv,
+  markOverMaxLtv,
+  resolvedMaxLtv,
   structuralDealWarnings,
   type DealWarning,
   type RankingFactor,
@@ -161,6 +164,9 @@ export interface AnalysisResult {
   netTrade: number;
   amountFinanced: number;
   bookValueUsed?: number;
+  /** Denominator used for LTV: book value, or selling price when book is missing. */
+  ltvBasis?: number;
+  ltvBasisSource?: 'book' | 'selling_price';
   ltv?: number;
   dti?: number;
   pti?: number;
@@ -260,7 +266,10 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
 
   const bookValueRaw = enteredNumber(v.bookValue);
   const bookValue = bookValueRaw != null && bookValueRaw > 0 ? bookValueRaw : undefined;
-  const ltvVal = calcLtv(structure.amountFinanced, bookValue);
+  const sellingPrice = enteredNumber(salePrice) ?? (typeof salePrice === 'number' && salePrice > 0 ? salePrice : undefined);
+  const ltvBasis = resolveLtvBasis(bookValue, sellingPrice);
+  const ltvEstimatedFromSellingPrice = ltvBasis.source === 'selling_price';
+  const ltvVal = calcLtv(structure.amountFinanced, ltvBasis.value);
   const desiredTermEntered = enteredNumber(fs.desiredTerm);
   const desiredTerm = desiredTermEntered != null && desiredTermEntered >= 1 ? desiredTermEntered : 72;
   const resolvedScore = resolveBuilderScore(deal);
@@ -305,7 +314,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     dtiVal = estPayment != null && (!rankingV2 || dtiInputsKnown) ? calcDti(income, estPayment) : undefined;
     ptiVal = estPayment != null ? calcPti(income, estPayment) : undefined;
     if (rankingV2) {
-      rankingWarnings = structuralDealWarnings({ bookKnown: !!bookValue, dtiInputsKnown });
+      rankingWarnings = structuralDealWarnings({ bookKnown: !!bookValue, dtiInputsKnown, ltvEstimatedFromSellingPrice });
       backendTarget = opts.backendTarget ?? backendTargetFromEnv();
     }
   } else if (cash) {
@@ -439,18 +448,30 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     matches = split.kept;
     doesntQualify = split.doesntQualify;
   }
+  if (ltvVal != null) {
+    const gate = (match: LenderMatch): LenderMatch => {
+      const lender = lenders.find((row) => (match.lenderId != null && row._id != null && String(row._id) === String(match.lenderId)) || (match.partnerKey && row.partnerKey === match.partnerKey) || row.name === match.name);
+      const maxLtv = resolvedMaxLtv(match, lender as any, score);
+      if (maxLtv == null || !(maxLtv > 0) || ltvVal <= maxLtv) return match;
+      return markOverMaxLtv(match, ltvVal, maxLtv);
+    };
+    matches = matches.map(gate);
+    if (doesntQualify) doesntQualify = doesntQualify.map(gate);
+  }
   if (rankingV2) {
     const applied = applyDealBuilderRanking({
       matches,
       doesntQualify,
       lenders,
       bookValue,
+      ltvBasis: ltvBasis.value,
       dealLtv: ltvVal ?? null,
       amountBeforeBackend,
       dtiInputsKnown,
       useLenderRules,
       target: opts.backendTarget,
       creditScore: enteredScore ?? null,
+      ltvEstimatedFromSellingPrice,
     });
     matches = applied.matches;
     doesntQualify = useLenderRules || applied.doesntQualify.length ? applied.doesntQualify : undefined;
@@ -476,7 +497,15 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const salePriceNum = enteredNumber(salePrice);
   if (salePriceNum == null || !(salePriceNum > 0)) flags.push({ level: 'block', code: 'no_price', message: 'Sale price missing' });
   if (!cash && totalMonthlyIncome(income) <= 0) flags.push({ level: 'block', code: 'no_income', message: 'Gross monthly income missing' });
-  if (!cash && !rankingV2 && !bookValue) flags.push({ level: 'warn', code: 'no_book', message: 'Book value missing — LTV cannot be calculated' });
+  if (!cash && !rankingV2 && !bookValue) {
+    flags.push({
+      level: 'warn',
+      code: 'no_book',
+      message: ltvEstimatedFromSellingPrice
+        ? 'Book value missing, LTV estimated from selling price'
+        : 'Book value missing — LTV cannot be calculated',
+    });
+  }
   if (!cash) {
     for (const warning of rankingWarnings || []) {
       if (warning.code === 'book_value_missing' || warning.code === 'dti_unknown') flags.push({ level: 'warn', code: warning.code, message: warning.message });
@@ -534,6 +563,8 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     netTrade: structure.netTrade,
     amountFinanced: structure.amountFinanced,
     bookValueUsed: bookValue,
+    ltvBasis: ltvBasis.value,
+    ltvBasisSource: ltvBasis.source,
     ltv: ltvVal,
     dti: dtiVal,
     pti: ptiVal,

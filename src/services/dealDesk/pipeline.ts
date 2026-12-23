@@ -38,6 +38,7 @@ import {
   previewBuilderRun,
   withTimeout,
 } from './builderRun';
+import { syncDealStockFromVin } from './stockSyncByVin';
 
 const running = new Set<string>();
 /** True while this server process is running the Deal Builder for the deal. */
@@ -195,7 +196,12 @@ export async function startAnalysis(dealId: string, actor: Actor, opts?: { autom
 export { previewBuilderRun };
 
 async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'priced' | 'priced_with_gaps' | 'held' | 'no_lender'; missingFields: string[] } | void> {
-  const deal = await DealDeskDeal.findById(dealId).lean();
+  const live = await DealDeskDeal.findById(dealId);
+  if (!live) return;
+  if (typeof (live as any).save === 'function') {
+    await syncDealStockFromVin(live).catch((err) => console.error('[deal-desk] stock sync by VIN failed', err));
+  }
+  const deal = typeof (live as any).toObject === 'function' ? (live as any).toObject() : live;
   if (!deal) return;
   const orgId = String(deal.organizationId);
   let settings;
@@ -403,6 +409,9 @@ export function refreshSelectedLender(selected: any, matches: any[], blocked: an
 export async function recomputeNumbers(dealId: string) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal) return null;
+  if (typeof (deal as any).save === 'function') {
+    await syncDealStockFromVin(deal).catch((err) => console.error('[deal-desk] stock sync by VIN failed', err));
+  }
   const settings = await getSettings(String(deal.organizationId));
   const lenders = await attachStoredEligibilityRules(
     deal.organizationId,
