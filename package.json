@@ -15,6 +15,7 @@
     "prebuild": "npm run clean",
     "test": "jest --detectOpenHandles --forceExit",
     "test:unit": "jest --config jest.unit.config.js",
+    "dc-dry-run": "ts-node --transpile-only src/workers/dealerscloudDryRun/cli.ts",
     "test:watch": "jest --watch"
   },
   "keywords": [

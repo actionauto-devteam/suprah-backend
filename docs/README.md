@@ -37,6 +37,7 @@ Comprehensive documentation for the ActionAuto automotive CRM and logistics plat
 - [CRM Users](./features/crm-users.md) - CRM-specific user management
 - [Appointments](./features/appointments.md) - Service appointment scheduling
 - [Deal Desk completeness gate](./deal-desk-completeness-gate-api.md) - Submit gate, missing list, override, owner edit access
+- [DealersCloud dry-run worker](./deal-desk-dc-dry-run-worker.md) - Phase B browser dry-run; never saves a DealersCloud deal
 
 #### Logistics & Transportation
 - [Shipment Management](./features/shipment-management.md) - Shipment lifecycle, tracking

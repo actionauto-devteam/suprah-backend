@@ -16,6 +16,7 @@ logs
 actionauto-key.pem
 deployment_architecture.md
 artifacts
+dc-dry-run-out
 
 CLAUDE.md
 .claude
