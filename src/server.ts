@@ -54,6 +54,7 @@ import { initDriverComplianceExpiryScheduler } from "./schedulers/driverComplian
 import { initDriverCredentialReminderScheduler } from "./schedulers/driverCredentialReminder.scheduler";
 import { initCustomerRequestAvailabilityScheduler } from "./schedulers/customerRequestAvailability.scheduler";
 import { initCalendarShipmentSyncScheduler } from "./schedulers/calendarShipmentSync.scheduler";
+import { initDealersCloudApptSyncScheduler } from "./schedulers/dealersCloudApptSync.scheduler";
 // Driver GPS silence is monitored by startDriverLocationMonitor in driverTracking.routes.
 import { startProjectDeadlineReminders } from "./services/projectDeadlineReminder.service";
 import { startCalendarReminderSweep } from "./services/calendarReminderSweep.service";
@@ -289,6 +290,7 @@ if (require.main === module) {
       initDriverCredentialReminderScheduler();
       initCustomerRequestAvailabilityScheduler();
       initCalendarShipmentSyncScheduler();
+      initDealersCloudApptSyncScheduler();
       // SuprahPay payout day notice for super admins (2026-12-01).
       initPayoutDayScheduler();
       // Do not also start the legacy org-wide driver alert scheduler.
