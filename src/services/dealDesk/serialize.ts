@@ -175,7 +175,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     id: String(d._id),
     dealNumber: d.dealNumber,
     source: d.source,
-    /** True for a DealersCloud lead or a credit-application source. Drives the "Credit app received" badge. */
+    /** True when a credit app is on file (uploaded credit_app doc, or income plus authorization). Drives the "Credit app received" badge. DealersCloud source alone is not enough. */
     creditAppReceived: creditAppReceived(d),
     /** Gaps still open on this deal. Each entry leaves the list once that item is saved. */
     missingItems: missingItems(d),

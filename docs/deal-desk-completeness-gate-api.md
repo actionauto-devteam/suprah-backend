@@ -25,6 +25,8 @@ Incomplete auto-created deals stay in `draft` (the existing convention). They ar
 
 Income, credit authorization, sale price, and the driver's license stay on `missingItems` and still block F&I. They do not block submit.
 
+`creditAppReceived` on the summary and detail payloads is the desk badge. It is true only when a `credit_app` document is uploaded, or when `creditApp.grossMonthlyIncome` is present and `creditApp.consent.granted` is true (the public website form). A DealersCloud or credit-app source is not enough for the badge. The submit gate still treats that source as a stand-in for the uploaded application, so changing the badge does not add a new submit or F&I blocker.
+
 ## Summary and detail fields
 
 Returned on `GET /deals` summaries and `GET /deals/:id` detail (and socket deal payloads that use the same serializers):

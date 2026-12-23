@@ -74,7 +74,7 @@ describe('flags off leave the API unchanged', () => {
     expect(summary.purchaseType).toBe('purchase_contract');
     expect(missingItems(deal).map((item) => item.code)).toEqual(expect.arrayContaining(['credit_app', 'credit_authorization', 'gross_monthly_income']));
     expect(missingItems(deal).map((item) => item.code)).not.toEqual(expect.arrayContaining(['rate', 'term', 'monthly_payment']));
-    expect(creditAppReceived({ ...deal, source: 'dealerscloud' })).toBe(true);
+    expect(creditAppReceived({ ...deal, source: 'dealerscloud' })).toBe(false);
 
     const analysis = analyzeDeal(deal, [], { now: new Date('2026-11-20') });
     const single = analyzeDeal(
