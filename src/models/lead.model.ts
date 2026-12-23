@@ -1075,6 +1075,8 @@ async function synchronizeLeadDocument(document: any) {
 
 LeadSchema.post('save', async function (document) {
   if (document.$locals.syncCustomerIdentity) await synchronizeLeadDocument(document);
+  const { linkOpenDealsToLeadSafe } = await import('../services/dealDesk/crmLeadLink');
+  await linkOpenDealsToLeadSafe(document);
 });
 
 LeadSchema.pre('findOneAndUpdate', function () {
@@ -1111,6 +1113,11 @@ LeadSchema.post('findOneAndUpdate', async function (result) {
   if (!document?._id) return;
   if (syncIdentity) await synchronizeLeadDocument(document);
   if (syncArea) await refreshLeadCustomerArea(document);
+  const lead = document?.phone !== undefined || document?.email !== undefined
+    ? document
+    : await this.model.findOne({ _id: document._id }).select('organizationId phone email alternatePhone normalizedPhone normalizedEmail normalizedAlternatePhone status combinedInto').lean();
+  const { linkOpenDealsToLeadSafe } = await import('../services/dealDesk/crmLeadLink');
+  await linkOpenDealsToLeadSafe(lead);
 });
 
 export default leadsModel<ILead>('Lead', LeadSchema);

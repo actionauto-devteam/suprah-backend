@@ -38,6 +38,7 @@ import {
   safeCoApplicants,
 } from './creditAppDetection';
 import { applyImportedSmsConsent, lookupSmsConsentBadge } from '../smsConsent';
+import { findUnlinkedOpenDealForLead } from '../dealDesk/crmLeadLink';
 
 const AUTO_SUBMIT_MESSAGE = 'Submitted from DealersCloud credit app';
 
@@ -201,6 +202,9 @@ export async function ensureDealersCloudCreditDeal(input: {
   if (!lead) return { status: 'skipped', reason: 'lead_missing' };
   if (LIFECYCLE_TERMINAL_STATUSES.includes(lead.status)) return { status: 'skipped', reason: 'lead_closed' };
 
+  const unlinkedOpen = await findUnlinkedOpenDealForLead(organizationId, lead);
+  if (unlinkedOpen) return { status: 'skipped', reason: 'open_deal_exists', dealId: String(unlinkedOpen._id) };
+
   const salesperson = await resolveCreditAppOwner(input.organizationId, input.salespersonName, lead);
   const settings = await getSettings(input.organizationId);
   const linkedCustomerId = lead.customerLink?.status === 'linked' && lead.customerId && mongoose.isValidObjectId(lead.customerId)
@@ -276,6 +280,8 @@ export async function ensureDealersCloudCreditDeal(input: {
     deal.smsConsent = consent;
     await deal.save().catch(() => undefined);
   }
+  const { ensureDealLinkedToCrmLeadSafe } = await import('../dealDesk/crmLeadLink');
+  await ensureDealLinkedToCrmLeadSafe(deal);
   await logEvent(deal, null, 'created', { source: 'dealerscloud', leadId: String(lead._id), dealersCloudId: dcId || undefined });
   emitDealChanged(deal, 'created');
   await maybeAutoSubmitCreditAppDraft(deal);

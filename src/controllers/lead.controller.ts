@@ -34,7 +34,7 @@ import { inventoryVehicleForLead, leadVehicleFieldsFrom, leadVehicleLabel } from
 import Customer from '../models/Customer.model';
 import { buildLeadSearchCondition } from '../utils/leadSearch';
 import { customerAreaFilterCondition, leadCustomerArea, postalAddressLine } from '../utils/customerArea';
-import { LEAD_STATUS_CATEGORIES, LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, UNANSWERED_LEAD_STATUSES, countedLeadFilter, isContactRestrictedStatus, leadStatusBucketCondition } from '../constants/leadStatus';
+import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, UNANSWERED_LEAD_STATUSES, countedLeadFilter, isContactRestrictedStatus, leadInboxStatusCondition, leadStatusBucketCondition } from '../constants/leadStatus';
 import {
   assertContactAllowed,
   isContactRestrictedError,
@@ -935,14 +935,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
     if (searchCondition) appendLeadCondition(query, searchCondition);
 
     const statusGroup = typeof req.query.statusGroup === 'string' ? req.query.statusGroup : '';
-    if (status && status !== 'All') {
-      query.status = status;
-    } else if (statusGroup && Object.prototype.hasOwnProperty.call(LEAD_STATUS_CATEGORIES, statusGroup)) {
-      query.status = { $in: LEAD_STATUS_CATEGORIES[statusGroup as keyof typeof LEAD_STATUS_CATEGORIES] };
-    } else if (leadStatusBucketCondition(statusGroup)) {
-      query.status = leadStatusBucketCondition(statusGroup);
-    }
-    if (!query.status) query.status = { $ne: NOT_A_LEAD_STATUS };
+    query.status = leadInboxStatusCondition({ status, statusGroup, searching: Boolean(searchCondition) });
 
     if (assignedTo === 'unassigned') {
       query.assignedTo = null;

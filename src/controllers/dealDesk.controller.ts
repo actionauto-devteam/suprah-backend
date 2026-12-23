@@ -35,6 +35,7 @@ import {
   DealStage,
 } from '../services/dealDesk/constants';
 import { lookupSmsConsentBadge, SMS_CONSENT_TEXT, SMS_CONSENT_TEXT_VERSION } from '../services/smsConsent';
+import { ensureDealLinkedToCrmLeadSafe } from '../services/dealDesk/crmLeadLink';
 import { canMarkSignedFromStage, canMoveDealBack, manualMoveBackRecord, parseDcDealNumber, previousStageOf, resolveMoveBackTarget } from '../services/dealDesk/stageMoves';
 import {
   assertAdmin,
@@ -610,6 +611,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
           DealDeskEvent.find({ dealId: recomputed._id }).sort({ createdAt: -1 }).limit(500).lean(),
         ]);
         await withLiveSmsConsent(recomputed);
+        await ensureDealLinkedToCrmLeadSafe(recomputed);
         return ok(res, {
           deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
           messages: messages.reverse().map(toMessageDTO),
@@ -627,6 +629,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
     DealDeskEvent.find({ dealId: deal._id }).sort({ createdAt: -1 }).limit(500).lean(),
   ]);
   await withLiveSmsConsent(deal);
+  await ensureDealLinkedToCrmLeadSafe(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),
@@ -777,6 +780,7 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
     { override, isManager: roles.isManager },
   );
   await deal.save();
+  await ensureDealLinkedToCrmLeadSafe(deal);
   await logEvent(deal, actor, 'created', { source: deal.source });
   emitDealChanged(deal, 'created');
   ok(res, { deal: detailOf(deal, await warnDuplicateStock(deal)) }, 'Deal created', 201);
@@ -861,6 +865,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   });
   deal.lastActivityAt = new Date();
   await deal.save();
+  await ensureDealLinkedToCrmLeadSafe(deal);
   if (changes.length) await logEvent(deal, actor, 'edited', { fields: changedKeys.filter((k) => !k.includes('ssn')), changes });
 
   let fresh: any = deal;
@@ -1047,6 +1052,7 @@ export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
         : `${actor.name} submitted Deal #${deal.dealNumber}.`,
   });
   if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+  await ensureDealLinkedToCrmLeadSafe(updated);
   const duplicateStock = await warnDuplicateStock(updated);
   if (resubmit && deal.reviewer?.id) {
     emitToUser(

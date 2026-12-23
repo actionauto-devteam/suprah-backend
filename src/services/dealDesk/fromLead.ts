@@ -13,8 +13,8 @@ import { takeDealSalesperson } from './takeSalesperson';
 import { ownerForLeadDeal, ownerFromLead } from './ownerFallback';
 import { syncDealLocalityTax } from './localityTax';
 import { lookupSmsConsentBadge } from '../smsConsent';
+import { findOpenDealForLead } from './crmLeadLink';
 
-const FINISHED_STAGES = ['funded', 'cancelled'];
 const PLACEHOLDER_NAME = /^unknown$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -164,7 +164,7 @@ export async function startDealForLead(
   if (!lead) throw new ApiError(404, 'Lead not found');
 
   const organizationId = new Types.ObjectId(actor.orgId);
-  const open = await DealDeskDeal.findOne({ organizationId, 'customer.leadId': lead._id, stage: { $nin: FINISHED_STAGES } }).sort({ createdAt: -1 });
+  const open = await findOpenDealForLead(organizationId, lead);
   if (open) {
     if (isUnassignedSalesperson(open)) {
       const leadOwner = await ownerFromLead(actor.orgId, lead);
@@ -220,6 +220,8 @@ export async function startDealForLead(
     { isManager: roles.isManager },
   );
   await deal.save();
+  const { ensureDealLinkedToCrmLeadSafe } = await import('./crmLeadLink');
+  await ensureDealLinkedToCrmLeadSafe(deal);
   const consent = await lookupSmsConsentBadge(actor.orgId, lead.phone).catch(() => null);
   if (consent) {
     deal.smsConsent = consent;
