@@ -177,8 +177,9 @@ describe('DealersCloud credit app deal creation', () => {
       externalRefs: { dealersCloud: { id: '6366807', source: 'DealersCloud', provider: 'Credit Application' } },
       worksheet: { leadSource: 'DealersCloud', sourceProvider: 'DealersCloud' },
       fourSquare: expect.objectContaining({ purchaseType: 'finance' }),
-      customer: expect.objectContaining({ firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com', leadId: LEAD }),
+      customer: expect.objectContaining({ firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com' }),
     });
+    expect(String(deal.customer.leadId)).toBe(LEAD);
     const summary = toDealSummary(deal);
     expect(summary.creditAppReceived).toBe(true);
     expect(summary.missingItems.map((item) => item.code)).toEqual(

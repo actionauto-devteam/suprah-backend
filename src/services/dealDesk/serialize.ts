@@ -338,7 +338,10 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
         }
       : {}),
     worksheet: plain.worksheet || {},
-    customer: plain.customer || {},
+    customer: {
+      ...(plain.customer || {}),
+      ...(plain.customer?.leadId ? { leadId: String(plain.customer.leadId) } : {}),
+    },
     coBuyer: plain.coBuyer || {},
     vehicle: publicVehicle(plain.vehicle),
     tradeIn: exposedTradeIn(plain.tradeIn),
