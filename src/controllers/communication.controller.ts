@@ -156,6 +156,7 @@ export const replyToConversation = asyncHandler(async (req: Request, res: Respon
     body,
     customerId: conversation.customerId,
     customerName: conversation.customerName,
+    leadId: (conversation as any).leadId,
     destinationPolicy: "manual",
   });
 

@@ -4,7 +4,7 @@ import { ApiResponse } from '../utils/ApiResponse';
 import { ApiError } from '../utils/ApiError';
 import { isOrganizationAdmin } from '../services/contactRestriction.service';
 import { getLeadIntakeControl, setLeadIntakeMode } from '../services/leadIntakeControl.service';
-import { combineLeadsManually, getDuplicateCombineStatus, undoLeadCombine } from '../services/leadDuplicateCombine.service';
+import { combineLeadsManually, findPossibleDuplicatesForLead, getDuplicateCombineStatus, undoLeadCombine } from '../services/leadDuplicateCombine.service';
 import {
   canResolveLeadReviews,
   canMergeLeads,
@@ -120,6 +120,14 @@ export const mergeLeads = asyncHandler(async (req: Request, res: Response) => {
     allowSold: await canMergeLeads(user, orgId),
   });
   res.json(new ApiResponse(200, result, 'Leads merged'));
+});
+
+export const getPossibleDuplicates = asyncHandler(async (req: Request, res: Response) => {
+  const { user } = staffOf(req);
+  const orgId = String((req as any).orgId || '');
+  if (!(await isActiveCrmMember(user, orgId))) throw new ApiError(403, 'You need an active CRM account to merge cards.');
+  const matches = await findPossibleDuplicatesForLead(orgId, String(req.params.leadId));
+  res.json(new ApiResponse(200, { matches }, 'Possible duplicates'));
 });
 
 export const getActiveLead = asyncHandler(async (req: Request, res: Response) => {
