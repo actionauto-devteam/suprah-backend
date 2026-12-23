@@ -18,8 +18,10 @@ import {
   requireLeaderboardAccess,
   listLeaderboardStaff,
   setLeaderboardAccess,
+  performanceLeaderboardAccess,
   LeaderboardViewer,
 } from '../services/leaderboardAccess.service';
+import { buildPerformanceLeaderboard } from '../services/leaderboard/performanceBoard.service';
 import {
   resolvePeriod,
   previousPeriod,
@@ -104,7 +106,7 @@ export const saveBoardSettingsHandler = asyncHandler(async (req: Request, res: E
   const actor: any = (req as any).crmUser || (req as any).user || {};
   const saved = await saveBoardSettings(
     viewer.orgId,
-    { columns: req.body?.columns, timezone: req.body?.timezone },
+    { columns: req.body?.columns, timezone: req.body?.timezone, scoringWeights: req.body?.scoringWeights },
     { id: viewer.id, kind: viewer.kind, name: String(actor.fullName || actor.name || actor.email || 'Admin') },
   );
   res.setHeader('Cache-Control', 'no-store');
@@ -121,6 +123,24 @@ export const getLocationsBoard = asyncHandler(async (req: Request, res: ExpressR
   const viewer = await viewerOf(req);
   res.setHeader('Cache-Control', 'no-store');
   res.json(new ApiResponse(200, await buildBoard(viewer.orgId, 'locations', req.query as any), 'Leaderboard locations'));
+});
+
+export const getPerformanceLeaderboard = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const actor = requireCrmUser(req);
+  const viewer = await viewerOf(req);
+  const access = await performanceLeaderboardAccess(viewer);
+  const payload = await buildPerformanceLeaderboard(
+    viewer.orgId,
+    req.query as any,
+    {
+      canViewBottom: access.canViewBottom,
+      canEditWeights: access.canEditWeights,
+      selfIds: [String(actor._id)],
+      selfEmail: String(actor.email || ''),
+    },
+  );
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, payload, 'Performance leaderboard fetched'));
 });
 
 export const requireAccess = asyncHandler(async (req: Request, _res: ExpressResponse, next: NextFunction) => {
@@ -517,6 +537,7 @@ export default {
   saveBoardSettingsHandler,
   getEmployeesBoard,
   getLocationsBoard,
+  getPerformanceLeaderboard,
   getAccessStaff,
   saveAccess,
   getLeaderboard,

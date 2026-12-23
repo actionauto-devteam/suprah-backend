@@ -8,6 +8,8 @@ router.use(crmAuth());
 
 router.get('/access',              analyticsController.getAccess);
 
+router.get('/leaderboard/performance', analyticsController.getPerformanceLeaderboard);
+
 router.use(analyticsController.requireAccess);
 
 router.get('/access/staff',        analyticsController.getAccessStaff);
@@ -19,6 +21,8 @@ router.get('/leaderboard',         analyticsController.getLeaderboard);
 router.get('/leaderboard/settings', analyticsController.getBoardSettingsHandler);
 
 router.put('/leaderboard/settings', analyticsController.saveBoardSettingsHandler);
+
+router.patch('/leaderboard/settings', analyticsController.saveBoardSettingsHandler);
 
 router.get('/leaderboard/employees', analyticsController.getEmployeesBoard);
 

@@ -1,0 +1,273 @@
+import { ApiError } from '../../src/utils/ApiError';
+import { resolvePerformancePeriod } from '../../src/services/leaderboard/performancePeriod';
+import {
+  agedUnitBucket,
+  assignRanks,
+  bottomRows,
+  comparePerformanceRank,
+  compareSalesRank,
+  hustlePoints,
+  isEligibleForBottom,
+  lotStoreCodeForSale,
+  redactPerformanceResponse,
+  saleIsOnline,
+  scoreFinanceRep,
+  scoreSalesRep,
+  soldCreditSharesForLead,
+} from '../../src/services/leaderboard/performanceScore';
+import {
+  DEFAULT_FINANCE_WEIGHTS,
+  DEFAULT_SALES_WEIGHTS,
+  normalizeScoringWeights,
+} from '../../src/services/leaderboard/performanceWeights';
+import { LeaderboardRepRow, PerformanceLeaderboardResponse } from '../../src/services/leaderboard/performanceTypes';
+import mongoose from 'mongoose';
+
+const seller = new mongoose.Types.ObjectId();
+const partner = new mongoose.Types.ObjectId();
+
+function emptySales(overrides: Partial<Parameters<typeof scoreSalesRep>[0]> = {}) {
+  return {
+    inStoreCredits: [],
+    onlineApptSet: 0,
+    onlineApptSold: 0,
+    speedToLeadUnder10Min: 0,
+    apptShow: 0,
+    doubleConfirmAppt: 0,
+    agedUnit60To89: 0,
+    agedUnit90Plus: 0,
+    reviews: [],
+    hustleByDay: {},
+    carUnwinds: 0,
+    unworkedLeads: 0,
+    tracking: {},
+    ...overrides,
+  };
+}
+
+function row(partial: Partial<LeaderboardRepRow> & { personKey: string; name: string }): LeaderboardRepRow {
+  return {
+    avatarUrl: null,
+    roleLabel: 'Sales',
+    department: 'SalesAndFinance',
+    stores: [],
+    primaryMetric: 0,
+    units: 0,
+    rawDeals: 0,
+    revenue: null,
+    backendTotal: null,
+    avgBackendPerDeal: null,
+    salesRank: 0,
+    performanceRank: 0,
+    score: 0,
+    isLagging: false,
+    breakdown: [],
+    ...partial,
+  };
+}
+
+describe('playbook sales scoring', () => {
+  it('scores a solo in-store sale at 15 and a split at 7.5 each', () => {
+    expect(soldCreditSharesForLead({ assignedTo: seller })).toEqual([{ userId: String(seller), credit: 1 }]);
+    expect(soldCreditSharesForLead({ assignedTo: seller, splitRep: { userId: partner } })).toEqual([
+      { userId: String(seller), credit: 0.5 },
+      { userId: String(partner), credit: 0.5 },
+    ]);
+    expect(scoreSalesRep(emptySales({ inStoreCredits: [1] }), DEFAULT_SALES_WEIGHTS).score).toBe(15);
+    expect(scoreSalesRep(emptySales({ inStoreCredits: [0.5] }), DEFAULT_SALES_WEIGHTS).score).toBe(7.5);
+  });
+
+  it('gives online setters +2 to set and +13 when that appointment sells', () => {
+    const scored = scoreSalesRep(emptySales({ onlineApptSet: 1, onlineApptSold: 1 }), DEFAULT_SALES_WEIGHTS);
+    expect(scored.score).toBe(15);
+    expect(scored.breakdown.find((item) => item.key === 'onlineApptSet')?.points).toBe(2);
+    expect(scored.breakdown.find((item) => item.key === 'onlineApptSold')?.points).toBe(13);
+  });
+
+  it('keeps online sales out of lot store totals', () => {
+    expect(saleIsOnline({ onlineRep: seller })).toBe(true);
+    expect(saleIsOnline({ sellerDepartments: ['OnlineTeam'] })).toBe(true);
+    expect(lotStoreCodeForSale({ online: true, locationStoreCode: 'lehi' })).toBe('online');
+    expect(lotStoreCodeForSale({ online: false, locationStoreCode: 'lehi' })).toBe('lehi');
+  });
+
+  it('caps daily hustle at 80 points per day', () => {
+    const hustle = hustlePoints(
+      { '2026-12-01': { calls: 0, texts: 200, conversions: 0 } },
+      DEFAULT_SALES_WEIGHTS,
+    );
+    expect(hustle.points).toBe(80);
+    const texter = scoreSalesRep(emptySales({ hustleByDay: { '2026-12-01': { calls: 0, texts: 200, conversions: 0 } } }), DEFAULT_SALES_WEIGHTS);
+    expect(texter.score).toBe(80);
+    const twoDayTexter = scoreSalesRep(emptySales({
+      hustleByDay: {
+        '2026-12-01': { calls: 0, texts: 200, conversions: 0 },
+        '2026-12-02': { calls: 0, texts: 200, conversions: 0 },
+      },
+    }), DEFAULT_SALES_WEIGHTS);
+    expect(twoDayTexter.score).toBe(160);
+  });
+
+  it('applies unwind and unworked penalties only from counted events', () => {
+    const scored = scoreSalesRep(emptySales({ carUnwinds: 1, unworkedLeads: 1 }), DEFAULT_SALES_WEIGHTS);
+    expect(scored.breakdown.find((item) => item.key === 'carUnwind')?.points).toBe(-20);
+    expect(scored.breakdown.find((item) => item.key === 'unworkedLeadPenalty')?.points).toBe(-15);
+  });
+
+  it('buckets aged units from days on lot', () => {
+    expect(agedUnitBucket(59)).toBeNull();
+    expect(agedUnitBucket(60)).toBe('60to89');
+    expect(agedUnitBucket(90)).toBe('90plus');
+  });
+});
+
+describe('playbook finance scoring', () => {
+  it('scores retail, finance, cash, cash+backend, and out-of-state financed deals', () => {
+    const scored = scoreFinanceRep({
+      deals: [
+        { closed: true, purchaseType: 'finance', backendProducts: 2000, outOfState: true, readyForFiAt: new Date('2026-12-01T16:00:00Z'), signedAt: new Date('2026-12-01T17:00:00Z'), unwound: false },
+        { closed: true, purchaseType: 'cash', backendProducts: 500, outOfState: false, readyForFiAt: new Date('2026-12-02T16:00:00Z'), signedAt: new Date('2026-12-02T17:30:00Z'), unwound: false },
+      ],
+      fiDealsTouched: 4,
+      reviews: [],
+      hireAndRetain: 0,
+      tracking: {},
+    }, DEFAULT_FINANCE_WEIGHTS, true);
+    expect(scored.breakdown.find((item) => item.key === 'retailDealClosed')?.points).toBe(10);
+    expect(scored.breakdown.find((item) => item.key === 'financedThroughUs')?.points).toBe(4);
+    expect(scored.breakdown.find((item) => item.key === 'cashDeal')?.points).toBe(2);
+    expect(scored.breakdown.find((item) => item.key === 'cashPlusBackendBonus')?.points).toBe(5);
+    expect(scored.breakdown.find((item) => item.key === 'outOfStateFinancedBonus')?.points).toBe(5);
+    expect(scored.breakdown.find((item) => item.key === 'backendNetPer1000')?.points).toBe(7.5);
+    expect(scored.breakdown.find((item) => item.key === 'fastDeskTurnaround')?.points).toBe(10);
+  });
+
+  it('leaves fast turnaround at 0 when timestamps are missing', () => {
+    const scored = scoreFinanceRep({
+      deals: [{ closed: true, purchaseType: 'cash', backendProducts: 0, outOfState: false, readyForFiAt: null, signedAt: null, unwound: false }],
+      fiDealsTouched: 1,
+      reviews: [],
+      hireAndRetain: 0,
+      tracking: {},
+    }, DEFAULT_FINANCE_WEIGHTS, true);
+    const turn = scored.breakdown.find((item) => item.key === 'fastDeskTurnaround');
+    expect(turn?.points).toBe(0);
+    expect(turn?.trackingStatus).toBe('unavailable');
+  });
+
+  it('pauses Deal Desk penalties by default and still records unwind', () => {
+    const scored = scoreFinanceRep({
+      deals: [{ closed: false, purchaseType: 'finance', backendProducts: 0, outOfState: false, readyForFiAt: null, signedAt: null, unwound: true }],
+      fiDealsTouched: 1,
+      reviews: [{ rating: 1, named: true }],
+      hireAndRetain: 0,
+      tracking: {},
+    }, DEFAULT_FINANCE_WEIGHTS, true);
+    expect(scored.breakdown.find((item) => item.key === 'frontEndDiscount')?.trackingStatus).toBe('paused');
+    expect(scored.breakdown.find((item) => item.key === 'frontEndDiscount')?.points).toBe(0);
+    expect(scored.breakdown.find((item) => item.key === 'weOweWritten')?.trackingStatus).toBe('unavailable');
+    expect(scored.breakdown.find((item) => item.key === 'carUnwind')?.points).toBe(-20);
+    expect(scored.breakdown.find((item) => item.key === 'negativeReview1Star')?.points).toBe(-10);
+    expect(scored.breakdown.find((item) => item.key === 'negativeReviewNamedExtra')?.points).toBe(-5);
+  });
+
+  it('caps Deal Desk close-rate points at 30', () => {
+    const scored = scoreFinanceRep({
+      deals: Array.from({ length: 10 }, () => ({
+        closed: true, purchaseType: 'cash' as const, backendProducts: 0, outOfState: false, readyForFiAt: null, signedAt: null, unwound: false,
+      })),
+      fiDealsTouched: 10,
+      reviews: [],
+      hireAndRetain: 0,
+      tracking: {},
+    }, DEFAULT_FINANCE_WEIGHTS, true);
+    expect(scored.breakdown.find((item) => item.key === 'dealDeskCloseRatePerPct')?.points).toBe(30);
+  });
+});
+
+describe('eligibility, ranking, redaction, timezone, and weights', () => {
+  it('excludes assistants, bots, system, inactive, offboarded, and zero-shift reps from bottom lists', () => {
+    const base = {
+      personKey: 'a', assistant: false, bot: false, system: false, active: true, offboarded: false,
+      suspendedByOffboard: false, department: 'SalesAndFinance', scheduledShiftDays: 4, roleHasScheduleData: true,
+    };
+    expect(isEligibleForBottom(base)).toBe(true);
+    expect(isEligibleForBottom({ ...base, assistant: true })).toBe(false);
+    expect(isEligibleForBottom({ ...base, bot: true })).toBe(false);
+    expect(isEligibleForBottom({ ...base, system: true })).toBe(false);
+    expect(isEligibleForBottom({ ...base, active: false })).toBe(false);
+    expect(isEligibleForBottom({ ...base, offboarded: true })).toBe(false);
+    expect(isEligibleForBottom({ ...base, suspendedByOffboard: true })).toBe(false);
+    expect(isEligibleForBottom({ ...base, scheduledShiftDays: 0, roleHasScheduleData: true })).toBe(false);
+    expect(isEligibleForBottom({ ...base, scheduledShiftDays: 0, roleHasScheduleData: false })).toBe(true);
+  });
+
+  it('redacts bottom rankings for non-leadership viewers', () => {
+    const rows = [
+      row({ personKey: 'one', name: 'One', score: 30, primaryMetric: 3 }),
+      row({ personKey: 'two', name: 'Two', score: 10, primaryMetric: 1 }),
+    ];
+    const ranked = assignRanks(rows);
+    const payload = {
+      lane: 'sales',
+      period: { key: 'today', label: 'Today', from: '2026-12-23', to: '2026-12-23', timezone: 'America/Denver' },
+      standingsNote: 'Daily, Weekly & Monthly standings (3 PM MT)',
+      storeFilter: 'all',
+      stores: [],
+      totals: { units: 0, revenue: null, backendTotal: null, avgBackendPerDeal: null, activeRepCount: 2, dealDeskLinkedCount: 0, dataNotes: [] },
+      weights: normalizeScoringWeights({}),
+      ruleMeta: [],
+      dealDeskPenaltiesPaused: true,
+      canViewBottom: true,
+      canEditWeights: false,
+      salesTop: ranked,
+      salesBottom: ranked,
+      performanceTop: ranked,
+      performanceBottom: ranked,
+      rows: ranked,
+      self: ranked[1],
+      biggestClimber: null,
+    } as PerformanceLeaderboardResponse;
+    const redacted = redactPerformanceResponse(payload, { canViewBottom: false, selfKey: 'two' });
+    expect(redacted.canViewBottom).toBe(false);
+    expect(redacted.salesBottom).toEqual([]);
+    expect(redacted.performanceBottom).toEqual([]);
+    expect(redacted.rows).toEqual([]);
+    expect(redacted.self?.personKey).toBe('two');
+    expect(redacted.salesTop.length).toBeGreaterThan(0);
+  });
+
+  it('uses America/Denver day boundaries for today and last_7_days', () => {
+    const now = new Date('2026-12-23T08:30:00.000Z'); // 1:30 AM MT
+    const today = resolvePerformancePeriod({ period: 'today' }, 'America/Denver', now);
+    expect(today.from).toBe('2026-12-23');
+    expect(today.to).toBe('2026-12-23');
+    expect(today.start.toISOString()).toBe('2026-12-23T07:00:00.000Z');
+    const week = resolvePerformancePeriod({ period: 'last_7_days' }, 'America/Denver', now);
+    expect(week.from).toBe('2026-12-17');
+    expect(week.to).toBe('2026-12-23');
+    const late = resolvePerformancePeriod({ period: 'today' }, 'America/Denver', new Date('2026-12-24T06:30:00.000Z'));
+    expect(late.from).toBe('2026-12-23');
+  });
+
+  it('rejects invalid scoring weights', () => {
+    expect(() => normalizeScoringWeights({ sales: { inStoreRetailSale: -1 } })).toThrow(ApiError);
+    expect(() => normalizeScoringWeights({ sales: { inStoreRetailSale: Number.NaN } })).toThrow(ApiError);
+    expect(() => normalizeScoringWeights({ finance: { retailDealClosed: '5' } })).toThrow(ApiError);
+    expect(() => normalizeScoringWeights({ sales: { unworkedLeadPenalty: -30 } })).toThrow(ApiError);
+    expect(() => normalizeScoringWeights({ dealDeskPenaltiesPaused: 'yes' })).toThrow(ApiError);
+    expect(normalizeScoringWeights({ sales: { inStoreRetailSale: 15 } }).finance.retailDealClosed).toBe(5);
+  });
+
+  it('sorts bottom lists lowest first among eligible reps', () => {
+    const ranked = assignRanks([
+      row({ personKey: 'a', name: 'A', score: 50, primaryMetric: 5 }),
+      row({ personKey: 'b', name: 'B', score: 10, primaryMetric: 1 }),
+      row({ personKey: 'c', name: 'C', score: 20, primaryMetric: 2 }),
+      row({ personKey: 'd', name: 'D', score: 5, primaryMetric: 0 }),
+    ]);
+    const bottom = bottomRows(ranked, new Set(['a', 'b', 'c']), comparePerformanceRank);
+    expect(bottom.map((item) => item.personKey)).toEqual(['b', 'c', 'a']);
+    expect(bottomRows(ranked, new Set(['a', 'b', 'c']), compareSalesRank)[0].personKey).toBe('b');
+  });
+});
