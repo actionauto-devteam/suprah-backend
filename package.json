@@ -16,6 +16,7 @@
     "test": "jest --detectOpenHandles --forceExit",
     "test:unit": "jest --config jest.unit.config.js",
     "dc-dry-run": "ts-node --transpile-only src/workers/dealerscloudDryRun/cli.ts",
+    "dc-appt-sync": "ts-node --transpile-only src/workers/dealersCloudApptSync/cli.ts",
     "test:watch": "jest --watch"
   },
   "keywords": [
