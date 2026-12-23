@@ -158,7 +158,11 @@ export function missingItems(deal: any): MissingItem[] {
   } else {
     if (!positiveAmount(d.creditApp?.grossMonthlyIncome)) push(items, 'gross_monthly_income', 'Gross monthly income', false, true);
     if (!d.creditApp?.consent?.granted) push(items, 'credit_authorization', 'Credit authorization', false, true);
-    if (!hasDoc(d, 'credit_app') && !creditAppReceived(d)) push(items, 'credit_app', 'Credit application', true, true);
+    // Submit / F&I still treat a DealersCloud or credit-app source as a
+    // stand-in for the uploaded application. The badge (`creditAppReceived`)
+    // is stricter and needs real evidence, so a source-only deal can stay
+    // submittable while the desk shows that no credit app is on file yet.
+    if (!hasDoc(d, 'credit_app') && !creditAppSourceHint(d)) push(items, 'credit_app', 'Credit application', true, true);
     if (!hasCreditScoreOrTier(d)) push(items, 'credit_score', 'Credit score or tier', true, false);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   }
@@ -225,11 +229,15 @@ export function fiAdvanceProblems(d: any): MissingItem[] {
 }
 
 /**
- * True when the deal arrived as a DealersCloud lead or a credit application.
- * `dealerscloud` may not be in the source enum yet; a string match still
- * counts, as does the lead provider copied onto the worksheet.
+ * Source hint only: the deal arrived as a DealersCloud lead or a credit
+ * application. `dealerscloud` may not be in the source enum yet; a string
+ * match still counts, as does the lead provider copied onto the worksheet.
+ *
+ * This is not evidence that a credit app is on file. The intake gate still
+ * uses it so a DealersCloud deal without an uploaded `credit_app` document
+ * is not newly blocked. The desk badge uses `creditAppReceived` instead.
  */
-export function creditAppReceived(deal: any): boolean {
+export function creditAppSourceHint(deal: any): boolean {
   // In-house contracts do not carry a credit-app badge. The source text is
   // ignored so the desk does not treat the deal as waiting on a credit app.
   // With the flag off this returns to the source check below.
@@ -243,6 +251,28 @@ export function creditAppReceived(deal: any): boolean {
   // "credit app" / "credit application", not "credit approval".
   if (/credit\s*app(?:lication)?\b/.test(blob)) return true;
   return false;
+}
+
+/**
+ * True when a credit app is actually on file.
+ *
+ * Evidence is either:
+ * - an uploaded `credit_app` document, or
+ * - credit-app details filled on the deal: gross monthly income present
+ *   (`creditApp.grossMonthlyIncome` > 0) and credit authorization captured
+ *   (`creditApp.consent.granted`). Those are the fields the public website
+ *   credit-app form requires, so a web submission still counts.
+ *
+ * DealersCloud / credit-app source text is only a hint (`creditAppSourceHint`)
+ * and does not count on its own. A DealersCloud deal with blank employer,
+ * income, housing, score, and authorization therefore returns false.
+ *
+ * In-house purchase contracts still return false: they do not carry this badge.
+ */
+export function creditAppReceived(deal: any): boolean {
+  if (isPurchaseContract(deal)) return false;
+  if (hasDoc(deal, 'credit_app')) return true;
+  return positiveAmount(deal?.creditApp?.grossMonthlyIncome) && deal?.creditApp?.consent?.granted === true;
 }
 
 const FI_GATE = new Set<DealStage>(['structured', 'ready_for_fi', 'in_fi']);

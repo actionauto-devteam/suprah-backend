@@ -95,6 +95,19 @@ describe('completeness gate', () => {
     expect(submitMissing(deal).map((item) => item.code)).not.toContain('credit_app');
   });
 
+  test('a DealersCloud source with blank credit fields does not tighten the submit gate', () => {
+    const deal = {
+      ...named,
+      source: 'dealerscloud',
+      vehicle: { stockNumber: 'H1' },
+      fourSquare: { purchaseType: 'finance', downPayment: 0 },
+      creditApp: { creditScore: 720 },
+      documents: [],
+    };
+    expect(submitMissing(deal).map((item) => item.code)).not.toContain('credit_app');
+    expect(submitProblems(deal)).toEqual([]);
+  });
+
   test('a trade needs identity and payoff or no payoff', () => {
     const withTrade = { ...financeReady, tradeIn: { present: true, make: 'Ford' } };
     expect(submitMissing(withTrade).map((item) => item.code)).toEqual(

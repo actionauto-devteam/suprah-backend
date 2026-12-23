@@ -125,21 +125,63 @@ describe('missing items', () => {
       fourSquare: {},
       documents: [],
     });
-    expect(summary.creditAppReceived).toBe(true);
+    expect(summary.creditAppReceived).toBe(false);
     expect(summary.missingItems.map((item) => item.code)).toEqual(expect.arrayContaining(['vehicle', 'gross_monthly_income', 'credit_score', 'drivers_license']));
     expect(summary.missingItems.map((item) => item.code)).not.toContain('customer_name');
+    // Source still waives the uploaded credit-app submit item.
+    expect(summary.missingItems.map((item) => item.code)).not.toContain('credit_app');
   });
 });
 
 describe('credit app received', () => {
-  test('matches DealersCloud and credit-app sources without requiring the enum value', () => {
-    expect(creditAppReceived({ source: 'dealerscloud' })).toBe(true);
-    expect(creditAppReceived({ source: 'DealersCloud' })).toBe(true);
-    expect(creditAppReceived({ source: 'credit_app' })).toBe(true);
-    expect(creditAppReceived({ source: 'credit-app' })).toBe(true);
-    expect(creditAppReceived({ source: 'crm', worksheet: { leadSource: 'ADF Lead (DealersCloud)' } })).toBe(true);
-    expect(creditAppReceived({ source: 'crm', worksheet: { leadSource: 'Credit Application' } })).toBe(true);
-    expect(creditAppReceived({ source: 'crm', worksheet: { sourceProvider: 'DealersCloud', leadSource: 'Third-Party Lead' } })).toBe(true);
+  test('a DealersCloud source with blank credit fields is not evidence', () => {
+    expect(creditAppReceived({ source: 'dealerscloud' })).toBe(false);
+    expect(creditAppReceived({ source: 'DealersCloud' })).toBe(false);
+    expect(creditAppReceived({
+      source: 'dealerscloud',
+      creditApp: { employer: '', grossMonthlyIncome: undefined, housingStatus: undefined, creditScore: undefined, consent: { granted: false } },
+      documents: [],
+    })).toBe(false);
+    expect(creditAppReceived({ source: 'crm', worksheet: { leadSource: 'ADF Lead (DealersCloud)' } })).toBe(false);
+    expect(creditAppReceived({ source: 'crm', worksheet: { sourceProvider: 'DealersCloud', leadSource: 'Third-Party Lead' } })).toBe(false);
+    expect(creditAppReceived({ source: 'credit_app' })).toBe(false);
+    expect(creditAppReceived({ source: 'crm', worksheet: { leadSource: 'Credit Application' } })).toBe(false);
+  });
+
+  test('a DealersCloud deal with income and authorization counts', () => {
+    expect(creditAppReceived({
+      source: 'dealerscloud',
+      creditApp: { grossMonthlyIncome: 4200, consent: { granted: true } },
+    })).toBe(true);
+  });
+
+  test('an uploaded credit_app document counts', () => {
+    expect(creditAppReceived({
+      source: 'dealerscloud',
+      documents: [{ kind: 'credit_app' }],
+    })).toBe(true);
+    expect(creditAppReceived({
+      source: 'crm',
+      documents: [{ kind: 'credit_app' }],
+    })).toBe(true);
+  });
+
+  test('a public website credit-app form counts', () => {
+    // dealDeskPublic.controller.ts requires grossMonthlyIncome and consent.
+    expect(creditAppReceived({
+      source: 'web',
+      creditApp: {
+        employer: 'Action Auto',
+        grossMonthlyIncome: 5100,
+        housingStatus: 'rent',
+        consent: { granted: true },
+      },
+    })).toBe(true);
+  });
+
+  test('income without authorization, or authorization without income, is not enough', () => {
+    expect(creditAppReceived({ source: 'web', creditApp: { grossMonthlyIncome: 5100 } })).toBe(false);
+    expect(creditAppReceived({ source: 'web', creditApp: { consent: { granted: true } } })).toBe(false);
   });
 
   test('does not badge an ordinary desk deal or a credit-approval note', () => {

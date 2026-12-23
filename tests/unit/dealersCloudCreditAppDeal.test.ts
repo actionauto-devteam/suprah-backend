@@ -180,7 +180,9 @@ describe('DealersCloud credit app deal creation', () => {
       customer: expect.objectContaining({ firstName: 'Jane', lastName: 'Doe', email: 'jane.doe@example.com', leadId: LEAD }),
     });
     const summary = toDealSummary(deal);
-    expect(summary.creditAppReceived).toBe(true);
+    // DealersCloud drafts do not copy income or authorization from the email.
+    expect(summary.creditAppReceived).toBe(false);
+    expect(summary.missingItems.map((item) => item.code)).not.toContain('credit_app');
     expect(summary.missingItems.map((item) => item.code)).toEqual(
       expect.arrayContaining(['sale_price', 'gross_monthly_income', 'credit_score', 'drivers_license']),
     );

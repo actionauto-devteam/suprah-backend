@@ -113,7 +113,7 @@ describe('Start Deal route', () => {
     const lead = await makeLead({ source: 'Third-Party Lead', sourceProvider: 'DealersCloud' });
     const res = await as('rep').post(`/deals/from-lead/${lead._id}`).send({});
     expect(res.status).toBe(201);
-    expect(res.body.data.deal.creditAppReceived).toBe(true);
+    expect(res.body.data.deal.creditAppReceived).toBe(false);
     expect(res.body.data.deal.worksheet.sourceProvider).toBe('DealersCloud');
   });
 
