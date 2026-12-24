@@ -430,7 +430,7 @@ export const getAppointmentsDashboardStats = asyncHandler(
 
     const countedRows = await Appointment.find(baseQuery).select(`${APPOINTMENT_COUNT_FIELDS} type`).lean();
     const uniqueRows = dedupeAppointments(countedRows as any[]);
-    const counts = summarizeAppointmentCounts(uniqueRows as any[]);
+    const counts = summarizeAppointmentCounts(countedRows as any[]);
     const stats = {
       total: counts.total,
       open: counts.open,

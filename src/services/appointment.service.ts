@@ -653,7 +653,7 @@ const getCustomerBookings = async (
     .sort({ startTime: -1 });
 
   const unique = dedupeAppointments(appointments as any) as typeof appointments;
-  return { appointments: unique, total: unique.length, counts: summarizeAppointmentCounts(unique as any), period };
+  return { appointments: unique, total: unique.length, counts: summarizeAppointmentCounts(appointments as any), period };
 };
 
 const updateAppointment = async (
