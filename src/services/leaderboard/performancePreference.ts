@@ -5,18 +5,18 @@ import { ApiError } from '../../utils/ApiError';
 import { defaultLaneFromProfile } from './performanceScore';
 import { PerformanceLane } from './performanceTypes';
 
-export const PREFERRED_LANES = ['auto', 'sales', 'finance'] as const;
+export const PREFERRED_LANES = ['auto', 'sales', 'online', 'finance'] as const;
 export type PreferredLane = (typeof PREFERRED_LANES)[number];
 
 export function normalizePreferredLane(value: unknown): PreferredLane {
   if (value === undefined || value === null || value === '') return 'auto';
-  if (value === 'auto' || value === 'sales' || value === 'finance') return value;
-  throw new ApiError(400, 'defaultLane must be auto, sales, or finance');
+  if (value === 'auto' || value === 'sales' || value === 'online' || value === 'finance') return value;
+  throw new ApiError(400, 'defaultLane must be auto, sales, online, or finance');
 }
 
 export function parsePreferredLaneInput(value: unknown): PreferredLane {
-  if (value !== 'auto' && value !== 'sales' && value !== 'finance') {
-    throw new ApiError(400, 'defaultLane must be auto, sales, or finance');
+  if (value !== 'auto' && value !== 'sales' && value !== 'online' && value !== 'finance') {
+    throw new ApiError(400, 'defaultLane must be auto, sales, online, or finance');
   }
   return value;
 }
@@ -25,7 +25,7 @@ export function resolveOpeningLane(
   preferredLane: PreferredLane,
   profile: { department?: unknown; title?: unknown } | null | undefined,
 ): PerformanceLane {
-  if (preferredLane === 'sales' || preferredLane === 'finance') return preferredLane;
+  if (preferredLane === 'sales' || preferredLane === 'online' || preferredLane === 'finance') return preferredLane;
   return defaultLaneFromProfile(profile);
 }
 

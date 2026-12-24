@@ -1,5 +1,5 @@
-export type PerformanceLane = 'sales' | 'finance';
-export type PreferredLane = 'auto' | 'sales' | 'finance';
+export type PerformanceLane = 'sales' | 'online' | 'finance';
+export type PreferredLane = 'auto' | 'sales' | 'online' | 'finance';
 
 export type TrackingStatus = 'live' | 'manual' | 'paused' | 'unavailable';
 

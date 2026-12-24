@@ -167,5 +167,7 @@ describe('performance leaderboard finance roster', () => {
     expect(names).not.toContain('Customer Test');
     expect(names).not.toContain('Wholesale Buyer');
     expect(names).not.toContain('Site Dev');
+    expect(names).not.toContain('Online Setter');
+    expect(names).not.toContain('Lot Recon');
   });
 });

@@ -53,7 +53,7 @@ export interface IUser extends Document {
   isApproved: boolean;
   organizationId?: mongoose.Types.ObjectId;
   organizationRole?: string;
-  defaultLeaderboardLane?: 'auto' | 'sales' | 'finance';
+  defaultLeaderboardLane?: 'auto' | 'sales' | 'online' | 'finance';
   // Transportation/Driver Review capability scoped per organization.
   // This deliberately does NOT change role or organizationRole, so the user's
   // access to unrelated modules remains unchanged.
@@ -187,7 +187,7 @@ const UserSchema = new Schema(
     },
     defaultLeaderboardLane: {
       type: String,
-      enum: ['auto', 'sales', 'finance'],
+      enum: ['auto', 'sales', 'online', 'finance'],
       default: 'auto',
     },
     dispatcherOrganizationIds: [{

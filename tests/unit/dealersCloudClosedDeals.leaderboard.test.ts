@@ -172,13 +172,16 @@ describe('DealersCloud flag-gated Sales closed-deal credit', () => {
     if (mongoose.connection.readyState === 1) await mongoose.disconnect();
   });
 
-  it('leaves existing Sales behavior untouched while the switch is off', async () => {
+  it('keeps finance staff off the in-person Sales board while the DealersCloud switch is off', async () => {
     delete process.env.DEALERSCLOUD_SALES_LEADERBOARD_ENABLED;
     const res = await request(app()).get('/api/analytics/leaderboard/performance?lane=sales&period=today');
     expect(res.status).toBe(200);
-    const financeRow = res.body.data.rows.find((row: any) => row.name === 'Steena Berry');
-    expect(financeRow).toBeTruthy();
-    expect(res.body.data.totals.units).toBe(1);
+    const names = res.body.data.rows.map((row: any) => row.name);
+    expect(names).not.toContain('Steena Berry');
+    expect(names).not.toContain('Online Closer');
+    expect(names).not.toContain('Customer Test');
+    expect(names).not.toContain('Charl Narvaez');
+    expect(res.body.data.totals.units).toBe(0);
   });
 
   it('credits only in-person retail SellerName/SecondSellerName deals and keeps non-reps off the board', async () => {

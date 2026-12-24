@@ -119,6 +119,7 @@ export async function loadDealersCloudSalesCredits(input: {
   end: Date;
   people: SalesLeaderboardPerson[];
   env?: NodeJS.ProcessEnv;
+  roster?: 'sales' | 'online';
 }): Promise<DealersCloudSalesCreditResult> {
   const env = input.env || process.env;
   if (!isDealersCloudSalesLeaderboardEnabled(env)) {
@@ -191,7 +192,13 @@ export async function loadDealersCloudSalesCredits(input: {
         unmatched.add(share.sellerName);
         continue;
       }
-      if (isOnlineDepartment(person.department) || isTestLeaderboardAccount(person)) continue;
+      const onlinePerson = isOnlineDepartment(person.department);
+      if (isTestLeaderboardAccount(person)) continue;
+      if ((input.roster || 'sales') === 'online') {
+        if (!onlinePerson) continue;
+      } else if (onlinePerson) {
+        continue;
+      }
       credits.push({
         personKey: person.key,
         dealId: deal.dealId,
@@ -227,9 +234,9 @@ export function shouldIncludeOnDealersCloudSalesRoster(input: {
   if (input.person.active === false) return false;
   if (isTestLeaderboardAccount(input.person)) return false;
   if (isOnlineDepartment(input.person.department)) return false;
-  if (input.hasClosedRetailCredit) return true;
   if (input.wholesaleOnly) return false;
   if (input.employeeIsFinanceRep || isFinancePerson(input.person)) return false;
+  if (input.hasClosedRetailCredit) return true;
   if (input.employeeIsSalesRep || input.staffMapSalesRep) return true;
   return false;
 }
