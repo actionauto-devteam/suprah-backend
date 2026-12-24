@@ -5,6 +5,7 @@ import CrmUser from '../../models/CrmUser.model';
 import CustomerFeedback from '../../models/CustomerFeedback.model';
 import CustomerPurchase from '../../models/CustomerPurchase.model';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
+import { DealDeskSettings } from '../../models/DealDeskSupport.model';
 import EmployeeShiftOverride from '../../models/EmployeeShiftOverride.model';
 import EmployeeShiftSchedule from '../../models/EmployeeShiftSchedule.model';
 import Lead from '../../models/lead.model';
@@ -39,8 +40,9 @@ import {
   isEligibleForBottom,
   isFinanceDepartment,
   isFinanceTitle,
+  isNonStaffOrTestAccount,
+  isOnDepartmentRoster,
   isOnlineDepartment,
-  isSalesDepartment,
   lotStoreCodeForSale,
   markLagging,
   moneyOrNull,
@@ -698,8 +700,8 @@ async function buildSalesLane(
   const financeSignerNames = new Set(dcCredits?.financeSignerNames || []);
 
   const roster = Array.from(index.people.values()).filter((person) => {
-    if (person.assistant || person.bot || person.system) return false;
     if (dcSalesEnabled) {
+      if (isNonStaffOrTestAccount(person)) return false;
       const nameKey = normalizePersonName(person.name);
       const employee = dcEmployeeByName.get(nameKey);
       return shouldIncludeOnDealersCloudSalesRoster({
@@ -719,9 +721,21 @@ async function buildSalesLane(
         wholesaleOnly: wholesaleNames.has(nameKey) && !personUnits.has(person.key),
       });
     }
-    if (storeFilter === 'online') return isOnlineDepartment(person.department) || salesInputs.has(person.key);
-    if (storeFilter !== 'all' && isOnlineDepartment(person.department) && !salesInputs.has(person.key)) return false;
-    return isSalesDepartment(person.department) || salesInputs.has(person.key) || personUnits.has(person.key);
+    const hasLaneActivity = salesInputs.has(person.key) || personUnits.has(person.key);
+    if (!isOnDepartmentRoster({
+      lane: 'sales',
+      name: person.name,
+      email: person.email,
+      department: person.department,
+      title: person.title,
+      assistant: person.assistant,
+      bot: person.bot,
+      system: person.system,
+      hasLaneActivity,
+    })) return false;
+    if (storeFilter === 'online') return isOnlineDepartment(person.department) || hasLaneActivity;
+    if (storeFilter !== 'all' && isOnlineDepartment(person.department) && !hasLaneActivity) return false;
+    return true;
   });
 
   const rows: LeaderboardRepRow[] = roster.map((person) => {
@@ -819,10 +833,18 @@ async function buildFinanceLane(
   dataNotes: string[],
 ): Promise<BuiltLane> {
   const orgObjectId = new mongoose.Types.ObjectId(orgId);
-  const deals = await DealDeskDeal.find({
-    organizationId: orgObjectId,
-    stage: { $in: [...FI_STAGES, 'cancelled'] },
-  }).select('stage stageEnteredAt stageHistory financeManager salesperson fourSquare customer worksheet vehicle timestamps dead').lean();
+  const [deals, deskSettings] = await Promise.all([
+    DealDeskDeal.find({
+      organizationId: orgObjectId,
+      stage: { $in: [...FI_STAGES, 'cancelled'] },
+    }).select('stage stageEnteredAt stageHistory financeManager salesperson fourSquare customer worksheet vehicle timestamps dead').lean(),
+    DealDeskSettings.findOne({ organizationId: orgObjectId }).select('financeManagerIds').lean(),
+  ]);
+  const listedFinanceManagerKeys = new Set<string>();
+  for (const id of ((deskSettings as any)?.financeManagerIds || [])) {
+    const key = personKey(index, id);
+    if (key) listedFinanceManagerKeys.add(key);
+  }
 
   const leadIds = (deals as any[]).map((deal) => deal.customer?.leadId).filter(Boolean);
   const linkedLeads = leadIds.length
@@ -924,12 +946,27 @@ async function buildFinanceLane(
   dataNotes.push('We Owe and hire/retain 60+ days are not stored as Deal Desk events, so those lines stay unavailable or manual.');
   dataNotes.push('Front-end discount is paused and also lacks a reliable sold-discount amount.');
 
-  const roster = Array.from(index.people.values()).filter((person) => {
-    if (person.assistant || person.bot || person.system) return false;
-    return financeInputs.has(person.key)
-      || isFinanceDepartment(person.department)
-      || isFinanceTitle(person.title);
-  });
+  const roster = Array.from(index.people.values()).filter((person) => isOnDepartmentRoster({
+    lane: 'finance',
+    name: person.name,
+    email: person.email,
+    department: person.department,
+    title: person.title,
+    assistant: person.assistant,
+    bot: person.bot,
+    system: person.system,
+    hasLaneActivity: financeInputs.has(person.key),
+    listedForLane: listedFinanceManagerKeys.has(person.key),
+  }));
+  const offTeamAssignees = roster.filter((person) => (
+    financeInputs.has(person.key)
+    && !isFinanceDepartment(person.department)
+    && !isFinanceTitle(person.title)
+    && !listedFinanceManagerKeys.has(person.key)
+  ));
+  if (offTeamAssignees.length) {
+    dataNotes.push(`${offTeamAssignees.length} F&I deal assignee(s) are not on the Finance team by department, title, or Deal Desk finance-manager list; they stay on the board so their deals are not dropped.`);
+  }
 
   const rows: LeaderboardRepRow[] = roster.map((person) => {
     const input = financeInputs.get(person.key) || { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [] };
