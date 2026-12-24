@@ -50,6 +50,11 @@ export interface LenderEligibilityRule {
   geographicEligibility?: string;
   /** Two-letter states that satisfy the geographic rule. */
   states?: string[];
+  /**
+   * Two-letter states the buyer must live in.
+   * A known miss is ineligible. A missing state stays unknown with a confirmation.
+   */
+  residencyStates?: string[];
   /** Free-text employer eligibility. */
   employerEligibility?: string;
   /** Employer names that satisfy the employer rule (matched loosely). */
@@ -138,6 +143,27 @@ const STATE_NAMES: Record<string, string> = {
   washington: 'WA', 'west virginia': 'WV', wisconsin: 'WI', wyoming: 'WY',
 };
 
+const STATE_LABELS: Record<string, string> = Object.fromEntries(
+  Object.entries(STATE_NAMES).map(([name, code]) => [
+    code,
+    name.replace(/\b\w/g, (ch) => ch.toUpperCase()).replace(/\bOf\b/g, 'of'),
+  ]),
+);
+
+function stateLabel(code: string): string {
+  return STATE_LABELS[code] || code;
+}
+
+function residencyFailReason(name: string, states: string[]): string {
+  if (states.length === 1) return `${name} lends to ${stateLabel(states[0])} residents only`;
+  return `${name} lends to ${states.map(stateLabel).join(', ')} residents only`;
+}
+
+function residencyConfirmReason(name: string, states: string[]): string {
+  if (states.length === 1) return `Confirm ${stateLabel(states[0])} residency for ${name}`;
+  return `Confirm residency (${states.map(stateLabel).join(', ')}) for ${name}`;
+}
+
 const OFF_VALUES = new Set(['0', 'false', 'no', 'off']);
 
 /** On unless the flag is explicitly false, 0, off, or no. Unset stays on. */
@@ -214,6 +240,9 @@ export function readDealFacts(
       creditAgeMonths?: number | null;
       creditUnionMember?: boolean | null;
       creditScore?: number | null;
+      state?: string | null;
+      residenceState?: string | null;
+      address?: { state?: string | null } | null;
     } | null;
     vehicle?: { mileage?: number | null; year?: number | null } | null;
   } | null | undefined,
@@ -231,7 +260,11 @@ export function readDealFacts(
     isFirstTimeBuyer,
     isIndirect: bool(fs.isIndirect),
     signingInPerson: bool(fs.signingInPerson) ?? bool(deal?.worksheet?.signingInPerson),
-    state: normalizeStateCode(deal?.customer?.address?.state),
+    state:
+      normalizeStateCode(deal?.customer?.address?.state) ||
+      normalizeStateCode(ca.address?.state) ||
+      normalizeStateCode(ca.state) ||
+      normalizeStateCode(ca.residenceState),
     employer: text(ca.employer),
     employmentMonths: num(ca.employmentMonths),
     residenceMonths: num(ca.residenceMonths),
@@ -251,7 +284,7 @@ export function ruleHasConstraints(rule: LenderEligibilityRule | null | undefine
   if (rule.outOfState === 'allowed' || rule.outOfState === 'not_allowed' || rule.outOfState === 'in_person_only') return true;
   if (rule.establishedCreditRequired === true) return true;
   if (text(rule.membershipRequirement) || text(rule.geographicEligibility) || text(rule.employerEligibility) || text(rule.requirement)) return true;
-  if (rule.states?.some((s) => normalizeStateCode(s)) || rule.employers?.some((e) => text(e))) return true;
+  if (rule.states?.some((s) => normalizeStateCode(s)) || rule.residencyStates?.some((s) => normalizeStateCode(s)) || rule.employers?.some((e) => text(e))) return true;
   const ftb = rule.firstTimeBuyer;
   if (ftb) {
     if (ftb.allowed === false || ftb.direct === false || ftb.indirect === false || ftb.establishedCreditRequired === true) return true;
@@ -325,6 +358,12 @@ export function evaluateLenderEligibility(
       else if (facts.signingInPerson === false) hard.push(`${name} allows out-of-state buyers only if they sign in person`);
       else unknown.push(`Confirm whether this buyer will sign in person — ${name} allows out-of-state buyers only if they sign in person`);
     }
+  }
+
+  const residencyStates = (rule.residencyStates || []).map((s) => normalizeStateCode(s)).filter((s): s is string => !!s);
+  if (residencyStates.length) {
+    if (!facts.state) unknown.push(residencyConfirmReason(name, residencyStates));
+    else if (!residencyStates.includes(facts.state)) hard.push(residencyFailReason(name, residencyStates));
   }
 
   const geoText = text(rule.geographicEligibility);
@@ -550,6 +589,7 @@ export const lenderRuleBodySchema = z
     membershipRequirement: optionalText(500),
     geographicEligibility: optionalText(500),
     states: z.array(z.string().trim().min(1).max(32)).max(60).nullable().optional(),
+    residencyStates: z.array(z.string().trim().min(1).max(32)).max(60).nullable().optional(),
     employerEligibility: optionalText(500),
     employers: z.array(z.string().trim().min(1).max(120)).max(40).nullable().optional(),
     requirement: optionalText(500),
@@ -671,6 +711,14 @@ export function lenderRuleWrite(body: z.infer<typeof lenderRuleBodySchema>): Len
       set.states = cleaned.value || [];
     }
   }
+  if (body.residencyStates !== undefined) {
+    if (body.residencyStates === null) unset.push('residencyStates');
+    else {
+      const cleaned = cleanStringList(body.residencyStates, 'state');
+      if (cleaned.error) return { set, unset, error: cleaned.error };
+      set.residencyStates = cleaned.value || [];
+    }
+  }
   if (body.employers !== undefined) {
     if (body.employers === null) unset.push('employers');
     else {
@@ -758,6 +806,7 @@ export function toLenderRuleDTO(rule: any, lenderName?: string) {
     rankingAdjustments,
     geographicEligibility: text(rule?.geographicEligibility),
     states: Array.isArray(rule?.states) && rule.states.length ? rule.states : undefined,
+    residencyStates: Array.isArray(rule?.residencyStates) && rule.residencyStates.length ? rule.residencyStates : undefined,
     employerEligibility: text(rule?.employerEligibility),
     employers: Array.isArray(rule?.employers) && rule.employers.length ? rule.employers : undefined,
     requirement: text(rule?.requirement),

@@ -16,7 +16,7 @@ export const FTB_ESTABLISHED_CREDIT_BOOST = 1;
 const PROGRAM_MEMBERSHIP = 'Signing up for one of their programs makes the borrower eligible — no separate membership check';
 
 export interface FmLenderSeed {
-  key: 'america_first' | 'uccu' | 'canyon_view' | 'alpine';
+  key: 'america_first' | 'uccu' | 'canyon_view' | 'alpine' | 'oe_federal';
   rule: LenderEligibilityRule;
 }
 
@@ -64,6 +64,14 @@ export const FM_LENDER_SEEDS: FmLenderSeed[] = [
       firstTimeBuyer: { indirect: false },
     },
   },
+  {
+    key: 'oe_federal',
+    rule: {
+      source: { kind: 'fm_note', reference: 'Finance team: OE Federal lends to Utah residents only' },
+      shortName: 'OE Federal',
+      residencyStates: ['UT'],
+    },
+  },
 ];
 
 function norm(name: string): string {
@@ -79,6 +87,9 @@ export function matchFmLenderSeed(name: string): FmLenderSeed | undefined {
   if (/\buccu\b/.test(n) || n === 'utah community credit union' || n === 'utah community cu') return FM_LENDER_SEEDS[1];
   if (n.includes('canyon view')) return FM_LENDER_SEEDS[2];
   if (n.includes('alpine')) return FM_LENDER_SEEDS[3];
+  if (n.includes('oe federal') || n.includes('oe fcu') || n.includes('operating engineers')) {
+    return FM_LENDER_SEEDS.find((seed) => seed.key === 'oe_federal');
+  }
   return undefined;
 }
 
