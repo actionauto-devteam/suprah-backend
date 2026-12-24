@@ -41,7 +41,6 @@ import {
   isEligibleForBottom,
   isFinanceDepartment,
   isFinanceTitle,
-  isNonStaffOrTestAccount,
   isOnDepartmentRoster,
   isOnlineDepartment,
   lotStoreCodeForSale,
@@ -233,10 +232,29 @@ async function loadStores(orgId: string): Promise<StoreRecord[]> {
   }));
 }
 
-function parseLane(value: unknown): PerformanceLane {
-  const lane = String(value || 'sales');
-  if (lane !== 'sales' && lane !== 'finance') throw new ApiError(400, 'lane must be sales or finance');
-  return lane;
+function parseLane(value: unknown, store?: unknown): PerformanceLane {
+  const lane = String(value || 'sales').trim().toLowerCase();
+  const storeKey = String(store || '').trim().toLowerCase();
+  // Older clients still send lane=sales&store=online for the Online team.
+  if (lane === 'sales' && storeKey === 'online') return 'online';
+  if (lane === 'sales' || lane === 'online' || lane === 'finance') return lane;
+  throw new ApiError(400, 'lane must be sales, online, or finance');
+}
+
+function personOnSalesLane(
+  lane: 'sales' | 'online',
+  person: PersonRecord,
+): boolean {
+  return isOnDepartmentRoster({
+    lane,
+    name: person.name,
+    email: person.email,
+    department: person.department,
+    title: person.title,
+    assistant: person.assistant,
+    bot: person.bot,
+    system: person.system,
+  });
 }
 
 function previousPeriod(period: ResolvedPerformancePeriod): { start: Date; end: Date; from: string; to: string } {
@@ -364,6 +382,7 @@ async function buildSalesLane(
   stores: StoreRecord[],
   weights: ReturnType<typeof mergeStoredScoringWeights>,
   dataNotes: string[],
+  lane: 'sales' | 'online',
 ): Promise<BuiltLane> {
   const orgObjectId = new mongoose.Types.ObjectId(orgId);
   const orgIds = orgVariants(orgId);
@@ -443,7 +462,7 @@ async function buildSalesLane(
     const purchase = purchaseByLead.get(String(lead._id));
     const vehicle = lead.vehicleId ? vehicleById.get(String(lead.vehicleId)) : null;
     const locationCode = resolveSalesStoreCode(stores, {
-      online,
+      online: false,
       location: lead.location,
       leadDealerCity: dealerCityOf(lead.vehicle),
       inventoryDealerCity: vehicle?.dealerCity,
@@ -453,8 +472,25 @@ async function buildSalesLane(
       dealStock: deal?.vehicle?.stockNumber,
       purchaseStock: purchase?.vehicle?.stock,
     });
-    const storeCode = lotStoreCodeForSale({ online, locationStoreCode: locationCode === UNASSIGNED_STORE.code ? null : locationCode });
-    if (storeFilter !== 'all' && storeCode !== storeFilter) continue;
+    const lotStoreCode = lotStoreCodeForSale({ online, locationStoreCode: locationCode === UNASSIGNED_STORE.code ? null : locationCode });
+    const storeCode = lane === 'online' ? ONLINE_STORE.code : (lotStoreCode === ONLINE_STORE.code
+      ? (locationCode === UNASSIGNED_STORE.code ? UNASSIGNED_STORE.code : locationCode)
+      : lotStoreCode);
+    if (storeFilter !== 'all' && storeFilter !== 'online' && storeCode !== storeFilter) continue;
+    if (lane === 'sales' && storeFilter === 'online') continue;
+    if (lane === 'online' && storeFilter !== 'all' && storeFilter !== 'online' && locationCode !== storeFilter && lotStoreCode !== storeFilter) continue;
+
+    const laneShares = shares.filter((share) => {
+      const key = personKey(index, share.userId);
+      const person = key ? index.people.get(key) : null;
+      return Boolean(person && personOnSalesLane(lane, person));
+    });
+    const onlineKey = lead.onlineRep ? personKey(index, lead.onlineRep) : null;
+    const onlinePerson = onlineKey ? index.people.get(onlineKey) : null;
+    const creditOnlineSetter = lane === 'online'
+      && Boolean(onlineKey && onlinePerson && personOnSalesLane('online', onlinePerson))
+      && !laneShares.some((share) => personKey(index, share.userId) === onlineKey);
+    if (!laneShares.length && !creditOnlineSetter) continue;
 
     const revenue = typeof deal?.fourSquare?.salePrice === 'number' ? deal.fourSquare.salePrice
       : typeof purchase?.salePrice === 'number' ? purchase.salePrice : null;
@@ -466,12 +502,13 @@ async function buildSalesLane(
     if (days == null) missingAged += 1;
 
     const storeLabel = storeLabelForCode(stores, storeCode);
-    for (const share of shares) {
+    for (const share of laneShares) {
       const key = personKey(index, share.userId);
       if (!key) continue;
       const input = ensure(key);
-      const person = index.people.get(key);
-      if (online && lead.onlineRep && personKey(index, lead.onlineRep) === key) {
+      if (lane === 'online' && online && lead.onlineRep && personKey(index, lead.onlineRep) === key) {
+        input.onlineApptSold += share.credit;
+      } else if (lane === 'online') {
         input.onlineApptSold += share.credit;
       } else {
         input.inStoreCredits.push(share.credit);
@@ -487,11 +524,9 @@ async function buildSalesLane(
       }
       if (!personStores.has(key)) personStores.set(key, new Map());
       addStore(personStores.get(key)!, storeCode, storeLabel, share.credit, revenue == null ? null : revenue * share.credit);
-      void person;
     }
 
-    const onlineKey = lead.onlineRep ? personKey(index, lead.onlineRep) : null;
-    if (onlineKey && !shares.some((share) => personKey(index, share.userId) === onlineKey)) {
+    if (creditOnlineSetter && onlineKey) {
       const input = ensure(onlineKey);
       input.onlineApptSold += 1;
       addHustle(input, zoneDateStr(soldAt, period.timezone), 'conversions', 1);
@@ -515,6 +550,7 @@ async function buildSalesLane(
       start: period.start,
       end: period.end,
       people,
+      roster: lane,
     });
     const vins = dcCredits.credits.map((row) => row.vin).filter(Boolean);
     const stocks = dcCredits.credits.map((row) => row.stockNumber).filter(Boolean);
@@ -530,10 +566,11 @@ async function buildSalesLane(
     const vehicleByStock = new Map((dcVehicles as any[]).filter((row) => row.stockNumber).map((row) => [String(row.stockNumber), row]));
     const creditedDeals = new Set<string>();
     for (const credit of dcCredits!.credits) {
-      const storeCode = boardStoreCodeForDeal(credit.storeCode, stores);
-      if (storeFilter !== 'all' && storeCode !== storeFilter) continue;
+      const lotStoreCode = boardStoreCodeForDeal(credit.storeCode, stores);
+      const storeCode = lane === 'online' ? ONLINE_STORE.code : lotStoreCode;
+      if (storeFilter !== 'all' && storeFilter !== 'online' && storeCode !== storeFilter && lotStoreCode !== storeFilter) continue;
       const person = index.people.get(credit.personKey);
-      if (!person) continue;
+      if (!person || !personOnSalesLane(lane, person)) continue;
       const input = ensure(credit.personKey);
       input.inStoreCredits.push(credit.credit);
       const soldAt = credit.soldAt || period.start;
@@ -564,7 +601,9 @@ async function buildSalesLane(
       }
     }
     dataNotes.push('Sales closed units, deals, and revenue come from DealersCloud SellerName / SecondSellerName retail deals. SignerName is stored as the finance manager and is never used for Sales credit.');
-    dataNotes.push('Online Team contribution is stored on DealersCloudClosedDeal for a later Online lane and is not mixed into in-person Sales totals.');
+    dataNotes.push(lane === 'online'
+      ? 'Online Sales closed units come from DealersCloud retail deals credited to OnlineTeam sellers.'
+      : 'Online Team sellers are ranked on the Online Sales lane and are not mixed into in-person Sales totals.');
     if (dcCredits.unmatchedSellerNames.length) {
       dataNotes.push(`Unmatched DealersCloud seller names: ${dcCredits.unmatchedSellerNames.join(', ')}.`);
     }
@@ -589,14 +628,15 @@ async function buildSalesLane(
       || personKey(index, appointment.createdBy);
     if (!key) continue;
     const person = index.people.get(key);
-    const online = isOnlineDepartment(person?.department);
+    if (!person || !personOnSalesLane(lane, person)) continue;
+    const online = isOnlineDepartment(person.department);
     const locationCode = appointment.storeCode || storeCodeForLabel(stores, appointment.location);
-    const code = online ? ONLINE_STORE.code : (locationCode || UNASSIGNED_STORE.code);
-    if (storeFilter !== 'all' && code !== storeFilter && !(storeFilter === 'online' && online)) continue;
+    const code = lane === 'online' || online ? ONLINE_STORE.code : (locationCode || UNASSIGNED_STORE.code);
+    if (storeFilter !== 'all' && storeFilter !== 'online' && code !== storeFilter && locationCode !== storeFilter) continue;
     const input = ensure(key);
     const createdAt = new Date(appointment.createdAt);
     if (inRange(createdAt, period.start, period.end) && appointment.status !== 'cancelled') {
-      if (online) input.onlineApptSet += 1;
+      if (lane === 'online' || online) input.onlineApptSet += 1;
     }
     if (appointment.status === 'completed' && appointment.startTime && inRange(new Date(appointment.startTime), period.start, period.end)) {
       input.apptShow += 1;
@@ -702,8 +742,8 @@ async function buildSalesLane(
   const financeSignerNames = new Set(dcCredits?.financeSignerNames || []);
 
   const roster = Array.from(index.people.values()).filter((person) => {
-    if (dcSalesEnabled) {
-      if (isNonStaffOrTestAccount(person)) return false;
+    if (!personOnSalesLane(lane, person)) return false;
+    if (dcSalesEnabled && lane === 'sales') {
       const nameKey = normalizePersonName(person.name);
       const employee = dcEmployeeByName.get(nameKey);
       return shouldIncludeOnDealersCloudSalesRoster({
@@ -723,20 +763,7 @@ async function buildSalesLane(
         wholesaleOnly: wholesaleNames.has(nameKey) && !personUnits.has(person.key),
       });
     }
-    const hasLaneActivity = salesInputs.has(person.key) || personUnits.has(person.key);
-    if (!isOnDepartmentRoster({
-      lane: 'sales',
-      name: person.name,
-      email: person.email,
-      department: person.department,
-      title: person.title,
-      assistant: person.assistant,
-      bot: person.bot,
-      system: person.system,
-      hasLaneActivity,
-    })) return false;
-    if (storeFilter === 'online') return isOnlineDepartment(person.department) || hasLaneActivity;
-    if (storeFilter !== 'all' && isOnlineDepartment(person.department) && !hasLaneActivity) return false;
+    if (storeFilter !== 'all' && storeFilter !== 'online' && lane === 'sales' && isOnlineDepartment(person.department)) return false;
     return true;
   });
 
@@ -750,7 +777,7 @@ async function buildSalesLane(
       personKey: person.key,
       name: person.name,
       avatarUrl: person.avatar || null,
-      roleLabel: roleLabelFor('sales', person.department, isOnlineDepartment(person.department)),
+      roleLabel: roleLabelFor(lane, person.department, isOnlineDepartment(person.department)),
       department: person.department,
       stores: Array.from((personStores.get(person.key) || new Map()).values()),
       primaryMetric: units,
@@ -768,13 +795,17 @@ async function buildSalesLane(
   });
 
   const unassignedRow = unassignedStoreRow(storeBuckets);
-  const storeRows: PerformanceStoreRow[] = [
-    ...stores.map((store) => storeRowFromBucket(store.code, store.name, storeBuckets.get(store.code))),
-    storeRowFromBucket(ONLINE_STORE.code, ONLINE_STORE.label, storeBuckets.get(ONLINE_STORE.code)),
-    ...(unassignedRow ? [unassignedRow] : []),
-  ];
+  const storeRows: PerformanceStoreRow[] = lane === 'online'
+    ? [storeRowFromBucket(ONLINE_STORE.code, ONLINE_STORE.label, storeBuckets.get(ONLINE_STORE.code))]
+    : [
+      ...stores.map((store) => storeRowFromBucket(store.code, store.name, storeBuckets.get(store.code))),
+      ...(unassignedRow ? [unassignedRow] : []),
+    ];
 
-  const laneTotals = totalsFromBuckets(storeBuckets, storeFilter);
+  const totalsStoreFilter = lane === 'online' && (storeFilter === 'all' || storeFilter === 'online')
+    ? ONLINE_STORE.code
+    : storeFilter;
+  const laneTotals = totalsFromBuckets(storeBuckets, totalsStoreFilter);
   return {
     rows,
     stores: [{
@@ -1045,7 +1076,7 @@ async function assembleLane(
 ): Promise<{ ranked: LeaderboardRepRow[]; built: BuiltLane; eligibleKeys: Set<string> }> {
   const built = lane === 'finance'
     ? await buildFinanceLane(orgId, period, storeFilter, index, stores, weights, dataNotes)
-    : await buildSalesLane(orgId, period, storeFilter, index, stores, weights, dataNotes);
+    : await buildSalesLane(orgId, period, storeFilter, index, stores, weights, dataNotes, lane);
   const shifts = await scheduledDaysByPerson(orgId, index, period, dataNotes);
   const eligibleKeys = new Set<string>();
   for (const row of built.rows) {
@@ -1089,7 +1120,7 @@ export async function buildPerformanceLeaderboard(
   const weights = mergeStoredScoringWeights((settings as any).scoringWeights);
   const timezone = isValidTimeZone(settings.timezone) ? settings.timezone : COMPANY_TZ;
   const period = resolvePerformancePeriod(query, timezone, now);
-  const lane = parseLane(query.lane);
+  const lane = parseLane(query.lane, query.store);
   const [index, stores] = await Promise.all([loadPeople(orgId), loadStores(orgId)]);
   const storeFilter = parseStoreFilter(query.store, stores);
   const dataNotes: string[] = [];

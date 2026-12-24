@@ -444,7 +444,7 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     expect(defaultLaneFromProfile({ department: 'FundingTeam', title: 'Finance Manager' })).toBe('finance');
     expect(defaultLaneFromProfile({ department: 'SalesAndFinance', title: 'F&I Manager' })).toBe('finance');
     expect(defaultLaneFromProfile({ department: 'SalesAndFinance', title: 'Sales Consultant' })).toBe('sales');
-    expect(defaultLaneFromProfile({ department: 'OnlineTeam' })).toBe('sales');
+    expect(defaultLaneFromProfile({ department: 'OnlineTeam' })).toBe('online');
     expect(defaultLaneFromProfile({ department: null, title: null })).toBe('sales');
     expect(defaultLaneFromProfile(undefined)).toBe('sales');
   });
@@ -492,12 +492,21 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     expect(isOnDepartmentRoster({ lane: 'sales', name: 'Titled Desk', department: 'SalesAndFinance', title: 'Finance Manager' })).toBe(false);
     expect(isOnDepartmentRoster({ lane: 'sales', name: 'Customer Test', department: 'SalesAndFinance' })).toBe(false);
     expect(isOnDepartmentRoster({ lane: 'sales', name: 'Site Dev', department: 'WebDevTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Online Setter', department: 'OnlineTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Lot Tech', department: 'Recon', hasLaneActivity: true })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Board Admin', department: 'Accounting', hasLaneActivity: true })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'online', name: 'Online Setter', department: 'OnlineTeam' })).toBe(true);
+    expect(isOnDepartmentRoster({ lane: 'online', name: 'Floor Seller', department: 'SalesAndFinance' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'online', name: 'Site Dev', department: 'WebDevTeam', hasLaneActivity: true })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'online', name: 'Funding Clerk', department: 'FundingTeam' })).toBe(false);
   });
 
   it('lets a saved sales or finance preference override the department default', () => {
     expect(resolveOpeningLane('auto', { department: 'FundingTeam' })).toBe('finance');
     expect(resolveOpeningLane('finance', { department: 'SalesAndFinance' })).toBe('finance');
     expect(resolveOpeningLane('sales', { department: 'FundingTeam' })).toBe('sales');
+    expect(resolveOpeningLane('auto', { department: 'OnlineTeam' })).toBe('online');
+    expect(resolveOpeningLane('online', { department: 'SalesAndFinance' })).toBe('online');
     expect(() => parsePreferredLaneInput('bdc')).toThrow(ApiError);
   });
 });

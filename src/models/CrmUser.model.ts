@@ -49,7 +49,7 @@ export interface ICrmUser extends Document {
   };
   quickActionOrder?: string[];
   department?: string;
-  defaultLeaderboardLane?: 'auto' | 'sales' | 'finance';
+  defaultLeaderboardLane?: 'auto' | 'sales' | 'online' | 'finance';
   screenshotExempt?: boolean;
   hourlyTrackingExempt?: boolean;
   otWarningExempt?: boolean;
@@ -251,7 +251,7 @@ const CrmUserSchema = new Schema<ICrmUser>(
     },
     defaultLeaderboardLane: {
       type: String,
-      enum: ['auto', 'sales', 'finance'],
+      enum: ['auto', 'sales', 'online', 'finance'],
       default: 'auto',
     },
     screenshotExempt: {

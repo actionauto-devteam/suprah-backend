@@ -19,12 +19,17 @@ export const FI_CLOSED_STAGES = ['signed', 'funded'] as const;
 export const FAST_TURN_MINUTES = 120;
 export const SPEED_TO_LEAD_MINUTES = 10;
 
-// SalesAndFinance is the shared sales floor. Only a dedicated Finance/Funding
-// department, a Finance title, Deal Desk FM assignment, or period F&I deals
-// put someone on the F&I roster.
+// SalesAndFinance is the in-person sales floor (Orem / Lehi). OnlineTeam is
+// the Online Sales roster. Only a dedicated Finance/Funding department, a
+// Finance title, Deal Desk FM assignment, or period F&I deals put someone
+// on the F&I roster.
 const FINANCE_DEPARTMENTS = new Set(['fundingteam', 'finance', 'fi', 'f&i']);
 const ONLINE_DEPARTMENTS = new Set(['onlineteam']);
-const SALES_DEPARTMENTS = new Set(['salesandfinance', 'onlineteam']);
+const IN_PERSON_SALES_DEPARTMENTS = new Set(['salesandfinance']);
+
+function departmentKey(department: unknown): string {
+  return String(department || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+}
 
 export interface SoldLeadCreditInput {
   assignedTo?: unknown;
@@ -105,17 +110,21 @@ export function soldCreditSharesForLead(lead: SoldLeadCreditInput): Array<{ user
 }
 
 export function isOnlineDepartment(department: unknown): boolean {
-  return ONLINE_DEPARTMENTS.has(String(department || '').trim().toLowerCase());
+  return ONLINE_DEPARTMENTS.has(departmentKey(department));
+}
+
+export function isInPersonSalesDepartment(department: unknown): boolean {
+  return IN_PERSON_SALES_DEPARTMENTS.has(departmentKey(department));
 }
 
 export function isSalesDepartment(department: unknown): boolean {
-  return SALES_DEPARTMENTS.has(String(department || '').trim().toLowerCase());
+  return isInPersonSalesDepartment(department);
 }
 
 export function isFinanceDepartment(department: unknown): boolean {
   const value = String(department || '').trim().toLowerCase();
   if (!value) return false;
-  if (FINANCE_DEPARTMENTS.has(value)) return true;
+  if (FINANCE_DEPARTMENTS.has(value) || FINANCE_DEPARTMENTS.has(departmentKey(department))) return true;
   return /\b(finance|f\s*&\s*i|f and i|funding)\b/.test(value) && !/\bsales\b/.test(value);
 }
 
@@ -172,9 +181,11 @@ export function isOnDepartmentRoster(input: {
       listedFinanceManager: input.listedForLane,
     });
   }
-  if (input.hasLaneActivity) return true;
+  // Sales and Online boards are department rosters only. Period deals,
+  // calls, texts, or other attributed activity never admit a non-salesperson.
   if (isFinanceDepartment(input.department) || isFinanceTitle(input.title)) return false;
-  return isSalesDepartment(input.department);
+  if (input.lane === 'online') return isOnlineDepartment(input.department);
+  return isInPersonSalesDepartment(input.department);
 }
 
 export function defaultLaneFromProfile(input: { department?: unknown; title?: unknown } | null | undefined): PerformanceLane {
@@ -184,6 +195,7 @@ export function defaultLaneFromProfile(input: { department?: unknown; title?: un
     if (!department) return 'sales';
     if (department === 'fundingteam' || department === 'finance' || department === 'fi' || department === 'f&i') return 'finance';
     if (/\b(finance|f\s*&\s*i|f and i|funding)\b/.test(department) && !/\bsales\b/.test(department)) return 'finance';
+    if (isOnlineDepartment(input?.department)) return 'online';
     return 'sales';
   } catch {
     return 'sales';
@@ -472,6 +484,6 @@ export function redactPerformanceResponse(
 
 export function roleLabelFor(lane: PerformanceLane, department: string | null, online: boolean): 'Sales' | 'Online' | 'Finance' {
   if (lane === 'finance') return 'Finance';
-  if (online || isOnlineDepartment(department)) return 'Online';
+  if (lane === 'online' || online || isOnlineDepartment(department)) return 'Online';
   return 'Sales';
 }
