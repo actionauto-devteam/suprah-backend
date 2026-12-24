@@ -5,6 +5,7 @@ import CrmUser from '../models/CrmUser.model';
 import CrmLeadGroup from '../models/CrmLeadGroup.model';
 import { AiAgentTaskChannel } from '../models/AiAgentTask.model';
 import { addLeadNoteAndNotify, resolveGroupMemberIds } from '../utils/leadNote';
+import { shortAiPauseNote } from '../utils/aiInternalNotePolicy';
 import { createAiAgentTaskAndNotify } from '../utils/aiAgentTask';
 import { crmNotificationRecipients } from '../utils/crmNotificationRecipients';
 import { markLeadAwaitingReply } from '../utils/leadActivity';
@@ -180,7 +181,7 @@ export async function writeAiHandoff(input: {
     await addLeadNoteAndNotify({
       organizationId: input.organizationId,
       leadId: input.leadId,
-      text: aiHandoffNoteText(routing, reason, input.noteSuffix),
+      text: `${shortAiPauseNote(input.agentName, reason, routing.mentionPrefix)}${input.noteSuffix ? ` ${input.noteSuffix}` : ''}`,
       authorType: 'ai',
       authorName: input.agentName,
       mentionedUserIds: routing.mentionedUserIds,

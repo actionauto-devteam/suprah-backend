@@ -36,6 +36,7 @@ import { initLeadNurtureScheduler } from "./schedulers/leadNurture.scheduler";
 import { initAiLeadFollowupScheduler } from "./schedulers/aiLeadFollowup.scheduler";
 import { initAiSalesRepSweepScheduler } from "./schedulers/aiSalesRepSweep.scheduler";
 import { initReviewRequestScheduler } from "./schedulers/reviewRequest.scheduler";
+import { initDelayedRepAlertScheduler } from "./schedulers/delayedRepAlert.scheduler";
 import { initVehicleReengagementScheduler } from "./schedulers/vehicleReengagement.scheduler";
 import { initSmsCampaignScheduler } from "./schedulers/smsCampaign.scheduler";
 import { initPriceDropEmailScheduler } from "./schedulers/priceDropEmail.scheduler";
@@ -273,6 +274,7 @@ if (require.main === module) {
       initAiLeadFollowupScheduler();
       initAiSalesRepSweepScheduler();
       initReviewRequestScheduler();
+      initDelayedRepAlertScheduler();
       initVehicleReengagementScheduler();
       initSmsCampaignScheduler();
       initPriceDropEmailScheduler();

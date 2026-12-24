@@ -606,7 +606,8 @@ export async function sendLeadReplyEmail(
   );
 
   await Promise.all([touchLeadActivity(lead._id, orgId), options.skipEngagement ? undefined : touchLeadEngagement(lead._id)]);
-  await recordLeadAnswered(lead._id, orgId);
+  const { senderClearsNeedsReply } = await import('../utils/leadActivity');
+  if (senderClearsNeedsReply(userId)) await recordLeadAnswered(lead._id, orgId);
 
   return {
     gmailMessageId: sendResult?.data?.id || null,

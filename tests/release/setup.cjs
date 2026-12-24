@@ -8,6 +8,7 @@ if (parsed.protocol !== 'mongodb:' || !loopback.has(parsed.hostname) ||
 }
 process.env.NODE_ENV = 'test';
 process.env.DISABLE_SCHEDULERS = 'true';
+process.env.AI_INBOUND_REP_ALERT_DELAY_MINUTES = process.env.AI_INBOUND_REP_ALERT_DELAY_MINUTES || '0';
 process.env.REDIS_ENABLED = 'false';
 process.env.ALLOW_PRODUCTION_DB = '';
 process.env.ALLOW_REMOTE_TEST_DB = '';

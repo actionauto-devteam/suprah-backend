@@ -14,6 +14,9 @@ const defaults = {
   CRM_JWT_SECRET: 'unit-crm-not-for-production',
   REDIS_ENABLED: 'false',
   DISABLE_SCHEDULERS: 'true',
+  // Existing unit tests expect inbound rep alerts to send immediately.
+  // delayedRepAlert.test.ts overrides this to exercise the 5-minute default.
+  AI_INBOUND_REP_ALERT_DELAY_MINUTES: '0',
   VAPID_SUBJECT: 'mailto:unit-tests@example.test',
 };
 for (const [key, value] of Object.entries(defaults)) {

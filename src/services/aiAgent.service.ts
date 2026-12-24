@@ -43,6 +43,10 @@ export function salesRepPersonaLines(): string[] {
     'If the vehicle sold, say so and offer similar in-stock cars without quoting prices.',
     'Hand off price negotiation, financing numbers, trade values, delivery costs, "call me", or requests for a human.',
     'Never ask for SSN, date of birth, or other sensitive identity numbers.',
+    'Never volunteer Carfax, vehicle-history, accident, damage, or trim-decode details.',
+    'If the customer asks for the Carfax, reply with only the Carfax link. Do not list damage history and do not mention a trim-decode mismatch such as LE vs XSE.',
+    'If the customer directly asks about accidents or damage, answer honestly but briefly and positively, then steer back to setting an appointment.',
+    'Never send internal notes, team instructions, or phrases such as "Team MT call" to the customer.',
   ];
 }
 
@@ -456,7 +460,8 @@ export async function generateAlexEmailReply(opts: {
     ...approvedAmountLines(opts.approvedAmounts),
     'If the customer needs something you cannot resolve yourself (a callback, financing approval, a walk-around video, confirming a vehicle is physically on the lot, a price negotiation, a shipping/delivery quote, appointment coordination needing a specific person, or anything else you are unsure of), end your reply on its own new line with [[HANDOFF: <topic> | <short reason>]].',
     `For <topic>, write the one word that best fits what a person needs to handle: ${AI_HANDOFF_MARKER_TOPIC_LIST}.`,
-    'If this reply reflects a genuine milestone (the customer confirmed a test drive, confirmed they want to move forward, or gave a concrete next step), end your reply on its own new line with [[MILESTONE: <short description>]] instead. Never use both markers in the same reply.',
+    'If this reply reflects a genuine milestone (the customer confirmed a test drive, confirmed they want to move forward, or gave a concrete next step), end your reply on its own new line with [[MILESTONE: <short description>]] instead. Never use both markers in the same reply. Do not write a milestone that only restates the customer\'s latest message.',
+    'Never volunteer Carfax, vehicle-history, accident, damage, or trim-decode details. If the customer asks for the Carfax, reply with only the Carfax link. If the customer directly asks about accidents or damage, answer honestly but briefly and positively, then steer back to setting an appointment.',
     ...(opts.draftFor
       ? []
       : [
@@ -1030,6 +1035,7 @@ export interface AiAgentTurnContext {
   send: (text: string) => Promise<AiAgentSendResult | void>;
   notifyHandoff: (reason: string | undefined, topic?: AiHandoffTopic) => Promise<void>;
   notifyMilestone?: (note: string) => Promise<void>;
+  noteInternal?: (note: string) => Promise<void>;
   onCapExceeded: () => Promise<void>;
   isPausedNow?: () => Promise<boolean>;
   coachingNotes?: string[];
@@ -1041,6 +1047,7 @@ export interface AiAgentTurnContext {
   vehicleClarification?: VehicleInquiryCandidate[];
   fallbackVehicleLabel?: string;
   knowledgeCandidates?: KnowledgeAnswer[];
+  carfaxLink?: string | null;
   fastPath?: boolean;
   allowNewerInbound?: boolean;
   onModelDone?: () => void;
@@ -1343,10 +1350,41 @@ export async function processAlexTurn(ctx: AiAgentTurnContext): Promise<void> {
   }
 
   const maxLen = ctx.channel === 'sms' ? (ctx.fastPath ? 240 : MAX_REPLY_LENGTH_SMS) : MAX_REPLY_LENGTH_WEBCHAT;
+  const latestCustomerText = [...ctx.transcript].reverse().find((entry) => entry.from === 'customer')?.body || '';
+  const { guardCustomerOutboundText, withheldHistoryNote, customerAskedForCarfax } = await import('../utils/aiCustomerOutboundGuard');
+  const guarded = guardCustomerOutboundText(draft, { customerText: latestCustomerText, carfaxLink: ctx.carfaxLink });
+  if (guarded.withheldDetails.length) {
+    await ctx.noteInternal?.(withheldHistoryNote(guarded.withheldDetails)).catch(() => undefined);
+  }
+  if (guarded.action === 'hold') {
+    await writeLog({
+      ...base,
+      generatedMessage: draft,
+      status: 'skipped',
+      failureReason: `Held for a rep: ${guarded.reasons.join(', ') || 'internal-only content'}`,
+      ...coachingAudit,
+    });
+    await ctx.notifyHandoff(customerAskedForCarfax(latestCustomerText) ? 'Carfax link' : 'Held internal content').catch(() => undefined);
+    return;
+  }
+  if (guarded.action === 'strip') draft = guarded.text;
+
+  const carfaxAllowance = customerAskedForCarfax(latestCustomerText)
+    ? {
+        notes: amountAllowance?.notes || [],
+        amounts: amountAllowance?.amounts || [],
+        keys: amountAllowance?.keys || [],
+        reasons: amountAllowance?.reasons || [],
+        wordReasons: amountAllowance?.wordReasons,
+        phones: amountAllowance?.phones,
+        emails: amountAllowance?.emails,
+        domains: Array.from(new Set([...(amountAllowance?.domains || []), 'carfax.com'])),
+      }
+    : amountAllowance;
   const salesRepSafety = ctx.fastPath
-    ? (require('../utils/aiSalesRepSafety') as typeof import('../utils/aiSalesRepSafety')).validateSalesRepReply(draft, amountAllowance)
+    ? (require('../utils/aiSalesRepSafety') as typeof import('../utils/aiSalesRepSafety')).validateSalesRepReply(draft, carfaxAllowance)
     : null;
-  const deterministic = salesRepSafety || validateOutboundMessage(draft, amountAllowance);
+  const deterministic = salesRepSafety || validateOutboundMessage(draft, carfaxAllowance);
   if (!deterministic.ok) {
     await sendFallback(ctx, base, deterministic.reasons.join(', '), {
       generatedMessage: draft,
