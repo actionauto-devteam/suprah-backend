@@ -68,6 +68,14 @@ import {
   UNASSIGNED_STORE,
 } from './performanceStore';
 import { STANDINGS_NOTE, buildRuleMeta, mergeStoredScoringWeights } from './performanceWeights';
+import DealersCloudEmployee from '../../models/DealersCloudEmployee.model';
+import {
+  boardStoreCodeForDeal,
+  isDealersCloudSalesLeaderboardEnabled,
+  loadDealersCloudSalesCredits,
+  shouldIncludeOnDealersCloudSalesRoster,
+} from '../dealersCloudClosedDeals/salesLeaderboard';
+import { normalizePersonName } from '../dealersCloudClosedDeals/staffMap';
 import { PreferredLane, resolveOpeningLane } from './performancePreference';
 import {
   LeaderboardRepRow,
@@ -412,8 +420,10 @@ async function buildSalesLane(
   const personRevenue = new Map<string, number[]>();
   const personUnits = new Map<string, number>();
   const personDeals = new Map<string, number>();
+  const dcSalesEnabled = isDealersCloudSalesLeaderboardEnabled();
+  let dcCredits: Awaited<ReturnType<typeof loadDealersCloudSalesCredits>> | null = null;
 
-  for (const lead of soldLeads as any[]) {
+  if (!dcSalesEnabled) for (const lead of soldLeads as any[]) {
     if (lead.combinedInto?.leadId || !SOLD_STATUSES.includes(String(lead.status || ''))) continue;
     if (isGenuineDemoLead(lead.source, lead.phone)) continue;
     const firstSold = (lead.statusHistory || [])
@@ -484,6 +494,76 @@ async function buildSalesLane(
       addHustle(input, zoneDateStr(soldAt, period.timezone), 'conversions', 1);
       personUnits.set(onlineKey, (personUnits.get(onlineKey) || 0) + 1);
       personDeals.set(onlineKey, (personDeals.get(onlineKey) || 0) + 1);
+    }
+  }
+
+  if (dcSalesEnabled) {
+    const people = Array.from(index.people.values()).map((person) => ({
+      key: person.key,
+      ids: person.ids,
+      name: person.name,
+      email: person.email,
+      department: person.department,
+      title: person.title,
+      active: person.active,
+    }));
+    dcCredits = await loadDealersCloudSalesCredits({
+      organizationId: orgId,
+      start: period.start,
+      end: period.end,
+      people,
+    });
+    const vins = dcCredits.credits.map((row) => row.vin).filter(Boolean);
+    const stocks = dcCredits.credits.map((row) => row.stockNumber).filter(Boolean);
+    const dcVehicles = (vins.length || stocks.length)
+      ? await Vehicle.find({
+        $or: [
+          ...(vins.length ? [{ vin: { $in: vins } }] : []),
+          ...(stocks.length ? [{ stockNumber: { $in: stocks } }] : []),
+        ],
+      }).select('vin stockNumber daysOnLot dateAdded').lean()
+      : [];
+    const vehicleByVin = new Map((dcVehicles as any[]).filter((row) => row.vin).map((row) => [String(row.vin), row]));
+    const vehicleByStock = new Map((dcVehicles as any[]).filter((row) => row.stockNumber).map((row) => [String(row.stockNumber), row]));
+    const creditedDeals = new Set<string>();
+    for (const credit of dcCredits!.credits) {
+      const storeCode = boardStoreCodeForDeal(credit.storeCode, stores);
+      if (storeFilter !== 'all' && storeCode !== storeFilter) continue;
+      const person = index.people.get(credit.personKey);
+      if (!person) continue;
+      const input = ensure(credit.personKey);
+      input.inStoreCredits.push(credit.credit);
+      const soldAt = credit.soldAt || period.start;
+      const vehicle = (credit.vin && vehicleByVin.get(credit.vin)) || (credit.stockNumber && vehicleByStock.get(credit.stockNumber)) || null;
+      const days = daysOnLotAt({ daysOnLot: vehicle?.daysOnLot, dateAdded: vehicle?.dateAdded, soldAt });
+      const aged = agedUnitBucket(days);
+      if (days == null) missingAged += 1;
+      if (aged === '60to89') input.agedUnit60To89 += credit.credit;
+      if (aged === '90plus') input.agedUnit90Plus += credit.credit;
+      addHustle(input, zoneDateStr(soldAt, period.timezone), 'conversions', credit.credit);
+      personUnits.set(credit.personKey, (personUnits.get(credit.personKey) || 0) + credit.credit);
+      personDeals.set(credit.personKey, (personDeals.get(credit.personKey) || 0) + 1);
+      if (credit.revenue != null) {
+        if (!personRevenue.has(credit.personKey)) personRevenue.set(credit.personKey, []);
+        personRevenue.get(credit.personKey)!.push(credit.revenue);
+      }
+      if (!personStores.has(credit.personKey)) personStores.set(credit.personKey, new Map());
+      addStore(
+        personStores.get(credit.personKey)!,
+        storeCode,
+        storeLabelForCode(stores, storeCode),
+        credit.credit,
+        credit.revenue,
+      );
+      if (!creditedDeals.has(credit.dealId)) {
+        creditedDeals.add(credit.dealId);
+        bumpStoreBucket(storeBuckets, storeCode, credit.revenue == null ? null : credit.revenue / credit.credit, null);
+      }
+    }
+    dataNotes.push('Sales closed units, deals, and revenue come from DealersCloud SellerName / SecondSellerName retail deals. SignerName is stored as the finance manager and is never used for Sales credit.');
+    dataNotes.push('Online Team contribution is stored on DealersCloudClosedDeal for a later Online lane and is not mixed into in-person Sales totals.');
+    if (dcCredits.unmatchedSellerNames.length) {
+      dataNotes.push(`Unmatched DealersCloud seller names: ${dcCredits.unmatchedSellerNames.join(', ')}.`);
     }
   }
 
@@ -609,8 +689,36 @@ async function buildSalesLane(
     unworkedLeadPenalty: 'live',
   };
 
+  const dcEmployees = dcSalesEnabled
+    ? await DealersCloudEmployee.find({ organizationId: orgObjectId }).select('name isSalesRep isFinanceRep').lean()
+    : [];
+  const dcEmployeeByName = new Map((dcEmployees as any[]).map((row) => [normalizePersonName(row.name), row]));
+  const wholesaleNames = new Set(dcCredits?.wholesaleSellerNames || []);
+  const salesRepNames = new Set(dcCredits?.salesRepNames || []);
+  const financeSignerNames = new Set(dcCredits?.financeSignerNames || []);
+
   const roster = Array.from(index.people.values()).filter((person) => {
     if (person.assistant || person.bot || person.system) return false;
+    if (dcSalesEnabled) {
+      const nameKey = normalizePersonName(person.name);
+      const employee = dcEmployeeByName.get(nameKey);
+      return shouldIncludeOnDealersCloudSalesRoster({
+        person: {
+          key: person.key,
+          ids: person.ids,
+          name: person.name,
+          email: person.email,
+          department: person.department,
+          title: person.title,
+          active: person.active,
+        },
+        hasClosedRetailCredit: personUnits.has(person.key),
+        employeeIsSalesRep: employee?.isSalesRep === true || salesRepNames.has(nameKey),
+        employeeIsFinanceRep: employee?.isFinanceRep === true || financeSignerNames.has(nameKey),
+        staffMapSalesRep: salesRepNames.has(nameKey),
+        wholesaleOnly: wholesaleNames.has(nameKey) && !personUnits.has(person.key),
+      });
+    }
     if (storeFilter === 'online') return isOnlineDepartment(person.department) || salesInputs.has(person.key);
     if (storeFilter !== 'all' && isOnlineDepartment(person.department) && !salesInputs.has(person.key)) return false;
     return isSalesDepartment(person.department) || salesInputs.has(person.key) || personUnits.has(person.key);

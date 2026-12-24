@@ -119,6 +119,7 @@ import youtubeRoute from "./youtube.route";
 import suprahMeetRoute from "./suprahMeet.route";
 // ➕ DEAL DESK — AI Deal Builder, Supra New Deal channel, Deal Queue, F&I rotation
 import dealDeskRoute from "./dealDesk.routes";
+import dealersCloudClosedDealsRoute from "./dealersCloudClosedDeals.routes";
 import dealDeskPublicRoute from "./dealDeskPublic.routes";
 import dealStatusPublicRoute from "./dealStatusPublic.routes";
 import dealDeskTurnCarsPublicRoute from "./dealDeskTurnCarsPublic.routes";
@@ -334,6 +335,10 @@ const defaultRoutes = [
   {
     path: "/crm/deal-desk",
     route: dealDeskRoute,
+  },
+  {
+    path: "/crm/dealerscloud/closed-deals",
+    route: dealersCloudClosedDealsRoute,
   },
   // One Room: same rule, must stay ABOVE "/crm".
   {
