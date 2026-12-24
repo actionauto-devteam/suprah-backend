@@ -7,6 +7,7 @@ import AnalyticsAggregate from '../models/AnalyticsAggregate.model';
 import { UserBadge, BADGE_DEFINITIONS } from '../models/Badge.model';
 import CrmUser from '../models/CrmUser.model';
 import { ICrmUser } from '../models/CrmUser.model';
+import User from '../models/User.model';
 import Organization from '../models/Organization.model';
 import { rebuildRanks } from '../services/activityLogger.service';
 import { evaluateBadges } from '../services/badge.service';
@@ -18,8 +19,16 @@ import {
   requireLeaderboardAccess,
   listLeaderboardStaff,
   setLeaderboardAccess,
+  performanceLeaderboardAccess,
   LeaderboardViewer,
 } from '../services/leaderboardAccess.service';
+import { buildPerformanceLeaderboard } from '../services/leaderboard/performanceBoard.service';
+import {
+  parsePreferredLaneInput,
+  readPreferredLane,
+  resolveOpeningLane,
+  savePreferredLane,
+} from '../services/leaderboard/performancePreference';
 import {
   resolvePeriod,
   previousPeriod,
@@ -104,7 +113,7 @@ export const saveBoardSettingsHandler = asyncHandler(async (req: Request, res: E
   const actor: any = (req as any).crmUser || (req as any).user || {};
   const saved = await saveBoardSettings(
     viewer.orgId,
-    { columns: req.body?.columns, timezone: req.body?.timezone },
+    { columns: req.body?.columns, timezone: req.body?.timezone, scoringWeights: req.body?.scoringWeights },
     { id: viewer.id, kind: viewer.kind, name: String(actor.fullName || actor.name || actor.email || 'Admin') },
   );
   res.setHeader('Cache-Control', 'no-store');
@@ -121,6 +130,64 @@ export const getLocationsBoard = asyncHandler(async (req: Request, res: ExpressR
   const viewer = await viewerOf(req);
   res.setHeader('Cache-Control', 'no-store');
   res.json(new ApiResponse(200, await buildBoard(viewer.orgId, 'locations', req.query as any), 'Leaderboard locations'));
+});
+
+async function viewerLaneProfile(actor: ICrmUser, orgId: string): Promise<{ department: string | null; title: string | null }> {
+  const actorAny = actor as any;
+  let department = String(actorAny.department || actorAny.personalInfo?.department || '').trim() || null;
+  let title = String(actorAny.personalInfo?.jobTitle || actorAny.jobTitle || actorAny.title || '').trim() || null;
+  if (department && title) return { department, title };
+  try {
+    if (mongoose.isValidObjectId(String(actor._id))) {
+      const crm: any = await CrmUser.findOne({ _id: actor._id, organizationId: orgId }).select('department email').lean();
+      if (!department && crm?.department) department = String(crm.department).trim() || null;
+      const email = String(crm?.email || actor.email || '').trim();
+      if ((!department || !title) && email) {
+        const main: any = await User.findOne({ email, organizationId: orgId }).select('personalInfo').lean();
+        if (!department && main?.personalInfo?.department) department = String(main.personalInfo.department).trim() || null;
+        if (!title && main?.personalInfo?.jobTitle) title = String(main.personalInfo.jobTitle).trim() || null;
+      }
+    }
+  } catch {
+    return { department, title };
+  }
+  return { department, title };
+}
+
+export const getPerformanceLeaderboard = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const actor = requireCrmUser(req);
+  const viewer = await viewerOf(req);
+  const access = await performanceLeaderboardAccess(viewer);
+  const profile = await viewerLaneProfile(actor, viewer.orgId);
+  const preferredLane = await readPreferredLane(actor, viewer.orgId);
+  const payload = await buildPerformanceLeaderboard(
+    viewer.orgId,
+    req.query as any,
+    {
+      canViewBottom: access.canViewBottom,
+      canEditWeights: access.canEditWeights,
+      selfIds: [String(actor._id)],
+      selfEmail: String(actor.email || ''),
+      department: profile.department,
+      title: profile.title,
+      preferredLane,
+    },
+  );
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, payload, 'Performance leaderboard fetched'));
+});
+
+export const saveLeaderboardPreference = asyncHandler(async (req: Request, res: ExpressResponse) => {
+  const actor = requireCrmUser(req);
+  const viewer = await viewerOf(req);
+  const preferredLane = parsePreferredLaneInput(req.body?.defaultLane);
+  await savePreferredLane(actor, viewer.orgId, preferredLane);
+  const profile = await viewerLaneProfile(actor, viewer.orgId);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(new ApiResponse(200, {
+    preferredLane,
+    defaultLane: resolveOpeningLane(preferredLane, profile),
+  }, 'Leaderboard preference saved'));
 });
 
 export const requireAccess = asyncHandler(async (req: Request, _res: ExpressResponse, next: NextFunction) => {
@@ -517,6 +584,8 @@ export default {
   saveBoardSettingsHandler,
   getEmployeesBoard,
   getLocationsBoard,
+  getPerformanceLeaderboard,
+  saveLeaderboardPreference,
   getAccessStaff,
   saveAccess,
   getLeaderboard,

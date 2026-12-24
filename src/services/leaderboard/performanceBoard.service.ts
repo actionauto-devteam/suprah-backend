@@ -1,0 +1,1009 @@
+import mongoose from 'mongoose';
+import Appointment from '../../models/Appointment.model';
+import CrmLocation from '../../models/CrmLocation.model';
+import CrmUser from '../../models/CrmUser.model';
+import CustomerFeedback from '../../models/CustomerFeedback.model';
+import CustomerPurchase from '../../models/CustomerPurchase.model';
+import DealDeskDeal from '../../models/DealDeskDeal.model';
+import EmployeeShiftOverride from '../../models/EmployeeShiftOverride.model';
+import EmployeeShiftSchedule from '../../models/EmployeeShiftSchedule.model';
+import Lead from '../../models/lead.model';
+import TimeOffRequest from '../../models/TimeOffRequest.model';
+import User from '../../models/User.model';
+import Vehicle from '../../models/Vehicle.model';
+import WebChatMessage from '../../models/WebChatMessage.model';
+import { CallLog, CommunicationMessage } from '../../models/communication.model';
+import LeadHandlingEvent from '../../models/LeadHandlingEvent.model';
+import { LEAD_STATUS_CATEGORIES } from '../../constants/leadStatus';
+import { isGenuineDemoLead } from '../../constants/leadSource';
+import { COMPANY_TZ, addDaysToDateStr, isValidTimeZone, zoneDateStr, zoneDayRange } from '../../utils/companyTimezone';
+import { storeForLabel } from '../../utils/leadStore';
+import { normalizeLocationKey } from '../../utils/locationKey';
+import { ApiError } from '../../utils/ApiError';
+import { weekdayKeyForDate } from '../teamShifts/dates';
+import { getBoardSettings } from '../leaderboardBoard.service';
+import { eachDateInclusive, resolvePerformancePeriod } from './performancePeriod';
+import {
+  ALL_STORES,
+  FI_CLOSED_STAGES,
+  FI_STAGES,
+  ONLINE_STORE,
+  SPEED_TO_LEAD_MINUTES,
+  agedUnitBucket,
+  assignRanks,
+  avgOrNull,
+  bottomRows,
+  comparePerformanceRank,
+  compareSalesRank,
+  daysOnLotAt,
+  findBiggestClimber,
+  isEligibleForBottom,
+  isFinanceDepartment,
+  isFinanceTitle,
+  isOnlineDepartment,
+  isSalesDepartment,
+  lotStoreCodeForSale,
+  markLagging,
+  moneyOrNull,
+  redactPerformanceResponse,
+  reviewMentionsName,
+  roleLabelFor,
+  saleIsOnline,
+  scoreFinanceRep,
+  scoreSalesRep,
+  soldCreditSharesForLead,
+  topRows,
+} from './performanceScore';
+import { STANDINGS_NOTE, buildRuleMeta, mergeStoredScoringWeights } from './performanceWeights';
+import { PreferredLane, resolveOpeningLane } from './performancePreference';
+import {
+  LeaderboardRepRow,
+  LeaderboardRepStore,
+  PerformanceLane,
+  PerformanceLeaderboardResponse,
+  PerformanceStoreRow,
+  ResolvedPerformancePeriod,
+  TrackingStatus,
+} from './performanceTypes';
+import { EligibilityPerson, FinanceDealScoreInput, ReviewScoreInput, SalesScoreInput } from './performanceScore';
+
+const STAFF_ROLES = ['employee', 'admin', 'super_admin'];
+const SOLD_STATUSES = LEAD_STATUS_CATEGORIES.Sold;
+const NOT_APPOINTMENTS = ['event', 'task', 'reminder'];
+const UNWORKED_STATUSES = new Set(['New', 'Viewed']);
+const UNWORKED_AFTER_MS = 24 * 60 * 60 * 1000;
+
+interface PersonRecord {
+  key: string;
+  ids: string[];
+  name: string;
+  email: string;
+  avatar: string;
+  department: string | null;
+  title: string;
+  active: boolean;
+  assistant: boolean;
+  bot: boolean;
+  system: boolean;
+  offboarded: boolean;
+  suspendedByOffboard: boolean;
+  hireDate: Date | null;
+}
+
+interface PeopleIndex {
+  people: Map<string, PersonRecord>;
+  idToKey: Map<string, string>;
+}
+
+interface StoreRecord {
+  code: string;
+  name: string;
+  keys: string[];
+}
+
+const emailKey = (value: unknown): string => String(value || '').trim().toLowerCase();
+
+function orgVariants(orgId: string): any[] {
+  return mongoose.isValidObjectId(orgId) ? [orgId, new mongoose.Types.ObjectId(orgId)] : [orgId];
+}
+
+function inRange(date: Date, start: Date, end: Date): boolean {
+  return date >= start && date < end;
+}
+
+async function loadPeople(orgId: string): Promise<PeopleIndex> {
+  const orgObjectId = new mongoose.Types.ObjectId(orgId);
+  const [users, crmUsers] = await Promise.all([
+    User.find({ organizationId: orgObjectId, role: { $in: STAFF_ROLES } })
+      .select('name email avatar isActive suspendedByOffboard personalInfo.jobTitle personalInfo.department')
+      .lean(),
+    CrmUser.find({ organizationId: orgObjectId })
+      .select('fullName email avatar isActive isOffboarded department isAssistant isBot isSystem hireDate')
+      .lean(),
+  ]);
+  const people = new Map<string, PersonRecord>();
+  const idToKey = new Map<string, string>();
+  for (const user of users as any[]) {
+    const id = String(user._id);
+    const key = emailKey(user.email) || `user:${id}`;
+    idToKey.set(id, key);
+    people.set(key, {
+      key,
+      ids: [id],
+      name: String(user.name || user.email || 'Team member').trim(),
+      email: emailKey(user.email),
+      avatar: String(user.avatar || ''),
+      department: String(user.personalInfo?.department || '').trim() || null,
+      title: String(user.personalInfo?.jobTitle || '').trim(),
+      active: user.isActive !== false,
+      assistant: false,
+      bot: false,
+      system: false,
+      offboarded: false,
+      suspendedByOffboard: user.suspendedByOffboard === true,
+      hireDate: null,
+    });
+  }
+  for (const crm of crmUsers as any[]) {
+    const id = String(crm._id);
+    const key = emailKey(crm.email) || `crm:${id}`;
+    idToKey.set(id, key);
+    const existing = people.get(key);
+    const active = crm.isActive !== false && crm.isOffboarded !== true;
+    if (existing) {
+      existing.ids.push(id);
+      if (!existing.department) existing.department = String(crm.department || '').trim() || null;
+      if (!existing.avatar) existing.avatar = String(crm.avatar || '');
+      existing.active = existing.active && active;
+      existing.assistant = existing.assistant || crm.isAssistant === true;
+      existing.bot = existing.bot || crm.isBot === true;
+      existing.system = existing.system || crm.isSystem === true;
+      existing.offboarded = existing.offboarded || crm.isOffboarded === true;
+      existing.hireDate = crm.hireDate ? new Date(crm.hireDate) : existing.hireDate;
+      continue;
+    }
+    people.set(key, {
+      key,
+      ids: [id],
+      name: String(crm.fullName || crm.email || 'Team member').trim(),
+      email: emailKey(crm.email),
+      avatar: String(crm.avatar || ''),
+      department: String(crm.department || '').trim() || null,
+      title: '',
+      active,
+      assistant: crm.isAssistant === true,
+      bot: crm.isBot === true,
+      system: crm.isSystem === true,
+      offboarded: crm.isOffboarded === true,
+      suspendedByOffboard: false,
+      hireDate: crm.hireDate ? new Date(crm.hireDate) : null,
+    });
+  }
+  return { people, idToKey };
+}
+
+function personKey(index: PeopleIndex, id: unknown, email?: unknown): string | null {
+  const byId = index.idToKey.get(String(id || ''));
+  if (byId) return byId;
+  const byEmail = emailKey(email);
+  return byEmail && index.people.has(byEmail) ? byEmail : null;
+}
+
+async function loadStores(orgId: string): Promise<StoreRecord[]> {
+  const locations = await CrmLocation.find({ organizationId: String(orgId), status: 'active' })
+    .select('code name aliasKeys')
+    .sort({ name: 1, _id: 1 })
+    .lean();
+  return (locations as any[]).map((location) => ({
+    code: String(location.code || '').toLowerCase(),
+    name: String(location.name || '').trim(),
+    keys: Array.from(new Set([
+      normalizeLocationKey(location.name),
+      normalizeLocationKey(location.code),
+      ...((location.aliasKeys || []) as string[]),
+    ].filter(Boolean))),
+  }));
+}
+
+function storeCodeForLabel(stores: StoreRecord[], label: unknown): string | null {
+  const name = storeForLabel(stores.map((store) => ({ name: store.name, keys: store.keys })), label);
+  return name ? stores.find((store) => store.name === name)?.code || null : null;
+}
+
+function parseLane(value: unknown): PerformanceLane {
+  const lane = String(value || 'sales');
+  if (lane !== 'sales' && lane !== 'finance') throw new ApiError(400, 'lane must be sales or finance');
+  return lane;
+}
+
+function parseStoreFilter(value: unknown, stores: StoreRecord[]): string {
+  const raw = String(value || 'all').trim().toLowerCase();
+  if (!raw || raw === 'all') return 'all';
+  if (raw === 'online') return 'online';
+  if (stores.some((store) => store.code === raw)) return raw;
+  throw new ApiError(400, 'Unknown store filter');
+}
+
+function previousPeriod(period: ResolvedPerformancePeriod): { start: Date; end: Date; from: string; to: string } {
+  let from: string;
+  let to: string;
+  if (period.key === 'last_pay_period') {
+    if (period.from.slice(8, 10) === '01') {
+      to = addDaysToDateStr(period.from, -1);
+      from = `${to.slice(0, 8)}16`;
+    } else {
+      from = `${period.from.slice(0, 8)}01`;
+      to = `${period.from.slice(0, 8)}15`;
+    }
+  } else {
+    to = addDaysToDateStr(period.from, -1);
+    from = addDaysToDateStr(to, -(period.days - 1));
+  }
+  return {
+    from,
+    to,
+    start: zoneDayRange(from, period.timezone).start,
+    end: zoneDayRange(to, period.timezone).end,
+  };
+}
+
+async function scheduledDaysByPerson(
+  orgId: string,
+  index: PeopleIndex,
+  period: ResolvedPerformancePeriod,
+  dataNotes: string[],
+): Promise<Map<string, { days: number | null; roleHasScheduleData: boolean }>> {
+  const orgObjectId = new mongoose.Types.ObjectId(orgId);
+  const [schedules, overrides, timeOff] = await Promise.all([
+    EmployeeShiftSchedule.find({ dealershipId: orgObjectId }).select('userId weeklyPattern').lean(),
+    EmployeeShiftOverride.find({ dealershipId: orgObjectId, date: { $gte: period.from, $lte: period.to } }).select('userId date status').lean(),
+    TimeOffRequest.find({ dealershipId: orgObjectId, status: 'approved', startDate: { $lte: period.to }, endDate: { $gte: period.from } })
+      .select('employeeUserId startDate endDate')
+      .lean(),
+  ]);
+  const result = new Map<string, { days: number | null; roleHasScheduleData: boolean }>();
+  if (!(schedules as any[]).length) {
+    dataNotes.push('No shift schedules are stored for this dealership, so zero-shift exclusions are paused.');
+    for (const person of index.people.values()) result.set(person.key, { days: null, roleHasScheduleData: false });
+    return result;
+  }
+
+  const scheduleByUser = new Map((schedules as any[]).map((row) => [String(row.userId), row.weeklyPattern || {}]));
+  const overrideByUserDate = new Map((overrides as any[]).map((row) => [`${row.userId}:${row.date}`, row.status]));
+  const dates = eachDateInclusive(period.from, period.to);
+  const departmentsWithSchedules = new Set<string>();
+  for (const person of index.people.values()) {
+    if (person.ids.some((id) => scheduleByUser.has(id))) {
+      departmentsWithSchedules.add(String(person.department || '').toLowerCase() || '_none');
+    }
+  }
+
+  for (const person of index.people.values()) {
+    const scheduleId = person.ids.find((id) => scheduleByUser.has(id));
+    const roleKey = String(person.department || '').toLowerCase() || '_none';
+    const roleHasScheduleData = departmentsWithSchedules.has(roleKey);
+    if (!scheduleId) {
+      result.set(person.key, { days: null, roleHasScheduleData: false });
+      if (roleHasScheduleData) {
+        dataNotes.push(`${person.name} has no personal shift schedule; zero-shift exclusion failed open for that person.`);
+      }
+      continue;
+    }
+    const pattern = scheduleByUser.get(scheduleId) || {};
+    let days = 0;
+    for (const date of dates) {
+      const off = (timeOff as any[]).some((row) => String(row.employeeUserId) === scheduleId && row.startDate <= date && row.endDate >= date);
+      if (off) continue;
+      const override = overrideByUserDate.get(`${scheduleId}:${date}`);
+      const weekday = weekdayKeyForDate(date);
+      const status = override || pattern?.[weekday]?.status;
+      if (status === 'on_shift') days += 1;
+    }
+    result.set(person.key, { days, roleHasScheduleData: true });
+  }
+  return result;
+}
+
+function emptySalesInput(): SalesScoreInput {
+  return {
+    inStoreCredits: [],
+    onlineApptSet: 0,
+    onlineApptSold: 0,
+    speedToLeadUnder10Min: 0,
+    apptShow: 0,
+    doubleConfirmAppt: 0,
+    agedUnit60To89: 0,
+    agedUnit90Plus: 0,
+    reviews: [],
+    hustleByDay: {},
+    carUnwinds: 0,
+    unworkedLeads: 0,
+    tracking: {},
+  };
+}
+
+function addHustle(input: SalesScoreInput, day: string, field: 'calls' | 'texts' | 'conversions', amount = 1) {
+  if (!input.hustleByDay[day]) input.hustleByDay[day] = { calls: 0, texts: 0, conversions: 0 };
+  input.hustleByDay[day][field] += amount;
+}
+
+function addStore(map: Map<string, LeaderboardRepStore>, code: string, label: string, units: number, revenue: number | null) {
+  const current = map.get(code) || { code, label, units: 0, revenue: null };
+  current.units += units;
+  if (revenue != null) current.revenue = (current.revenue || 0) + revenue;
+  map.set(code, current);
+}
+
+interface BuiltLane {
+  rows: LeaderboardRepRow[];
+  stores: PerformanceStoreRow[];
+  totals: PerformanceLeaderboardResponse['totals'];
+  eligibleKeys: Set<string>;
+}
+
+async function buildSalesLane(
+  orgId: string,
+  period: ResolvedPerformancePeriod,
+  storeFilter: string,
+  index: PeopleIndex,
+  stores: StoreRecord[],
+  weights: ReturnType<typeof mergeStoredScoringWeights>,
+  dataNotes: string[],
+): Promise<BuiltLane> {
+  const orgObjectId = new mongoose.Types.ObjectId(orgId);
+  const orgIds = orgVariants(orgId);
+  const range = { $gte: period.start, $lt: period.end };
+  const salesInputs = new Map<string, SalesScoreInput>();
+  const storeBuckets = new Map<string, { units: number; dealCount: number; revenues: number[]; backends: number[] }>();
+  const ensure = (key: string) => {
+    if (!salesInputs.has(key)) salesInputs.set(key, emptySalesInput());
+    return salesInputs.get(key)!;
+  };
+  const bumpStore = (code: string, revenue: number | null, backend: number | null) => {
+    const current = storeBuckets.get(code) || { units: 0, dealCount: 0, revenues: [], backends: [] };
+    current.units += 1;
+    current.dealCount += 1;
+    if (revenue != null) current.revenues.push(revenue);
+    if (backend != null) current.backends.push(backend);
+    storeBuckets.set(code, current);
+  };
+
+  const [soldLeads, unwindLeads, appointments, texts, chats, emails, calls, purchases, deals, feedback, assignedLeads] = await Promise.all([
+    Lead.find({
+      organizationId: orgObjectId,
+      statusHistory: { $elemMatch: { to: { $in: SOLD_STATUSES }, changedAt: range } },
+    }).select('status source phone location assignedTo splitRep onlineRep soldCredit combinedInto statusHistory vehicleId vehicle').lean(),
+    Lead.find({
+      organizationId: orgObjectId,
+      statusHistory: { $elemMatch: { from: { $in: SOLD_STATUSES }, changedAt: range } },
+    }).select('status source phone assignedTo splitRep onlineRep soldCredit statusHistory').lean(),
+    Appointment.find({
+      organizationId: { $in: orgIds.map(String) },
+      entryType: { $nin: NOT_APPOINTMENTS },
+      $or: [{ createdAt: range }, { startTime: range }],
+    }).select('salesperson createdBy createdAt startTime status leadId confirmationRequestedAt confirmedReplyAt location storeCode').lean(),
+    CommunicationMessage.find({ orgId: { $in: orgIds }, direction: 'outbound', createdAt: range, status: { $ne: 'failed' } })
+      .select('sentBy createdAt leadId').lean(),
+    WebChatMessage.find({ organizationId: { $in: orgIds.map(String) }, direction: 'outbound', createdAt: range })
+      .select('sentBy createdAt leadId').lean(),
+    LeadHandlingEvent.find({ organizationId: orgId, action: 'email_sent', at: range }).select('actor at leadId').lean(),
+    CallLog.find({ orgId: { $in: orgIds }, createdAt: range }).select('direction placedBy answeredBy answeredAt createdAt leadId').lean(),
+    CustomerPurchase.find({ organizationId: { $in: orgIds.map(String) }, soldAt: range }).select('leadId salePrice vehicle').lean(),
+    DealDeskDeal.find({ organizationId: orgObjectId, 'customer.leadId': { $exists: true } })
+      .select('customer.leadId fourSquare.salePrice fourSquare.backendProducts vehicle.vin vehicle.stockNumber').lean(),
+    CustomerFeedback.find({ organizationId: orgId, status: 'answered', answeredAt: range, rating: { $ne: null } })
+      .select('leadId appointmentId rating comment').lean(),
+    Lead.find({
+      organizationId: orgObjectId,
+      createdAt: range,
+      assignedTo: { $exists: true, $ne: null },
+      status: { $in: [...UNWORKED_STATUSES] },
+      'combinedInto.leadId': { $exists: false },
+    }).select('assignedTo createdAt status source phone').lean(),
+  ]);
+
+  const purchaseByLead = new Map((purchases as any[]).filter((row) => row.leadId).map((row) => [String(row.leadId), row]));
+  const dealByLead = new Map((deals as any[]).filter((row) => row.customer?.leadId).map((row) => [String(row.customer.leadId), row]));
+  const vehicleIds = (soldLeads as any[]).map((lead) => lead.vehicleId).filter(Boolean);
+  const vehicles = vehicleIds.length
+    ? await Vehicle.find({ _id: { $in: vehicleIds } }).select('daysOnLot dateAdded').lean()
+    : [];
+  const vehicleById = new Map((vehicles as any[]).map((row) => [String(row._id), row]));
+
+  let dealDeskLinkedCount = 0;
+  let missingAged = 0;
+  const personStores = new Map<string, Map<string, LeaderboardRepStore>>();
+  const personRevenue = new Map<string, number[]>();
+  const personUnits = new Map<string, number>();
+  const personDeals = new Map<string, number>();
+
+  for (const lead of soldLeads as any[]) {
+    if (lead.combinedInto?.leadId || !SOLD_STATUSES.includes(String(lead.status || ''))) continue;
+    if (isGenuineDemoLead(lead.source, lead.phone)) continue;
+    const firstSold = (lead.statusHistory || [])
+      .filter((entry: any) => SOLD_STATUSES.includes(entry?.to) && entry?.changedAt)
+      .sort((a: any, b: any) => new Date(a.changedAt).getTime() - new Date(b.changedAt).getTime())[0];
+    if (!firstSold) continue;
+    const soldAt = new Date(firstSold.changedAt);
+    if (!inRange(soldAt, period.start, period.end)) continue;
+
+    const shares = soldCreditSharesForLead(lead);
+    const sellerDepartments = shares.map((share) => index.people.get(personKey(index, share.userId) || '')?.department);
+    const online = saleIsOnline({ onlineRep: lead.onlineRep, sellerDepartments });
+    const locationCode = storeCodeForLabel(stores, lead.location);
+    const storeCode = lotStoreCodeForSale({ online, locationStoreCode: locationCode });
+    if (storeFilter !== 'all' && storeCode !== storeFilter) continue;
+
+    const deal = dealByLead.get(String(lead._id));
+    const purchase = purchaseByLead.get(String(lead._id));
+    const revenue = typeof deal?.fourSquare?.salePrice === 'number' ? deal.fourSquare.salePrice
+      : typeof purchase?.salePrice === 'number' ? purchase.salePrice : null;
+    const backend = typeof deal?.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null;
+    if (deal) dealDeskLinkedCount += 1;
+    bumpStore(storeCode, revenue, backend);
+
+    const vehicle = lead.vehicleId ? vehicleById.get(String(lead.vehicleId)) : null;
+    const days = daysOnLotAt({ daysOnLot: vehicle?.daysOnLot, dateAdded: vehicle?.dateAdded, soldAt });
+    const aged = agedUnitBucket(days);
+    if (days == null) missingAged += 1;
+
+    const storeLabel = storeCode === 'online' ? ONLINE_STORE.label : stores.find((store) => store.code === storeCode)?.name || storeCode;
+    for (const share of shares) {
+      const key = personKey(index, share.userId);
+      if (!key) continue;
+      const input = ensure(key);
+      const person = index.people.get(key);
+      if (online && lead.onlineRep && personKey(index, lead.onlineRep) === key) {
+        input.onlineApptSold += share.credit;
+      } else {
+        input.inStoreCredits.push(share.credit);
+      }
+      if (aged === '60to89') input.agedUnit60To89 += share.credit;
+      if (aged === '90plus') input.agedUnit90Plus += share.credit;
+      addHustle(input, zoneDateStr(soldAt, period.timezone), 'conversions', share.credit);
+      personUnits.set(key, (personUnits.get(key) || 0) + share.credit);
+      personDeals.set(key, (personDeals.get(key) || 0) + 1);
+      if (revenue != null) {
+        if (!personRevenue.has(key)) personRevenue.set(key, []);
+        personRevenue.get(key)!.push(revenue * share.credit);
+      }
+      if (!personStores.has(key)) personStores.set(key, new Map());
+      addStore(personStores.get(key)!, storeCode, storeLabel, share.credit, revenue == null ? null : revenue * share.credit);
+      void person;
+    }
+
+    const onlineKey = lead.onlineRep ? personKey(index, lead.onlineRep) : null;
+    if (onlineKey && !shares.some((share) => personKey(index, share.userId) === onlineKey)) {
+      const input = ensure(onlineKey);
+      input.onlineApptSold += 1;
+      addHustle(input, zoneDateStr(soldAt, period.timezone), 'conversions', 1);
+      personUnits.set(onlineKey, (personUnits.get(onlineKey) || 0) + 1);
+      personDeals.set(onlineKey, (personDeals.get(onlineKey) || 0) + 1);
+    }
+  }
+
+  for (const lead of unwindLeads as any[]) {
+    const leftSold = (lead.statusHistory || []).some((entry: any) =>
+      SOLD_STATUSES.includes(entry?.from) && !SOLD_STATUSES.includes(entry?.to) && entry?.changedAt && inRange(new Date(entry.changedAt), period.start, period.end),
+    );
+    if (!leftSold) continue;
+    for (const share of soldCreditSharesForLead(lead)) {
+      const key = personKey(index, share.userId);
+      if (key) ensure(key).carUnwinds += share.credit;
+    }
+  }
+
+  const appointmentById = new Map((appointments as any[]).map((row) => [String(row._id), row]));
+  for (const appointment of appointments as any[]) {
+    const key = (appointment.salesperson?.crmUserId && personKey(index, appointment.salesperson.crmUserId))
+      || (appointment.salesperson?.userId && personKey(index, appointment.salesperson.userId))
+      || personKey(index, appointment.createdBy);
+    if (!key) continue;
+    const person = index.people.get(key);
+    const online = isOnlineDepartment(person?.department);
+    const locationCode = appointment.storeCode || storeCodeForLabel(stores, appointment.location);
+    const code = online ? ONLINE_STORE.code : (locationCode || 'unknown');
+    if (storeFilter !== 'all' && code !== storeFilter && !(storeFilter === 'online' && online)) continue;
+    const input = ensure(key);
+    const createdAt = new Date(appointment.createdAt);
+    if (inRange(createdAt, period.start, period.end) && appointment.status !== 'cancelled') {
+      if (online) input.onlineApptSet += 1;
+    }
+    if (appointment.status === 'completed' && appointment.startTime && inRange(new Date(appointment.startTime), period.start, period.end)) {
+      input.apptShow += 1;
+    }
+    if (appointment.confirmationRequestedAt && appointment.confirmedReplyAt && inRange(new Date(appointment.confirmedReplyAt), period.start, period.end)) {
+      input.doubleConfirmAppt += 1;
+    }
+  }
+
+  const firstTouch = new Map<string, { at: Date; key: string }>();
+  const noteTouch = (leadId: unknown, at: Date, key: string | null) => {
+    if (!leadId || !key) return;
+    const id = String(leadId);
+    const current = firstTouch.get(id);
+    if (!current || at < current.at) firstTouch.set(id, { at, key });
+  };
+
+  for (const text of texts as any[]) {
+    const key = personKey(index, text.sentBy?.userId, text.sentBy?.email);
+    if (!key) continue;
+    const at = new Date(text.createdAt);
+    ensure(key);
+    addHustle(salesInputs.get(key)!, zoneDateStr(at, period.timezone), 'texts');
+    noteTouch(text.leadId, at, key);
+  }
+  for (const chat of chats as any[]) {
+    const key = personKey(index, chat.sentBy?.userId);
+    if (!key) continue;
+    const at = new Date(chat.createdAt);
+    addHustle(ensure(key), zoneDateStr(at, period.timezone), 'texts');
+    noteTouch(chat.leadId, at, key);
+  }
+  for (const email of emails as any[]) {
+    const key = personKey(index, email.actor?.userId);
+    if (!key) continue;
+    const at = new Date(email.at);
+    addHustle(ensure(key), zoneDateStr(at, period.timezone), 'texts');
+    noteTouch(email.leadId, at, key);
+  }
+  for (const call of calls as any[]) {
+    const key = call.direction === 'outbound'
+      ? personKey(index, call.placedBy?.userId, call.placedBy?.email)
+      : call.answeredAt ? personKey(index, call.answeredBy?.userId, call.answeredBy?.email) : null;
+    if (!key) continue;
+    const at = new Date(call.createdAt);
+    addHustle(ensure(key), zoneDateStr(at, period.timezone), 'calls');
+    noteTouch(call.leadId, at, key);
+  }
+
+  const touchedLeadIds = Array.from(firstTouch.keys());
+  const touchedLeads = touchedLeadIds.length
+    ? await Lead.find({ _id: { $in: touchedLeadIds }, organizationId: orgObjectId }).select('createdAt assignedTo').lean()
+    : [];
+  for (const lead of touchedLeads as any[]) {
+    const touch = firstTouch.get(String(lead._id));
+    if (!touch) continue;
+    const minutes = (touch.at.getTime() - new Date(lead.createdAt).getTime()) / 60000;
+    if (minutes >= 0 && minutes < SPEED_TO_LEAD_MINUTES) ensure(touch.key).speedToLeadUnder10Min += 1;
+  }
+
+  const contactedLeadIds = new Set(touchedLeadIds);
+  for (const appointment of appointments as any[]) if (appointment.leadId) contactedLeadIds.add(String(appointment.leadId));
+  const now = new Date();
+  for (const lead of assignedLeads as any[]) {
+    if (isGenuineDemoLead(lead.source, lead.phone)) continue;
+    if (!UNWORKED_STATUSES.has(String(lead.status || ''))) continue;
+    if (contactedLeadIds.has(String(lead._id))) continue;
+    if (now.getTime() - new Date(lead.createdAt).getTime() < UNWORKED_AFTER_MS) continue;
+    const key = personKey(index, lead.assignedTo);
+    if (key) ensure(key).unworkedLeads += 1;
+  }
+
+  for (const review of feedback as any[]) {
+    const appointment = review.appointmentId ? appointmentById.get(String(review.appointmentId)) : null;
+    const key = (appointment?.salesperson?.crmUserId && personKey(index, appointment.salesperson.crmUserId))
+      || (appointment?.salesperson?.userId && personKey(index, appointment.salesperson.userId))
+      || null;
+    if (!key) continue;
+    const person = index.people.get(key);
+    ensure(key).reviews.push({
+      rating: Number(review.rating),
+      named: reviewMentionsName(review.comment, person?.name || ''),
+    });
+  }
+
+  if (missingAged) dataNotes.push(`${missingAged} sold unit(s) had no days-on-lot or dateAdded, so aged-unit points were left at 0 for those deals.`);
+  dataNotes.push('Car unwind is counted only when a lead leaves the sold group after previously entering it. No dedicated unwind flag exists.');
+  dataNotes.push('Named review bonuses use CustomerFeedback comments that mention the rep name. Dealership Google/Yelp reviews are not linked to a salesperson.');
+  dataNotes.push('Unworked-lead penalties apply only to assigned New/Viewed leads older than 24 hours with no call, text, email, chat, or appointment.');
+
+  const tracking: Partial<Record<string, TrackingStatus>> = {
+    agedUnit60To89: missingAged ? 'live' : 'live',
+    carUnwind: 'live',
+    unworkedLeadPenalty: 'live',
+  };
+
+  const roster = Array.from(index.people.values()).filter((person) => {
+    if (person.assistant || person.bot || person.system) return false;
+    if (storeFilter === 'online') return isOnlineDepartment(person.department) || salesInputs.has(person.key);
+    if (storeFilter !== 'all' && isOnlineDepartment(person.department) && !salesInputs.has(person.key)) return false;
+    return isSalesDepartment(person.department) || salesInputs.has(person.key) || personUnits.has(person.key);
+  });
+
+  const rows: LeaderboardRepRow[] = roster.map((person) => {
+    const input = salesInputs.get(person.key) || emptySalesInput();
+    input.tracking = tracking;
+    const scored = scoreSalesRep(input, weights.sales);
+    const revenue = moneyOrNull(personRevenue.get(person.key) || []);
+    const units = personUnits.get(person.key) || 0;
+    return {
+      personKey: person.key,
+      name: person.name,
+      avatarUrl: person.avatar || null,
+      roleLabel: roleLabelFor('sales', person.department, isOnlineDepartment(person.department)),
+      department: person.department,
+      stores: Array.from((personStores.get(person.key) || new Map()).values()),
+      primaryMetric: units,
+      units,
+      rawDeals: personDeals.get(person.key) || 0,
+      revenue,
+      backendTotal: null,
+      avgBackendPerDeal: null,
+      salesRank: 0,
+      performanceRank: 0,
+      score: scored.score,
+      isLagging: false,
+      breakdown: scored.breakdown,
+    };
+  });
+
+  const storeRows: PerformanceStoreRow[] = [
+    ...stores.map((store) => {
+      const bucket = storeBuckets.get(store.code);
+      const revenue = moneyOrNull(bucket?.revenues || []);
+      const backendTotal = moneyOrNull(bucket?.backends || []);
+      return {
+        code: store.code,
+        label: store.name,
+        units: bucket?.units || 0,
+        dealCount: bucket?.dealCount || 0,
+        revenue,
+        backendTotal,
+        avgBackendPerDeal: avgOrNull(backendTotal, bucket?.dealCount || 0),
+      };
+    }),
+    (() => {
+      const bucket = storeBuckets.get(ONLINE_STORE.code);
+      const revenue = moneyOrNull(bucket?.revenues || []);
+      const backendTotal = moneyOrNull(bucket?.backends || []);
+      return {
+        code: ONLINE_STORE.code,
+        label: ONLINE_STORE.label,
+        units: bucket?.units || 0,
+        dealCount: bucket?.dealCount || 0,
+        revenue,
+        backendTotal,
+        avgBackendPerDeal: avgOrNull(backendTotal, bucket?.dealCount || 0),
+      };
+    })(),
+  ];
+
+  const visibleStores = storeFilter === 'all' ? storeRows : storeRows.filter((store) => store.code === storeFilter);
+  const totalsRevenue = moneyOrNull(visibleStores.map((store) => store.revenue));
+  const totalsBackend = moneyOrNull(visibleStores.map((store) => store.backendTotal));
+  const units = visibleStores.reduce((sum, store) => sum + store.units, 0);
+  return {
+    rows,
+    stores: [{ code: ALL_STORES.code, label: ALL_STORES.label, units, dealCount: units, revenue: totalsRevenue, backendTotal: totalsBackend, avgBackendPerDeal: avgOrNull(totalsBackend, units) }, ...storeRows],
+    totals: {
+      units,
+      revenue: totalsRevenue,
+      backendTotal: totalsBackend,
+      avgBackendPerDeal: avgOrNull(totalsBackend, units),
+      activeRepCount: rows.filter((row) => index.people.get(row.personKey)?.active).length,
+      dealDeskLinkedCount,
+      dataNotes,
+    },
+    eligibleKeys: new Set(),
+  };
+}
+
+function dealClosedInPeriod(deal: any, period: ResolvedPerformancePeriod): boolean {
+  const signedAt = deal.timestamps?.signedAt ? new Date(deal.timestamps.signedAt) : null;
+  const fundedAt = deal.timestamps?.fundedAt ? new Date(deal.timestamps.fundedAt) : null;
+  if (signedAt && inRange(signedAt, period.start, period.end)) return true;
+  if (fundedAt && inRange(fundedAt, period.start, period.end)) return true;
+  if (FI_CLOSED_STAGES.includes(deal.stage) && deal.stageEnteredAt && inRange(new Date(deal.stageEnteredAt), period.start, period.end)) return true;
+  return false;
+}
+
+function dealTouchedInPeriod(deal: any, period: ResolvedPerformancePeriod): boolean {
+  if (dealClosedInPeriod(deal, period)) return true;
+  if (deal.stageEnteredAt && inRange(new Date(deal.stageEnteredAt), period.start, period.end) && FI_STAGES.includes(deal.stage)) return true;
+  return (deal.stageHistory || []).some((entry: any) => entry?.enteredAt && inRange(new Date(entry.enteredAt), period.start, period.end) && FI_STAGES.includes(entry.stage));
+}
+
+function readyForFiAt(deal: any): Date | null {
+  const entry = (deal.stageHistory || []).find((row: any) => row?.stage === 'ready_for_fi' && row?.enteredAt);
+  return entry?.enteredAt ? new Date(entry.enteredAt) : null;
+}
+
+function isOutOfState(deal: any): boolean {
+  if (deal.worksheet?.outOfState === true) return true;
+  const state = String(deal.customer?.address?.state || '').trim().toUpperCase();
+  return Boolean(state && state !== 'UT' && state !== 'UTAH');
+}
+
+async function buildFinanceLane(
+  orgId: string,
+  period: ResolvedPerformancePeriod,
+  storeFilter: string,
+  index: PeopleIndex,
+  stores: StoreRecord[],
+  weights: ReturnType<typeof mergeStoredScoringWeights>,
+  dataNotes: string[],
+): Promise<BuiltLane> {
+  const orgObjectId = new mongoose.Types.ObjectId(orgId);
+  const deals = await DealDeskDeal.find({
+    organizationId: orgObjectId,
+    stage: { $in: [...FI_STAGES, 'cancelled'] },
+  }).select('stage stageEnteredAt stageHistory financeManager salesperson fourSquare customer worksheet vehicle timestamps dead').lean();
+
+  const feedback = await CustomerFeedback.find({
+    organizationId: orgId,
+    status: 'answered',
+    answeredAt: { $gte: period.start, $lt: period.end },
+    rating: { $ne: null },
+  }).select('leadId appointmentId rating comment').lean();
+
+  const appointments = await Appointment.find({
+    organizationId: { $in: orgVariants(orgId).map(String) },
+    _id: { $in: (feedback as any[]).map((row) => row.appointmentId).filter(Boolean) },
+  }).select('salesperson').lean();
+  const appointmentById = new Map((appointments as any[]).map((row) => [String(row._id), row]));
+
+  const financeInputs = new Map<string, { deals: FinanceDealScoreInput[]; touched: number; reviews: ReviewScoreInput[]; stores: Map<string, LeaderboardRepStore>; revenues: number[]; backends: number[] }>();
+  const ensure = (key: string) => {
+    if (!financeInputs.has(key)) {
+      financeInputs.set(key, { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [] });
+    }
+    return financeInputs.get(key)!;
+  };
+
+  const storeBuckets = new Map<string, { units: number; dealCount: number; revenues: number[]; backends: number[] }>();
+  let missingTurn = 0;
+  let dealDeskLinkedCount = 0;
+
+  for (const deal of deals as any[]) {
+    if (!dealTouchedInPeriod(deal, period) && deal.stage !== 'cancelled') continue;
+    const fmKey = deal.financeManager?.id ? personKey(index, deal.financeManager.id) : null;
+    if (!fmKey) continue;
+    const storeCode = storeCodeForLabel(stores, deal.vehicle?.dealerCity) || 'unknown';
+    if (storeFilter !== 'all' && storeFilter !== 'online' && storeCode !== storeFilter) continue;
+    if (storeFilter === 'online') continue;
+
+    const closed = dealClosedInPeriod(deal, period);
+    const signedAt = deal.timestamps?.signedAt ? new Date(deal.timestamps.signedAt) : (closed && deal.stageEnteredAt ? new Date(deal.stageEnteredAt) : null);
+    const readyAt = readyForFiAt(deal);
+    if (closed && (!readyAt || !deal.timestamps?.signedAt)) missingTurn += 1;
+    const unwound = deal.stage === 'cancelled' && (deal.timestamps?.signedAt || deal.timestamps?.fundedAt);
+    const input = ensure(fmKey);
+    input.touched += 1;
+    input.deals.push({
+      closed,
+      purchaseType: deal.fourSquare?.purchaseType || null,
+      backendProducts: typeof deal.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null,
+      outOfState: isOutOfState(deal),
+      readyForFiAt: readyAt,
+      signedAt,
+      unwound: Boolean(unwound),
+    });
+    if (closed) {
+      dealDeskLinkedCount += 1;
+      const revenue = typeof deal.fourSquare?.salePrice === 'number' ? deal.fourSquare.salePrice : null;
+      const backend = typeof deal.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null;
+      if (revenue != null) input.revenues.push(revenue);
+      if (backend != null) input.backends.push(backend);
+      const label = stores.find((store) => store.code === storeCode)?.name || storeCode;
+      addStore(input.stores, storeCode, label, 1, revenue);
+      const bucket = storeBuckets.get(storeCode) || { units: 0, dealCount: 0, revenues: [], backends: [] };
+      bucket.units += 1;
+      bucket.dealCount += 1;
+      if (revenue != null) bucket.revenues.push(revenue);
+      if (backend != null) bucket.backends.push(backend);
+      storeBuckets.set(storeCode, bucket);
+    }
+  }
+
+  for (const review of feedback as any[]) {
+    const appointment = review.appointmentId ? appointmentById.get(String(review.appointmentId)) : null;
+    const key = (appointment?.salesperson?.crmUserId && personKey(index, appointment.salesperson.crmUserId))
+      || (appointment?.salesperson?.userId && personKey(index, appointment.salesperson.userId))
+      || null;
+    if (!key || !financeInputs.has(key)) continue;
+    const person = index.people.get(key);
+    financeInputs.get(key)!.reviews.push({
+      rating: Number(review.rating),
+      named: reviewMentionsName(review.comment, person?.name || ''),
+    });
+  }
+
+  if (missingTurn) dataNotes.push(`${missingTurn} signed/funded deal(s) were missing ready_for_fi or signedAt, so fast-turnaround stayed unavailable for those deals.`);
+  dataNotes.push('Deal Desk Penalties are paused by default, matching the F&I playbook.');
+  dataNotes.push('We Owe and hire/retain 60+ days are not stored as Deal Desk events, so those lines stay unavailable or manual.');
+  dataNotes.push('Front-end discount is paused and also lacks a reliable sold-discount amount.');
+
+  const roster = Array.from(index.people.values()).filter((person) => {
+    if (person.assistant || person.bot || person.system) return false;
+    return financeInputs.has(person.key)
+      || isFinanceDepartment(person.department)
+      || isFinanceTitle(person.title);
+  });
+
+  const rows: LeaderboardRepRow[] = roster.map((person) => {
+    const input = financeInputs.get(person.key) || { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [] };
+    const scored = scoreFinanceRep({
+      deals: input.deals,
+      fiDealsTouched: input.touched,
+      reviews: input.reviews,
+      hireAndRetain: 0,
+      tracking: {},
+    }, weights.finance, weights.dealDeskPenaltiesPaused);
+    const closedCount = input.deals.filter((deal) => deal.closed).length;
+    const revenue = moneyOrNull(input.revenues);
+    const backendTotal = moneyOrNull(input.backends);
+    return {
+      personKey: person.key,
+      name: person.name,
+      avatarUrl: person.avatar || null,
+      roleLabel: 'Finance',
+      department: person.department,
+      stores: Array.from(input.stores.values()),
+      primaryMetric: closedCount,
+      units: closedCount,
+      rawDeals: input.deals.length,
+      revenue,
+      backendTotal,
+      avgBackendPerDeal: avgOrNull(backendTotal, closedCount),
+      salesRank: 0,
+      performanceRank: 0,
+      score: scored.score,
+      isLagging: false,
+      breakdown: scored.breakdown,
+    };
+  });
+
+  const storeRows: PerformanceStoreRow[] = stores.map((store) => {
+    const bucket = storeBuckets.get(store.code);
+    const revenue = moneyOrNull(bucket?.revenues || []);
+    const backendTotal = moneyOrNull(bucket?.backends || []);
+    return {
+      code: store.code,
+      label: store.name,
+      units: bucket?.units || 0,
+      dealCount: bucket?.dealCount || 0,
+      revenue,
+      backendTotal,
+      avgBackendPerDeal: avgOrNull(backendTotal, bucket?.dealCount || 0),
+    };
+  });
+  const visibleStores = storeFilter === 'all' || storeFilter === 'online' ? storeRows : storeRows.filter((store) => store.code === storeFilter);
+  const units = visibleStores.reduce((sum, store) => sum + store.units, 0);
+  const totalsRevenue = moneyOrNull(visibleStores.map((store) => store.revenue));
+  const totalsBackend = moneyOrNull(visibleStores.map((store) => store.backendTotal));
+  return {
+    rows,
+    stores: [{
+      code: ALL_STORES.code,
+      label: ALL_STORES.label,
+      units,
+      dealCount: units,
+      revenue: totalsRevenue,
+      backendTotal: totalsBackend,
+      avgBackendPerDeal: avgOrNull(totalsBackend, units),
+    }, ...storeRows],
+    totals: {
+      units,
+      revenue: totalsRevenue,
+      backendTotal: totalsBackend,
+      avgBackendPerDeal: avgOrNull(totalsBackend, units),
+      activeRepCount: rows.filter((row) => index.people.get(row.personKey)?.active).length,
+      dealDeskLinkedCount,
+      dataNotes,
+    },
+    eligibleKeys: new Set(),
+  };
+}
+
+async function assembleLane(
+  orgId: string,
+  lane: PerformanceLane,
+  period: ResolvedPerformancePeriod,
+  storeFilter: string,
+  index: PeopleIndex,
+  stores: StoreRecord[],
+  weights: ReturnType<typeof mergeStoredScoringWeights>,
+  dataNotes: string[],
+): Promise<{ ranked: LeaderboardRepRow[]; built: BuiltLane; eligibleKeys: Set<string> }> {
+  const built = lane === 'finance'
+    ? await buildFinanceLane(orgId, period, storeFilter, index, stores, weights, dataNotes)
+    : await buildSalesLane(orgId, period, storeFilter, index, stores, weights, dataNotes);
+  const shifts = await scheduledDaysByPerson(orgId, index, period, dataNotes);
+  const eligibleKeys = new Set<string>();
+  for (const row of built.rows) {
+    const person = index.people.get(row.personKey);
+    if (!person) continue;
+    const shift = shifts.get(person.key) || { days: null, roleHasScheduleData: false };
+    const eligibility: EligibilityPerson = {
+      personKey: person.key,
+      assistant: person.assistant,
+      bot: person.bot,
+      system: person.system,
+      active: person.active,
+      offboarded: person.offboarded,
+      suspendedByOffboard: person.suspendedByOffboard,
+      department: person.department,
+      scheduledShiftDays: shift.days,
+      roleHasScheduleData: shift.roleHasScheduleData,
+    };
+    if (isEligibleForBottom(eligibility) && person.active) eligibleKeys.add(person.key);
+  }
+  const ranked = assignRanks(built.rows);
+  return { ranked, built, eligibleKeys };
+}
+
+export async function buildPerformanceLeaderboard(
+  orgId: string,
+  query: { lane?: unknown; period?: unknown; from?: unknown; to?: unknown; store?: unknown },
+  viewer: {
+    canViewBottom: boolean;
+    canEditWeights: boolean;
+    selfIds: string[];
+    selfEmail: string;
+    department?: string | null;
+    title?: string | null;
+    preferredLane?: PreferredLane;
+  },
+  now: Date = new Date(),
+): Promise<PerformanceLeaderboardResponse> {
+  if (!mongoose.isValidObjectId(orgId)) throw new ApiError(400, 'Organization context missing');
+  const settings = await getBoardSettings(orgId);
+  const weights = mergeStoredScoringWeights((settings as any).scoringWeights);
+  const timezone = isValidTimeZone(settings.timezone) ? settings.timezone : COMPANY_TZ;
+  const period = resolvePerformancePeriod(query, timezone, now);
+  const lane = parseLane(query.lane);
+  const [index, stores] = await Promise.all([loadPeople(orgId), loadStores(orgId)]);
+  const storeFilter = parseStoreFilter(query.store, stores);
+  const dataNotes: string[] = [];
+  const current = await assembleLane(orgId, lane, period, storeFilter, index, stores, weights, dataNotes);
+
+  let previousRanked: LeaderboardRepRow[] = [];
+  try {
+    const prev = previousPeriod(period);
+    const prevPeriod: ResolvedPerformancePeriod = {
+      key: 'custom',
+      label: 'Previous',
+      from: prev.from,
+      to: prev.to,
+      timezone,
+      start: prev.start,
+      end: prev.end,
+      days: period.days,
+    };
+    previousRanked = (await assembleLane(orgId, lane, prevPeriod, storeFilter, index, stores, weights, [])).ranked;
+  } catch {
+    previousRanked = [];
+  }
+
+  const salesBottom = bottomRows(current.ranked, current.eligibleKeys, compareSalesRank);
+  const performanceBottom = bottomRows(current.ranked, current.eligibleKeys, comparePerformanceRank);
+  const laggingKeys = new Set([...salesBottom, ...performanceBottom].map((row) => row.personKey));
+  const ranked = markLagging(current.ranked, laggingKeys);
+  const selfKey = viewer.selfIds.map((id) => index.idToKey.get(id)).find(Boolean)
+    || (viewer.selfEmail ? (index.people.has(emailKey(viewer.selfEmail)) ? emailKey(viewer.selfEmail) : null) : null);
+
+  const payload: PerformanceLeaderboardResponse = {
+    lane,
+    preferredLane: viewer.preferredLane || 'auto',
+    defaultLane: resolveOpeningLane(viewer.preferredLane || 'auto', { department: viewer.department, title: viewer.title }),
+    period: { key: period.key, label: period.label, from: period.from, to: period.to, timezone: period.timezone },
+    standingsNote: STANDINGS_NOTE,
+    storeFilter,
+    stores: current.built.stores,
+    totals: { ...current.built.totals, dataNotes: Array.from(new Set(current.built.totals.dataNotes)) },
+    weights,
+    ruleMeta: buildRuleMeta(weights),
+    dealDeskPenaltiesPaused: weights.dealDeskPenaltiesPaused,
+    canViewBottom: viewer.canViewBottom,
+    canEditWeights: viewer.canEditWeights,
+    salesTop: topRows(ranked, compareSalesRank),
+    salesBottom,
+    performanceTop: topRows(ranked, comparePerformanceRank),
+    performanceBottom,
+    rows: ranked,
+    self: selfKey ? ranked.find((row) => row.personKey === selfKey) || null : null,
+    biggestClimber: findBiggestClimber(ranked, previousRanked),
+  };
+  return redactPerformanceResponse(payload, { canViewBottom: viewer.canViewBottom, selfKey });
+}

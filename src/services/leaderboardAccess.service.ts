@@ -71,6 +71,21 @@ export async function requireLeaderboardAccess(viewer: LeaderboardViewer): Promi
   }
 }
 
+export async function performanceLeaderboardAccess(viewer: LeaderboardViewer): Promise<{
+  canViewBottom: boolean;
+  canEditWeights: boolean;
+}> {
+  const role = await leaderboardRole(viewer);
+  if (role.view) return { canViewBottom: true, canEditWeights: role.edit };
+  const grant: any = await LeaderboardAccess.findOne({
+    organizationId: viewer.orgId,
+    principalId: viewer.id,
+    principalKind: viewer.kind,
+    allowed: true,
+  }).select('allowed').lean();
+  return { canViewBottom: Boolean(grant?.allowed), canEditWeights: role.edit };
+}
+
 export async function listLeaderboardStaff(orgId: string): Promise<LeaderboardStaffRow[]> {
   const orgObjectId = new mongoose.Types.ObjectId(orgId);
   const [crmUsers, grants] = await Promise.all([
