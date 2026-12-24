@@ -13,6 +13,7 @@ import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
 import type { DuplicateStockHit } from './duplicateStock';
+import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -234,7 +235,16 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     ...(duplicateStockWarningEnabled() && options && 'hasDuplicateStock' in options
       ? { hasDuplicateStock: !!options.hasDuplicateStock }
       : {}),
+    ...cashDealWarningFields(d),
   };
+}
+
+function cashDealWarningFields(d: any): Record<string, unknown> {
+  const attached = Array.isArray(d?.cashDealWarnings) ? d.cashDealWarnings : null;
+  const warnings = attached || cashDealWarnings(d, d?.dcClosedDeal || null);
+  const trade = cashTradeConfirmWarning(d);
+  if (!warnings.length && !trade) return {};
+  return { warnings };
 }
 
 function autoAdvanceFields(d: any): Record<string, unknown> {
@@ -320,7 +330,11 @@ function alternativesFields(d: any): Record<string, unknown> {
 
 /** Full deal for the workspace page. */
 export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[]; approval?: { currentPrediction?: unknown; outcome?: unknown } | null }) {
+  const attachedWarnings = d?.cashDealWarnings;
+  const attachedClosedDeal = d?.dcClosedDeal;
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
+  if (attachedWarnings) plain.cashDealWarnings = attachedWarnings;
+  if (attachedClosedDeal) plain.dcClosedDeal = attachedClosedDeal;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {
