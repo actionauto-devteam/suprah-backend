@@ -2,6 +2,14 @@ import mongoose from 'mongoose';
 import { emitToOrg } from './socketEmitter';
 import { matchableIdentityPhone } from './contactIdentity';
 import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
+import { isAutomatedActor } from './conversationOwnership';
+
+/** AI, system, and automation senders must not clear a lead's needs-reply flag. */
+export function senderClearsNeedsReply(userId: unknown): boolean {
+  const id = String(userId || '').trim();
+  if (!id) return false;
+  return !isAutomatedActor(id);
+}
 
 export const LEAD_CAMPAIGN_FIELDS = {
   price_drop: 'campaignSentAt.priceDrop',

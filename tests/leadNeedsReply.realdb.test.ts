@@ -536,7 +536,7 @@ describe('Real-DB: leads that are waiting for a reply (local MongoDB only)', () 
       expect((await waitingSince(second._id)).getTime()).toBe(at.getTime());
 
       await sendSmsFromUser({ orgId: ORG, user: { userId: 'ai-agent', name: 'Anna' }, toPhone: phone, body: 'Yes, it is automatic.', leadId: first._id, answersCustomer: true });
-      expect(await waitingSince(first._id)).toBeNull();
+      expect((await waitingSince(first._id)).getTime()).toBe(at.getTime());
       expect((await waitingSince(second._id)).getTime()).toBe(at.getTime());
     });
   });

@@ -41,7 +41,8 @@ import {
   processAlexTurn,
 } from "./aiAgent.service";
 import { getRelevantAiCoaching } from "./aiAgentCoaching.service";
-import { buildSmsTranscript } from "./aiReplyContext.service";
+import { buildSmsTranscript, resolveCurrentVehicleAndPrice } from "./aiReplyContext.service";
+import { carfaxLinkFromVehicle } from "../utils/aiCustomerOutboundGuard";
 import { describeVehicleInterest } from "./vehicleInterest.service";
 import { queueShadowDraft, queueShadowAttentionSkip, ShadowDraftSource } from "./aiShadowDraft.service";
 import {
@@ -299,10 +300,18 @@ export async function sendStaffAttributedSms(opts: {
   aiWorkflow?: AiWorkflow;
 }): Promise<false | Awaited<ReturnType<typeof sendSmsFromUser>>> {
   if (await isSmsOptedOut(opts.orgId, opts.toPhone)) return false;
+  let body = opts.body;
+  if (opts.aiWorkflow) {
+    const { guardCustomerOutboundText } = await import("../utils/aiCustomerOutboundGuard");
+    const guarded = guardCustomerOutboundText(body, { internalOnly: true });
+    if (guarded.action === "hold") return false;
+    if (guarded.action === "strip") body = guarded.text;
+  }
   const { actor, aiWorkflow, beforeDispatch, ...rest } = opts;
   const aiGuard = aiWorkflow ? aiSmsDispatchGuard(opts.orgId, aiWorkflow, opts.toPhone, opts.leadId) : undefined;
   return sendSmsFromUser({
     ...rest,
+    body,
     user: actor,
     answersCustomer: aiWorkflow === "sms_reply",
     beforeDispatch: aiGuard || beforeDispatch
@@ -1439,10 +1448,12 @@ export async function sendSmsFromUser(opts: {
   }
 
   await bumpConversationAfterSend(conversation._id, message);
-  if (leadId && (opts.answersCustomer ?? opts.destinationPolicy === "manual")) {
+  const { senderClearsNeedsReply } = await import("../utils/leadActivity");
+  const humanReply = senderClearsNeedsReply(opts.user?.userId);
+  if (humanReply && leadId && (opts.answersCustomer ?? opts.destinationPolicy === "manual")) {
     await recordLeadAnswered(leadId, opts.orgId, message.sentAt);
   }
-  if (opts.destinationPolicy === "manual" && opts.answersCustomer !== false) {
+  if (humanReply && opts.destinationPolicy === "manual" && opts.answersCustomer !== false) {
     await recordPhoneAnswered(to, opts.orgId, message.sentAt);
   }
   emitToOrg(opts.orgId, "comm:message:new", { message: message.toObject() });
@@ -1640,6 +1651,7 @@ export async function triggerSmsAiReply(
         }),
         describeVehicleInterest(replyLead, orgId),
       ]);
+      const carfaxVehicle = await resolveCurrentVehicleAndPrice(replyLead).catch(() => null);
       markSalesRepTiming(timing, "context_loaded");
 
       await processAlexTurn({
@@ -1659,6 +1671,7 @@ export async function triggerSmsAiReply(
         coachingRuleIds: coaching.ids,
         coachingRules: coaching.rules,
         knowledgeCandidates,
+        carfaxLink: carfaxLinkFromVehicle(carfaxVehicle?.vehicle),
         vehicleResolution: vehicleContext.resolution,
         vehicleContextNote: [buildVehicleContextNote(vehicleContext), soldNote].filter(Boolean).join(" "),
         vehicleClarification: vehicleContext.resolution === "ambiguous" ? vehicleContext.ambiguousCandidates : undefined,
@@ -1689,9 +1702,7 @@ export async function triggerSmsAiReply(
               : claimAiReplyDispatch(check)),
           });
           if (!result) throw new AiReplySuppressedError();
-          if (lead?._id && String(lead._id) !== String(replyLead._id)) {
-            await recordLeadAnswered(lead._id, orgId, result.message.sentAt);
-          }
+          // An AI reply does not clear needs-reply. A human rep still has to answer.
           return { messageId: String(result.message._id) };
         },
         notifyHandoff: async (reason, topic) => {
@@ -1708,12 +1719,24 @@ export async function triggerSmsAiReply(
             assignedTo: replyLead.assignedTo,
           });
         },
+        noteInternal: async (note) => {
+          await addLeadNoteAndNotify({
+            organizationId: String(orgId),
+            leadId: String(replyLead._id),
+            text: note,
+            authorType: "ai",
+            authorName: agentName,
+          }).catch((err) => console.error("[comm] withheld history note failed:", err));
+        },
         notifyMilestone: async (note) => {
           try {
+            const { decideAiInternalNote } = await import("../utils/aiInternalNotePolicy");
+            const decision = decideAiInternalNote(note, { agentName, kind: "milestone" });
+            if (!decision.keep) return;
             await addLeadNoteAndNotify({
               organizationId: String(orgId),
               leadId: String(replyLead._id),
-              text: note,
+              text: decision.text,
               authorType: "ai",
               authorName: agentName,
               milestone: true,

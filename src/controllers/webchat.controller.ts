@@ -40,7 +40,8 @@ import {
 } from '../services/aiAgent.service';
 import { getRelevantAiCoaching } from '../services/aiAgentCoaching.service';
 import { loadReplyKnowledge } from '../services/aiKnowledgeRuntime.service';
-import { buildWebchatTranscript } from '../services/aiReplyContext.service';
+import { buildWebchatTranscript, resolveCurrentVehicleAndPrice } from '../services/aiReplyContext.service';
+import { carfaxLinkFromVehicle } from '../utils/aiCustomerOutboundGuard';
 import { describeVehicleInterest } from '../services/vehicleInterest.service';
 import { queueShadowDraft, queueShadowAttentionSkip, ShadowDraftSource } from '../services/aiShadowDraft.service';
 import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention, screenAiHumanAttentionFast,
@@ -381,6 +382,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         }),
         describeVehicleInterest(lead as any, session.organizationId),
       ]);
+      const carfaxVehicle = await resolveCurrentVehicleAndPrice(lead).catch(() => null);
       markSalesRepTiming(timing, 'context_loaded');
 
       await processAlexTurn({
@@ -400,6 +402,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         coachingRuleIds: coaching.ids,
         coachingRules: coaching.rules,
         knowledgeCandidates,
+        carfaxLink: carfaxLinkFromVehicle(carfaxVehicle?.vehicle),
         contactRestrictionNote: restrictedSession ? DNC_WEBCHAT_ALEX_NOTE : undefined,
         fastPath: salesRep.active,
         allowNewerInbound: salesRep.active,
@@ -451,11 +454,11 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
             WebChatSession.updateOne({ _id: session._id, organizationId: session.organizationId }, { $set: { lastMessageAt: now } }),
             Lead.updateOne(
               { _id: session.leadId, organizationId: session.organizationId },
-              { $set: { 'followUp.lastRepResponseAt': now }, $max: { 'followUp.lastEngagementAt': now } },
+              { $max: { 'followUp.lastEngagementAt': now } },
             ),
           ]);
           await touchLeadActivity(session.leadId, session.organizationId, now);
-          await recordLeadAnswered(session.leadId, session.organizationId, now);
+          // AI webchat replies leave needs-reply set until a human answers.
           const payload = serializeForStaff(message);
           emitToOrg(String(session.organizationId), 'webchat:message', {
             leadId: String(session.leadId),
@@ -476,12 +479,24 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
             noteSuffix: restrictedSession ? DNC_WEBCHAT_HANDOFF_SUFFIX : undefined,
           });
         },
+        noteInternal: async (note) => {
+          await addLeadNoteAndNotify({
+            organizationId: String(session.organizationId),
+            leadId: String(session.leadId),
+            text: note,
+            authorType: 'ai',
+            authorName: agentName,
+          }).catch((err) => logger.error({ err }, '[AiAgent] Failed to write withheld-history note'));
+        },
         notifyMilestone: async (note) => {
           try {
+            const { decideAiInternalNote } = await import('../utils/aiInternalNotePolicy');
+            const decision = decideAiInternalNote(note, { agentName, kind: 'milestone' });
+            if (!decision.keep) return;
             await addLeadNoteAndNotify({
               organizationId: String(session.organizationId),
               leadId: String(session.leadId),
-              text: note,
+              text: decision.text,
               authorType: 'ai',
               authorName: agentName,
               milestone: true,

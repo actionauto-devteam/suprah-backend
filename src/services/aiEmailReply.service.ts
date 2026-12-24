@@ -194,9 +194,34 @@ export async function triggerAiEmailReplyForNewInquiry(orgId: any, lead: any, in
         return;
       }
 
+      const latestCustomerText = [...replyTranscript].reverse().find((entry) => entry.from === 'customer')?.body || text;
+      const { guardCustomerOutboundText, withheldHistoryNote, customerAskedForCarfax, carfaxLinkFromVehicle } = await import('../utils/aiCustomerOutboundGuard');
+      const guarded = guardCustomerOutboundText(generation.text || '', {
+        customerText: latestCustomerText,
+        carfaxLink: carfaxLinkFromVehicle(priceContext?.vehicle),
+      });
+      if (guarded.withheldDetails.length) {
+        await addLeadNoteAndNotify({
+          organizationId: String(orgId),
+          leadId: String(lead._id),
+          text: withheldHistoryNote(guarded.withheldDetails),
+          authorType: 'ai',
+          authorName: agentName,
+        }).catch((err) => logger.error({ err, leadId: lead._id }, '[AiEmailReply] withheld-history note failed'));
+      }
+      if (guarded.action === 'hold') {
+        await sendFallback('Held internal or unprompted history content for a rep');
+        await finishAiAttentionCheck(check);
+        return;
+      }
+      if (guarded.action === 'strip') generation.text = guarded.text;
+
       const allowedPrices = [priceContext?.price, priceContext?.previousPrice].filter((v): v is number => typeof v === 'number');
-      const deterministic = validateOutboundEmailMessage(generation.text, allowedPrices, allowance);
-      const classifierVerdict = deterministic.ok ? await classifyAlexEmailReplySafety(generation.text, undefined, allowance) : 'UNSAFE';
+      const emailAllowance = customerAskedForCarfax(latestCustomerText)
+        ? { ...(allowance || { notes: [], amounts: [], keys: [], reasons: [] }), domains: Array.from(new Set([...(allowance?.domains || []), 'carfax.com'])) }
+        : allowance;
+      const deterministic = validateOutboundEmailMessage(generation.text, allowedPrices, emailAllowance);
+      const classifierVerdict = deterministic.ok ? await classifyAlexEmailReplySafety(generation.text, undefined, emailAllowance) : 'UNSAFE';
 
       if (!deterministic.ok || classifierVerdict !== 'SAFE') {
         logger.warn({ leadId: lead._id, reasons: deterministic.reasons, classifierVerdict }, '[AiEmailReply] Generated reply blocked by safety checks, sending fallback');
@@ -223,16 +248,20 @@ export async function triggerAiEmailReplyForNewInquiry(orgId: any, lead: any, in
           assignedTo: lead.assignedTo,
         }).catch((err) => logger.error({ err, leadId: lead._id }, '[AiEmailReply] handoff failed'));
       } else if (generation.milestoneNote) {
-        await addLeadNoteAndNotify({
-          organizationId: String(orgId),
-          leadId: String(lead._id),
-          text: generation.milestoneNote,
-          authorType: 'ai',
-          authorName: agentName,
-          milestone: true,
-        }).catch((err) => {
-          logger.error({ err, leadId: lead._id }, '[AiEmailReply] milestone note failed');
-        });
+        const { decideAiInternalNote } = await import('../utils/aiInternalNotePolicy');
+        const decision = decideAiInternalNote(generation.milestoneNote, { agentName, kind: 'milestone' });
+        if (decision.keep) {
+          await addLeadNoteAndNotify({
+            organizationId: String(orgId),
+            leadId: String(lead._id),
+            text: decision.text,
+            authorType: 'ai',
+            authorName: agentName,
+            milestone: true,
+          }).catch((err) => {
+            logger.error({ err, leadId: lead._id }, '[AiEmailReply] milestone note failed');
+          });
+        }
       }
 
       await finishAiAttentionCheck(check);

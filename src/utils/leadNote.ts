@@ -147,14 +147,38 @@ export async function addLeadNoteAndNotify(input: AddLeadNoteInput) {
       customerName: `${lead.firstName || ''} ${lead.lastName || ''}`.trim() || 'this lead',
     });
 
-    notifyUsers(
+    const mentionMeta = { leadId: String(lead._id), noteId: String((note as any)._id), route: `/crm/leads?leadId=${lead._id}&note=${(note as any)._id}` };
+    const sendMention = () => notifyUsers(
       recipientIds,
       input.organizationId,
       'lead_note_mention',
       title,
       message,
-      { leadId: String(lead._id), noteId: String((note as any)._id), route: `/crm/leads?leadId=${lead._id}&note=${(note as any)._id}` },
-    ).catch((err) => logger.error({ err }, '[LeadNote] Failed to notify mentioned users'));
+      mentionMeta,
+    );
+    if (input.authorType === 'ai') {
+      try {
+        const { enqueueOrSendRepAlert } = await import('../services/delayedRepAlert.service');
+        await enqueueOrSendRepAlert({
+          organizationId: String(input.organizationId),
+          leadId: String(lead._id),
+          kind: 'ai_note_mention',
+          customerMessageAt: new Date(),
+          payload: {
+            userIds: recipientIds,
+            type: 'lead_note_mention',
+            title,
+            message,
+            metadata: mentionMeta,
+          },
+        });
+      } catch (err) {
+        logger.error({ err }, '[LeadNote] Delayed mention failed; sending now');
+        await sendMention().catch((notifyErr) => logger.error({ err: notifyErr }, '[LeadNote] Failed to notify mentioned users'));
+      }
+    } else {
+      sendMention().catch((err) => logger.error({ err }, '[LeadNote] Failed to notify mentioned users'));
+    }
   }
 
   return { lead, note };
