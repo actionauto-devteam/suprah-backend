@@ -121,7 +121,7 @@ describe('performance leaderboard API', () => {
     expect(adminRes.status).toBe(200);
     expect(adminRes.body.data.canViewBottom).toBe(true);
     expect(adminRes.body.data.rows.length).toBeGreaterThan(0);
-    expect(adminRes.body.data.standingsNote).toBe('Pay period resets 1st & 16th · Daily, Weekly & Monthly standings at 3 PM MT');
+    expect(adminRes.body.data.standingsNote).toBe('Daily, Weekly & Monthly standings at 3 PM MT');
     expect(adminRes.body.data.dealDeskPenaltiesPaused).toBe(true);
     expect(adminRes.body.data.weights.sales.inStoreRetailSale).toBe(15);
     expect(adminRes.body.data.defaultLane).toBe('sales');

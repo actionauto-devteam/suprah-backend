@@ -13,6 +13,7 @@ import {
 
 export const ONLINE_STORE = { code: 'online', label: 'Online' };
 export const ALL_STORES = { code: 'all', label: 'All Stores' };
+export const UNASSIGNED_STORE = { code: 'unassigned', label: 'Unassigned' };
 export const FI_STAGES = ['ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'] as const;
 export const FI_CLOSED_STAGES = ['signed', 'funded'] as const;
 export const FAST_TURN_MINUTES = 120;
@@ -141,7 +142,7 @@ export function saleIsOnline(input: {
 
 export function lotStoreCodeForSale(input: { online: boolean; locationStoreCode: string | null }): string {
   if (input.online) return ONLINE_STORE.code;
-  return input.locationStoreCode || 'unknown';
+  return input.locationStoreCode || UNASSIGNED_STORE.code;
 }
 
 export function minutesBetween(start: Date | null, end: Date | null): number | null {
