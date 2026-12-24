@@ -42,7 +42,7 @@ Each response includes:
 
 Completed visits stay in the historical pay-period `total`. The live badge should use `counts.open`, so marking Completed removes the visit from the open count.
 
-A visit identity is the same lead, or the same customer email/phone, at the same start minute, with the same salesperson. Two different salespeople may book the same customer at the same time. Staff events with no customer identity stay unique by id.
+A visit identity is the same customer at the same start minute, with the same salesperson. The customer matches when lead, email, or phone overlap, so a lead-linked booking and an email-only copy of that person count as one visit. Two different salespeople may book the same customer at the same time. An unassigned copy joins that visit when the customer has only one salesperson at that minute. If one copy has a vehicle and the other has none, the list keeps the copy with the vehicle. Two copies with different vehicles stay separate. Hidden copies stay in Mongo; blank notes on the visible row are filled from a hidden copy when that can be done without rewriting stored documents. Staff events with no customer identity stay unique by id.
 
 ## Duplicate create guard
 

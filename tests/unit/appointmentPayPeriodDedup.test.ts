@@ -117,6 +117,79 @@ describe('appointment deduplication', () => {
     expect(dedupeAppointments([alex, sam, meetingA, meetingB])).toHaveLength(4);
   });
 
+  it('collapses a vehicle-attached booking with a vehicle-less copy of the same visit', () => {
+    const staff = { userId: 'rep-a' };
+    const withVehicle = {
+      _id: 'with-car',
+      leadId: 'lead-1',
+      startTime: start,
+      createdAt: new Date('2026-12-18T12:00:00.000Z'),
+      status: 'scheduled',
+      salesperson: staff,
+      vehicleId: 'veh-1',
+      customerBooking: { isCustomerBooking: true, email: 'pat@example.com', phone: '8015550100' },
+    };
+    const withoutVehicle = {
+      _id: 'no-car',
+      startTime: start,
+      createdAt: new Date('2026-12-18T10:00:00.000Z'),
+      status: 'scheduled',
+      salesperson: staff,
+      notes: 'Ask for Pat at the desk',
+      customerBooking: { isCustomerBooking: true, email: 'pat@example.com', phone: '8015550100' },
+    };
+    const visible = dedupeAppointments([withoutVehicle, withVehicle]);
+    expect(visible).toHaveLength(1);
+    expect(visible[0]._id).toBe('with-car');
+    expect(visible[0].vehicleId).toBe('veh-1');
+    expect(visible[0].notes).toBe('Ask for Pat at the desk');
+    expect(summarizeAppointmentCounts([withoutVehicle, withVehicle], new Date('2026-12-18T17:00:00.000Z'))).toMatchObject({
+      total: 1,
+      upcoming: 1,
+      duplicatesDropped: 1,
+    });
+  });
+
+  it('keeps two different vehicles for the same customer, time, and staff', () => {
+    const staff = { userId: 'rep-a' };
+    const civic = {
+      _id: 'civic',
+      leadId: 'lead-1',
+      startTime: start,
+      status: 'scheduled',
+      salesperson: staff,
+      vehicleId: 'veh-civic',
+      customerBooking: { isCustomerBooking: true, email: 'pat@example.com' },
+    };
+    const accord = {
+      _id: 'accord',
+      leadId: 'lead-1',
+      startTime: start,
+      status: 'scheduled',
+      salesperson: staff,
+      vehicleId: 'veh-accord',
+      customerBooking: { isCustomerBooking: true, email: 'pat@example.com' },
+    };
+    expect(dedupeAppointments([civic, accord]).map((row) => row._id).sort()).toEqual(['accord', 'civic']);
+  });
+
+  it('keeps the same customer at two different start times', () => {
+    const morning = {
+      _id: 'am',
+      leadId: 'lead-1',
+      startTime: start,
+      status: 'scheduled',
+      salesperson: { userId: 'rep-a' },
+      customerBooking: { isCustomerBooking: true, email: 'pat@example.com' },
+    };
+    const afternoon = {
+      ...morning,
+      _id: 'pm',
+      startTime: new Date(start.getTime() + 60 * 60 * 1000),
+    };
+    expect(dedupeAppointments([morning, afternoon])).toHaveLength(2);
+  });
+
   it('drops duplicates from totals and keeps open, upcoming, and completed separate', () => {
     const now = new Date('2026-12-20T17:00:00.000Z');
     const rows = [
