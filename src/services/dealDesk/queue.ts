@@ -17,8 +17,8 @@ import { emitDealChanged, emitDealMessage } from './realtime';
 import { trackApprovalTransition } from './approvalAccuracy.service';
 import { shouldClearManualMoveBack } from './stageMoves';
 import { noteCustomerStatusChange } from './customerStatusNotify';
-import { assertFinanceManagerForSigned } from './signedFm';
-import type { Actor } from './access';
+import { ensureFinanceManagerForSigned } from './signedFm';
+import { getSettings, rolesFor, type Actor } from './access';
 
 export interface TransitionOptions {
   /** Let a Dead deal move (only restoring does this). */
@@ -86,6 +86,8 @@ export async function transition(
     if (opts.quietConflict) return null;
     throw new ApiError(409, `This deal is "${STAGE_LABELS[from]}" and can't move to "${STAGE_LABELS[to]}".`);
   }
+  // Sold, archived, or missing-from-feed vehicles used to hard-block F&I.
+  // Signed and the F&I steps that lead to it now continue; callers may attach a warning.
   if (to === 'ready_for_fi' || to === 'in_fi') {
     const { assertFiNotBlockedBySoldVehicle } = await import('./vehicleSoldGuard');
     assertFiNotBlockedBySoldVehicle(deal, to);
@@ -101,8 +103,15 @@ export async function transition(
     assertSubmitComplete(deal, opts.set);
   }
   // Every Signed path (Mark signed, undo Funded, repairs) needs an FM on the deal.
+  // If none is set, assign the acting user when their role can be an FM.
+  let autoAssignedFm: { id: unknown; name: string } | null = null;
   if (to === 'signed') {
-    assertFinanceManagerForSigned(deal, opts.set);
+    const settings = actor ? await getSettings(String(deal.organizationId)) : null;
+    const roles = actor && settings ? rolesFor(actor, settings) : null;
+    autoAssignedFm = ensureFinanceManagerForSigned(deal, actor, roles, opts.set);
+    if (autoAssignedFm) {
+      opts.set = { ...(opts.set || {}), financeManager: autoAssignedFm };
+    }
   }
 
   const now = new Date();
@@ -167,6 +176,14 @@ export async function transition(
   }).catch((err: unknown) => console.error('[deal-desk] audit write failed', err));
 
   if (opts.systemMessage) await postSystemMessage(updated, opts.systemMessage);
+  if (autoAssignedFm && actor) {
+    await logEvent(updated, actor, 'finance_manager_auto_assigned', {
+      fmId: String(autoAssignedFm.id),
+      fmName: autoAssignedFm.name,
+      reason: 'signed',
+    });
+    await postSystemMessage(updated, `${actor.name} was assigned as Finance Manager when the deal was marked Signed.`);
+  }
 
   emitDealChanged(updated, opts.action || 'stage_changed');
   noteCustomerStatusChange(updated, { stage: from, dead: (deal as any).dead || null });
