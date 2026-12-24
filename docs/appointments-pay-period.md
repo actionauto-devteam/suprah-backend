@@ -42,11 +42,11 @@ Each response includes:
 
 Completed visits stay in the historical pay-period `total`. The live badge should use `counts.open`, so marking Completed removes the visit from the open count.
 
-A visit identity is the same lead, or the same customer email/phone, at the same start minute. Staff events with no customer identity stay unique by id.
+A visit identity is the same lead, or the same customer email/phone, at the same start minute, with the same salesperson. Two different salespeople may book the same customer at the same time. Staff events with no customer identity stay unique by id.
 
 ## Duplicate create guard
 
-Creating a customer appointment returns 409 when a non-cancelled appointment already exists for that lead or customer at the same start minute. This is an application check. There is no unique index and no production data rewrite.
+Creating a customer appointment returns 409 when a non-cancelled appointment already exists for that lead or customer at the same start minute with the same salesperson. A different salesperson may still book that customer at that time. The existing salesperson double-booking check still runs first, so booking the same salesperson twice still returns the Double-Booking Conflict message. This is an application check. There is no unique index and no production data rewrite.
 
 Dry-run audit (read only):
 

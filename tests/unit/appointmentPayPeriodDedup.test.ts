@@ -95,29 +95,36 @@ describe('appointment deduplication', () => {
   const start = new Date('2026-12-20T18:00:00.000Z');
 
   it('treats the same lead at the same start minute as one visit', () => {
-    const a = { _id: '1', leadId: 'lead-1', startTime: start, createdAt: new Date('2026-12-18T10:00:00.000Z'), status: 'scheduled' };
-    const b = { _id: '2', leadId: 'lead-1', startTime: new Date(start.getTime() + 20_000), createdAt: new Date('2026-12-18T11:00:00.000Z'), status: 'scheduled' };
+    const a = { _id: '1', leadId: 'lead-1', startTime: start, createdAt: new Date('2026-12-18T10:00:00.000Z'), status: 'scheduled', customerBooking: { isCustomerBooking: true } };
+    const b = { _id: '2', leadId: 'lead-1', startTime: new Date(start.getTime() + 20_000), createdAt: new Date('2026-12-18T11:00:00.000Z'), status: 'scheduled', customerBooking: { isCustomerBooking: true } };
     expect(appointmentDedupKey(a)).toBe(appointmentDedupKey(b));
     expect(dedupeAppointments([a, b]).map((row) => row._id)).toEqual(['1']);
     expect(groupDuplicateAppointments([a, b])).toEqual([{ key: appointmentDedupKey(a), ids: ['1', '2'], count: 2 }]);
   });
 
+  it('keeps two salespeople for the same customer at the same time', () => {
+    const alpha = { _id: '1', leadId: 'lead-1', startTime: start, salesperson: { userId: 'rep-a' }, status: 'scheduled', customerBooking: { isCustomerBooking: true } };
+    const bravo = { _id: '2', leadId: 'lead-1', startTime: start, salesperson: { userId: 'rep-b' }, status: 'scheduled', customerBooking: { isCustomerBooking: true } };
+    expect(appointmentDedupKey(alpha)).not.toBe(appointmentDedupKey(bravo));
+    expect(dedupeAppointments([alpha, bravo])).toHaveLength(2);
+  });
+
   it('does not collapse two different customers, or staff events with no customer identity', () => {
     const alex = { _id: '1', startTime: start, customerBooking: { isCustomerBooking: true, email: 'alex@example.com' } };
     const sam = { _id: '2', startTime: start, customerBooking: { isCustomerBooking: true, email: 'sam@example.com' } };
-    const meetingA = { _id: '3', startTime: start };
-    const meetingB = { _id: '4', startTime: start };
+    const meetingA = { _id: '3', startTime: start, leadId: 'lead-1' };
+    const meetingB = { _id: '4', startTime: start, leadId: 'lead-1' };
     expect(dedupeAppointments([alex, sam, meetingA, meetingB])).toHaveLength(4);
   });
 
   it('drops duplicates from totals and keeps open, upcoming, and completed separate', () => {
     const now = new Date('2026-12-20T17:00:00.000Z');
     const rows = [
-      { _id: '1', leadId: 'lead-1', startTime: new Date('2026-12-20T18:00:00.000Z'), status: 'scheduled', createdAt: new Date('2026-12-19') },
-      { _id: '2', leadId: 'lead-1', startTime: new Date('2026-12-20T18:00:00.000Z'), status: 'scheduled', createdAt: new Date('2026-12-19T01:00:00.000Z') },
-      { _id: '3', leadId: 'lead-2', startTime: new Date('2026-12-19T18:00:00.000Z'), status: 'completed' },
-      { _id: '4', leadId: 'lead-3', startTime: new Date('2026-12-18T18:00:00.000Z'), status: 'no-show' },
-      { _id: '5', leadId: 'lead-4', startTime: new Date('2026-12-21T18:00:00.000Z'), status: 'confirmed' },
+      { _id: '1', leadId: 'lead-1', startTime: new Date('2026-12-20T18:00:00.000Z'), status: 'scheduled', createdAt: new Date('2026-12-19'), customerBooking: { isCustomerBooking: true } },
+      { _id: '2', leadId: 'lead-1', startTime: new Date('2026-12-20T18:00:00.000Z'), status: 'scheduled', createdAt: new Date('2026-12-19T01:00:00.000Z'), customerBooking: { isCustomerBooking: true } },
+      { _id: '3', leadId: 'lead-2', startTime: new Date('2026-12-19T18:00:00.000Z'), status: 'completed', customerBooking: { isCustomerBooking: true } },
+      { _id: '4', leadId: 'lead-3', startTime: new Date('2026-12-18T18:00:00.000Z'), status: 'no-show', customerBooking: { isCustomerBooking: true } },
+      { _id: '5', leadId: 'lead-4', startTime: new Date('2026-12-21T18:00:00.000Z'), status: 'confirmed', customerBooking: { isCustomerBooking: true } },
     ];
     expect(summarizeAppointmentCounts(rows, now)).toEqual({
       total: 4,

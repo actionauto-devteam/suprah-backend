@@ -4,9 +4,11 @@ import { ApiError } from '../utils/ApiError';
 
 /**
  * One customer visit is the same lead (or the same customer email/phone)
- * at the same start minute. Extra Mongo documents for that visit must not
- * inflate list totals. Appointments with no customer identity stay unique
- * by id so staff events at the same hour are not collapsed.
+ * at the same start minute with the same salesperson. Two different
+ * salespeople may book the same customer at the same time; that is not a
+ * duplicate. Extra Mongo documents for the same visit must not inflate
+ * list totals. Appointments with no customer identity stay unique by id
+ * so staff events at the same hour are not collapsed.
  */
 export interface AppointmentDedupRow {
   _id?: unknown;
@@ -16,6 +18,10 @@ export interface AppointmentDedupRow {
   createdAt?: Date | string | null;
   status?: string;
   endTime?: Date | string | null;
+  salesperson?: {
+    userId?: unknown;
+    crmUserId?: unknown;
+  } | null;
   customerBooking?: {
     email?: string | null;
     phone?: string | null;
@@ -66,16 +72,28 @@ function nameOf(row: AppointmentDedupRow): string {
   return `${first}|${last}`;
 }
 
+function salespersonKey(row: AppointmentDedupRow): string {
+  return idStr(row.salesperson?.userId) || idStr(row.salesperson?.crmUserId) || 'none';
+}
+
+function isCustomerVisit(row: AppointmentDedupRow): boolean {
+  return Boolean(row.customerBooking?.isCustomerBooking) || Boolean(emailOf(row)) || phoneDigits(row).length >= 7;
+}
+
 export function appointmentDedupKey(row: AppointmentDedupRow): string {
   const minute = startMinute(row.startTime);
+  const salesperson = salespersonKey(row);
   const leadId = idStr(row.leadId);
-  if (leadId && minute) return `lead:${leadId}|${minute}`;
   const email = emailOf(row);
-  if (email && minute) return `email:${email}|${minute}`;
   const phone = phoneDigits(row);
-  if (phone.length >= 7 && minute) return `phone:${phone.slice(-10)}|${minute}`;
+  if (!isCustomerVisit(row)) {
+    return `id:${idStr(row._id) || `${minute}|${email}|${phone}|${nameOf(row)}`}`;
+  }
+  if (leadId && minute) return `lead:${leadId}|${minute}|sp:${salesperson}`;
+  if (email && minute) return `email:${email}|${minute}|sp:${salesperson}`;
+  if (phone.length >= 7 && minute) return `phone:${phone.slice(-10)}|${minute}|sp:${salesperson}`;
   const name = nameOf(row);
-  if (name && minute && row.customerBooking?.isCustomerBooking) return `name:${name}|${minute}`;
+  if (name && minute && row.customerBooking?.isCustomerBooking) return `name:${name}|${minute}|sp:${salesperson}`;
   return `id:${idStr(row._id) || `${minute}|${email}|${phone}|${name}`}`;
 }
 
@@ -142,12 +160,28 @@ function minuteRange(startTime: Date): { start: Date; end: Date } {
   return { start: new Date(startMs), end: new Date(startMs + 60_000) };
 }
 
+function salespersonMatch(salespersonUserId: unknown): Record<string, unknown> {
+  const id = idStr(salespersonUserId);
+  if (id && mongoose.isValidObjectId(id)) {
+    return { 'salesperson.userId': new mongoose.Types.ObjectId(id) };
+  }
+  return {
+    $or: [
+      { salesperson: null },
+      { salesperson: { $exists: false } },
+      { 'salesperson.userId': null },
+      { 'salesperson.userId': { $exists: false } },
+    ],
+  };
+}
+
 export async function findDuplicateVisit(input: {
   organizationId: string;
   startTime: Date;
   leadId?: unknown;
   email?: string | null;
   phone?: string | null;
+  salespersonUserId?: unknown;
   excludeAppointmentId?: unknown;
 }): Promise<AppointmentDedupRow | null> {
   const identity: Record<string, unknown>[] = [];
@@ -164,12 +198,13 @@ export async function findDuplicateVisit(input: {
     organizationId: input.organizationId,
     status: { $ne: 'cancelled' },
     startTime: { $gte: range.start, $lt: range.end },
-    $or: identity,
+    'customerBooking.isCustomerBooking': true,
+    $and: [{ $or: identity }, salespersonMatch(input.salespersonUserId)],
   };
   if (input.excludeAppointmentId && mongoose.isValidObjectId(idStr(input.excludeAppointmentId))) {
     filter._id = { $ne: input.excludeAppointmentId };
   }
-  return Appointment.findOne(filter).select('_id leadId startTime status customerBooking createdAt').lean();
+  return Appointment.findOne(filter).select('_id leadId startTime status customerBooking salesperson createdAt').lean();
 }
 
 export async function assertNoDuplicateVisit(input: {
@@ -178,10 +213,11 @@ export async function assertNoDuplicateVisit(input: {
   leadId?: unknown;
   email?: string | null;
   phone?: string | null;
+  salespersonUserId?: unknown;
   excludeAppointmentId?: unknown;
 }): Promise<void> {
   const existing = await findDuplicateVisit(input);
   if (existing) throw new ApiError(409, 'This customer already has an appointment at that time.');
 }
 
-export const APPOINTMENT_COUNT_FIELDS = 'leadId startTime endTime createdAt status customerBooking organizationId';
+export const APPOINTMENT_COUNT_FIELDS = 'leadId startTime endTime createdAt status customerBooking salesperson organizationId';

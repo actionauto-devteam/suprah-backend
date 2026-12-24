@@ -35,6 +35,21 @@ describe('duplicate visit guard', () => {
         $lt: new Date('2026-12-20T18:01:00.000Z'),
       },
     }));
+    const filter = appointmentFindOne.mock.calls[0][0];
+    expect(filter['customerBooking.isCustomerBooking']).toBe(true);
+    expect(filter.$and[1].$or).toEqual(expect.arrayContaining([{ salesperson: null }]));
+  });
+
+  it('looks for the same salesperson when one is assigned', async () => {
+    appointmentFindOne.mockReturnValue(chain(null));
+    await findDuplicateVisit({
+      organizationId: 'org-1',
+      startTime: new Date('2026-12-20T18:00:00.000Z'),
+      leadId: '64b0000000000000000000aa',
+      salespersonUserId: '64b0000000000000000000bb',
+    });
+    const filter = appointmentFindOne.mock.calls[0][0];
+    expect(String(filter.$and[1]['salesperson.userId'])).toBe('64b0000000000000000000bb');
   });
 
   it('rejects a second create for that visit', async () => {
