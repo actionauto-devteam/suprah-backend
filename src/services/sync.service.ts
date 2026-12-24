@@ -287,6 +287,18 @@ export class SyncService {
 
       await cacheService.invalidateByPrefix("veh:");
 
+      try {
+        const { sweepDealStockByVin } = await import("./dealDesk/stockSyncByVin");
+        const stockUpdates = await sweepDealStockByVin(ACTION_AUTO_ORG_ID);
+        if (stockUpdates > 0) {
+          console.log(
+            `[SyncService] Updated stock # on ${stockUpdates} deal(s) to match inventory VIN.`,
+          );
+        }
+      } catch (stockErr) {
+        console.error("[SyncService] Deal stock sync by VIN failed:", stockErr);
+      }
+
       console.log(
         `[SyncService] Sync complete (${sourceLabel}) — ` +
           `processed:${result.processed} added:${result.added} ` +

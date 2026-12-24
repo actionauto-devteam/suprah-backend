@@ -580,6 +580,12 @@ export async function sweepVehicleSold(organizationId?: unknown) {
 }
 
 async function runVehicleSoldSweep(organizationId?: unknown) {
+  try {
+    const { sweepDealStockByVin } = await import('./stockSyncByVin');
+    await sweepDealStockByVin(organizationId);
+  } catch (err) {
+    console.error('[deal-desk] stock sync by VIN during sold sweep failed', err);
+  }
   const orgFilter = organizationId ? { organizationId } : {};
   const soldDeals = await DealDeskDeal.find({
     ...orgFilter,

@@ -21,6 +21,7 @@ import DealDeskDeal from '../models/DealDeskDeal.model';
 import { ApiError } from '../utils/ApiError';
 import { isCashDeal } from './dealDesk/constants';
 import { isPurchaseContract } from './dealDesk/flags';
+import { DC_DEAL_NUMBER_MESSAGE, DC_DEAL_NUMBER_PATTERN } from './dealDesk/stageMoves';
 import { resolveTrades, type DealTrade } from './dealDesk/trades';
 
 export const DC_HANDOFF_FIELD_ORDER = [
@@ -590,8 +591,8 @@ function optionalDcDealId(raw: unknown): string | null {
   if (raw == null || raw === '') return null;
   if (typeof raw !== 'string' && typeof raw !== 'number') throw new ApiError(400, 'dcDealId must be text.');
   const id = String(raw).trim();
-  if (!/^[\w.-]{1,64}$/.test(id)) {
-    throw new ApiError(400, 'dcDealId must be 1–64 letters, numbers, dots, dashes, or underscores.');
+  if (!DC_DEAL_NUMBER_PATTERN.test(id)) {
+    throw new ApiError(400, DC_DEAL_NUMBER_MESSAGE);
   }
   return id;
 }

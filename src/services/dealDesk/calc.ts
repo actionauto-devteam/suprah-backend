@@ -71,11 +71,25 @@ export function monthlyPayment(principal: number, aprPercent: number, termMonths
   return round2((p * r) / (1 - Math.pow(1 + r, -term)));
 }
 
-/** Loan-to-value, percent of book value. Undefined when book value is unknown. */
+/** Loan-to-value, percent of the LTV basis (book value, or selling price when book is missing). */
 export function ltv(amountFinanced: number, bookValue?: number): number | undefined {
   const bv = n(bookValue);
   if (bv <= 0) return undefined;
   return round1((n(amountFinanced) / bv) * 100);
+}
+
+export type LtvBasisSource = 'book' | 'selling_price';
+
+/**
+ * Book value is the preferred LTV basis. When it is missing, selling price
+ * is used so a blank NADA/KBB/JD Power value cannot skip the LTV gate.
+ */
+export function resolveLtvBasis(bookValue?: number, sellingPrice?: number): { value?: number; source?: LtvBasisSource } {
+  const book = n(bookValue);
+  if (book > 0) return { value: book, source: 'book' };
+  const price = n(sellingPrice);
+  if (price > 0) return { value: price, source: 'selling_price' };
+  return {};
 }
 
 export interface IncomeInput {

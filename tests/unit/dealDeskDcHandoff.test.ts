@@ -450,18 +450,18 @@ describe('status transitions', () => {
     };
     const planned = planDcHandoffStatus(deal, {
       status: 'entered',
-      dcDealId: '884422',
-      dcUrl: 'https://app.dealerscloud.com/deals/884422',
+      dcDealId: '919674',
+      dcUrl: 'https://app.dealerscloud.com/deals/919674',
       note: 'typed in',
     }, { id: '507f1f77bcf86cd799439012', name: 'Casey Clerk' }, later);
 
     expect(planned.dcHandoff.status).toBe('entered');
-    expect(planned.dcHandoff.dcDealId).toBe('884422');
-    expect(planned.dcHandoff.dcUrl).toBe('https://app.dealerscloud.com/deals/884422');
+    expect(planned.dcHandoff.dcDealId).toBe('919674');
+    expect(planned.dcHandoff.dcUrl).toBe('https://app.dealerscloud.com/deals/919674');
     expect(planned.dcHandoff.snapshot).toEqual(requested.dcHandoff.snapshot);
     expect(planned.dcHandoff.history).toEqual([]);
-    expect(planned.update.$set['externalRefs.dealersCloud.dealId']).toBe('884422');
-    expect(planned.update.$set['externalRefs.dealersCloud.dealUrl']).toBe('https://app.dealerscloud.com/deals/884422');
+    expect(planned.update.$set['externalRefs.dealersCloud.dealId']).toBe('919674');
+    expect(planned.update.$set['externalRefs.dealersCloud.dealUrl']).toBe('https://app.dealerscloud.com/deals/919674');
     expect(planned.update.$set['externalRefs.dealersCloud.id']).toBeUndefined();
     expect(Object.keys(planned.update.$set)).not.toContain('externalRefs.dealersCloud.id');
   });
@@ -486,17 +486,18 @@ describe('status transitions', () => {
     expectApi(() => planDcHandoffStatus(base, { status: 'requested' }, ACTOR), 400, /entered or failed/);
     expectApi(() => planDcHandoffStatus(readyDeal(), { status: 'entered', dcDealId: '1', dcUrl: 'https://dealerscloud.com/d/1' }, ACTOR), 409, /Request a DealersCloud entry/);
     expectApi(() => planDcHandoffStatus(base, { status: 'entered', dcUrl: 'https://app.dealerscloud.com/d/1' }, ACTOR), 400, /dcDealId/);
-    expectApi(() => planDcHandoffStatus(base, { status: 'entered', dcDealId: '1' }, ACTOR), 400, /dcUrl/);
+    expectApi(() => planDcHandoffStatus(base, { status: 'entered', dcDealId: '919674' }, ACTOR), 400, /dcUrl/);
+    expectApi(() => planDcHandoffStatus(base, { status: 'entered', dcDealId: '471695', dcUrl: 'https://app.dealerscloud.com/deals/471695' }, ACTOR), 400, /6 digits starting with 9/);
 
     const failed = planDcHandoffStatus(base, { status: 'failed', note: 'retry' }, ACTOR, later);
     const recovered = planDcHandoffStatus(
       { ...base, dcHandoff: failed.dcHandoff },
-      { status: 'entered', dcDealId: 55, dcUrl: 'https://dms.autodealerscloud.com/deals/55' },
+      { status: 'entered', dcDealId: 919674, dcUrl: 'https://dms.autodealerscloud.com/deals/919674' },
       ACTOR,
       later,
     );
     expect(recovered.dcHandoff.status).toBe('entered');
-    expect(recovered.dcHandoff.dcDealId).toBe('55');
+    expect(recovered.dcHandoff.dcDealId).toBe('919674');
     expect(recovered.dcHandoff.snapshot).toEqual(base.dcHandoff.snapshot);
     expect(recovered.update.$set['externalRefs.dealersCloud.id']).toBeUndefined();
   });
@@ -505,7 +506,7 @@ describe('status transitions', () => {
     const first = planDcHandoffRequest(readyDeal(), ACTOR, now);
     const entered = planDcHandoffStatus(
       { ...readyDeal(), dcHandoff: first.dcHandoff },
-      { status: 'entered', dcDealId: '884422', dcUrl: 'https://app.dealerscloud.com/deals/884422' },
+      { status: 'entered', dcDealId: '919674', dcUrl: 'https://app.dealerscloud.com/deals/919674' },
       ACTOR,
       later,
     );
@@ -520,7 +521,7 @@ describe('status transitions', () => {
     expect(second.dcHandoff.dcDealId).toBeUndefined();
     expect(second.dcHandoff.history).toHaveLength(1);
     expect(second.dcHandoff.history[0].status).toBe('entered');
-    expect(second.dcHandoff.history[0].dcDealId).toBe('884422');
+    expect(second.dcHandoff.history[0].dcDealId).toBe('919674');
     expect(second.dcHandoff.history[0].snapshot).toEqual(first.dcHandoff.snapshot);
     expect(second.dcHandoff.history[0].history).toBeUndefined();
     expect(Object.keys(second.update.$set)).toEqual(['dcHandoff', 'lastActivityAt']);
