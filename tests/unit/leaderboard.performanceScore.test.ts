@@ -91,6 +91,7 @@ describe('playbook sales scoring', () => {
     expect(saleIsOnline({ sellerDepartments: ['OnlineTeam'] })).toBe(true);
     expect(lotStoreCodeForSale({ online: true, locationStoreCode: 'lehi' })).toBe('online');
     expect(lotStoreCodeForSale({ online: false, locationStoreCode: 'lehi' })).toBe('lehi');
+    expect(lotStoreCodeForSale({ online: false, locationStoreCode: null })).toBe('unassigned');
   });
 
   it('caps daily hustle at 80 points per day', () => {
@@ -215,7 +216,7 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
       preferredLane: 'auto',
       defaultLane: 'sales',
       period: { key: 'today', label: 'Today', from: '2026-12-23', to: '2026-12-23', timezone: 'America/Denver' },
-      standingsNote: 'Pay period resets 1st & 16th · Daily, Weekly & Monthly standings at 3 PM MT',
+      standingsNote: 'Daily, Weekly & Monthly standings at 3 PM MT',
       storeFilter: 'all',
       stores: [],
       totals: { units: 0, revenue: null, backendTotal: null, avgBackendPerDeal: null, activeRepCount: 2, dealDeskLinkedCount: 0, dataNotes: [] },

@@ -17,7 +17,6 @@ import LeadHandlingEvent from '../../models/LeadHandlingEvent.model';
 import { LEAD_STATUS_CATEGORIES } from '../../constants/leadStatus';
 import { isGenuineDemoLead } from '../../constants/leadSource';
 import { COMPANY_TZ, addDaysToDateStr, isValidTimeZone, zoneDateStr, zoneDayRange } from '../../utils/companyTimezone';
-import { storeForLabel } from '../../utils/leadStore';
 import { normalizeLocationKey } from '../../utils/locationKey';
 import { ApiError } from '../../utils/ApiError';
 import { weekdayKeyForDate } from '../teamShifts/dates';
@@ -54,6 +53,20 @@ import {
   soldCreditSharesForLead,
   topRows,
 } from './performanceScore';
+import {
+  bumpStoreBucket,
+  dealerCityOf,
+  parseStoreFilter,
+  resolveFinanceStoreCode,
+  resolveSalesStoreCode,
+  stockNumberOf,
+  storeCodeForLabel,
+  storeLabelForCode,
+  storeRowFromBucket,
+  totalsFromBuckets,
+  unassignedStoreRow,
+  UNASSIGNED_STORE,
+} from './performanceStore';
 import { STANDINGS_NOTE, buildRuleMeta, mergeStoredScoringWeights } from './performanceWeights';
 import { PreferredLane, resolveOpeningLane } from './performancePreference';
 import {
@@ -99,6 +112,7 @@ interface StoreRecord {
   code: string;
   name: string;
   keys: string[];
+  stockPrefixes: string[];
 }
 
 const emailKey = (value: unknown): string => String(value || '').trim().toLowerCase();
@@ -191,7 +205,7 @@ function personKey(index: PeopleIndex, id: unknown, email?: unknown): string | n
 
 async function loadStores(orgId: string): Promise<StoreRecord[]> {
   const locations = await CrmLocation.find({ organizationId: String(orgId), status: 'active' })
-    .select('code name aliasKeys')
+    .select('code name aliasKeys stockPrefixes')
     .sort({ name: 1, _id: 1 })
     .lean();
   return (locations as any[]).map((location) => ({
@@ -202,26 +216,16 @@ async function loadStores(orgId: string): Promise<StoreRecord[]> {
       normalizeLocationKey(location.code),
       ...((location.aliasKeys || []) as string[]),
     ].filter(Boolean))),
+    stockPrefixes: ((location.stockPrefixes || []) as string[])
+      .map((prefix) => String(prefix).trim().toUpperCase())
+      .filter(Boolean),
   }));
-}
-
-function storeCodeForLabel(stores: StoreRecord[], label: unknown): string | null {
-  const name = storeForLabel(stores.map((store) => ({ name: store.name, keys: store.keys })), label);
-  return name ? stores.find((store) => store.name === name)?.code || null : null;
 }
 
 function parseLane(value: unknown): PerformanceLane {
   const lane = String(value || 'sales');
   if (lane !== 'sales' && lane !== 'finance') throw new ApiError(400, 'lane must be sales or finance');
   return lane;
-}
-
-function parseStoreFilter(value: unknown, stores: StoreRecord[]): string {
-  const raw = String(value || 'all').trim().toLowerCase();
-  if (!raw || raw === 'all') return 'all';
-  if (raw === 'online') return 'online';
-  if (stores.some((store) => store.code === raw)) return raw;
-  throw new ApiError(400, 'Unknown store filter');
 }
 
 function previousPeriod(period: ResolvedPerformancePeriod): { start: Date; end: Date; from: string; to: string } {
@@ -359,14 +363,6 @@ async function buildSalesLane(
     if (!salesInputs.has(key)) salesInputs.set(key, emptySalesInput());
     return salesInputs.get(key)!;
   };
-  const bumpStore = (code: string, revenue: number | null, backend: number | null) => {
-    const current = storeBuckets.get(code) || { units: 0, dealCount: 0, revenues: [], backends: [] };
-    current.units += 1;
-    current.dealCount += 1;
-    if (revenue != null) current.revenues.push(revenue);
-    if (backend != null) current.backends.push(backend);
-    storeBuckets.set(code, current);
-  };
 
   const [soldLeads, unwindLeads, appointments, texts, chats, emails, calls, purchases, deals, feedback, assignedLeads] = await Promise.all([
     Lead.find({
@@ -390,7 +386,7 @@ async function buildSalesLane(
     CallLog.find({ orgId: { $in: orgIds }, createdAt: range }).select('direction placedBy answeredBy answeredAt createdAt leadId').lean(),
     CustomerPurchase.find({ organizationId: { $in: orgIds.map(String) }, soldAt: range }).select('leadId salePrice vehicle').lean(),
     DealDeskDeal.find({ organizationId: orgObjectId, 'customer.leadId': { $exists: true } })
-      .select('customer.leadId fourSquare.salePrice fourSquare.backendProducts vehicle.vin vehicle.stockNumber').lean(),
+      .select('customer.leadId fourSquare.salePrice fourSquare.backendProducts vehicle.vin vehicle.stockNumber vehicle.dealerCity').lean(),
     CustomerFeedback.find({ organizationId: orgId, status: 'answered', answeredAt: range, rating: { $ne: null } })
       .select('leadId appointmentId rating comment').lean(),
     Lead.find({
@@ -406,7 +402,7 @@ async function buildSalesLane(
   const dealByLead = new Map((deals as any[]).filter((row) => row.customer?.leadId).map((row) => [String(row.customer.leadId), row]));
   const vehicleIds = (soldLeads as any[]).map((lead) => lead.vehicleId).filter(Boolean);
   const vehicles = vehicleIds.length
-    ? await Vehicle.find({ _id: { $in: vehicleIds } }).select('daysOnLot dateAdded').lean()
+    ? await Vehicle.find({ _id: { $in: vehicleIds } }).select('daysOnLot dateAdded dealerCity stockNumber').lean()
     : [];
   const vehicleById = new Map((vehicles as any[]).map((row) => [String(row._id), row]));
 
@@ -430,24 +426,33 @@ async function buildSalesLane(
     const shares = soldCreditSharesForLead(lead);
     const sellerDepartments = shares.map((share) => index.people.get(personKey(index, share.userId) || '')?.department);
     const online = saleIsOnline({ onlineRep: lead.onlineRep, sellerDepartments });
-    const locationCode = storeCodeForLabel(stores, lead.location);
-    const storeCode = lotStoreCodeForSale({ online, locationStoreCode: locationCode });
-    if (storeFilter !== 'all' && storeCode !== storeFilter) continue;
-
     const deal = dealByLead.get(String(lead._id));
     const purchase = purchaseByLead.get(String(lead._id));
+    const vehicle = lead.vehicleId ? vehicleById.get(String(lead.vehicleId)) : null;
+    const locationCode = resolveSalesStoreCode(stores, {
+      online,
+      location: lead.location,
+      leadDealerCity: dealerCityOf(lead.vehicle),
+      inventoryDealerCity: vehicle?.dealerCity,
+      dealDealerCity: deal?.vehicle?.dealerCity,
+      leadStock: stockNumberOf(lead.vehicle),
+      inventoryStock: vehicle?.stockNumber,
+      dealStock: deal?.vehicle?.stockNumber,
+      purchaseStock: purchase?.vehicle?.stock,
+    });
+    const storeCode = lotStoreCodeForSale({ online, locationStoreCode: locationCode === UNASSIGNED_STORE.code ? null : locationCode });
+    if (storeFilter !== 'all' && storeCode !== storeFilter) continue;
+
     const revenue = typeof deal?.fourSquare?.salePrice === 'number' ? deal.fourSquare.salePrice
       : typeof purchase?.salePrice === 'number' ? purchase.salePrice : null;
     const backend = typeof deal?.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null;
     if (deal) dealDeskLinkedCount += 1;
-    bumpStore(storeCode, revenue, backend);
-
-    const vehicle = lead.vehicleId ? vehicleById.get(String(lead.vehicleId)) : null;
+    bumpStoreBucket(storeBuckets, storeCode, revenue, backend);
     const days = daysOnLotAt({ daysOnLot: vehicle?.daysOnLot, dateAdded: vehicle?.dateAdded, soldAt });
     const aged = agedUnitBucket(days);
     if (days == null) missingAged += 1;
 
-    const storeLabel = storeCode === 'online' ? ONLINE_STORE.label : stores.find((store) => store.code === storeCode)?.name || storeCode;
+    const storeLabel = storeLabelForCode(stores, storeCode);
     for (const share of shares) {
       const key = personKey(index, share.userId);
       if (!key) continue;
@@ -502,7 +507,7 @@ async function buildSalesLane(
     const person = index.people.get(key);
     const online = isOnlineDepartment(person?.department);
     const locationCode = appointment.storeCode || storeCodeForLabel(stores, appointment.location);
-    const code = online ? ONLINE_STORE.code : (locationCode || 'unknown');
+    const code = online ? ONLINE_STORE.code : (locationCode || UNASSIGNED_STORE.code);
     if (storeFilter !== 'all' && code !== storeFilter && !(storeFilter === 'online' && online)) continue;
     const input = ensure(key);
     const createdAt = new Date(appointment.createdAt);
@@ -638,49 +643,30 @@ async function buildSalesLane(
     };
   });
 
+  const unassignedRow = unassignedStoreRow(storeBuckets);
   const storeRows: PerformanceStoreRow[] = [
-    ...stores.map((store) => {
-      const bucket = storeBuckets.get(store.code);
-      const revenue = moneyOrNull(bucket?.revenues || []);
-      const backendTotal = moneyOrNull(bucket?.backends || []);
-      return {
-        code: store.code,
-        label: store.name,
-        units: bucket?.units || 0,
-        dealCount: bucket?.dealCount || 0,
-        revenue,
-        backendTotal,
-        avgBackendPerDeal: avgOrNull(backendTotal, bucket?.dealCount || 0),
-      };
-    }),
-    (() => {
-      const bucket = storeBuckets.get(ONLINE_STORE.code);
-      const revenue = moneyOrNull(bucket?.revenues || []);
-      const backendTotal = moneyOrNull(bucket?.backends || []);
-      return {
-        code: ONLINE_STORE.code,
-        label: ONLINE_STORE.label,
-        units: bucket?.units || 0,
-        dealCount: bucket?.dealCount || 0,
-        revenue,
-        backendTotal,
-        avgBackendPerDeal: avgOrNull(backendTotal, bucket?.dealCount || 0),
-      };
-    })(),
+    ...stores.map((store) => storeRowFromBucket(store.code, store.name, storeBuckets.get(store.code))),
+    storeRowFromBucket(ONLINE_STORE.code, ONLINE_STORE.label, storeBuckets.get(ONLINE_STORE.code)),
+    ...(unassignedRow ? [unassignedRow] : []),
   ];
 
-  const visibleStores = storeFilter === 'all' ? storeRows : storeRows.filter((store) => store.code === storeFilter);
-  const totalsRevenue = moneyOrNull(visibleStores.map((store) => store.revenue));
-  const totalsBackend = moneyOrNull(visibleStores.map((store) => store.backendTotal));
-  const units = visibleStores.reduce((sum, store) => sum + store.units, 0);
+  const laneTotals = totalsFromBuckets(storeBuckets, storeFilter);
   return {
     rows,
-    stores: [{ code: ALL_STORES.code, label: ALL_STORES.label, units, dealCount: units, revenue: totalsRevenue, backendTotal: totalsBackend, avgBackendPerDeal: avgOrNull(totalsBackend, units) }, ...storeRows],
+    stores: [{
+      code: ALL_STORES.code,
+      label: ALL_STORES.label,
+      units: laneTotals.units,
+      dealCount: laneTotals.dealCount,
+      revenue: laneTotals.revenue,
+      backendTotal: laneTotals.backendTotal,
+      avgBackendPerDeal: laneTotals.avgBackendPerDeal,
+    }, ...storeRows],
     totals: {
-      units,
-      revenue: totalsRevenue,
-      backendTotal: totalsBackend,
-      avgBackendPerDeal: avgOrNull(totalsBackend, units),
+      units: laneTotals.units,
+      revenue: laneTotals.revenue,
+      backendTotal: laneTotals.backendTotal,
+      avgBackendPerDeal: laneTotals.avgBackendPerDeal,
       activeRepCount: rows.filter((row) => index.people.get(row.personKey)?.active).length,
       dealDeskLinkedCount,
       dataNotes,
@@ -730,6 +716,17 @@ async function buildFinanceLane(
     stage: { $in: [...FI_STAGES, 'cancelled'] },
   }).select('stage stageEnteredAt stageHistory financeManager salesperson fourSquare customer worksheet vehicle timestamps dead').lean();
 
+  const leadIds = (deals as any[]).map((deal) => deal.customer?.leadId).filter(Boolean);
+  const linkedLeads = leadIds.length
+    ? await Lead.find({ _id: { $in: leadIds }, organizationId: orgObjectId }).select('location vehicle vehicleId').lean()
+    : [];
+  const leadById = new Map((linkedLeads as any[]).map((lead) => [String(lead._id), lead]));
+  const leadVehicleIds = (linkedLeads as any[]).map((lead) => lead.vehicleId).filter(Boolean);
+  const leadVehicles = leadVehicleIds.length
+    ? await Vehicle.find({ _id: { $in: leadVehicleIds } }).select('dealerCity stockNumber').lean()
+    : [];
+  const leadVehicleById = new Map((leadVehicles as any[]).map((row) => [String(row._id), row]));
+
   const feedback = await CustomerFeedback.find({
     organizationId: orgId,
     status: 'answered',
@@ -759,7 +756,17 @@ async function buildFinanceLane(
     if (!dealTouchedInPeriod(deal, period) && deal.stage !== 'cancelled') continue;
     const fmKey = deal.financeManager?.id ? personKey(index, deal.financeManager.id) : null;
     if (!fmKey) continue;
-    const storeCode = storeCodeForLabel(stores, deal.vehicle?.dealerCity) || 'unknown';
+    const linkedLead = deal.customer?.leadId ? leadById.get(String(deal.customer.leadId)) : null;
+    const linkedVehicle = linkedLead?.vehicleId ? leadVehicleById.get(String(linkedLead.vehicleId)) : null;
+    const storeCode = resolveFinanceStoreCode(stores, {
+      dealDealerCity: deal.vehicle?.dealerCity,
+      dealStock: deal.vehicle?.stockNumber,
+      leadLocation: linkedLead?.location,
+      leadDealerCity: dealerCityOf(linkedLead?.vehicle),
+      inventoryDealerCity: linkedVehicle?.dealerCity,
+      leadStock: stockNumberOf(linkedLead?.vehicle),
+      inventoryStock: linkedVehicle?.stockNumber,
+    });
     if (storeFilter !== 'all' && storeFilter !== 'online' && storeCode !== storeFilter) continue;
     if (storeFilter === 'online') continue;
 
@@ -785,14 +792,9 @@ async function buildFinanceLane(
       const backend = typeof deal.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null;
       if (revenue != null) input.revenues.push(revenue);
       if (backend != null) input.backends.push(backend);
-      const label = stores.find((store) => store.code === storeCode)?.name || storeCode;
+      const label = storeLabelForCode(stores, storeCode);
       addStore(input.stores, storeCode, label, 1, revenue);
-      const bucket = storeBuckets.get(storeCode) || { units: 0, dealCount: 0, revenues: [], backends: [] };
-      bucket.units += 1;
-      bucket.dealCount += 1;
-      if (revenue != null) bucket.revenues.push(revenue);
-      if (backend != null) bucket.backends.push(backend);
-      storeBuckets.set(storeCode, bucket);
+      bumpStoreBucket(storeBuckets, storeCode, revenue, backend);
     }
   }
 
@@ -854,40 +856,28 @@ async function buildFinanceLane(
     };
   });
 
-  const storeRows: PerformanceStoreRow[] = stores.map((store) => {
-    const bucket = storeBuckets.get(store.code);
-    const revenue = moneyOrNull(bucket?.revenues || []);
-    const backendTotal = moneyOrNull(bucket?.backends || []);
-    return {
-      code: store.code,
-      label: store.name,
-      units: bucket?.units || 0,
-      dealCount: bucket?.dealCount || 0,
-      revenue,
-      backendTotal,
-      avgBackendPerDeal: avgOrNull(backendTotal, bucket?.dealCount || 0),
-    };
-  });
-  const visibleStores = storeFilter === 'all' || storeFilter === 'online' ? storeRows : storeRows.filter((store) => store.code === storeFilter);
-  const units = visibleStores.reduce((sum, store) => sum + store.units, 0);
-  const totalsRevenue = moneyOrNull(visibleStores.map((store) => store.revenue));
-  const totalsBackend = moneyOrNull(visibleStores.map((store) => store.backendTotal));
+  const unassignedRow = unassignedStoreRow(storeBuckets);
+  const storeRows: PerformanceStoreRow[] = [
+    ...stores.map((store) => storeRowFromBucket(store.code, store.name, storeBuckets.get(store.code))),
+    ...(unassignedRow ? [unassignedRow] : []),
+  ];
+  const laneTotals = totalsFromBuckets(storeBuckets, storeFilter, { financeOnlineEmpty: true });
   return {
     rows,
     stores: [{
       code: ALL_STORES.code,
       label: ALL_STORES.label,
-      units,
-      dealCount: units,
-      revenue: totalsRevenue,
-      backendTotal: totalsBackend,
-      avgBackendPerDeal: avgOrNull(totalsBackend, units),
+      units: laneTotals.units,
+      dealCount: laneTotals.dealCount,
+      revenue: laneTotals.revenue,
+      backendTotal: laneTotals.backendTotal,
+      avgBackendPerDeal: laneTotals.avgBackendPerDeal,
     }, ...storeRows],
     totals: {
-      units,
-      revenue: totalsRevenue,
-      backendTotal: totalsBackend,
-      avgBackendPerDeal: avgOrNull(totalsBackend, units),
+      units: laneTotals.units,
+      revenue: laneTotals.revenue,
+      backendTotal: laneTotals.backendTotal,
+      avgBackendPerDeal: laneTotals.avgBackendPerDeal,
       activeRepCount: rows.filter((row) => index.people.get(row.personKey)?.active).length,
       dealDeskLinkedCount,
       dataNotes,
