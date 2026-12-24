@@ -144,10 +144,37 @@ export function fiBlockMessage(deal: { dealNumber?: number; vehicleSold?: Vehicl
 }
 
 export function assertFiNotBlockedBySoldVehicle(deal: any, to: string) {
+  // Kept for callers; sold / missing inventory is a warning, not a hard block.
+  void deal;
+  void to;
   if (!vehicleSoldGuardEnabled()) return;
-  if (to !== 'ready_for_fi' && to !== 'in_fi') return;
-  if (!unresolvedVehicleSold(deal)) return;
-  throw new ApiError(409, fiBlockMessage(deal));
+}
+
+/** Soft warning for Signed / F&I when the unit left inventory or sits on another sold deal. Never throws. */
+export async function signedVehicleSoftWarning(deal: any): Promise<string | null> {
+  if (!vehicleSoldGuardEnabled()) return null;
+  const stock = deal?.vehicle?.stockNumber;
+  const vin = deal?.vehicle?.vin;
+  const flag = unresolvedVehicleSold(deal);
+  if (!normalizeStockNumber(stock) && !normalizeVin(vin) && !flag) return null;
+
+  const check = await inspectVehicleAvailability({
+    organizationId: deal.organizationId,
+    stockNumber: stock,
+    vin,
+    excludeDealId: deal._id,
+  });
+  const label = check.stockNumber || stock || vin || 'this unit';
+  if (check.soldOnDealNumber) {
+    return `Stock ${label} is already on Signed or Funded Deal #${check.soldOnDealNumber}. The deal can still be marked Signed.`;
+  }
+  if (!check.available || flag) {
+    return `Stock ${label} is sold or no longer in inventory. The deal can still be marked Signed.`;
+  }
+  if (!check.unit && (normalizeStockNumber(stock) || normalizeVin(vin))) {
+    return `Stock ${label} is no longer in the active inventory feed. The deal can still be marked Signed.`;
+  }
+  return null;
 }
 
 function keysOf(deal: any): { stock: string; vin: string } {

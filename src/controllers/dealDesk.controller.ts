@@ -49,6 +49,7 @@ import {
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
+import { financeManagerIfEmpty } from '../services/dealDesk/signedFm';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -698,7 +699,7 @@ function basePermissions(deal: any, actor: any, roles: any) {
     acceptOffer: isOfferedToMe,
     declineOffer: isOfferedToMe,
     release: (isMyFi || roles.isManager) && (stage === 'working' || stage === 'in_fi'),
-    markSigned: (isMyFi || roles.isManager) && canMarkSignedFromStage(stage),
+    markSigned: (isMyFi || roles.isManager || roles.isFm) && canMarkSignedFromStage(stage),
     moveBack: (roles.isReviewer || roles.isManager || roles.isAdmin) && !!previousStageOf(deal),
     markFunded: (isMyFi || roles.isManager) && stage === 'signed',
     // admins only: put a deal marked funded by mistake back to Signed
@@ -962,7 +963,9 @@ export const startFi = asyncHandler(async (req: Request, res: Response) => {
     meta: { depositReceived: !!dep?.receivedAt, depositAmount: dep?.amount },
     systemMessage: `${actor.name} started F&I${dep?.receivedAt ? '' : ' (no deposit recorded as received)'}.`,
   });
-  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'In F&I');
+  const { signedVehicleSoftWarning } = await import('../services/dealDesk/vehicleSoldGuard');
+  const warning = updated ? await signedVehicleSoftWarning(updated) : null;
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}) }, 'In F&I');
 });
 
 /* ───────────────────────── Dead deals ───────────────────────── */
@@ -1069,11 +1072,18 @@ export const pickupDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   // The online sales team and Finance Managers can both pick up new deals.
   if (!roles.isReviewer && !roles.isFm) throw new ApiError(403, 'Only the online sales team or a Finance Manager can pick up deals.');
+  const pickupSet: Record<string, unknown> = { reviewer: { id: new Types.ObjectId(actor.id), name: actor.name } };
+  const autoFm = financeManagerIfEmpty(deal, actor);
+  if (autoFm) pickupSet.financeManager = autoFm;
   const updated = await transition(deal, 'picked_up', actor, {
-    set: { reviewer: { id: new Types.ObjectId(actor.id), name: actor.name } },
+    set: pickupSet,
     action: 'picked_up',
     systemMessage: `${actor.name} picked up the deal.`,
   });
+  if (autoFm && updated) {
+    await logEvent(updated, actor, 'finance_manager_auto_assigned', { fmId: actor.id, fmName: actor.name, reason: 'picked_up' });
+    await postSystemMessage(updated, `${actor.name} was assigned as Finance Manager when the deal was picked up.`);
+  }
   ok(res, { deal: toDealDetail(updated) }, 'Deal picked up');
 });
 
@@ -1228,7 +1238,12 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   });
   if (wasInFi && (to === 'signed' || to === 'cancelled')) await onLeaveFi(deal);
   if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
-  ok(res, { deal: toDealDetail(updated) }, 'Deal updated');
+  let warning: string | null = null;
+  if (to === 'signed' && updated) {
+    const { signedVehicleSoftWarning } = await import('../services/dealDesk/vehicleSoldGuard');
+    warning = await signedVehicleSoftWarning(updated);
+  }
+  ok(res, { deal: toDealDetail(updated), ...(warning ? { warning } : {}) }, 'Deal updated');
 });
 
 /** Desk reviewers, managers, and admins can move a deal to an earlier stage. */

@@ -17,6 +17,7 @@ import { DealDeskFmPresence } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage, logEvent } from './queue';
+import { financeManagerAssigned } from './signedFm';
 import { emitToStaff, emitToUser, emitDealChanged } from './realtime';
 import { toDealSummary } from './serialize';
 
@@ -387,6 +388,10 @@ export async function claimDeal(dealId: string, actor: Actor, opts: { isManager?
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
   if (!['ready_for_fi', 'offered'].includes(deal.stage)) throw new ApiError(409, 'This deal isn’t waiting for a Finance Manager any more.');
   if (deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id) return acceptOffer(dealId, actor);
+  // Claiming fills an empty FM. An existing FM is left in place unless this claim replaces them through assignDeal.
+  if (financeManagerAssigned(deal) && String(deal.financeManager?.id) !== actor.id && !opts.isManager) {
+    throw new ApiError(409, `${deal.financeManager?.name || 'Another Finance Manager'} is already assigned to this deal.`);
+  }
   if (!opts.isManager) {
     const settings = await getSettings(actor.orgId);
     const me = await DealDeskFmPresence.findOne({ organizationId: deal.organizationId, userId: oid(actor.id) }).lean();

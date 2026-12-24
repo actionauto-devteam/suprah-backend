@@ -71,6 +71,7 @@ import {
   fiBlockMessage,
   flagDealVehicleSold,
   inspectVehicleAvailability,
+  signedVehicleSoftWarning,
   pickCanonicalSoldDeal,
   propagateSoldFromDeal,
   resetVehicleSoldSweepThrottle,
@@ -182,19 +183,14 @@ describe('propagation and dedupe', () => {
 });
 
 describe('F&I block and holds', () => {
-  test('Approve for F&I is rejected with 409 while the flag is unresolved', () => {
+  test('Approve for F&I is not hard-blocked while the sold flag is unresolved', () => {
     const deal = {
       dealNumber: 301,
       vehicle: { stockNumber: 'M23011' },
       vehicleSold: { at: new Date(), source: 'deal', soldOnDealNumber: 323, stockNumber: 'M23011', vin: null, soldOnDealId: 'sold1' },
     };
-    expect(() => assertFiNotBlockedBySoldVehicle(deal, 'ready_for_fi')).toThrow(ApiError);
-    try {
-      assertFiNotBlockedBySoldVehicle(deal, 'in_fi');
-    } catch (err: any) {
-      expect(err.statusCode).toBe(409);
-      expect(err.message).toMatch(/sold on Deal #323/);
-    }
+    expect(() => assertFiNotBlockedBySoldVehicle(deal, 'ready_for_fi')).not.toThrow();
+    expect(() => assertFiNotBlockedBySoldVehicle(deal, 'in_fi')).not.toThrow();
     expect(fiBlockMessage(deal)).toMatch(/Reassign a vehicle or mark Deal #301 Dead/);
   });
 
@@ -384,5 +380,52 @@ describe('stable sold-on deal, mute, and cap', () => {
     expect(first).toEqual({ flagged: 0 });
     expect(second).toEqual({ flagged: 0 });
     expect(mockFind.mock.calls.length).toBe(calls);
+  });
+});
+
+describe('Signed vehicle warning', () => {
+  test('a last-night sold car that left the feed warns and does not throw', async () => {
+    mockSoldAndOpen([], []);
+    mockVehicleFindOne.mockReturnValue({ select: () => ({ lean: async () => null }) });
+    const warning = await signedVehicleSoftWarning({
+      _id: 'deal-molly',
+      organizationId: 'org1',
+      dealNumber: 412,
+      customer: { firstName: 'Molly', lastName: 'Parker' },
+      vehicle: { stockNumber: 'L24018', vin: '1HGCM82633A004352' },
+      vehicleSold: { at: new Date(), source: 'dealerscloud', stockNumber: 'L24018', vin: '1HGCM82633A004352' },
+    });
+    expect(warning).toMatch(/no longer in inventory|no longer in the active inventory feed/);
+    expect(warning).toMatch(/can still be marked Signed/);
+  });
+
+  test('a unit already on another Signed or Funded deal is a warning, not a block', async () => {
+    mockSoldAndOpen([{ _id: 'sold1', dealNumber: 323, stage: 'funded', vehicle: { stockNumber: 'M23011' } }], []);
+    mockVehicleFindOne.mockReturnValue({
+      select: () => ({ lean: async () => ({ _id: 'v1', stockNumber: 'M23011', status: 'Sold' }) }),
+    });
+    const warning = await signedVehicleSoftWarning({
+      _id: 'open1',
+      organizationId: 'org1',
+      vehicle: { stockNumber: 'M23011' },
+    });
+    expect(warning).toMatch(/Deal #323/);
+    expect(warning).toMatch(/can still be marked Signed/);
+  });
+
+  test('an in-stock unit with no sold flag has no warning', async () => {
+    mockSoldAndOpen([], []);
+    mockVehicleFindOne.mockReturnValue({
+      select: () => ({
+        lean: async () => ({ _id: 'v2', stockNumber: 'M24100', status: 'Ready for Sale', isDeleted: false, isArchived: false }),
+      }),
+    });
+    await expect(
+      signedVehicleSoftWarning({
+        _id: 'open2',
+        organizationId: 'org1',
+        vehicle: { stockNumber: 'M24100' },
+      }),
+    ).resolves.toBeNull();
   });
 });
