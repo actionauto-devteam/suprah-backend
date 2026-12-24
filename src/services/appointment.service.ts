@@ -321,6 +321,18 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   const visitIsOver = startPassed && (Boolean(result) || zoneDateStr(start, CALENDAR_TZ) !== zoneDateStr(now, CALENDAR_TZ));
   // Nothing goes out about a visit that's over; one from earlier today may still be going on.
   const messagesOff = Boolean(options.staffBooking) && isCustomerBooking && (visitIsOver || customerMessagesOff === true);
+  // Two visits at the same time only matter for times still to come.
+  // Keep this check first so a same-salesperson conflict still returns the
+  // existing Double-Booking Conflict message.
+  if (allowDoubleBooking !== true && !startPassed) {
+    if (isCustomerBooking) {
+      if (salesperson) await assertSalespersonAvailable(orgId, salesperson, start, end);
+    } else {
+      await checkUserAvailability(userId, start, end, undefined, orgId);
+    }
+  }
+  // Same customer + same salesperson + same start minute is a duplicate
+  // visit. Two different salespeople may still book that customer then.
   if (isCustomerBooking) {
     await assertNoDuplicateVisit({
       organizationId: orgId,
@@ -328,15 +340,8 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
       leadId: data.leadId,
       email: data.customerBooking?.email,
       phone: data.customerBooking?.phone,
+      salespersonUserId: salesperson?.userId,
     });
-  }
-  // Two visits at the same time only matter for times still to come.
-  if (allowDoubleBooking !== true && !startPassed) {
-    if (isCustomerBooking) {
-      if (salesperson) await assertSalespersonAvailable(orgId, salesperson, start, end);
-    } else {
-      await checkUserAvailability(userId, start, end, undefined, orgId);
-    }
   }
 
   const isCrmUser = await CrmUser.exists({ _id: userId });
