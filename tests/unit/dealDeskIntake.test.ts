@@ -106,10 +106,11 @@ describe('missing items', () => {
       creditApp: {},
       documents: [],
     };
-    expect(codes(cash)).toEqual(['payment_method', 'drivers_license']);
+    expect(codes(cash)).toEqual(['payment_method', 'drivers_license', 'cash_trade_confirm']);
     cash.fourSquare.downPaymentMethod = 'cash';
     cash.documents = [{ kind: 'drivers_license' }];
-    expect(missingItems(cash)).toEqual([]);
+    expect(missingItems(cash).map((item) => item.code)).toEqual(['cash_trade_confirm']);
+    expect(missingItems(cash)[0]).toMatchObject({ blocksSubmit: false, blocksFi: false });
   });
 
   test('summary and socket payloads carry the list and the credit-app badge', () => {

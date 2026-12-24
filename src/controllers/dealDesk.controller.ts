@@ -50,6 +50,7 @@ import {
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
 import { financeManagerIfEmpty } from '../services/dealDesk/signedFm';
+import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDesk/cashDealChecksLookup';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -613,6 +614,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
         ]);
         await withLiveSmsConsent(recomputed);
         await ensureDealLinkedToCrmLeadSafe(recomputed);
+        await attachCashDealWarnings(recomputed);
         return ok(res, {
           deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
           messages: messages.reverse().map(toMessageDTO),
@@ -631,6 +633,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   ]);
   await withLiveSmsConsent(deal);
   await ensureDealLinkedToCrmLeadSafe(deal);
+  await attachCashDealWarnings(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),
@@ -1239,11 +1242,17 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   if (wasInFi && (to === 'signed' || to === 'cancelled')) await onLeaveFi(deal);
   if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   let warning: string | null = null;
+  let warnings: { code: string; message: string }[] = [];
   if (to === 'signed' && updated) {
     const { signedVehicleSoftWarning } = await import('../services/dealDesk/vehicleSoldGuard');
     warning = await signedVehicleSoftWarning(updated);
+    const cashWarnings = await loadCashDealWarnings(updated);
+    warnings = cashWarnings.map((row) => ({ code: row.code, message: row.message }));
+    if (!warning && cashWarnings[0]) warning = cashWarnings[0].message;
+    else if (warning && cashWarnings.length) warning = [warning, ...cashWarnings.map((row) => row.message)].join(' ');
+    (updated as any).cashDealWarnings = cashWarnings;
   }
-  ok(res, { deal: toDealDetail(updated), ...(warning ? { warning } : {}) }, 'Deal updated');
+  ok(res, { deal: toDealDetail(updated), ...(warning ? { warning } : {}), ...(warnings.length ? { warnings } : {}) }, 'Deal updated');
 });
 
 /** Desk reviewers, managers, and admins can move a deal to an earlier stage. */

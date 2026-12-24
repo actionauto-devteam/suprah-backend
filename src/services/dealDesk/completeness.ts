@@ -31,6 +31,7 @@
 import { ApiError } from '../../utils/ApiError';
 import { DealStage, STAGE_LABELS, isCashDeal } from './constants';
 import { isPurchaseContract } from './flags';
+import { cashTradeConfirmWarning } from './cashDealChecks';
 
 export interface MissingItem {
   code: string;
@@ -174,6 +175,9 @@ export function missingItems(deal: any): MissingItem[] {
       if (trades.some((trade) => !tradeHasPayoff(trade))) push(items, 'trade_payoff', "Trade payoff or 'no payoff'", true, false);
     }
   }
+
+  const cashTrade = cashTradeConfirmWarning(d);
+  if (cashTrade) push(items, cashTrade.code, cashTrade.label, false, false);
   return items;
 }
 
