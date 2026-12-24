@@ -4,6 +4,7 @@ import {
   agedUnitBucket,
   assignRanks,
   bottomRows,
+  compareFinanceDealsPvrRank,
   comparePerformanceRank,
   compareSalesRank,
   hustlePoints,
@@ -324,6 +325,107 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     expect(() => normalizeScoringWeights({ sales: { unworkedLeadPenalty: -30 } })).toThrow(ApiError);
     expect(() => normalizeScoringWeights({ dealDeskPenaltiesPaused: 'yes' })).toThrow(ApiError);
     expect(normalizeScoringWeights({ sales: { inStoreRetailSale: 15 } }).finance.retailDealClosed).toBe(5);
+  });
+
+  it('ranks F&I Deals & PVR by total back-end gross, then PVR, then deals', () => {
+    const andre = row({
+      personKey: 'andre',
+      name: 'Andre Mendes',
+      roleLabel: 'Finance',
+      primaryMetric: 19,
+      units: 19,
+      backendTotal: 0,
+      avgBackendPerDeal: 0,
+      score: 95,
+    });
+    const dakota = row({
+      personKey: 'dakota',
+      name: 'Dakota Dollar',
+      roleLabel: 'Finance',
+      primaryMetric: 18,
+      units: 18,
+      backendTotal: 30888,
+      avgBackendPerDeal: 1716,
+      score: 80,
+    });
+    const nick = row({
+      personKey: 'nick',
+      name: 'Nick Cable',
+      roleLabel: 'Finance',
+      primaryMetric: 18,
+      units: 18,
+      backendTotal: 11412,
+      avgBackendPerDeal: 634,
+      score: 70,
+    });
+    const chris = row({
+      personKey: 'chris',
+      name: 'Chris Clymore',
+      roleLabel: 'Finance',
+      primaryMetric: 17,
+      units: 17,
+      backendTotal: 4454,
+      avgBackendPerDeal: 262,
+      score: 60,
+    });
+    const ranked = assignRanks([andre, dakota, nick, chris], 'finance');
+    const byDealsPvr = [...ranked].sort(compareFinanceDealsPvrRank);
+    expect(byDealsPvr.map((item) => item.personKey)).toEqual(['dakota', 'nick', 'chris', 'andre']);
+    expect(ranked.find((item) => item.personKey === 'dakota')?.salesRank).toBe(1);
+    expect(ranked.find((item) => item.personKey === 'nick')?.salesRank).toBe(2);
+    expect(ranked.find((item) => item.personKey === 'chris')?.salesRank).toBe(3);
+    expect(ranked.find((item) => item.personKey === 'andre')?.salesRank).toBe(4);
+    expect(compareSalesRank(andre, dakota)).toBeLessThan(0);
+  });
+
+  it('uses PVR, then deal count, when F&I total back-end gross ties', () => {
+    const higherPvr = row({
+      personKey: 'pvr',
+      name: 'Higher PVR',
+      roleLabel: 'Finance',
+      primaryMetric: 10,
+      units: 10,
+      backendTotal: 10000,
+      avgBackendPerDeal: 1000,
+    });
+    const moreDeals = row({
+      personKey: 'deals',
+      name: 'More Deals',
+      roleLabel: 'Finance',
+      primaryMetric: 20,
+      units: 20,
+      backendTotal: 10000,
+      avgBackendPerDeal: 500,
+    });
+    expect(compareFinanceDealsPvrRank(higherPvr, moreDeals)).toBeLessThan(0);
+
+    const samePvrMoreDeals = row({
+      personKey: 'volume',
+      name: 'Same PVR More Deals',
+      roleLabel: 'Finance',
+      primaryMetric: 12,
+      units: 12,
+      backendTotal: 12000,
+      avgBackendPerDeal: 1000,
+    });
+    const samePvrFewerDeals = row({
+      personKey: 'fewer',
+      name: 'Same PVR Fewer Deals',
+      roleLabel: 'Finance',
+      primaryMetric: 10,
+      units: 10,
+      backendTotal: 12000,
+      avgBackendPerDeal: 1000,
+    });
+    expect(compareFinanceDealsPvrRank(samePvrMoreDeals, samePvrFewerDeals)).toBeLessThan(0);
+  });
+
+  it('keeps Sales & Online ranking on units, then revenue, then score', () => {
+    const moreUnits = row({ personKey: 'units', name: 'More Units', primaryMetric: 5, units: 5, revenue: 1000, score: 10 });
+    const moreRevenue = row({ personKey: 'revenue', name: 'More Revenue', primaryMetric: 4, units: 4, revenue: 90000, score: 80 });
+    const ranked = assignRanks([moreUnits, moreRevenue], 'sales');
+    expect(ranked.find((item) => item.personKey === 'units')?.salesRank).toBe(1);
+    expect(ranked.find((item) => item.personKey === 'revenue')?.salesRank).toBe(2);
   });
 
   it('sorts bottom lists lowest first among eligible reps', () => {
