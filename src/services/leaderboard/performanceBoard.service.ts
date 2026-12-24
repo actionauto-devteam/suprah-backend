@@ -23,6 +23,7 @@ import { ApiError } from '../../utils/ApiError';
 import { weekdayKeyForDate } from '../teamShifts/dates';
 import { getBoardSettings } from '../leaderboardBoard.service';
 import { eachDateInclusive, resolvePerformancePeriod } from './performancePeriod';
+import { dedupeAppointments } from '../appointmentDedup';
 import {
   ALL_STORES,
   FI_CLOSED_STAGES,
@@ -580,8 +581,9 @@ async function buildSalesLane(
     }
   }
 
-  const appointmentById = new Map((appointments as any[]).map((row) => [String(row._id), row]));
-  for (const appointment of appointments as any[]) {
+  const uniqueAppointments = dedupeAppointments(appointments as any[]);
+  const appointmentById = new Map(uniqueAppointments.map((row) => [String(row._id), row]));
+  for (const appointment of uniqueAppointments) {
     const key = (appointment.salesperson?.crmUserId && personKey(index, appointment.salesperson.crmUserId))
       || (appointment.salesperson?.userId && personKey(index, appointment.salesperson.userId))
       || personKey(index, appointment.createdBy);

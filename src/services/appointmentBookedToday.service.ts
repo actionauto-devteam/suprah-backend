@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import Appointment from '../models/Appointment.model';
 import Lead from '../models/lead.model';
 import { getCompanyToday } from '../utils/companyTimezone';
+import { dedupeAppointments } from './appointmentDedup';
 import { activeLeadStores, storeForLabel } from '../utils/leadStore';
 import { keyOf, loadPeople } from './leaderboardStats.service';
 import { typeLabel } from './appointmentHistory.service';
@@ -93,13 +94,14 @@ export async function bookedToday(orgId: string, now: Date = new Date()): Promis
     activeLeadStores(orgId),
   ]);
 
-  const leadIds = [...new Set((docs as any[]).map((doc) => String(doc.leadId || '')).filter((id) => mongoose.isValidObjectId(id)))];
+  const uniqueDocs = dedupeAppointments(docs as any[]);
+  const leadIds = [...new Set(uniqueDocs.map((doc) => String(doc.leadId || '')).filter((id) => mongoose.isValidObjectId(id)))];
   const leads: any[] = leadIds.length
     ? await Lead.find({ _id: { $in: leadIds }, organizationId: { $in: orgIds } }).select('firstName lastName phone email location').lean()
     : [];
   const leadById = new Map(leads.map((lead) => [String(lead._id), lead]));
 
-  const rows = (docs as any[]).map((doc) => {
+  const rows = uniqueDocs.map((doc) => {
     const lead = doc.leadId ? leadById.get(String(doc.leadId)) : null;
     const key = (doc.salesperson?.crmUserId && keyOf(index, doc.salesperson.crmUserId))
       || (doc.salesperson?.userId && keyOf(index, doc.salesperson.userId))

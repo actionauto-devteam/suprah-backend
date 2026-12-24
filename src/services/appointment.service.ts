@@ -24,6 +24,14 @@ import CrmUser from '../models/CrmUser.model';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
 import { zoneDateStr } from '../utils/companyTimezone';
 import { CALENDAR_TZ } from '../constants/calendarTimezone';
+import { applyAppointmentPeriod } from './appointmentPeriod';
+import {
+  APPOINTMENT_COUNT_FIELDS,
+  assertNoDuplicateVisit,
+  dedupeAppointments,
+  summarizeAppointmentCounts,
+} from './appointmentDedup';
+import { shouldSilencePastClose } from './appointmentSilentClose';
 import {
   MEET_ROOM_LOCATION,
   refreshAppointmentMeetRoom,
@@ -313,6 +321,15 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   const visitIsOver = startPassed && (Boolean(result) || zoneDateStr(start, CALENDAR_TZ) !== zoneDateStr(now, CALENDAR_TZ));
   // Nothing goes out about a visit that's over; one from earlier today may still be going on.
   const messagesOff = Boolean(options.staffBooking) && isCustomerBooking && (visitIsOver || customerMessagesOff === true);
+  if (isCustomerBooking) {
+    await assertNoDuplicateVisit({
+      organizationId: orgId,
+      startTime: start,
+      leadId: data.leadId,
+      email: data.customerBooking?.email,
+      phone: data.customerBooking?.phone,
+    });
+  }
   // Two visits at the same time only matter for times still to come.
   if (allowDoubleBooking !== true && !startPassed) {
     if (isCustomerBooking) {
@@ -547,6 +564,9 @@ const getUserAppointments = async (
     skip?: number;
     includeCustomerBookings?: boolean;
     customerBookingsOnly?: boolean;
+    period?: unknown;
+    from?: unknown;
+    to?: unknown;
   } = {}
 ) => {
   const filter: any = {
@@ -570,11 +590,13 @@ const getUserAppointments = async (
     filter['customerBooking.isCustomerBooking'] = { $ne: true };
   }
 
-  if (options.startDate || options.endDate) {
-    filter.startTime = {};
-    if (options.startDate) filter.startTime.$gte = options.startDate;
-    if (options.endDate) filter.startTime.$lte = options.endDate;
-  }
+  const period = applyAppointmentPeriod(filter, {
+    startDate: options.startDate,
+    endDate: options.endDate,
+    period: options.period,
+    from: options.from,
+    to: options.to,
+  });
 
   const appointments = await Appointment.find(filter)
     .populate('participants createdBy', 'name email avatar')
@@ -582,9 +604,10 @@ const getUserAppointments = async (
     .limit(options.limit || 2500)
     .skip(options.skip || 0);
 
-  const total = await Appointment.countDocuments(filter);
+  const countedRows = await Appointment.find(filter).select(APPOINTMENT_COUNT_FIELDS).lean();
+  const counts = summarizeAppointmentCounts(countedRows as any[]);
 
-  return { appointments, total };
+  return { appointments: dedupeAppointments(appointments as any) as typeof appointments, total: counts.total, counts, period };
 };
 
 const getCustomerBookings = async (
@@ -594,6 +617,9 @@ const getCustomerBookings = async (
     startDate?: Date;
     endDate?: Date;
     status?: string;
+    period?: unknown;
+    from?: unknown;
+    to?: unknown;
   } = {}
 ) => {
   const filter: any = {
@@ -605,11 +631,13 @@ const getCustomerBookings = async (
     filter.status = options.status;
   }
 
-  if (options.startDate || options.endDate) {
-    filter.startTime = {};
-    if (options.startDate) filter.startTime.$gte = options.startDate;
-    if (options.endDate) filter.startTime.$lte = options.endDate;
-  }
+  const period = applyAppointmentPeriod(filter, {
+    startDate: options.startDate,
+    endDate: options.endDate,
+    period: options.period,
+    from: options.from,
+    to: options.to,
+  });
 
   const appointments = await Appointment.find(filter)
     // Customer-booking records are also opened by the shared appointment
@@ -619,7 +647,8 @@ const getCustomerBookings = async (
     .populate({ path: 'createdBy', select: 'name fullName email avatar' })
     .sort({ startTime: -1 });
 
-  return { appointments, total: appointments.length };
+  const unique = dedupeAppointments(appointments as any) as typeof appointments;
+  return { appointments: unique, total: unique.length, counts: summarizeAppointmentCounts(unique as any), period };
 };
 
 const updateAppointment = async (
@@ -783,6 +812,9 @@ const updateAppointment = async (
       changedAt: new Date(),
       changedBy: userId,
     });
+    if (shouldSilencePastClose(appointment.startTime, updateData.status)) {
+      appointment.customerMessagesOff = true;
+    }
   }
 
   const startTimeChanged = Boolean(updateData.startTime) &&
@@ -971,6 +1003,9 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
     changedBy: userId,
     actorName,
   });
+  if (shouldSilencePastClose(appointment.startTime, 'cancelled')) {
+    appointment.customerMessagesOff = true;
+  }
   await appointment.save();
   if (previousStatus !== 'cancelled') await recordAppointmentHistory(appointment, { userId, name: actorName }, 'cancelled');
   if (appointment.meetingRoomCode) {

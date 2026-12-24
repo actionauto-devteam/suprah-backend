@@ -17,6 +17,13 @@ import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAcces
 import { bookedToday } from '../services/appointmentBookedToday.service';
 import { appointmentListFilter, assertMayChangeAppointment } from '../services/appointmentAccess.service';
 import { withCars } from '../services/appointmentCars.service';
+import { applyAppointmentPeriod } from '../services/appointmentPeriod';
+import {
+  APPOINTMENT_COUNT_FIELDS,
+  dedupeAppointments,
+  summarizeAppointmentCounts,
+} from '../services/appointmentDedup';
+import { shouldSilencePastClose } from '../services/appointmentSilentClose';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -210,7 +217,7 @@ export const crmCalendarController = {
    */
   getAppointments: asyncHandler(async (req: Request, res: Response) => {
     const orgId = String((req.crmUser as any).organizationId || '');
-    const { skip = 0, limit = 2500, startDate, endDate, sort, staff, history } = req.query;
+    const { skip = 0, limit = 2500, sort, staff, history } = req.query;
     // Newest first when asked (2026-12-12): the Appointments page reads past
     // appointments this way so a long history never hides the recent ones.
     const order = sort === 'desc' ? -1 : 1;
@@ -220,12 +227,7 @@ export const crmCalendarController = {
     // "history" lists those people's finished and cancelled customer appointments.
     const showHistory = history === 'true';
     const filter: any = await appointmentListFilter(req.crmUser, orgId, { staff, history: showHistory });
-
-    if (startDate || endDate) {
-      filter.startTime = {};
-      if (startDate) filter.startTime.$gte = new Date(startDate as string);
-      if (endDate) filter.startTime.$lte = new Date(endDate as string);
-    }
+    const period = applyAppointmentPeriod(filter, req.query as any);
 
     const appointments = await Appointment
       .find(filter)
@@ -236,11 +238,14 @@ export const crmCalendarController = {
       .limit(Number(limit))
       .lean();
 
-    const total = await Appointment.countDocuments(filter);
+    const countedRows = await Appointment.find(filter).select(APPOINTMENT_COUNT_FIELDS).lean();
+    const counts = summarizeAppointmentCounts(countedRows as any[]);
 
     res.json({
-      data: await withCars(orgId, appointments),
-      total,
+      data: await withCars(orgId, dedupeAppointments(appointments as any[])),
+      total: counts.total,
+      counts,
+      period,
       skip: Number(skip),
       limit: Number(limit),
     });
@@ -331,7 +336,7 @@ export const crmCalendarController = {
   updateStatus: asyncHandler(async (req: Request, res: Response) => {
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
-    const { status, outcomeNotes } = req.body;
+    const { status, outcomeNotes, customerMessagesOff } = req.body;
 
     if (!['scheduled', 'confirmed', 'cancelled', 'completed', 'no-show'].includes(status)) {
       throw new ApiError(400, 'Invalid status');
@@ -339,12 +344,18 @@ export const crmCalendarController = {
     // Marking Completed or No-show is a change too (2026-12-15).
     await assertMayChangeAppointment(req.crmUser, orgId, id);
 
-    // Direct update — the check above decides who may mark it
+    // Direct update — the check above decides who may mark it.
+    // This path never texts or emails the customer.
     const current = await Appointment.findOne({ _id: id, organizationId: orgId });
     if (!current) throw new ApiError(404, 'Appointment not found');
 
     const updateFields: Record<string, any> = { status };
     if (outcomeNotes) updateFields.outcomeNotes = outcomeNotes;
+    // Closing a visit from a previous Denver day must not start review or
+    // no-show follow-up messages. Staff can also force a silent close.
+    if (customerMessagesOff === true || shouldSilencePastClose(current.startTime, status)) {
+      updateFields.customerMessagesOff = true;
+    }
 
     const appointment = await Appointment.findOneAndUpdate(
       { _id: id, organizationId: orgId, status: current.status },

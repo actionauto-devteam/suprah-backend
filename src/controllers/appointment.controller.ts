@@ -28,6 +28,8 @@ import { startNewLeadAutomations } from '../services/leadIntakeIntegration';
 import { startDrivingSessionForAppointment, endDrivingSessionForAppointment } from './locator.controller';
 import { recordAppointmentHistory } from '../services/appointmentHistory.service';
 import { storeForInventoryCar } from '../utils/leadStore';
+import { assertNoDuplicateVisit, summarizeAppointmentCounts } from '../services/appointmentDedup';
+import { applyAppointmentPeriod } from '../services/appointmentPeriod';
 
 async function notifyAppointmentPeople(
     orgId: string,
@@ -147,13 +149,16 @@ const createAppointment = asyncHandler(async (req: Request, res: Response) => {
 
 const getAppointments = asyncHandler(async (req: Request, res: Response) => {
     const userId = (req.user as IUser)._id.toString();
-    const { status, entryType, startDate, endDate, limit, skip, includeCustomerBookings } = req.query;
+    const { status, entryType, startDate, endDate, limit, skip, includeCustomerBookings, period, from, to } = req.query;
 
     const options: any = {};
     if (status) options.status = status;
     if (entryType) options.entryType = entryType;
     if (startDate) options.startDate = new Date(startDate as string);
     if (endDate) options.endDate = new Date(endDate as string);
+    if (period) options.period = period;
+    if (from) options.from = from;
+    if (to) options.to = to;
     if (limit) options.limit = parseInt(limit as string);
     if (skip) options.skip = parseInt(skip as string);
     if (includeCustomerBookings) options.includeCustomerBookings = includeCustomerBookings === 'true';
@@ -169,7 +174,7 @@ const getAppointments = asyncHandler(async (req: Request, res: Response) => {
 const getCustomerBookings = asyncHandler(async (req: Request, res: Response) => {
     const userId = (req.user as IUser)._id.toString();
     const orgId = req.orgId as string;
-    const { startDate, endDate, status } = req.query;
+    const { startDate, endDate, status, period, from, to } = req.query;
 
     const options: any = {
         customerBookingsOnly: true
@@ -177,6 +182,9 @@ const getCustomerBookings = asyncHandler(async (req: Request, res: Response) => 
 
     if (startDate) options.startDate = new Date(startDate as string);
     if (endDate) options.endDate = new Date(endDate as string);
+    if (period) options.period = period;
+    if (from) options.from = from;
+    if (to) options.to = to;
     if (status) options.status = status;
 
     const result = await appointmentService.getCustomerBookings(userId, orgId, options);
@@ -575,6 +583,12 @@ const createPublicTestDriveBooking = asyncHandler(async (req: Request, res: Resp
             vin: vehicle.vin,
             stock: vehicle.stockNumber,
         };
+        await assertNoDuplicateVisit({
+            organizationId: String(orgId),
+            startTime: start,
+            email,
+            phone,
+        });
         const bookingAppointment = await Appointment.create({
             organizationId: orgId,
             createdBy: systemUserId,
@@ -680,6 +694,13 @@ const createPublicTestDriveBooking = asyncHandler(async (req: Request, res: Resp
         leadId: lead._id,
     });
 
+    await assertNoDuplicateVisit({
+        organizationId: String(orgId),
+        startTime: start,
+        leadId: lead._id,
+        email,
+        phone,
+    });
     const appointment = await Appointment.create({
         organizationId: orgId,
         createdBy: systemUserId,
@@ -753,12 +774,23 @@ const getAppointmentStats = asyncHandler(async (req: Request, res: Response) => 
     const userId = (req.user as IUser)._id.toString();
     const orgId = req.orgId as string;
 
-    const { appointments } = await appointmentService.getUserAppointments(userId, orgId, {});
+    const result = await appointmentService.getUserAppointments(userId, orgId, {
+        period: req.query.period,
+        from: req.query.from,
+        to: req.query.to,
+        startDate: req.query.startDate ? new Date(req.query.startDate as string) : undefined,
+        endDate: req.query.endDate ? new Date(req.query.endDate as string) : undefined,
+    });
+    const appointments = result.appointments;
+    const counts = result.counts || summarizeAppointmentCounts(appointments as any);
 
     const now = new Date();
 
     const stats = {
-        total: appointments.length,
+        total: counts.total,
+        open: counts.open,
+        counts,
+        period: result.period,
         upcoming: appointments.filter(a =>
             new Date(a.startTime) > now &&
             a.status !== 'cancelled'
