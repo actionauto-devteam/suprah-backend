@@ -87,7 +87,7 @@ async function loadHoldContext(deal: any): Promise<HoldContext> {
         'dead.at': null,
         $or: or,
       })
-        .select('dealNumber stage dead vehicle.stockNumber vehicle.vin')
+        .select('dealNumber stage followUpFromStatus dead vehicle.stockNumber vehicle.vin')
         .lean()
     : [];
   let vehicle: HoldContext['vehicle'] = null;

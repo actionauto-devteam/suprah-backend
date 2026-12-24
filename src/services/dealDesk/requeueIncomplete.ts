@@ -19,7 +19,7 @@ export const REQUEUE_STAGES: DealStage[] = [
   'working',
 ];
 
-export const REQUEUE_EXCLUDED_STAGES: DealStage[] = ['in_fi', 'signed', 'funded', 'cancelled'];
+export const REQUEUE_EXCLUDED_STAGES: DealStage[] = ['in_fi', 'signed', 'funded', 'cancelled', 'follow_up'];
 
 const STAFF_TOUCH_MS = 24 * 60 * 60 * 1000;
 

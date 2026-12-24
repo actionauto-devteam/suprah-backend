@@ -157,8 +157,11 @@ test('SLA colors: ok → warn → late', () => {
 
 test('stage machine: every stage has rules, terminal stages are final, F&I path exists', () => {
   for (const s of DEAL_STAGES) assert.ok(Array.isArray(STAGE_TRANSITIONS[s]), s);
-  assert.deepEqual(STAGE_TRANSITIONS.funded, []);
-  assert.deepEqual(STAGE_TRANSITIONS.cancelled, []);
+  assert.deepEqual(STAGE_TRANSITIONS.funded, ['follow_up']);
+  assert.deepEqual(STAGE_TRANSITIONS.cancelled, ['follow_up']);
+  for (const s of DEAL_STAGES) {
+    if (s !== 'follow_up') assert.ok(STAGE_TRANSITIONS[s].includes('follow_up'), `${s} → follow_up`);
+  }
   const path = ['draft', 'submitted', 'picked_up', 'processing', 'structured', 'ready_for_fi', 'offered', 'in_fi', 'signed', 'funded'] as const;
   for (let i = 0; i < path.length - 1; i++) assert.ok(STAGE_TRANSITIONS[path[i]].includes(path[i + 1]), `${path[i]} → ${path[i + 1]}`);
   assert.ok(STAGE_TRANSITIONS.offered.includes('ready_for_fi'), 'rotation: offered → ready_for_fi');

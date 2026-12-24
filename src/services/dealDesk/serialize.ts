@@ -194,6 +194,14 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : null,
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
+    ...(d.stage === 'follow_up'
+      ? {
+          followUpFromStatus: d.followUpFromStatus || null,
+          followUpFromStatusLabel: d.followUpFromStatus ? stageLabelOf(d.followUpFromStatus) : null,
+          followUpAt: d.followUpAt || null,
+          followUpBy: personDTO(d.followUpBy),
+        }
+      : {}),
     closedAs: d.closedAs || null,
     dead: d.dead?.at ? { at: d.dead.at, reason: d.dead.reason, fromStage: d.dead.fromStage, by: personDTO(d.dead.by) } : null,
     stageEnteredAt: d.stageEnteredAt,

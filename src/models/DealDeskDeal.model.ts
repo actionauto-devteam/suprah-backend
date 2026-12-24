@@ -127,6 +127,10 @@ export interface IDealDeskDeal extends Document {
   stageEnteredAt: Date;
   stageHistory: IDealStageEntry[];
   slaNotifiedStage?: DealStage;
+  /** Stage the deal was in when it was parked in Follow Up. */
+  followUpFromStatus?: DealStage;
+  followUpAt?: Date;
+  followUpBy?: IDealPersonRef;
 
   salesperson?: IDealPersonRef;
   reviewer?: IDealPersonRef;
@@ -687,6 +691,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     stageEnteredAt: { type: Date, default: Date.now },
     stageHistory: { type: [StageEntrySchema], default: [] },
     slaNotifiedStage: { type: String, enum: DEAL_STAGES },
+    followUpFromStatus: { type: String, enum: DEAL_STAGES },
+    followUpAt: Date,
+    followUpBy: PersonRef,
 
     salesperson: PersonRef,
     reviewer: PersonRef,

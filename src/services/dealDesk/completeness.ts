@@ -296,6 +296,8 @@ const STAGE_RANK: Record<string, number> = {
   signed: 10,
   funded: 11,
   cancelled: 12,
+  // Follow Up is off the linear path. Callers pass the stage the deal came from.
+  follow_up: -1,
 };
 
 export function isAdvancingIntoFiGate(from: string, to: string): boolean {

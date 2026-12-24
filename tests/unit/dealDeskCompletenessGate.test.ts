@@ -164,7 +164,7 @@ describe('auto-advance and later stages', () => {
 
 describe('owner edit access by stage', () => {
   const ownerOpen = ['draft', 'needs_info', 'submitted', 'picked_up', 'processing', 'structured', 'ready_for_fi', 'offered', 'working'];
-  const ownerClosed = ['in_fi', 'signed', 'funded', 'cancelled'];
+  const ownerClosed = ['in_fi', 'signed', 'funded', 'cancelled', 'follow_up'];
 
   test.each(ownerOpen)('the owner can edit at %s', (stage) => {
     expect(permissionsFor(dealAt(stage), rep, roles()).edit).toBe(true);
@@ -212,6 +212,7 @@ describe('requeue selection', () => {
     expect(requeueDecision({ ...incomplete, stage: 'picked_up' }, { staffIds }).include).toBe(true);
     expect(requeueDecision({ ...incomplete, stage: 'in_fi' }, { staffIds })).toMatchObject({ include: false, reason: 'excluded_stage' });
     expect(requeueDecision({ ...incomplete, stage: 'signed' }, { staffIds }).include).toBe(false);
+    expect(requeueDecision({ ...incomplete, stage: 'follow_up' }, { staffIds })).toMatchObject({ include: false, reason: 'excluded_stage' });
     expect(requeueDecision({ ...incomplete, stage: 'funded' }, { staffIds }).include).toBe(false);
     expect(requeueDecision({ ...incomplete, stage: 'cancelled' }, { staffIds }).include).toBe(false);
     expect(requeueDecision({ ...incomplete, dead: { at: new Date() } }, { staffIds })).toMatchObject({ include: false, reason: 'dead' });

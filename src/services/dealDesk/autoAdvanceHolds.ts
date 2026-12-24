@@ -25,6 +25,7 @@ export interface HoldContext {
     _id?: unknown;
     dealNumber?: number;
     stage?: string;
+    followUpFromStatus?: string | null;
     dead?: { at?: unknown } | null;
     vehicle?: { stockNumber?: string | null; vin?: string | null } | null;
   }>;
@@ -406,7 +407,8 @@ export function evaluateAutoAdvanceHolds(deal: any, ctx?: HoldContext): HoldReas
     const vinHit = !!(vin && otherVin && vin === otherVin);
     if (!stockHit && !vinHit) continue;
     pushReason(reasons, 'stock_conflict', `Stock or VIN is on deal #${other.dealNumber || other._id}`);
-    if (['working', 'in_fi', 'signed'].includes(String(other.stage || ''))) {
+    const otherStage = other.stage === 'follow_up' ? String(other.followUpFromStatus || '') : String(other.stage || '');
+    if (['working', 'in_fi', 'signed'].includes(otherStage)) {
       pushReason(reasons, 'vehicle_unavailable', 'Vehicle is pending sold on another deal');
     }
   }
