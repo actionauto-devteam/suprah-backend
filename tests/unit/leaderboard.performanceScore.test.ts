@@ -10,6 +10,11 @@ import {
   isEligibleForBottom,
   lotStoreCodeForSale,
   defaultLaneFromProfile,
+  isFinanceDepartment,
+  isFinanceTitle,
+  isNonStaffOrTestAccount,
+  isOnDepartmentRoster,
+  isOnFinanceRoster,
   redactPerformanceResponse,
   saleIsOnline,
   scoreFinanceRep,
@@ -340,6 +345,51 @@ describe('eligibility, ranking, redaction, timezone, and weights', () => {
     expect(defaultLaneFromProfile({ department: 'OnlineTeam' })).toBe('sales');
     expect(defaultLaneFromProfile({ department: null, title: null })).toBe('sales');
     expect(defaultLaneFromProfile(undefined)).toBe('sales');
+  });
+
+  it('keeps SalesAndFinance off the Finance department list and treats FundingTeam as Finance', () => {
+    expect(isFinanceDepartment('SalesAndFinance')).toBe(false);
+    expect(isFinanceDepartment('salesandfinance')).toBe(false);
+    expect(isFinanceDepartment('Sales & Finance')).toBe(false);
+    expect(isFinanceDepartment('FundingTeam')).toBe(true);
+    expect(isFinanceDepartment('Finance')).toBe(true);
+    expect(isFinanceDepartment('F&I')).toBe(true);
+    expect(isFinanceTitle('Finance Manager')).toBe(true);
+    expect(isFinanceTitle('F&I Manager')).toBe(true);
+    expect(isFinanceTitle('Sales Consultant')).toBe(false);
+  });
+
+  it('excludes idle SalesAndFinance reps and keeps Finance staff plus assigned F&I deals', () => {
+    expect(isOnFinanceRoster({ department: 'SalesAndFinance', title: 'Sales Consultant' })).toBe(false);
+    expect(isOnFinanceRoster({ department: 'SalesAndFinance', title: '' })).toBe(false);
+    expect(isOnFinanceRoster({ department: 'SalesAndFinance', title: 'Finance Manager' })).toBe(true);
+    expect(isOnFinanceRoster({ department: 'FundingTeam', title: '' })).toBe(true);
+    expect(isOnFinanceRoster({ department: 'SalesAndFinance', title: 'Sales Consultant', assignedFinanceDeal: true })).toBe(true);
+    expect(isOnFinanceRoster({ department: 'SalesAndFinance', title: '', assignedFinanceDeal: true })).toBe(true);
+    expect(isOnFinanceRoster({ department: 'SalesAndFinance', title: '', listedFinanceManager: true })).toBe(true);
+  });
+
+  it('keeps department boards to genuine staff in that department', () => {
+    expect(isNonStaffOrTestAccount({ name: 'Customer Test' })).toBe(true);
+    expect(isNonStaffOrTestAccount({ name: 'Test User' })).toBe(true);
+    expect(isNonStaffOrTestAccount({ name: 'Floor Seller', bot: true })).toBe(true);
+    expect(isNonStaffOrTestAccount({ name: 'Floor Seller', email: 'seller@example.test' })).toBe(false);
+
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Floor Seller', department: 'SalesAndFinance', title: 'Sales Consultant' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Online Setter', department: 'OnlineTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Lot Tech', department: 'Recon' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Wholesale Buyer', department: 'WholesaleTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Site Dev', department: 'WebDevTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Customer Test', department: 'FundingTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Desk Closer', department: 'SalesAndFinance', title: '', hasLaneActivity: true })).toBe(true);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Titled Desk', department: 'SalesAndFinance', title: 'F&I Manager' })).toBe(true);
+    expect(isOnDepartmentRoster({ lane: 'finance', name: 'Funding Clerk', department: 'FundingTeam' })).toBe(true);
+
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Floor Seller', department: 'SalesAndFinance', title: 'Sales Consultant' })).toBe(true);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Funding Clerk', department: 'FundingTeam' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Titled Desk', department: 'SalesAndFinance', title: 'Finance Manager' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Customer Test', department: 'SalesAndFinance' })).toBe(false);
+    expect(isOnDepartmentRoster({ lane: 'sales', name: 'Site Dev', department: 'WebDevTeam' })).toBe(false);
   });
 
   it('lets a saved sales or finance preference override the department default', () => {

@@ -19,7 +19,10 @@ export const FI_CLOSED_STAGES = ['signed', 'funded'] as const;
 export const FAST_TURN_MINUTES = 120;
 export const SPEED_TO_LEAD_MINUTES = 10;
 
-const FINANCE_DEPARTMENTS = new Set(['salesandfinance', 'fundingteam']);
+// SalesAndFinance is the shared sales floor. Only a dedicated Finance/Funding
+// department, a Finance title, Deal Desk FM assignment, or period F&I deals
+// put someone on the F&I roster.
+const FINANCE_DEPARTMENTS = new Set(['fundingteam', 'finance', 'fi', 'f&i']);
 const ONLINE_DEPARTMENTS = new Set(['onlineteam']);
 const SALES_DEPARTMENTS = new Set(['salesandfinance', 'onlineteam']);
 
@@ -110,13 +113,68 @@ export function isSalesDepartment(department: unknown): boolean {
 }
 
 export function isFinanceDepartment(department: unknown): boolean {
-  return FINANCE_DEPARTMENTS.has(String(department || '').trim().toLowerCase());
+  const value = String(department || '').trim().toLowerCase();
+  if (!value) return false;
+  if (FINANCE_DEPARTMENTS.has(value)) return true;
+  return /\b(finance|f\s*&\s*i|f and i|funding)\b/.test(value) && !/\bsales\b/.test(value);
 }
 
 export function isFinanceTitle(title: unknown): boolean {
   const value = String(title || '').trim().toLowerCase();
   if (!value) return false;
   return /\b(finance|f\s*&\s*i|f and i|funding)\b/.test(value);
+}
+
+export function isNonStaffOrTestAccount(person: {
+  name?: unknown;
+  email?: unknown;
+  assistant?: boolean;
+  bot?: boolean;
+  system?: boolean;
+}): boolean {
+  if (person.assistant || person.bot || person.system) return true;
+  const name = String(person.name || '').trim().toLowerCase();
+  const email = String(person.email || '').trim().toLowerCase();
+  if (/\b(customer\s+test|test\s+customer|test\s+user|test\s+account|demo\s+account|sample\s+user)\b/.test(name)) return true;
+  if (/^(test|testing|demo|sample)(\s+account|\s+user)?$/.test(name)) return true;
+  if (email && !email.endsWith('@example.test') && /(^|[.+_-])(test|demo)([.+_-]|@)/.test(email)) return true;
+  return false;
+}
+
+export function isOnFinanceRoster(input: {
+  department?: unknown;
+  title?: unknown;
+  assignedFinanceDeal?: boolean;
+  listedFinanceManager?: boolean;
+}): boolean {
+  if (input.assignedFinanceDeal || input.listedFinanceManager) return true;
+  return isFinanceDepartment(input.department) || isFinanceTitle(input.title);
+}
+
+export function isOnDepartmentRoster(input: {
+  lane: PerformanceLane;
+  name?: unknown;
+  email?: unknown;
+  department?: unknown;
+  title?: unknown;
+  assistant?: boolean;
+  bot?: boolean;
+  system?: boolean;
+  hasLaneActivity?: boolean;
+  listedForLane?: boolean;
+}): boolean {
+  if (isNonStaffOrTestAccount(input)) return false;
+  if (input.lane === 'finance') {
+    return isOnFinanceRoster({
+      department: input.department,
+      title: input.title,
+      assignedFinanceDeal: input.hasLaneActivity,
+      listedFinanceManager: input.listedForLane,
+    });
+  }
+  if (input.hasLaneActivity) return true;
+  if (isFinanceDepartment(input.department) || isFinanceTitle(input.title)) return false;
+  return isSalesDepartment(input.department);
 }
 
 export function defaultLaneFromProfile(input: { department?: unknown; title?: unknown } | null | undefined): PerformanceLane {
