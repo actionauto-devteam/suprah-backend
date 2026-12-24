@@ -24,7 +24,7 @@ import { crmCalendarController } from '../../src/controllers/crmCalendar.control
 
 function query(rows: unknown[]) {
   const chain: any = {};
-  for (const step of ['populate', 'sort', 'skip', 'limit']) chain[step] = jest.fn(() => chain);
+  for (const step of ['populate', 'sort', 'skip', 'limit', 'select']) chain[step] = jest.fn(() => chain);
   chain.lean = jest.fn().mockResolvedValue(rows);
   return chain;
 }
@@ -53,7 +53,8 @@ describe('the Appointments page lists', () => {
       status: { $ne: 'cancelled' },
       startTime: { $gte: new Date('2026-12-12T07:00:00.000Z') },
     });
-    expect(body).toMatchObject({ data: [{ _id: 'a' }], total: 812, limit: 500 });
+    expect(body).toMatchObject({ data: [{ _id: 'a' }], total: 1, limit: 500 });
+    expect(body.period.key).toBe('instant');
   });
 
   it('gives past appointments newest first when asked', async () => {

@@ -6,6 +6,8 @@ import Customer from "../models/Customer.model";
 import CrmUser from "../models/CrmUser.model";
 import { ApiResponse } from "../utils/ApiResponse";
 import { ApiError } from "../utils/ApiError";
+import { currentPayPeriodBounds, lastPayPeriodBounds, payPeriodWindow } from "../services/appointmentPeriod";
+import { APPOINTMENT_COUNT_FIELDS, dedupeAppointments, summarizeAppointmentCounts } from "../services/appointmentDedup";
 import { IUser } from "../models/User.model";
 import logger from "../utils/logger";
 
@@ -183,6 +185,17 @@ function monthRangeInMountainTime(year: number, month: number): DashboardRange {
 }
 
 function resolveDashboardRange(query: any): DashboardRange {
+  if (query.period === "pay_period" || query.view === "pay_period" || query.period === "last_pay_period") {
+    const bounds = query.period === "last_pay_period" ? lastPayPeriodBounds() : currentPayPeriodBounds();
+    const window = payPeriodWindow(bounds, query.period === "last_pay_period" ? "last_pay_period" : "pay_period");
+    return {
+      start: window.start as Date,
+      end: new Date((window.end as Date).getTime() - 1),
+      isMonth: false,
+      label: window.label,
+    };
+  }
+
   const isMonth = query.view === "month" || !!query.month;
 
   if (isMonth) {
@@ -295,7 +308,7 @@ export const getAppointmentsDashboard = asyncHandler(
     const appointments = await Appointment.find(query)
       .select(
         "title description startTime endTime type status customerBooking " +
-          "createdBy source organizationId createdAt updatedAt entryType",
+          "createdBy source organizationId createdAt updatedAt entryType leadId",
       )
       .populate({
         path: "createdBy",
@@ -371,18 +384,21 @@ export const getAppointmentsDashboard = asyncHandler(
       }),
     );
 
-    // Get total count
-    const total = await Appointment.countDocuments(query);
+    const countedRows = await Appointment.find(query).select(APPOINTMENT_COUNT_FIELDS).lean();
+    const counts = summarizeAppointmentCounts(countedRows as any[]);
+    const total = counts.total;
+    const uniqueAppointments = dedupeAppointments(enrichedAppointments as any[]);
 
     res.json(
       new ApiResponse(
         200,
         {
-          appointments: enrichedAppointments,
+          appointments: uniqueAppointments,
           total,
+          counts,
           date: range.label,
           view: range.isMonth ? "month" : "day",
-          count: enrichedAppointments.length,
+          count: uniqueAppointments.length,
         },
         "Appointments dashboard fetched successfully",
       ),
@@ -412,37 +428,23 @@ export const getAppointmentsDashboardStats = asyncHandler(
       "customerBooking.isCustomerBooking": true,
     };
 
+    const countedRows = await Appointment.find(baseQuery).select(`${APPOINTMENT_COUNT_FIELDS} type`).lean();
+    const uniqueRows = dedupeAppointments(countedRows as any[]);
+    const counts = summarizeAppointmentCounts(uniqueRows as any[]);
     const stats = {
-      total: await Appointment.countDocuments(baseQuery),
-      scheduled: await Appointment.countDocuments({
-        ...baseQuery,
-        status: "scheduled",
-      }),
-      confirmed: await Appointment.countDocuments({
-        ...baseQuery,
-        status: "confirmed",
-      }),
-      completed: await Appointment.countDocuments({
-        ...baseQuery,
-        status: "completed",
-      }),
-      cancelled: await Appointment.countDocuments({
-        ...baseQuery,
-        status: "cancelled",
-      }),
+      total: counts.total,
+      open: counts.open,
+      upcoming: counts.upcoming,
+      scheduled: uniqueRows.filter((row: any) => row.status === "scheduled").length,
+      confirmed: uniqueRows.filter((row: any) => row.status === "confirmed").length,
+      completed: counts.completed,
+      cancelled: counts.cancelled,
+      noShow: counts.noShow,
+      counts,
       byType: {
-        appointment: await Appointment.countDocuments({
-          ...baseQuery,
-          type: "appointment",
-        }),
-        event: await Appointment.countDocuments({
-          ...baseQuery,
-          type: "event",
-        }),
-        task: await Appointment.countDocuments({
-          ...baseQuery,
-          type: "task",
-        }),
+        appointment: uniqueRows.filter((row: any) => row.type === "appointment").length,
+        event: uniqueRows.filter((row: any) => row.type === "event").length,
+        task: uniqueRows.filter((row: any) => row.type === "task").length,
       },
     };
 
@@ -474,14 +476,14 @@ export const exportAppointmentsDashboard = asyncHandler(
       "customerBooking.isCustomerBooking": true,
     };
 
-    const appointments = await Appointment.find(query)
+    const appointments = dedupeAppointments(await Appointment.find(query)
       .populate({
         path: "createdBy",
         select: "fullName email",
         model: "CrmUser",
       })
       .sort({ startTime: 1 })
-      .lean();
+      .lean() as any[]);
 
     if (format === "csv") {
       // Generate CSV

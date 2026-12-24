@@ -9,7 +9,13 @@ const mockEmitToOrg = jest.fn();
 jest.mock('../../src/models/Vehicle.model', () => ({ __esModule: true, default: { findById: mockVehicleFindById } }));
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { findOne: mockUserFindOne } }));
 jest.mock('../../src/models/lead.model', () => ({ __esModule: true, default: { create: mockLeadCreate } }));
-jest.mock('../../src/models/Appointment.model', () => ({ __esModule: true, default: { create: mockAppointmentCreate } }));
+jest.mock('../../src/models/Appointment.model', () => ({
+  __esModule: true,
+  default: {
+    create: mockAppointmentCreate,
+    findOne: jest.fn(() => ({ select: () => ({ lean: async () => null }) })),
+  },
+}));
 jest.mock('../../src/models/IntakeClaim.model', () => ({
   __esModule: true,
   default: { findOneAndUpdate: mockIntakeClaimFindOneAndUpdate, updateOne: mockIntakeClaimUpdateOne },
