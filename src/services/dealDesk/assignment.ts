@@ -286,7 +286,7 @@ export async function assignDeal(
   const forWho = actor.id === target.id ? '' : ` to ${target.name}`;
   const note = opts.note ? ` — ${opts.note}` : '';
   const now = new Date();
-  const stage = deal.stage;
+  const stage = deal.stage === 'follow_up' ? String((deal as any).followUpFromStatus || deal.stage) : deal.stage;
   let updated: any = null;
 
   if (role === 'fm') {

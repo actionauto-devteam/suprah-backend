@@ -89,6 +89,7 @@ const BASE_STAGE: Record<string, CustomerTimelineStage> = {
   in_fi: 'ready_to_sign',
   signed: 'complete',
   funded: 'complete',
+  follow_up: 'reviewing',
 };
 
 const PUBLIC_DEAL_SELECT = [
@@ -258,7 +259,7 @@ function downPaymentOutstanding(deal: any): boolean {
  * rate, term, payment) are left off. Wording stays plain and has no figures.
  */
 export function customerNeeds(deal: any): string[] {
-  const stage = String(deal?.stage || '');
+  const stage = String(deal?.stage || '') === 'follow_up' ? String(deal?.followUpFromStatus || '') : String(deal?.stage || '');
   if (deal?.dead?.at || stage === 'cancelled' || stage === 'signed' || stage === 'funded') return [];
   const labels = new Set<string>();
   for (const item of missingItems(deal || {})) {
@@ -277,7 +278,8 @@ export function customerNeeds(deal: any): string[] {
 
 export function customerStage(deal: any): CustomerStatusStage {
   if (deal?.dead?.at || String(deal?.stage || '') === 'cancelled') return 'on_hold';
-  const stage = String(deal?.stage || '');
+  // Follow Up keeps the customer-facing step the deal already had.
+  const stage = String(deal?.stage || '') === 'follow_up' ? String(deal?.followUpFromStatus || 'picked_up') : String(deal?.stage || '');
   const base = BASE_STAGE[stage] || 'reviewing';
   if (stage === 'needs_info') return customerNeeds(deal).length ? 'needs_info' : 'reviewing';
   if (base === 'complete' || base === 'ready_to_sign') return base;
