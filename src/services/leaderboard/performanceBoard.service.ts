@@ -34,8 +34,8 @@ import {
   assignRanks,
   avgOrNull,
   bottomRows,
+  compareLaneDealsRank,
   comparePerformanceRank,
-  compareSalesRank,
   daysOnLotAt,
   findBiggestClimber,
   isEligibleForBottom,
@@ -1066,7 +1066,7 @@ async function assembleLane(
     };
     if (isEligibleForBottom(eligibility) && person.active) eligibleKeys.add(person.key);
   }
-  const ranked = assignRanks(built.rows);
+  const ranked = assignRanks(built.rows, lane);
   return { ranked, built, eligibleKeys };
 }
 
@@ -1113,7 +1113,8 @@ export async function buildPerformanceLeaderboard(
     previousRanked = [];
   }
 
-  const salesBottom = bottomRows(current.ranked, current.eligibleKeys, compareSalesRank);
+  const compareDealsRank = (a: LeaderboardRepRow, b: LeaderboardRepRow) => compareLaneDealsRank(lane, a, b);
+  const salesBottom = bottomRows(current.ranked, current.eligibleKeys, compareDealsRank);
   const performanceBottom = bottomRows(current.ranked, current.eligibleKeys, comparePerformanceRank);
   const laggingKeys = new Set([...salesBottom, ...performanceBottom].map((row) => row.personKey));
   const ranked = markLagging(current.ranked, laggingKeys);
@@ -1134,7 +1135,7 @@ export async function buildPerformanceLeaderboard(
     dealDeskPenaltiesPaused: weights.dealDeskPenaltiesPaused,
     canViewBottom: viewer.canViewBottom,
     canEditWeights: viewer.canEditWeights,
-    salesTop: topRows(ranked, compareSalesRank),
+    salesTop: topRows(ranked, compareDealsRank),
     salesBottom,
     performanceTop: topRows(ranked, comparePerformanceRank),
     performanceBottom,

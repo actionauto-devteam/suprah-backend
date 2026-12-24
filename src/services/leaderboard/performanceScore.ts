@@ -361,11 +361,30 @@ export function isEligibleForBottom(person: EligibilityPerson): boolean {
   return true;
 }
 
+function moneyRankValue(value: number | null | undefined): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : -1;
+}
+
 export function compareSalesRank(a: LeaderboardRepRow, b: LeaderboardRepRow): number {
   return b.primaryMetric - a.primaryMetric
     || (b.revenue ?? -1) - (a.revenue ?? -1)
     || b.score - a.score
     || a.name.localeCompare(b.name);
+}
+
+// F&I Deals & PVR: deal count and PVR both feed total back-end gross
+// (gross ≈ deals × PVR). Winners are decided by that gross, then PVR,
+// then closed deals. Raw deal count alone cannot outrank higher gross/PVR.
+export function compareFinanceDealsPvrRank(a: LeaderboardRepRow, b: LeaderboardRepRow): number {
+  return moneyRankValue(b.backendTotal) - moneyRankValue(a.backendTotal)
+    || moneyRankValue(b.avgBackendPerDeal) - moneyRankValue(a.avgBackendPerDeal)
+    || b.primaryMetric - a.primaryMetric
+    || b.score - a.score
+    || a.name.localeCompare(b.name);
+}
+
+export function compareLaneDealsRank(lane: PerformanceLane, a: LeaderboardRepRow, b: LeaderboardRepRow): number {
+  return lane === 'finance' ? compareFinanceDealsPvrRank(a, b) : compareSalesRank(a, b);
 }
 
 export function comparePerformanceRank(a: LeaderboardRepRow, b: LeaderboardRepRow): number {
@@ -374,8 +393,8 @@ export function comparePerformanceRank(a: LeaderboardRepRow, b: LeaderboardRepRo
     || a.name.localeCompare(b.name);
 }
 
-export function assignRanks(rows: LeaderboardRepRow[]): LeaderboardRepRow[] {
-  const bySales = [...rows].sort(compareSalesRank);
+export function assignRanks(rows: LeaderboardRepRow[], lane: PerformanceLane = 'sales'): LeaderboardRepRow[] {
+  const bySales = [...rows].sort((a, b) => compareLaneDealsRank(lane, a, b));
   const salesRank = new Map(bySales.map((row, index) => [row.personKey, index + 1]));
   const byScore = [...rows].sort(comparePerformanceRank);
   return byScore.map((row, index) => ({
