@@ -20,6 +20,7 @@ import CrmUser from '../src/models/CrmUser.model';
 import Appointment from '../src/models/Appointment.model';
 import { generateCrmToken } from '../src/middleware/crmAuth.middleware';
 import crmCalendarRoutes from '../src/routes/crmCalendar.routes';
+import { getPayPeriodBounds } from '../src/utils/payPeriod';
 
 const app = express();
 app.use(express.json());
@@ -33,8 +34,32 @@ const staffUser = new mongoose.Types.ObjectId();
 const leadId = new mongoose.Types.ObjectId();
 const vehicleA = new mongoose.Types.ObjectId();
 const vehicleB = new mongoose.Types.ObjectId();
-const SLOT = new Date('2026-12-26T17:30:00.000Z');
-const LATER = new Date('2026-12-26T19:00:00.000Z');
+const MINUTE_MS = 60 * 1000;
+
+/**
+ * Upcoming counts require startTime >= now, and period=pay_period only returns
+ * visits inside the current America/Denver 1st–15th or 16th–EOM window.
+ * Keep SLOT and LATER in different minutes so the two-time case stays distinct.
+ */
+function futureSlotsInCurrentPayPeriod(now: Date = new Date()): { slot: Date; later: Date } {
+  const { periodEnd } = getPayPeriodBounds(now);
+  const preferredSlot = Math.ceil((now.getTime() + 10 * MINUTE_MS) / MINUTE_MS) * MINUTE_MS;
+  const preferredLater = preferredSlot + 90 * MINUTE_MS;
+  if (preferredLater < periodEnd.getTime()) {
+    return { slot: new Date(preferredSlot), later: new Date(preferredLater) };
+  }
+
+  const lastMinuteStart = Math.floor((periodEnd.getTime() - 1) / MINUTE_MS) * MINUTE_MS;
+  let laterMs = lastMinuteStart;
+  let slotMs = laterMs - MINUTE_MS;
+  if (slotMs <= now.getTime()) {
+    slotMs = Math.min(lastMinuteStart, Math.ceil((now.getTime() + 1) / MINUTE_MS) * MINUTE_MS);
+    laterMs = Math.min(lastMinuteStart, slotMs + MINUTE_MS);
+  }
+  return { slot: new Date(slotMs), later: new Date(laterMs) };
+}
+
+const { slot: SLOT, later: LATER } = futureSlotsInCurrentPayPeriod();
 let token = '';
 
 const customer = {
