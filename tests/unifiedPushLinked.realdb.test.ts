@@ -145,8 +145,8 @@ describe('Real-DB proof: push reaches the person on whichever account the device
     const token = generateCrmToken(String(ids.repCrm));
     const first = await request(app).post('/api/crm/timeproof/push/test').set({ Authorization: `Bearer ${token}` }).send({});
     expect(first.status).toBe(200);
-    expect(first.body.data).toMatchObject({ devices: 3, sent: 3, failed: 0 });
-    expect(JSON.parse(mockSend.mock.calls[0][1]).title).toBe('Test notification');
+    expect(first.body.data).toMatchObject({ attempted: 3, sent: 3, failed: 0, devices: 3 });
+    expect(JSON.parse(mockSend.mock.calls[0][1]).title).toBe('Suprah Space • Test Notification');
     const second = await request(app).post('/api/crm/timeproof/push/test').set({ Authorization: `Bearer ${token}` }).send({});
     expect(second.status).toBe(429);
     await request(app).post('/api/crm/timeproof/push/test').send({}).expect(401);

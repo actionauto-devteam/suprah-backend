@@ -448,10 +448,25 @@ async function ensureCrmIdentityForMainUser(
   }
 }
 
-function supraSpaceMessageUrl(conversationId: string, messageId?: string): string {
-  const params = new URLSearchParams({ conversationId });
-  if (messageId) params.set('messageId', messageId);
-  return `/crm/supra-space?${params.toString()}`;
+/**
+ * Deep link for a SupraSpace conversation.
+ *
+ * `/supraspace` is a real route on www.suprah-app.com and is left un-rewritten
+ * on space.suprah-app.com (the Space proxy only rewrites paths that do not
+ * already start with `/supraspace`). `/crm/supra-space` 404s on the Space
+ * subdomain when a notification tap falls back to `data.url`.
+ *
+ * conversationId and messageId are always preserved as query params so the
+ * service worker can still remap to `/` or `/crm/supra-space` at click time.
+ */
+export function supraSpaceMessageUrl(conversationId: string, messageId?: string): string {
+  const params = new URLSearchParams();
+  const convId = String(conversationId || '').trim();
+  const msgId = String(messageId || '').trim();
+  if (convId) params.set('conversationId', convId);
+  if (msgId) params.set('messageId', msgId);
+  const query = params.toString();
+  return query ? `/supraspace?${query}` : '/supraspace';
 }
 
 function extractMemberId(member: any): string {

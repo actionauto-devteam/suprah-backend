@@ -4,6 +4,13 @@ import CrmUser from '../models/CrmUser.model';
 import User from '../models/User.model';
 import logger from '../utils/logger';
 import { normalizePushPayload } from '../utils/pushPayload';
+import { getVapidDiagnostics, normalizeVapidSubject } from '../utils/vapidDiagnostics';
+import {
+  buildWebPushSendOptions,
+  isExpiredPushEndpoint,
+  safeEndpointHost,
+  sanitizeWebPushError,
+} from '../utils/webPushSend';
 import { sendApnsToDevices } from './apns.service';
 import { selectNativeDevices } from './nativePushDevices';
 
@@ -39,14 +46,6 @@ type CrmPushSendResult = {
   skippedNoSubscriptions: number;
   skippedNoMatchingHint: number;
 };
-
-function safeEndpointHost(endpoint: string): string {
-  try {
-    return new URL(endpoint).host;
-  } catch {
-    return 'invalid-endpoint';
-  }
-}
 
 function matchesDeviceHint(deviceHint: string | undefined, allowedHints?: string[]): boolean {
   if (!allowedHints?.length) return true;
@@ -123,13 +122,154 @@ async function getLatestPushEndpointOwners(endpoints: string[]): Promise<Map<str
   return owners;
 }
 
-webpush.setVapidDetails(
-  config.push.vapidSubject,
-  config.push.vapidPublicKey,
-  config.push.vapidPrivateKey
-);
+const vapidSubject = normalizeVapidSubject(config.push.vapidSubject);
+if (config.push.vapidPublicKey && config.push.vapidPrivateKey) {
+  try {
+    webpush.setVapidDetails(
+      vapidSubject,
+      config.push.vapidPublicKey,
+      config.push.vapidPrivateKey
+    );
+  } catch (error) {
+    logger.error(error, `${LOG_PREFIX} Failed to configure VAPID details`);
+  }
+} else {
+  logger.warn(`${LOG_PREFIX} VAPID keys are not configured; Web Push sends will fail`);
+}
+
+function logWebPushFailure(error: any, endpoint: string, context: Record<string, unknown>, label: string): void {
+  const sanitized = sanitizeWebPushError(error, endpoint);
+  const vapid = getVapidDiagnostics();
+  logger.warn(
+    {
+      ...context,
+      endpointHost: sanitized.endpointHost,
+      statusCode: sanitized.statusCode,
+      body: sanitized.body,
+      message: sanitized.message,
+      vapidPublicKeyFingerprint: vapid.vapidPublicKeyFingerprint,
+      vapidSubjectValid: vapid.vapidSubjectValid,
+    },
+    `${LOG_PREFIX} ${label}`
+  );
+}
+
+export type CrmWebPushAttemptResult = {
+  endpointHost: string;
+  statusCode: number | null;
+  reason: string;
+};
+
+export type CrmWebPushTestResult = {
+  ok: boolean;
+  attempted: number;
+  sent: number;
+  failed: number;
+  pruned: number;
+  vapidPublicKeyFingerprint: string | null;
+  results: CrmWebPushAttemptResult[];
+};
 
 export class CrmPushService {
+  /**
+   * Send a diagnostic Web Push to the CRM user's stored browser subscriptions.
+   * Native APNs devices are intentionally excluded so an iPhone PWA can see
+   * whether web.push.apple.com accepted or rejected the payload.
+   */
+  static async sendTestWebPushToUser(userId: string, payload: object): Promise<CrmWebPushTestResult> {
+    const vapid = getVapidDiagnostics();
+    const empty: CrmWebPushTestResult = {
+      ok: false,
+      attempted: 0,
+      sent: 0,
+      failed: 0,
+      pruned: 0,
+      vapidPublicKeyFingerprint: vapid.vapidPublicKeyFingerprint,
+      results: [],
+    };
+
+    const user = await CrmUser.findById(userId).select('_id pushSubscriptions').lean();
+    const subscriptions = (user?.pushSubscriptions || []).filter((sub: any) => sub?.endpoint && sub?.keys);
+    if (!subscriptions.length) return empty;
+
+    const { payload: normalized, topic, ttl } = normalizePushPayload(payload as any);
+    const stringifiedPayload = JSON.stringify(normalized);
+    const sendOptions = buildWebPushSendOptions({ ttlSeconds: ttl, topic });
+
+    const results: CrmWebPushAttemptResult[] = [];
+    const endpointsToPrune: string[] = [];
+    const endpointsSucceeded: string[] = [];
+    const endpointsFailedSoft: string[] = [];
+    let sent = 0;
+    let failed = 0;
+
+    await Promise.allSettled(
+      subscriptions.map(async (sub: any) => {
+        const endpointHost = safeEndpointHost(sub.endpoint);
+        try {
+          const response = await webpush.sendNotification(
+            { endpoint: sub.endpoint, keys: sub.keys },
+            stringifiedPayload,
+            sendOptions
+          );
+          sent += 1;
+          endpointsSucceeded.push(sub.endpoint);
+          results.push({
+            endpointHost,
+            statusCode: Number.isInteger((response as any)?.statusCode) ? (response as any).statusCode : 201,
+            reason: 'accepted',
+          });
+        } catch (error: any) {
+          const sanitized = sanitizeWebPushError(error, sub.endpoint);
+          if (isExpiredPushEndpoint(sanitized.statusCode)) {
+            endpointsToPrune.push(sub.endpoint);
+            logWebPushFailure(error, sub.endpoint, { userId }, `Test push endpoint gone for user ${userId}`);
+          } else {
+            failed += 1;
+            endpointsFailedSoft.push(sub.endpoint);
+            logWebPushFailure(error, sub.endpoint, { userId }, `Test push failed for user ${userId}`);
+          }
+          results.push({
+            endpointHost: sanitized.endpointHost,
+            statusCode: sanitized.statusCode,
+            reason: sanitized.reason,
+          });
+        }
+      })
+    );
+
+    if (endpointsToPrune.length > 0) {
+      await CrmUser.updateOne(
+        { _id: userId },
+        { $pull: { pushSubscriptions: { endpoint: { $in: endpointsToPrune } } } }
+      );
+    }
+    if (endpointsSucceeded.length > 0) {
+      await CrmUser.updateOne(
+        { _id: userId },
+        { $set: { 'pushSubscriptions.$[elem].lastSuccessAt': new Date(), 'pushSubscriptions.$[elem].failureCount': 0 } },
+        { arrayFilters: [{ 'elem.endpoint': { $in: endpointsSucceeded } }] }
+      );
+    }
+    if (endpointsFailedSoft.length > 0) {
+      await CrmUser.updateOne(
+        { _id: userId },
+        { $inc: { 'pushSubscriptions.$[elem].failureCount': 1 } },
+        { arrayFilters: [{ 'elem.endpoint': { $in: endpointsFailedSoft } }] }
+      );
+    }
+
+    return {
+      ok: sent > 0 && failed === 0 && endpointsToPrune.length === 0,
+      attempted: subscriptions.length,
+      sent,
+      failed,
+      pruned: endpointsToPrune.length,
+      vapidPublicKeyFingerprint: vapid.vapidPublicKeyFingerprint,
+      results,
+    };
+  }
+
   static async sendToUsers(userIds: string[], payload: object, options: CrmPushSendOptions = {}): Promise<CrmPushSendResult> {
     const stats: CrmPushSendResult = {
       users: 0,
@@ -186,8 +326,13 @@ export class CrmPushService {
     ];
     const latestOwnerByEndpoint = await getLatestPushEndpointOwners(endpoints);
 
-    const { payload: normalized, topic } = normalizePushPayload(payload as any);
+    const { payload: normalized, topic, ttl } = normalizePushPayload(payload as any);
     const stringifiedPayload = JSON.stringify(normalized);
+    const sendOptions = buildWebPushSendOptions({
+      ttlSeconds: options.ttlSeconds ?? ttl,
+      timeoutMs: options.timeoutMs,
+      topic,
+    });
 
     await Promise.allSettled(
       users.map(async (user: any) => {
@@ -262,27 +407,19 @@ export class CrmPushService {
                 await webpush.sendNotification(
                   { endpoint: sub.endpoint, keys: sub.keys },
                   stringifiedPayload,
-                  { TTL: options.ttlSeconds ?? 86400, urgency: 'high', timeout: options.timeoutMs ?? 15_000, ...(topic ? { topic } : {}) }
+                  sendOptions
                 );
                 stats.sent += 1;
                 if (sourceModel === 'CrmUser') crmEndpointsSucceeded.push(sub.endpoint);
                 options.onDelivered?.(sub.endpoint);
               } catch (error: any) {
-                if (error.statusCode === 410 || error.statusCode === 404) {
+                if (isExpiredPushEndpoint(error.statusCode)) {
+                  logWebPushFailure(error, sub.endpoint, { userId: user._id }, `Push endpoint gone for user ${user._id}`);
                   if (sourceModel === 'User') userEndpointsToPrune.push(sub.endpoint);
                   else crmEndpointsToPrune.push(sub.endpoint);
                 } else {
                   stats.failed += 1;
-                  logger.warn(
-                    {
-                      userId: user._id,
-                      endpointHost: safeEndpointHost(sub.endpoint),
-                      statusCode: error.statusCode,
-                      body: (error.body || '').toString().slice(0, 500),
-                      message: error.message,
-                    },
-                    `${LOG_PREFIX} Push failed for user ${user._id}`
-                  );
+                  logWebPushFailure(error, sub.endpoint, { userId: user._id }, `Push failed for user ${user._id}`);
                   if (sourceModel === 'CrmUser') crmEndpointsFailedSoft.push(sub.endpoint);
                 }
               }
@@ -342,8 +479,9 @@ export class CrmPushService {
       .select('_id fullName pushSubscriptions nativePushDevices')
       .lean();
 
-    const { payload: normalized, topic } = normalizePushPayload(payload as any);
+    const { payload: normalized, topic, ttl } = normalizePushPayload(payload as any);
     const stringifiedPayload = JSON.stringify(normalized);
+    const sendOptions = buildWebPushSendOptions({ ttlSeconds: ttl, topic });
 
     await Promise.allSettled(
       admins.map(async (admin) => {
@@ -366,23 +504,15 @@ export class CrmPushService {
                 await webpush.sendNotification(
                   { endpoint: sub.endpoint, keys: sub.keys },
                   stringifiedPayload,
-                  { TTL: 86400, urgency: 'high', ...(topic ? { topic } : {}) }
+                  sendOptions
                 );
                 endpointsSucceeded.push(sub.endpoint);
               } catch (error: any) {
-                if (error.statusCode === 410 || error.statusCode === 404) {
+                if (isExpiredPushEndpoint(error.statusCode)) {
+                  logWebPushFailure(error, sub.endpoint, { adminId: admin._id }, `Push endpoint gone for admin ${admin.fullName}`);
                   endpointsToPrune.push(sub.endpoint);
                 } else {
-                  logger.warn(
-                    {
-                      adminId: admin._id,
-                      endpointHost: safeEndpointHost(sub.endpoint),
-                      statusCode: error.statusCode,
-                      body: (error.body || '').toString().slice(0, 500),
-                      message: error.message,
-                    },
-                    `${LOG_PREFIX} Push failed for admin ${admin.fullName}`
-                  );
+                  logWebPushFailure(error, sub.endpoint, { adminId: admin._id }, `Push failed for admin ${admin.fullName}`);
                   endpointsFailedSoft.push(sub.endpoint);
                 }
               }
