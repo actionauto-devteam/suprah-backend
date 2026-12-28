@@ -16,29 +16,24 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 3m
           script: |
-            echo "===== Current logged-in users (who -u & w) ====="
-            who -u 2>&1 || true
-            w 2>&1 || true
-
-            echo ""
-            echo "===== Recent SSH logins (last -n 15) ====="
-            last -n 15 2>&1 || true
-
-            echo ""
-            echo "===== /opt/actionauto listing ====="
-            sudo ls -la /opt/actionauto 2>&1 || true
-
-            echo ""
-            echo "===== /opt/actionauto/backup listing ====="
-            sudo ls -la /opt/actionauto/backup 2>&1 || true
-
-            echo ""
-            echo "===== Any *env* files metadata under /opt/actionauto and /home (names/sizes/dates ONLY, never contents) ====="
-            sudo find /opt/actionauto /home -maxdepth 4 -iname "*env*" -ls 2>/dev/null | head -50 || true
-
-            echo ""
-            echo "===== docker ps ====="
-            sudo docker ps -a --format "table {{.Names}}\t{{.Status}}"
+            set -e
+            echo "=== Before restore ==="
+            ls -la /opt/actionauto/.env /opt/actionauto/.env.bak-20261228-1559
+            cp -p /opt/actionauto/.env.bak-20261228-1559 /opt/actionauto/.env
+            echo "=== After restore ==="
+            ls -la /opt/actionauto/.env
+            cd /opt/actionauto/deploy
+            docker compose -f docker-compose.prod.yml --env-file /opt/actionauto/.env up -d --remove-orphans
+            docker compose -f docker-compose.prod.yml --env-file /opt/actionauto/.env restart nginx
+            sleep 10
+            echo "=== docker ps ==="
+            docker ps -a --format "table {{.Names}}\t{{.Status}}"
+            echo "=== Local API check ==="
+            curl -sS -i --max-time 10 http://127.0.0.1:4000/health 2>&1 | head -n 15 || true
+            echo "=== Public API check ==="
+            curl -sS -i --max-time 10 https://api.suprah-app.com/health 2>&1 | head -n 15 || true
+            echo "=== Recent API logs ==="
+            docker logs --tail 25 actionauto-api 2>&1 || true
 
 
 
