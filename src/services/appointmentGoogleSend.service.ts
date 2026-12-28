@@ -8,10 +8,13 @@
  * appointments they booked themselves: Google's pull matches its events to
  * Suprah by the booker, so anything else would come back as a copy.
  *
- * It sends through the same code as booking (googleCalendar.service,
- * unchanged) and never adds guests, so nobody gets an invitation. While it
- * sends it holds the same calendar lock the pull from Google uses, so a pull
- * can't copy a just-sent appointment back in as a new event.
+ * It sends through the same code as booking (googleCalendar.service) and
+ * never adds guests, so nobody gets an invitation. While it sends it holds the
+ * same calendar lock the pull from Google uses, so a pull can't copy a
+ * just-sent appointment back in as a new event.
+ *
+ * Connecting Google Calendar sends them all by itself (2026-12-29), a round at
+ * a time in the background; the button is for anything left over.
  */
 import { randomUUID } from 'crypto';
 import Appointment from '../models/Appointment.model';
@@ -128,7 +131,8 @@ export async function sendMyAppointmentsToGoogle(crmUserId: string, orgId: strin
       if (eventId) {
         sentIds.set(String(appointment._id), eventId);
         failedInARow = 0;
-      } else {
+      } else if (await Appointment.exists({ ...unsentFilter(crmUserId, orgId, new Date()), _id: appointment._id })) {
+        // Google didn't take it. One cancelled or sent by someone else meanwhile isn't a failure.
         failed += 1;
         failedInARow += 1;
       }
@@ -144,5 +148,106 @@ export async function sendMyAppointmentsToGoogle(crmUserId: string, orgId: strin
     return result;
   } finally {
     await releaseCalendar(crmUserId, token);
+  }
+}
+
+// ─── Right after connecting Google Calendar (2026-12-29) ─────────────────────
+
+/** Rounds of SEND_LIMIT: 500 appointments at most for one connection. */
+export const AUTO_ROUNDS = 20;
+/** Rest between rounds, so the server and Google get room. */
+export const AUTO_PAUSE_MS = 3_000;
+/** People being sent for at the same time on one server; the rest wait their turn. */
+export const AUTO_AT_ONCE = 2;
+/** The calendar's pull is still running: wait and try again this many times. */
+export const AUTO_BUSY_TRIES = 3;
+export const AUTO_BUSY_WAIT_MS = 30_000;
+
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms).unref?.(); });
+
+/** True when the calendar was connected to another Google account before. */
+export function switchedGoogleAccount(before?: string | null, now?: string | null): boolean {
+  const was = String(before || '').trim().toLowerCase();
+  const is = String(now || '').trim().toLowerCase();
+  return Boolean(was && is && was !== is);
+}
+
+/**
+ * The person connected a different Google account: their open appointments
+ * from today on no longer point at the old account's copies, so the new
+ * account gets them. The copies in the old account stay there. Nothing about
+ * the appointments themselves changes, so they don't count as just changed.
+ */
+export async function forgetOtherAccountCopies(crmUserId: string, orgId: string, now: Date = new Date()): Promise<number> {
+  const result = await Appointment.updateMany({
+    organizationId: orgId,
+    createdBy: crmUserId,
+    entryType: { $in: ['appointment', null] },
+    status: { $in: OPEN_STATUSES },
+    startTime: { $gte: getCompanyToday(now).start },
+    googleCalendarEventId: { $nin: [null, ''] },
+  }, { $unset: { googleCalendarEventId: '' }, $set: { syncedWithGoogleCalendar: false } }, { timestamps: false });
+  return result.modifiedCount ?? 0;
+}
+
+const autoQueued = new Set<string>();
+const autoWaiting: Array<() => void> = [];
+let autoRunning = 0;
+
+async function takeTurn(): Promise<void> {
+  if (autoRunning < AUTO_AT_ONCE) { autoRunning += 1; return; }
+  await new Promise<void>((resolve) => autoWaiting.push(resolve));
+}
+
+function giveTurnBack(): void {
+  const next = autoWaiting.shift();
+  if (next) next(); // its turn is handed straight over
+  else autoRunning -= 1;
+}
+
+const isBusy = (error: unknown) => error instanceof ApiError && error.message === SYNC_RUNNING_MESSAGE;
+
+/**
+ * Runs in the background after someone connects Google Calendar and the first
+ * pull from Google has finished. Sends all their open appointments from today
+ * on that Google doesn't have yet: one at a time, a round of SEND_LIMIT, a
+ * rest, the next round, until none are left, Google refuses, or AUTO_ROUNDS.
+ * It holds their calendar lock each round, never runs twice for one person,
+ * and never throws.
+ */
+export async function sendAppointmentsAfterConnect(crmUserId: string, previousAddress?: string | null): Promise<void> {
+  if (!crmUserId || autoQueued.has(crmUserId)) return;
+  autoQueued.add(crmUserId);
+  await takeTurn();
+  try {
+    if (isLocalUiAcceptanceMode()) return;
+    const me = await CrmUser.findById(crmUserId)
+      .select('organizationId googleCalendar.calendarConnected googleCalendar.gmailAddress').lean();
+    if (!me?.organizationId || !me.googleCalendar?.calendarConnected) return;
+    const orgId = String(me.organizationId);
+    if (switchedGoogleAccount(previousAddress, me.googleCalendar.gmailAddress)) {
+      const moved = await forgetOtherAccountCopies(crmUserId, orgId);
+      logger.info({ crmUserId, moved }, '[AppointmentsToGoogle] New Google account');
+    }
+    let busy = 0;
+    for (let round = 0; round < AUTO_ROUNDS;) {
+      let result: SendToGoogleResult;
+      try {
+        result = await sendMyAppointmentsToGoogle(crmUserId, orgId);
+      } catch (error) {
+        if (!isBusy(error) || busy >= AUTO_BUSY_TRIES) throw error;
+        busy += 1;
+        await pause(AUTO_BUSY_WAIT_MS);
+        continue;
+      }
+      round += 1;
+      if (result.failed || !result.sent || !result.left) break;
+      await pause(AUTO_PAUSE_MS);
+    }
+  } catch (error) {
+    logger.warn({ crmUserId, reason: (error as Error)?.message }, '[AppointmentsToGoogle] Sending after connecting stopped');
+  } finally {
+    autoQueued.delete(crmUserId);
+    giveTurnBack();
   }
 }

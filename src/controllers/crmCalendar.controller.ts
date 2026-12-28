@@ -24,6 +24,7 @@ import {
   summarizeAppointmentCounts,
 } from '../services/appointmentDedup';
 import { shouldSilencePastClose } from '../services/appointmentSilentClose';
+import { sendAppointmentsAfterConnect } from '../services/appointmentGoogleSend.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -104,6 +105,8 @@ export const crmCalendarController = {
     }
     const crmUserId = verifiedState.crmUserId;
     returnTo = verifiedState.returnTo;
+    // The Google account it had until now: when that changes, the appointments go to the new one (2026-12-29).
+    const before = await CrmUser.findById(crmUserId).select('googleCalendar.gmailAddress').lean().catch(() => null);
     try {
       res.clearCookie('crm_calendar_oauth_state', { path: '/api/crm/calendar' });
       const { tokens } = await oauth2Client.getToken(code as string);
@@ -136,7 +139,9 @@ export const crmCalendarController = {
     // Start initial sync in background
     googleCalendarService.syncCrmUserCalendar(crmUserId).catch(err => {
       console.error(`Initial sync failed for CrmUser ${crmUserId}:`, err);
-    });
+    })
+      // Then the appointments Google doesn't have yet go to it, a round at a time (2026-12-29).
+      .then(() => sendAppointmentsAfterConnect(crmUserId, before?.googleCalendar?.gmailAddress));
 
     // Redirect to frontend CRM settings
     backToAppointments('connected');
