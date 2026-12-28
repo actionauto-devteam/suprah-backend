@@ -9,7 +9,7 @@ jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: 
 jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: {} }));
 jest.mock('../../src/models/OrgLeadConfig.model', () => ({ __esModule: true, default: {} }));
 jest.mock('../../src/models/Appointment.model', () => ({ __esModule: true, default: {
-  find: appointmentFind, bulkWrite: appointmentWrite, updateMany: appointmentUpdate, findByIdAndUpdate: appointmentSaveId } }));
+  find: appointmentFind, bulkWrite: appointmentWrite, updateMany: appointmentUpdate, findOneAndUpdate: appointmentSaveId } }));
 jest.mock('../../src/models/Meeting.model', () => ({ __esModule: true, default: { deleteMany: deleteRooms, find: findRooms } }));
 jest.mock('../../src/services/calendarMeetSync.service', () => ({ syncCalendarMeeting: syncRoom }));
 import service, { ownDescription } from '../../src/services/googleCalendar.service';
@@ -184,6 +184,7 @@ describe('an appointment already in Suprah (2026-12-22)', () => {
   });
 
   it('brings a reopened one back, or adds it again when Google no longer has it', async () => {
+    appointmentSaveId.mockResolvedValue({ _id: 'apt-1' });
     const events = { update: jest.fn().mockResolvedValue({ data: { id: 'event-one' } }), insert: jest.fn().mockResolvedValue({ data: { id: 'event-two' } }) };
     (service as any).getCalendarClient.mockResolvedValue({ events });
     const target = { type: 'crmUser' as const, id: String(userId) };
@@ -191,7 +192,9 @@ describe('an appointment already in Suprah (2026-12-22)', () => {
     expect(events.update.mock.calls[0][0].requestBody.status).toBe('confirmed');
     events.update.mockRejectedValue({ code: 410, message: 'Resource has been deleted' });
     expect(await service.syncAppointmentToGoogleCalendar(doc() as any, target, { reopened: true })).toBe('event-two');
-    expect(appointmentSaveId).toHaveBeenCalledWith('apt-1', expect.objectContaining({ googleCalendarEventId: 'event-two' }));
+    // Saved over the copy Google lost, and only while it's still that one (2026-12-29).
+    expect(appointmentSaveId).toHaveBeenCalledWith({ _id: 'apt-1', status: { $ne: 'cancelled' }, googleCalendarEventId: 'event-one' },
+      expect.objectContaining({ googleCalendarEventId: 'event-two' }));
     // Any other edit leaves a deletion made in Google alone.
     expect(await service.syncAppointmentToGoogleCalendar(doc() as any, target)).toBeNull();
     expect(events.insert).toHaveBeenCalledTimes(1);
