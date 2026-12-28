@@ -51,6 +51,7 @@ import { normalizeIdentityPhone } from '../utils/contactIdentity';
 import { addLeadNoteAndNotify } from '../utils/leadNote';
 import { clearLeadAwaitingReply, recordLeadAnswered, touchLeadActivity, touchLeadEngagement } from '../utils/leadActivity';
 import { resolveCrmStaff } from '../utils/crmStaff';
+import { manualLeadCreateAssignment } from '../services/manualLeadCreate.service';
 import { withRetry } from '../utils/withRetry';
 import { isMissingGmailThread, readLeadEmailThreads } from '../utils/gmailThread';
 import { readPreviousMailboxThread } from '../services/previousMailbox.service';
@@ -2220,7 +2221,7 @@ export const updateLead = async (req: Request, res: Response) => {
 
 export const createInquiry = async (req: Request, res: Response) => {
   try {
-    const { firstName, lastName, email, phone, address, vehicle, comments, source, channel, location, note, duplicateCheck, addAnyway } = req.body;
+    const { firstName, lastName, email, phone, address, vehicle, comments, source, channel, location, note, duplicateCheck, addAnyway, assignedTo } = req.body;
     const user = req.user || req.crmUser;
     if (!user) throw new ApiError(401, 'Please authenticate');
     const userId = user._id;
@@ -2251,6 +2252,12 @@ export const createInquiry = async (req: Request, res: Response) => {
       }
     }
     const createdAt = new Date();
+    const createAssignment = await manualLeadCreateAssignment({
+      orgId: String(req.orgId),
+      actor: user,
+      assignedTo: Object.prototype.hasOwnProperty.call(req.body || {}, 'assignedTo') ? assignedTo : undefined,
+      now: createdAt,
+    });
 
     const detectedChannel = channel || detectChannel('', comments || '', '', source || '');
     const vehicleContext = vehicle
@@ -2277,7 +2284,21 @@ export const createInquiry = async (req: Request, res: Response) => {
       source: source || LEAD_SOURCE.MANUAL_ENTRY,
       ...firstContactForStaffLead(source),
       channel: detectedChannel,
-      status: 'New',
+      status: createAssignment.status,
+      ...(createAssignment.assignedTo
+        ? {
+            assignedTo: createAssignment.assignedTo,
+            assignedAt: createAssignment.assignedAt,
+            assignmentUnseenBy: createAssignment.assignmentUnseenBy,
+            assignmentHistory: createAssignment.assignmentHistory,
+          }
+        : {}),
+      ...(createAssignment.onlineRep
+        ? {
+            onlineRep: createAssignment.onlineRep,
+            onlineRepHistory: createAssignment.onlineRepHistory,
+          }
+        : {}),
       followUp: {
         lastCustomerActivityAt: createdAt,
         reminderCount: 0,
@@ -2350,7 +2371,7 @@ export const createInquiry = async (req: Request, res: Response) => {
           source: source || LEAD_SOURCE.MANUAL_ENTRY,
           channel: detectedChannel,
         },
-        excludeUserId: userId,
+        excludeUserId: createAssignment.creatorUserId || userId,
         topicText: savedLead.comments,
       });
     }
@@ -2368,6 +2389,9 @@ export const createInquiry = async (req: Request, res: Response) => {
 
     res.status(201).json({ success: true, message: 'Inquiry created successfully', data: savedLead });
   } catch (error) {
+    if (error instanceof ApiError) {
+      return res.status(error.statusCode).json({ message: error.message });
+    }
     console.error('[ERROR] Error creating inquiry:', error);
     res.status(500).json({
       message: 'Error creating inquiry',
