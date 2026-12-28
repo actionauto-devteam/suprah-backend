@@ -1,0 +1,168 @@
+name: Lockdown and Restore
+
+on:
+  workflow_dispatch:
+
+jobs:
+  lockdown-restore:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove unlabeled SSH key, lock .env, and restore backend
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            set -e
+            echo "=== 1. What happened since 16:40 UTC ==="
+            ls -la /opt/actionauto/.env /opt/actionauto/.env.bak-20261228-1559
+            who -u || true
+            sudo journalctl -u ssh -u sshd --since "2026-12-28 16:35:00" --no-pager 2>/dev/null | grep -E "Accepted|Disconnected|session" | tail -n 30 || true
+            docker ps -a --format "table {{.Names}}\t{{.Status}}" || true
+
+            echo "=== 2. Identify deploy key vs target unlabeled key ==="
+            TARGET_FP="SHA256:Wv+ZVV2bmPdQvWxMjT6lSzYX8xStTVPrEGN/ksk+Ej8"
+            DEPLOY_FP=$(sudo journalctl -u ssh -u sshd --since "2 minutes ago" --no-pager 2>/dev/null | grep "Accepted publickey" | tail -n 1 | grep -oE "SHA256:[A-Za-z0-9+/=]+" || true)
+            echo "Current GitHub Actions deploy key FP: ${DEPLOY_FP:-unknown}"
+            AUTH_FILE="$HOME/.ssh/authorized_keys"
+            cp -p "$AUTH_FILE" "${AUTH_FILE}.bak-20261228"
+            if [ "$DEPLOY_FP" = "$TARGET_FP" ]; then
+              echo "ABORT KEY REMOVAL: Target key matches current GitHub Actions deploy key!"
+            else
+              python3 -c '
+import subprocess, sys
+target = sys.argv[1]
+path = sys.argv[2]
+kept, removed = [], 0
+with open(path) as f:
+    for line in f:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            kept.append(line)
+            continue
+        p = subprocess.run(["ssh-keygen", "-lf", "/dev/stdin"], input=s.encode(), capture_output=True)
+        out = p.stdout.decode(errors="ignore")
+        if target in out:
+            removed += 1
+            print("REMOVED KEY:", out.strip())
+        else:
+            kept.append(line)
+with open(path, "w") as f:
+    f.writelines(kept)
+print(f"Total removed: {removed}")
+' "$TARGET_FP" "$AUTH_FILE"
+              chmod 600 "$AUTH_FILE"
+            fi
+            echo "Remaining authorized_keys fingerprints:"
+            ssh-keygen -lf "$AUTH_FILE"
+
+            echo "=== 3. Kick any interactive pts SSH sessions ==="
+            for tty in $(who | awk '{print $2}' | grep '^pts/' || true); do
+              echo "Killing interactive session on $tty"
+              sudo pkill -9 -t "$tty" || true
+            done
+
+            echo "=== 4. Restore .env if wiped and lock immutable ==="
+            sudo chattr -i /opt/actionauto/.env 2>/dev/null || true
+            ENV_SIZE=$(stat -c %s /opt/actionauto/.env 2>/dev/null || echo 0)
+            echo "Current .env size: $ENV_SIZE bytes"
+            if [ "$ENV_SIZE" -lt 1000 ]; then
+              cp -p /opt/actionauto/.env.bak-20261228-1559 /opt/actionauto/.env
+              echo "Restored .env from .env.bak-20261228-1559"
+            fi
+            ls -la /opt/actionauto/.env
+            sudo chattr +i /opt/actionauto/.env && echo "Set chattr +i immutable on /opt/actionauto/.env" || echo "chattr +i not supported"
+
+            echo "=== 5. Restart Docker Compose stack & verify ==="
+            cd /opt/actionauto/deploy
+            sudo docker compose -f docker-compose.prod.yml --env-file /opt/actionauto/.env up -d --remove-orphans
+            sudo docker compose -f docker-compose.prod.yml --env-file /opt/actionauto/.env restart nginx
+            sleep 12
+            docker ps -a --format "table {{.Names}}\t{{.Status}}"
+            echo "=== Live healthz & readyz ==="
+            curl -sS -w "\nHTTP %{http_code}\n" --max-time 10 https://api.suprah-app.com/healthz || true
+            curl -sS -w "\nHTTP %{http_code}\n" --max-time 10 https://api.suprah-app.com/readyz || true
+            echo "=== Recent API logs (if unhealthy) ==="
+            docker logs --tail 20 actionauto-api 2>&1 || true
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
