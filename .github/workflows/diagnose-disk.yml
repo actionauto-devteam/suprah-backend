@@ -16,73 +16,29 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 3m
           script: |
-            echo "===== df -h (overall disk usage per partition) ====="
-            df -h
+            echo "===== Current logged-in users (who -u & w) ====="
+            who -u 2>&1 || true
+            w 2>&1 || true
 
             echo ""
-            echo "===== docker system df (Docker's own breakdown) ====="
-            sudo docker system df -v
+            echo "===== Recent SSH logins (last -n 15) ====="
+            last -n 15 2>&1 || true
 
             echo ""
-            echo "===== Top 15 largest directories under /var ====="
-            sudo du -h --max-depth=3 /var 2>/dev/null | sort -rh | head -15
+            echo "===== /opt/actionauto listing ====="
+            sudo ls -la /opt/actionauto 2>&1 || true
 
             echo ""
-            echo "===== Top 15 largest directories under /opt ====="
-            sudo du -h --max-depth=3 /opt 2>/dev/null | sort -rh | head -15
+            echo "===== /opt/actionauto/backup listing ====="
+            sudo ls -la /opt/actionauto/backup 2>&1 || true
 
             echo ""
-            echo "===== journal/log sizes ====="
-            sudo journalctl --disk-usage 2>/dev/null || true
-            sudo du -sh /var/log 2>/dev/null || true
+            echo "===== Any *env* files metadata under /opt/actionauto and /home (names/sizes/dates ONLY, never contents) ====="
+            sudo find /opt/actionauto /home -maxdepth 4 -iname "*env*" -ls 2>/dev/null | head -50 || true
 
             echo ""
-            echo "===== free -h & uptime ====="
-            free -h
-            uptime
-
-            echo ""
-            echo "===== /opt/actionauto/.env metadata (no values) ====="
-            ls -la /opt/actionauto/.env 2>&1 || true
-
-            echo ""
-            echo "===== docker ps -a ====="
-            sudo docker ps -a
-
-            echo ""
-            echo "===== docker logs actionauto-redis (tail 40) ====="
-            sudo docker logs --tail 40 actionauto-redis 2>&1 || true
-
-            echo ""
-            echo "===== docker logs actionauto-api (tail 60) ====="
-            sudo docker logs --tail 60 actionauto-api 2>&1 || true
-
-            echo ""
-            echo "===== docker logs actionauto-ftp (tail 30) ====="
-            sudo docker logs --tail 30 actionauto-ftp 2>&1 || true
-
-            echo ""
-            echo "===== docker logs beszel-agent (tail 30) ====="
-            sudo docker logs --tail 30 beszel-agent 2>&1 || true
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+            echo "===== docker ps ====="
+            sudo docker ps -a --format "table {{.Names}}\t{{.Status}}"
 
 
 
