@@ -347,6 +347,25 @@ describe('cancelling from the Status list (2026-12-22)', () => {
     expect(sendStaffCancelText).toHaveBeenCalledTimes(1);
   });
 
+  it('a visit from an earlier day is closed quietly, still under the cancel rule (2026-12-28)', async () => {
+    const earlier = new Date(Date.now() - 3 * 86_400_000);
+    stored(booking({ customerBooking: undefined, participants: [ME_CRM], status: 'scheduled', startTime: earlier }));
+    await expect(call(crmCalendarController.updateStatus, { body: { status: 'cancelled' } })).rejects.toMatchObject({ statusCode: 403 });
+    stored(booking({ status: 'scheduled', startTime: earlier }));
+    await call(crmCalendarController.updateStatus, { body: { status: 'cancelled', textCustomer: true } });
+    expect(mockService.cancelAppointment).not.toHaveBeenCalled();
+    expect(mockAppointment.findOneAndUpdate.mock.calls[0][1].$set).toMatchObject({ status: 'cancelled', customerMessagesOff: true });
+    expect(sendStaffCancelText).not.toHaveBeenCalled();
+  });
+
+  it('a silent close tells the customer nothing, even with the box ticked', async () => {
+    stored(booking({ status: 'scheduled', startTime: new Date(Date.now() + 3 * 86_400_000) }));
+    mockService.cancelAppointment.mockResolvedValue({ _id: APT, createdBy: { _id: STRANGER } });
+    await call(crmCalendarController.updateStatus, { body: { status: 'cancelled', textCustomer: true, customerMessagesOff: true } });
+    expect(mockService.cancelAppointment.mock.calls[0][3]).toMatchObject({ notifyCustomer: false });
+    expect(sendStaffCancelText).not.toHaveBeenCalled();
+  });
+
   it('the quick status buttons put a cancelled one back on like the edit window does', async () => {
     mockService.updateAppointment.mockResolvedValue({ _id: APT, status: 'scheduled', createdBy: { _id: STRANGER } });
     stored(booking({ status: 'cancelled' }));

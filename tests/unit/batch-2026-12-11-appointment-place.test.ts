@@ -885,8 +885,10 @@ describe('one appointment, several people editing it (2026-12-22)', () => {
   const customer = { isCustomerBooking: true, firstName: 'Alex', lastName: 'Lee', email: 'alex@example.com', phone: '+18015550142' };
   const byMaria = (id: string, changes: Array<Record<string, string>>, action = 'updated') => ({ _id: id, action, byName: 'Maria', byUserId: REP, changes });
   const visit = (over: Record<string, any> = {}) => savedAppointment({ type: 'test-drive', customerBooking: { ...customer }, ...over });
+  // The same customer's other visit at that minute (2026-12-28): none unless a test sets one.
+  let sameVisit: unknown = null;
   const edit = async (appointment: any, changes: Record<string, any>, options: Record<string, any> = {}, by = EDITOR) => {
-    appointmentFindOne.mockImplementation((filter: any) => (filter.organizationId
+    appointmentFindOne.mockImplementation((filter: any) => (filter.$and ? chain(sameVisit) : filter.organizationId
       ? { populate: jest.fn().mockResolvedValue(appointment) }
       : chain(appointment)));
     const saved = await appointmentService.updateAppointment(String(appointment._id), ORG, by, changes as any, { staffEditor: true, accessChecked: true, ...options });
@@ -1065,7 +1067,7 @@ describe('one appointment, several people editing it (2026-12-22)', () => {
         const appointment = cancelled({ salesperson: { userId: REP, name: 'Rita Rep' } });
         const theirs = { title: 'Another visit', startTime: appointment.startTime, endTime: appointment.endTime };
         const open = { populate: jest.fn().mockResolvedValue(appointment) };
-        appointmentFindOne.mockImplementation((filter: any) => (filter.status ? chain(theirs) : filter.organizationId ? open : chain(appointment)));
+        appointmentFindOne.mockImplementation((filter: any) => (filter.$and ? chain(null) : filter.status ? chain(theirs) : filter.organizationId ? open : chain(appointment)));
         return appointment;
       };
       const save = (appointment: any, changes: Record<string, any>) => appointmentService.updateAppointment(String(appointment._id), ORG, EDITOR, changes as any, { staffEditor: true, accessChecked: true });
@@ -1075,6 +1077,23 @@ describe('one appointment, several people editing it (2026-12-22)', () => {
       const kept = busy();
       await save(kept, { status: 'scheduled', allowDoubleBooking: true });
       expect(kept.save).toHaveBeenCalledTimes(1);
+    });
+
+    it('is not put back on when the customer already has that visit, even with Save anyway', async () => {
+      sameVisit = { _id: '64b00000000000000000ffff', status: 'scheduled' };
+      try {
+        const appointment = cancelled({ salesperson: { userId: REP, name: 'Rita Rep' } });
+        await expect(edit(appointment, { status: 'scheduled', allowDoubleBooking: true })).rejects.toMatchObject({
+          statusCode: 409, message: 'This customer already has an appointment at that time.',
+        });
+        expect(appointment.save).not.toHaveBeenCalled();
+        expect(sendAutomatedSms).not.toHaveBeenCalled();
+        expect(sendAppointmentInvitation).not.toHaveBeenCalled();
+        const asked = appointmentFindOne.mock.calls.map((call) => call[0]).find((filter: any) => filter.$and);
+        expect(asked).toMatchObject({ organizationId: ORG, status: { $ne: 'cancelled' }, _id: { $ne: appointment._id } });
+      } finally {
+        sameVisit = null;
+      }
     });
 
     it('an edit that leaves it cancelled does not put it back on the calendar or email anyone', async () => {

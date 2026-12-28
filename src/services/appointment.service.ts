@@ -854,6 +854,18 @@ const saveEdit = async (
     && (timeChanged || reopening || (salespersonChange && String(activeSalesperson.userId) !== String(previousSalesperson?.userId || '')))) {
     await assertSalespersonAvailable(orgId, activeSalesperson, appointment.startTime, appointment.endTime, appointment._id);
   }
+  // A cancelled visit isn't put back on when the customer already has that visit, even with Save anyway (2026-12-28).
+  if (reopening && isCustomerBooking) {
+    await assertNoDuplicateVisit({
+      organizationId: orgId,
+      startTime: appointment.startTime,
+      leadId: appointment.leadId,
+      email: appointment.customerBooking?.email,
+      phone: appointment.customerBooking?.phone,
+      salespersonUserId: activeSalesperson?.userId,
+      excludeAppointmentId: appointment._id,
+    });
+  }
   if (updateData.status && updateData.status !== previousStatus) {
     appointment.statusHistory = appointment.statusHistory || [];
     appointment.statusHistory.push({
