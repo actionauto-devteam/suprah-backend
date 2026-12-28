@@ -191,7 +191,7 @@ export async function findLeadCandidatesForContact(
     .lean() as Promise<LeadCandidate[]>;
 }
 
-async function survivingLeadId(organizationId: unknown, leadId: unknown): Promise<string | null> {
+export async function survivingLeadId(organizationId: unknown, leadId: unknown): Promise<string | null> {
   const id = idOf(leadId);
   if (!mongoose.isValidObjectId(id)) return null;
   if (typeof (Lead as any).findOne !== 'function') return id;

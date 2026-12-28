@@ -4,6 +4,13 @@ import { createHash } from 'crypto';
 import appointmentService from '../services/appointment.service';
 import googleCalendarService from '../services/googleCalendar.service';
 import Lead from '../models/lead.model';
+import {
+  notifyLeadStatusChange,
+  recordLeadStatusActivity,
+  recordSoldPurchase,
+  statusHistoryEntry,
+  writeLeadStatusChange,
+} from '../services/leadStatusUpdate.service';
 import Appointment from '../models/Appointment.model';
 import User, { IUser } from '../models/User.model';
 import { google } from 'googleapis';
@@ -621,11 +628,6 @@ export async function sendLeadReplyEmail(
 function isDefiniteGmailRejection(err: any): boolean {
   const status = Number(err?.response?.status ?? err?.status ?? err?.code);
   return Number.isInteger(status) && status >= 400 && status < 500;
-}
-
-function statusHistoryEntry(from: string, to: string, userId: any, reason?: string) {
-  if (from === to) return null;
-  return { from, to, changedAt: new Date(), changedBy: userId, reason: reason || undefined };
 }
 
 function staffAuditActor(user: any) {
@@ -2116,11 +2118,11 @@ export const updateLead = async (req: Request, res: Response) => {
     if (afterReply === true) statusSet['followUp.lastAttemptAt'] = new Date();
     const notALeadReason = status === NOT_A_LEAD_STATUS && !(reason && String(reason).trim()) ? 'Not a lead' : reason;
     const historyEntry = statusHistoryEntry(fromStatus, status, userId, notALeadReason);
-    const lead = await Lead.findOneAndUpdate(
-      { _id: currentLead._id, organizationId: orgId, status: fromStatus, ...(isReopening ? { 'combinedInto.via': { $ne: 'link' } } : {}) },
-      { $set: statusSet, ...(historyEntry ? { $push: { statusHistory: historyEntry } } : {}) },
-      { new: true, runValidators: true },
-    );
+    const lead = await writeLeadStatusChange({
+      filter: { _id: currentLead._id, organizationId: orgId, status: fromStatus, ...(isReopening ? { 'combinedInto.via': { $ne: 'link' } } : {}) },
+      statusSet,
+      historyEntry,
+    });
     if (!lead) {
       if (isReopening && await isLinkedChatLead(orgId, currentLead._id)) {
         return res.status(409).json({ message: LINKED_CHAT_REOPEN_MESSAGE });
@@ -2152,45 +2154,14 @@ export const updateLead = async (req: Request, res: Response) => {
       });
     }
 
-    const { title, message } = notificationTemplates.lead_status_changed({
-      customerName: `${lead.firstName} ${lead.lastName || ''}`.trim(),
-      status,
-    });
-
-    await safeCreateNotification({
-      userId: userId.toString(),
-      organizationId: (req as any).orgId || 'global',
-      type: 'lead_status_changed',
-      title,
-      message,
-      metadata: {
-        leadId: lead._id.toString(),
-        customerName: `${lead.firstName} ${lead.lastName || ''}`.trim(),
-        newStatus: status,
-      },
-    });
-
-    await activityService.createActivity({
-      userId: userId.toString(),
-      organizationId: orgId || 'global',
-      type: 'other',
-      title: isRemovingDoNotContact ? 'Do Not Contact Removed' : 'Lead Status Updated',
-      description: `Lead ${lead.firstName} status changed to ${status}`,
-      metadata: {
-        leadId: lead._id.toString(),
-        status,
-        reason,
-        ...(isRemovingDoNotContact ? { activityKind: 'do_not_contact_removed', fromStatus } : {}),
-      }
-    });
+    await notifyLeadStatusChange({ lead, status, userId, notificationOrgId: (req as any).orgId });
+    await recordLeadStatusActivity({ lead, status, userId, orgId, reason, isRemovingDoNotContact, fromStatus });
 
     logger.info({ leadId: lead._id, status, userId, ...(isRemovingDoNotContact ? { fromStatus, doNotContactRemoved: true } : {}) }, 'Lead status updated');
 
     if (status === 'Sold' && fromStatus !== 'Sold') {
       const purchaseActor = { userId: String(userId), name: staffAuditActor(user).name || 'Team member' };
-      void import('../services/customerPurchase.service')
-        .then(({ recordPurchaseFromSoldLeadSafely }) => recordPurchaseFromSoldLeadSafely(String(orgId), lead._id, purchaseActor))
-        .catch(() => undefined);
+      recordSoldPurchase(orgId, lead._id, purchaseActor);
     }
 
     if (isClosing && isRemovingDoNotContact) {

@@ -190,6 +190,15 @@ export async function transition(
     throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
   }
 
+  if (to === 'signed' || to === 'funded') {
+    try {
+      const { markLinkedLeadSoldSafe } = await import('./leadSoldOnSigned');
+      await markLinkedLeadSoldSafe(updated, from, to, actor, (deal as any).followUpFromStatus);
+    } catch (err) {
+      console.error('[deal-desk] marking linked CRM lead Sold failed', err);
+    }
+  }
+
   try {
     await trackApprovalTransition({ deal: updated, from, to, actor, override: !!opts.meta?.override });
   } catch (err) {
