@@ -35,3 +35,85 @@ jobs:
             echo "===== journal/log sizes ====="
             sudo journalctl --disk-usage 2>/dev/null || true
             sudo du -sh /var/log 2>/dev/null || true
+
+            echo ""
+            echo "===== free -h & uptime ====="
+            free -h
+            uptime
+
+            echo ""
+            echo "===== /opt/actionauto/.env metadata (no values) ====="
+            ls -la /opt/actionauto/.env 2>&1 || true
+
+            echo ""
+            echo "===== docker ps -a ====="
+            sudo docker ps -a
+
+            echo ""
+            echo "===== docker logs actionauto-redis (tail 40) ====="
+            sudo docker logs --tail 40 actionauto-redis 2>&1 || true
+
+            echo ""
+            echo "===== docker logs actionauto-api (tail 60) ====="
+            sudo docker logs --tail 60 actionauto-api 2>&1 || true
+
+            echo ""
+            echo "===== docker logs actionauto-ftp (tail 30) ====="
+            sudo docker logs --tail 30 actionauto-ftp 2>&1 || true
+
+            echo ""
+            echo "===== docker logs beszel-agent (tail 30) ====="
+            sudo docker logs --tail 30 beszel-agent 2>&1 || true
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
