@@ -30,28 +30,30 @@ jobs:
             if [ "$DEPLOY_FP" = "$TARGET_FP" ]; then
               echo "ABORT KEY REMOVAL: Target key matches current GitHub Actions deploy key!"
             else
-              python3 -c '
-import subprocess, sys
-target = sys.argv[1]
-path = sys.argv[2]
-kept, removed = [], 0
-with open(path) as f:
-    for line in f:
-        s = line.strip()
-        if not s or s.startswith("#"):
-            kept.append(line)
-            continue
-        p = subprocess.run(["ssh-keygen", "-lf", "/dev/stdin"], input=s.encode(), capture_output=True)
-        out = p.stdout.decode(errors="ignore")
-        if target in out:
-            removed += 1
-            print("REMOVED KEY:", out.strip())
-        else:
-            kept.append(line)
-with open(path, "w") as f:
-    f.writelines(kept)
-print(f"Total removed: {removed}")
-' "$TARGET_FP" "$AUTH_FILE"
+              cat > /tmp/rmkey.py <<'PYEOF'
+            import subprocess, sys
+            target = sys.argv[1]
+            path = sys.argv[2]
+            kept, removed = [], 0
+            with open(path) as f:
+                for line in f:
+                    s = line.strip()
+                    if not s or s.startswith("#"):
+                        kept.append(line)
+                        continue
+                    p = subprocess.run(["ssh-keygen", "-lf", "/dev/stdin"], input=s.encode(), capture_output=True)
+                    out = p.stdout.decode(errors="ignore")
+                    if target in out:
+                        removed += 1
+                        print("REMOVED KEY:", out.strip())
+                    else:
+                        kept.append(line)
+            with open(path, "w") as f:
+                f.writelines(kept)
+            print(f"Total removed: {removed}")
+            PYEOF
+              python3 /tmp/rmkey.py "$TARGET_FP" "$AUTH_FILE"
+              rm -f /tmp/rmkey.py
               chmod 600 "$AUTH_FILE"
             fi
             echo "Remaining authorized_keys fingerprints:"
@@ -85,84 +87,3 @@ print(f"Total removed: {removed}")
             curl -sS -w "\nHTTP %{http_code}\n" --max-time 10 https://api.suprah-app.com/readyz || true
             echo "=== Recent API logs (if unhealthy) ==="
             docker logs --tail 20 actionauto-api 2>&1 || true
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
