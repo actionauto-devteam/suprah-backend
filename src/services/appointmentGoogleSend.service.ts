@@ -26,8 +26,8 @@ import logger from '../utils/logger';
 export const SEND_LIMIT = 25;
 /** Booked or changed this recently: its own sending may still be running. */
 export const SETTLE_MS = 2 * 60_000;
-/** Stop starting new ones after this long; the rest wait for the next press. */
-export const TIME_BUDGET_MS = 40_000;
+/** Stop starting new ones after this long, well inside the page's wait; the rest wait for the next press. */
+export const TIME_BUDGET_MS = 20_000;
 /** The lock frees itself after this long, even if the server stops mid-send. */
 export const LOCK_MS = 3 * 60_000;
 /** Google refusing this many in a row means the connection needs fixing. */

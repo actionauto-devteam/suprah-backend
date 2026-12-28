@@ -179,6 +179,8 @@ describe('sending', () => {
     const result = await sendMyAppointmentsToGoogle(ME, ORG, NOW);
     expect(mockGoogle.syncAppointmentToGoogleCalendar).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ sent: 1, left: 2 });
+    // Well inside the page's usual 30-second wait, so a long press still gets its answer.
+    expect(TIME_BUDGET_MS).toBeLessThanOrEqual(20_000);
   });
 
   test('takes its copy out of Google again when the appointment was cancelled, deleted or sent by someone else meanwhile', async () => {
