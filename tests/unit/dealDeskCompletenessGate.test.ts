@@ -8,6 +8,7 @@ import {
   isDealIncomplete,
   missingNudgeText,
   submitMissing,
+  missingItems,
   submitProblems,
 } from '../../src/services/dealDesk/completeness';
 import { decideAdvance } from '../../src/services/dealDesk/autoAdvanceDecision';
@@ -234,5 +235,51 @@ describe('requeue selection', () => {
     expect(line).toContain('submitted');
     expect(line).toContain('Sam Sales');
     expect(line).toContain('Missing: Down payment, Credit score or tier');
+  });
+});
+
+describe('submit gate by deal type', () => {
+  const FLAG = 'DEAL_DESK_PURCHASE_CONTRACT';
+  afterEach(() => {
+    delete process.env[FLAG];
+  });
+  const bare = {
+    ...named,
+    vehicle: { stockNumber: 'H1', price: 16000 },
+    creditApp: {},
+    documents: [],
+  };
+
+  test('a cash deal submits without a credit app, score, lender, or down payment', () => {
+    const deal = { ...bare, fourSquare: { purchaseType: 'cash', salePrice: 16000 } };
+    expect(submitProblems(deal)).toEqual([]);
+  });
+
+  test.each(['true', 'false'])('a purchase contract submits without a credit app or score (flag %s)', (flag) => {
+    process.env[FLAG] = flag;
+    const deal = { ...bare, fourSquare: { purchaseType: 'purchase_contract', salePrice: 16000, downPayment: 500 } };
+    const codes = submitMissing(deal).map((item) => item.code);
+    expect(codes).not.toContain('credit_app');
+    expect(codes).not.toContain('credit_score');
+    expect(submitProblems(deal)).toEqual([]);
+  });
+
+  test('a purchase contract still needs its down payment, and rate, term, and payment do not block submit', () => {
+    const deal = { ...bare, fourSquare: { purchaseType: 'purchase_contract', salePrice: 16000 } };
+    expect(submitProblems(deal)).toEqual(['Down payment']);
+  });
+
+  test('with the flag off, a purchase contract keeps the finance F&I packet', () => {
+    process.env[FLAG] = 'false';
+    const deal = { ...bare, fourSquare: { purchaseType: 'purchase_contract', salePrice: 16000, downPayment: 500 } };
+    const fi = missingItems(deal).filter((item) => item.blocksFi).map((item) => item.code);
+    expect(fi).toEqual(expect.arrayContaining(['credit_app']));
+  });
+
+  test('a finance deal still needs down payment, credit app, and score or tier', () => {
+    const deal = { ...bare, fourSquare: { purchaseType: 'finance', salePrice: 16000 } };
+    expect(submitMissing(deal).map((item) => item.code)).toEqual(
+      expect.arrayContaining(['down_payment', 'credit_app', 'credit_score']),
+    );
   });
 });
