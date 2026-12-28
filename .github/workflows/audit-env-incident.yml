@@ -1,0 +1,74 @@
+name: Audit Env Incident
+
+on:
+  workflow_dispatch:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read-only audit of EC2 auth and SSM logs
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.VPS_SSH_USER }}
+          key: ${{ secrets.VPS_SSH_KEY }}
+          script: |
+            echo "=== File stat ==="
+            stat /opt/actionauto/.env /opt/actionauto/.env.bak-20261228-1559 2>&1 || true
+            echo "=== SSH accepted logins & sudo (Dec 28 15:00-16:30 UTC) ==="
+            sudo grep -E "Dec 28 (15|16):" /var/log/auth.log 2>/dev/null | grep -E "Accepted|session opened|session closed|COMMAND=|sudo:|ssm-user" | tail -n 120 || true
+            echo "=== journalctl ssh (15:30-16:25 UTC) ==="
+            sudo journalctl -u ssh -u sshd --since "2026-12-28 15:30:00" --until "2026-12-28 16:25:00" --no-pager 2>/dev/null | grep -E "Accepted|session|Disconnected|pam_unix" | tail -n 80 || true
+            echo "=== Authorized SSH key fingerprints & comments ==="
+            for f in /home/*/.ssh/authorized_keys /root/.ssh/authorized_keys; do
+              [ -f "$f" ] && echo "--- $f ---" && sudo ssh-keygen -lf "$f" 2>&1 || true
+            done
+            echo "=== AWS SSM logs ==="
+            sudo ls -la /var/log/amazon/ssm/ /var/log/amazon/ssm/audits/ 2>/dev/null || echo "No SSM logs dir"
+            sudo grep -E "2026-12-28 (15|16):" /var/log/amazon/ssm/amazon-ssm-agent.log 2>/dev/null | tail -n 60 || true
+            echo "=== Crontabs ==="
+            sudo ls -la /var/spool/cron/crontabs/ /etc/cron.d/ 2>/dev/null || true
+            echo "=== Sanitized shell history lines touching .env or actionauto ==="
+            for h in /home/*/.bash_history /root/.bash_history; do
+              if sudo test -f "$h"; then
+                echo "--- $h (mtime: $(sudo stat -c %y "$h")) ---"
+                sudo grep -nE "(\\.env|actionauto|bak-2026)" "$h" 2>/dev/null | tail -n 40 | sed -E 's/=[^ ]+/=[REDACTED]/g' || true
+              fi
+            done
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
