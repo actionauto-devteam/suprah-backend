@@ -22,6 +22,7 @@ import { logEvent, postSystemMessage } from '../services/dealDesk/queue';
 import { emitDealChanged, emitToStaff } from '../services/dealDesk/realtime';
 import { toDealSummary } from '../services/dealDesk/serialize';
 import { syncDealLocalityTax } from '../services/dealDesk/localityTax';
+import { ensureDealLinkedToCrmLeadSafe } from '../services/dealDesk/crmLeadLink';
 
 /* small per-IP limiter so the public form can't be flooded */
 const hits = new Map<string, { n: number; reset: number }>();
@@ -224,6 +225,7 @@ export const submitWebDeal = asyncHandler(async (req: Request, res: Response) =>
     lastActivityAt: now,
   });
   if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) await deal.save();
+  await ensureDealLinkedToCrmLeadSafe(deal);
   await captureSmsConsentSafe(req, {
     organizationId: orgId,
     phone: body.customer.phone,

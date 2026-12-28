@@ -171,4 +171,51 @@ describe('Real-DB: who the AI tags on a handoff (local test DB only)', () => {
     expect(note.text).toBe('Needs a shipping quote to Texas. Topic: Shipping and delivery. (Do not text this customer.)');
     expect(note.mentionedGroupIds).toEqual([]);
   });
+
+  it('7. the split partner and the online rep are tagged with the sales rep, and each gets the task and one notice', async () => {
+    const leadId = new mongoose.Types.ObjectId();
+    await Lead.collection.insertOne({
+      _id: leadId, organizationId: orgId, createdBy: mary, firstName: 'Rhea', lastName: 'Reps', phone: '+18015556003', status: 'Contacted', source: 'Website', channel: 'sms',
+      assignedTo: mary, splitRep: { userId: sam, name: 'Sam Sales', markedAt: new Date() }, onlineRep: olive, createdAt: new Date(), updatedAt: new Date(),
+    } as any);
+    await writeAiHandoff({
+      organizationId: ORG,
+      leadId: String(leadId),
+      channel: 'sms',
+      reason: 'Customer asks about a loan',
+      topic: 'financing',
+      agentName: 'Anna',
+      customerName: 'Rhea Reps',
+      assignedTo: mary,
+    });
+    const lead: any = await Lead.findById(leadId).lean();
+    const note = lead.notes[lead.notes.length - 1];
+    expect(note.text).toBe('@Mary Cruz, @Sam Sales, @Olive Online, Customer asks about a loan. Topic: Financing and credit.');
+    expect(note.mentionedUserIds.map(String)).toEqual([String(mary), String(sam), String(olive)]);
+    const task: any = await AiAgentTask.findOne({ leadId }).lean();
+    expect(task.assigneeIds.map(String).sort()).toEqual([String(mary), String(sam), String(olive)].sort());
+    const notices = await Notification.find({ type: 'ai_agent_handoff_needed', 'metadata.leadId': String(leadId) }).lean();
+    expect(notices.map((n: any) => String(n.userId)).sort()).toEqual([String(maryCrm), String(sam), String(oliveCrm)].sort());
+  });
+
+  it('8. an online rep who left is skipped, and an online rep who is also on the tagged team is told once', async () => {
+    const goneId = new mongoose.Types.ObjectId();
+    const teamId = new mongoose.Types.ObjectId();
+    const base = { organizationId: orgId, createdBy: mary, lastName: 'Reps', status: 'Contacted', source: 'Website', channel: 'sms', createdAt: new Date(), updatedAt: new Date() };
+    await Lead.collection.insertMany([
+      { ...base, _id: goneId, firstName: 'Gus', phone: '+18015556004', assignedTo: mary, onlineRep: owen },
+      { ...base, _id: teamId, firstName: 'Tess', phone: '+18015556005', assignedTo: sam, onlineRep: olive },
+    ] as any[]);
+    await writeAiHandoff({ organizationId: ORG, leadId: String(goneId), channel: 'sms', reason: 'Customer asks about a loan', topic: 'financing', agentName: 'Anna', customerName: 'Gus Reps', assignedTo: mary });
+    const goneTask: any = await AiAgentTask.findOne({ leadId: goneId }).lean();
+    expect(goneTask.assigneeIds.map(String)).toEqual([String(mary)]);
+    const goneLead: any = await Lead.findById(goneId).lean();
+    expect(goneLead.notes[goneLead.notes.length - 1].text.startsWith('@Mary Cruz, Customer')).toBe(true);
+
+    await writeAiHandoff({ organizationId: ORG, leadId: String(teamId), channel: 'sms', reason: 'Is it still on the lot?', topic: 'availability', agentName: 'Anna', customerName: 'Tess Reps', assignedTo: sam });
+    const teamTask: any = await AiAgentTask.findOne({ leadId: teamId }).lean();
+    expect(teamTask.assigneeIds.map(String).sort()).toEqual([String(sam), String(olive)].sort());
+    const notices = await Notification.find({ type: 'ai_agent_handoff_needed', 'metadata.leadId': String(teamId) }).lean();
+    expect(notices.map((n: any) => String(n.userId)).sort()).toEqual([String(sam), String(oliveCrm)].sort());
+  });
 });

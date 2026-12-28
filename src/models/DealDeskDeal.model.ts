@@ -127,6 +127,10 @@ export interface IDealDeskDeal extends Document {
   stageEnteredAt: Date;
   stageHistory: IDealStageEntry[];
   slaNotifiedStage?: DealStage;
+  /** Stage the deal was in when it was parked in Follow Up. */
+  followUpFromStatus?: DealStage;
+  followUpAt?: Date;
+  followUpBy?: IDealPersonRef;
 
   salesperson?: IDealPersonRef;
   reviewer?: IDealPersonRef;
@@ -218,6 +222,8 @@ export interface IDealDeskDeal extends Document {
     allowance?: number;
     desiredValue?: number;
     payoff?: number;
+    /** True when the trade has no lien. Counts as payoff recorded. */
+    noPayoff?: boolean;
     payoffPerDiem?: number;
     payoffGoodThrough?: Date;
     lienholder?: string;
@@ -239,6 +245,7 @@ export interface IDealDeskDeal extends Document {
     allowance?: number;
     desiredValue?: number;
     payoff?: number;
+    noPayoff?: boolean;
     payoffPerDiem?: number;
     payoffGoodThrough?: Date;
     lienholder?: string;
@@ -287,6 +294,8 @@ export interface IDealDeskDeal extends Document {
     monthlyDebt?: number;
     creditScore?: number;
     creditScoreSource?: 'self_reported' | 'bureau' | 'lender';
+    /** Self-reported or desk-entered credit tier when a numeric score is not on file. */
+    creditTier?: string;
     isFirstTimeBuyer?: boolean;
     /** Age of the credit file, in months. */
     creditHistoryMonths?: number;
@@ -320,6 +329,9 @@ export interface IDealDeskDeal extends Document {
     aiSummary?: string;
     aiProvider?: string;
     extraction?: Record<string, unknown>;
+    missing?: { field: string; label: string; why: string }[];
+    assumptions?: { field: string; label: string; value: string | number; why: string }[];
+    lenderReasons?: { name: string; fit?: string; reasons: string[] }[];
   };
   lenderMatches: IDealLenderMatch[];
   /** Lenders that hard-failed eligibility. Absent when the rules flag is off. */
@@ -348,6 +360,13 @@ export interface IDealDeskDeal extends Document {
     cancelledAt?: Date;
   };
   needsInfoNote?: string;
+  /** Staff override that put an incomplete deal on the desk. */
+  submitOverride?: {
+    reason: string;
+    at: Date;
+    by?: IDealPersonRef;
+    missing?: { code: string; label: string }[];
+  } | null;
   /** Optional structured needs-info items. Unresolved rows block auto-advance. */
   needsInfoItems?: { label?: string; status?: string; resolved?: boolean; done?: boolean }[];
   /** Open price / discount / pricing-approval request. Open status blocks auto-advance. */
@@ -418,6 +437,8 @@ export interface IDealDeskDeal extends Document {
     signingText?: { status?: 'pending' | 'sent'; body?: string; draftedAt?: Date; sentAt?: Date };
     builderFingerprint?: string;
     builderResult?: string;
+    /** Why the last builder run stopped, when builderResult is failed. */
+    builderError?: string;
     lastEvaluatedAt?: Date;
     hold?: { reasons: { code: string; label: string }[]; at: Date } | null;
     manualMoveBack?: {
@@ -670,6 +691,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     stageEnteredAt: { type: Date, default: Date.now },
     stageHistory: { type: [StageEntrySchema], default: [] },
     slaNotifiedStage: { type: String, enum: DEAL_STAGES },
+    followUpFromStatus: { type: String, enum: DEAL_STAGES },
+    followUpAt: Date,
+    followUpBy: PersonRef,
 
     salesperson: PersonRef,
     reviewer: PersonRef,
@@ -754,6 +778,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       allowance: Number,
       desiredValue: Number,
       payoff: Number,
+      noPayoff: Boolean,
       payoffPerDiem: Number,
       payoffGoodThrough: Date,
       lienholder: String,
@@ -773,6 +798,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
             allowance: Number,
             desiredValue: Number,
             payoff: Number,
+            noPayoff: Boolean,
             payoffPerDiem: Number,
             payoffGoodThrough: Date,
             lienholder: String,
@@ -818,6 +844,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       monthlyDebt: Number,
       creditScore: Number,
       creditScoreSource: { type: String, enum: ['self_reported', 'bureau', 'lender'] },
+      creditTier: { type: String, trim: true },
       isFirstTimeBuyer: Boolean,
       creditHistoryMonths: Number,
       creditUnionMember: Boolean,
@@ -850,6 +877,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       aiSummary: String,
       aiProvider: String,
       extraction: Schema.Types.Mixed,
+      missing: { type: [{ field: String, label: String, why: String, _id: false }], default: undefined },
+      assumptions: { type: [{ field: String, label: String, value: Schema.Types.Mixed, why: String, _id: false }], default: undefined },
+      lenderReasons: { type: [{ name: String, fit: String, reasons: [String], _id: false }], default: undefined },
     },
     lenderMatches: { type: [LenderMatchSchema], default: [] },
     doesntQualify: { type: [LenderMatchSchema], default: undefined },
@@ -877,6 +907,12 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       cancelledAt: Date,
     },
     needsInfoNote: String,
+    submitOverride: {
+      reason: String,
+      at: Date,
+      by: PersonRef,
+      missing: [{ code: String, label: String, _id: false }],
+    },
     needsInfoItems: { type: [{ label: String, status: String, resolved: Boolean, done: Boolean, _id: false }], default: undefined },
     priceRequest: {
       status: String,
@@ -982,6 +1018,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       },
       builderFingerprint: String,
       builderResult: String,
+      builderError: String,
       lastEvaluatedAt: Date,
       hold: {
         reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },

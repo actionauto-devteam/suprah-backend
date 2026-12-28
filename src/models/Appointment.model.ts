@@ -387,6 +387,8 @@ AppointmentSchema.index(
 );
 AppointmentSchema.index({ 'customerBooking.firstName': 1, 'customerBooking.lastName': 1 });
 AppointmentSchema.index({ 'customerBooking.isCustomerBooking': 1, startTime: -1 });
+AppointmentSchema.index({ organizationId: 1, startTime: 1 });
+AppointmentSchema.index({ organizationId: 1, createdAt: -1 });
 
 const Appointment = mongoose.model<IAppointment>('Appointment', AppointmentSchema);
 

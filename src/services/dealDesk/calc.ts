@@ -27,8 +27,14 @@ export interface StructureResult {
 }
 
 const n = (v: unknown): number => {
-  const x = typeof v === 'string' ? Number(v) : (v as number);
-  return Number.isFinite(x) ? (x as number) : 0;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return 0;
+    // Worksheets and imports sometimes store "$18,000" or "7.45%".
+    const x = Number(trimmed.replace(/[$,%\s]/g, ''));
+    return Number.isFinite(x) ? x : 0;
+  }
+  return Number.isFinite(v as number) ? (v as number) : 0;
 };
 
 export const round2 = (v: number) => Math.round(v * 100) / 100;
@@ -118,7 +124,8 @@ export function rateForScore(score: number | undefined, tiers = DEFAULT_RATE_TIE
   const sorted = [...tiers].sort((a, b) => b.minScore - a.minScore);
   if (score == null || !Number.isFinite(score)) return sorted[Math.min(3, sorted.length - 1)].rate;
   const tier = sorted.find((t) => score >= t.minScore);
-  return tier ? tier.rate : undefined;
+  // Below every listed band: use the lowest tier instead of leaving the rate blank.
+  return tier ? tier.rate : sorted[sorted.length - 1].rate;
 }
 
 /** Self-reported credit band → representative score for estimates. */

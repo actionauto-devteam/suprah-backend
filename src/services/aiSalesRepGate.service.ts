@@ -10,7 +10,7 @@ function DealDeskDealModel() {
   return mongoose.models.DealDeskDeal || require('../models/DealDeskDeal.model').default;
 }
 
-import { OPEN_STAGES } from './dealDesk/constants';
+import { ACTIVE_STAGES } from './dealDesk/constants';
 import { isWithinSendingHours } from '../utils/sendingWindow';
 import { checkContactForSend } from './contactRestriction.service';
 import { resolveSalesRepSettings } from './aiSalesRepSettings.service';
@@ -65,7 +65,7 @@ export async function leadHasOpenDealDeskDeal(organizationId: any, leadId: any):
   const found = await DealDeskDealModel().exists({
     organizationId,
     'customer.leadId': leadKey,
-    stage: { $in: OPEN_STAGES },
+    stage: { $in: ACTIVE_STAGES },
     'dead.at': null,
   });
   return Boolean(found);

@@ -428,6 +428,7 @@ describe('SupraSpace channel push & @mention delivery', () => {
     expect(mockSendNotification.mock.calls[0][0].endpoint).toBe(mainBrowser.endpoint);
     const sentPayload = JSON.parse(mockSendNotification.mock.calls[0][1] as string);
     expect(sentPayload.data.conversationId).toBe('conv1');
-    expect(sentPayload.data.url).toContain('conversationId=conv1');
+    expect(sentPayload.data.messageId).toBe('msg3');
+    expect(sentPayload.data.url).toBe('/supraspace?conversationId=conv1&messageId=msg3');
   });
 });

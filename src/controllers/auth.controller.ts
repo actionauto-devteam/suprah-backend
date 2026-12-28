@@ -19,21 +19,90 @@ import CrmUser from '../models/CrmUser.model';
 import { issueCrmSessionToken, revokeCrmSession, authTokenHash } from '../middleware/crmAuth.middleware';
 import Session from '../models/Session.model';
 import { revokeRecordingMediaForLogin } from '../services/recordingMediaAuth.service';
+import {
+    crmCookieSetOptions,
+    refreshCookieOptions,
+    refreshCookieSetOptions,
+} from '../utils/authCookies';
+import { CRM_SESSION_TTL } from '../utils/sessionTtl';
+import { CRM_TOKEN_COOKIE } from '../middleware/crmAuth.middleware';
 
-/**
- * Shared cookie options for the refresh token. Centralized so that
- * res.cookie() and res.clearCookie() always use IDENTICAL attributes —
- * browsers only clear a cookie when path/secure/sameSite match how it
- * was originally set.
- */
-const refreshCookieOptions = () => {
-    const isProduction = process.env.NODE_ENV === 'production';
-    return {
-        httpOnly: true,
-        secure: isProduction,
-        sameSite: (isProduction ? 'none' : 'lax') as 'none' | 'lax',
-    };
-};
+async function resolveParentLoginSession(req: Request, userId: unknown) {
+    const now = new Date();
+    if (req.cookies?.refreshToken) {
+        const byCookie = await Session.findOne({
+            refreshTokenHash: authTokenHash(req.cookies.refreshToken),
+            userId,
+            expiresAt: { $gt: now },
+            revokedAt: { $exists: false },
+        });
+        if (byCookie) return byCookie;
+    }
+
+    // Access-token SSO must still work when the refresh cookie is missing
+    // (cross-subdomain, Capacitor, or a cookie that has not been rewritten yet).
+    return Session.findOne({
+        userId,
+        authKind: { $ne: 'crm' },
+        expiresAt: { $gt: now },
+        rotatedAt: { $exists: false },
+        revokedAt: { $exists: false },
+    }).sort({ createdAt: -1 });
+}
+
+async function attachLinkedCrmSession(
+    res: Response,
+    user: { email?: string; organizationId?: { toString(): string } | string | null },
+    familyId?: unknown,
+) {
+    if (!user?.email || !user.organizationId) return {};
+    try {
+        const crmUser = await CrmUser.findOne({
+            email: user.email,
+            organizationId: user.organizationId,
+            isActive: true,
+        }).select('_id email fullName role username avatar').lean();
+        if (!crmUser) return {};
+        const token = await issueCrmSessionToken(
+            crmUser._id.toString(),
+            CRM_SESSION_TTL,
+            familyId as any,
+        );
+        res.cookie(CRM_TOKEN_COOKIE, token, crmCookieSetOptions());
+        return {
+            crmToken: token,
+            crmUser: {
+                _id: crmUser._id,
+                email: crmUser.email,
+                fullName: crmUser.fullName,
+                role: crmUser.role,
+                username: crmUser.username,
+                avatar: crmUser.avatar,
+            },
+            crmUserId: crmUser._id.toString(),
+        };
+    } catch (error) {
+        logger.warn({ err: error }, 'Linked CRM session could not be issued during login');
+        return {};
+    }
+}
+
+export async function sendPersistentLogin(
+    res: Response,
+    result: { user: any; accessToken: string; refreshToken: string; familyId?: unknown },
+    message: string,
+    status = 200,
+) {
+    res.cookie('refreshToken', result.refreshToken, refreshCookieSetOptions());
+    const crm = await attachLinkedCrmSession(res, result.user, result.familyId);
+    res.status(status).json(
+        new ApiResponse(status, {
+            user: result.user,
+            accessToken: result.accessToken,
+            ...crm,
+        }, message),
+    );
+}
 
 class AuthController {
     register = asyncHandler(async (req: Request, res: Response) => {
@@ -55,11 +124,6 @@ class AuthController {
         const { email, otp } = verifyEmailSchema.parse(req.body);
         const result = await authService.verifyEmail(email, otp);
 
-        res.cookie('refreshToken', result.refreshToken, {
-            ...refreshCookieOptions(),
-            maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-
         await activityService.logLogin(
             result.user._id.toString(),
             result.user.organizationId?.toString(),
@@ -67,19 +131,12 @@ class AuthController {
             req.get('user-agent')
         );
 
-        res.status(200).json(
-            new ApiResponse(200, { user: result.user, accessToken: result.accessToken }, 'Email verified successfully')
-        );
+        await sendPersistentLogin(res, result, 'Email verified successfully');
     });
 
     login = asyncHandler(async (req: Request, res: Response) => {
         const { email, password } = loginSchema.parse(req.body);
         const result = await authService.login(email, password);
-
-        res.cookie('refreshToken', result.refreshToken, {
-            ...refreshCookieOptions(),
-            maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
 
         await activityService.logLogin(
             result.user._id.toString(),
@@ -90,10 +147,7 @@ class AuthController {
 
         logger.info({ userId: result.user._id, email }, 'User login successful');
 
-        res.json(new ApiResponse(200, {
-            user: result.user,
-            accessToken: result.accessToken
-        }, 'Login successful'));
+        await sendPersistentLogin(res, result, 'Login successful');
     });
 
     registerDealership = asyncHandler(async (req: Request, res: Response) => {
@@ -115,11 +169,6 @@ class AuthController {
         const { email, otp, newPassword } = req.body;
         const result = await authService.upgradeLegacyUser(email, otp, newPassword);
 
-        res.cookie('refreshToken', result.refreshToken, {
-            ...refreshCookieOptions(),
-            maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-
         await activityService.createActivity({
             userId: result.user._id.toString(),
             organizationId: result.user.organizationId?.toString(),
@@ -130,14 +179,13 @@ class AuthController {
             userAgent: req.get('user-agent'),
         });
 
-        res.json(new ApiResponse(200, {
-            user: result.user,
-            accessToken: result.accessToken
-        }, 'Account upgraded successfully'));
+        await sendPersistentLogin(res, result, 'Account upgraded successfully');
     });
 
     refreshTokens = asyncHandler(async (req: Request, res: Response) => {
-        const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
+        const cookieToken = typeof req.cookies?.refreshToken === 'string' ? req.cookies.refreshToken : '';
+        const bodyToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
+        const refreshToken = cookieToken || bodyToken;
 
         if (!refreshToken) {
             // FIXED: previously sent HTTP 401 with a body code of 419,
@@ -146,15 +194,29 @@ class AuthController {
             return res.status(401).json(new ApiResponse(401, null, 'Refresh token missing'));
         }
 
-        const tokens = await authService.refreshTokens(refreshToken);
+        let tokens;
+        try {
+            tokens = await authService.refreshTokens(refreshToken);
+        } catch (error) {
+            // Cookie and body can diverge when one tab still holds the
+            // previous refresh token. Prefer the cookie, then fall back
+            // to a different body token before rejecting the session.
+            const canFallback = Boolean(
+                cookieToken
+                && bodyToken
+                && cookieToken !== bodyToken
+                && error instanceof ApiError
+                && error.statusCode === 401,
+            );
+            if (!canFallback) throw error;
+            tokens = await authService.refreshTokens(bodyToken);
+        }
 
-        res.cookie('refreshToken', tokens.refreshToken, {
-            ...refreshCookieOptions(),
-            maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
+        res.cookie('refreshToken', tokens.refreshToken, refreshCookieSetOptions());
 
         res.json(new ApiResponse(200, {
-            accessToken: tokens.accessToken
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
         }, 'Tokens refreshed successfully'));
     });
 
@@ -244,9 +306,13 @@ class AuthController {
 
         if (!crmUser) throw new ApiError(404, 'No CRM account found for this user. Contact your admin.');
 
-        const parent = req.cookies?.refreshToken ? await Session.findOne({ refreshTokenHash: authTokenHash(req.cookies.refreshToken), userId: mainUser._id, expiresAt: { $gt: new Date() }, revokedAt: { $exists: false } }) : null;
-        if (!parent) throw new ApiError(401, 'Active login session required');
-        const token = await issueCrmSessionToken(crmUser._id.toString(), '30d', (parent.familyId || parent._id) as any);
+        const parent = await resolveParentLoginSession(req, mainUser._id);
+        const token = await issueCrmSessionToken(
+            crmUser._id.toString(),
+            CRM_SESSION_TTL,
+            parent ? ((parent.familyId || parent._id) as any) : undefined,
+        );
+        res.cookie(CRM_TOKEN_COOKIE, token, crmCookieSetOptions());
 
         res.json(new ApiResponse(200, { token, crmUserId: crmUser._id.toString() }, 'CRM token issued'));
     });

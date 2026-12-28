@@ -21,6 +21,7 @@ export const LEAD_STATUS_CATEGORIES: Record<LeadStatusCategory, string[]> = {
     'In Process',
     'Attempted to Contact',
     'Contact in Future',
+    'Follow Up',
     'Declined',
     'Appointment Scheduled',
     'Rescheduled',
@@ -108,6 +109,29 @@ export function leadStatusBucketCondition(bucket: unknown): Record<string, unkno
   if (bucket === 'open') return { $nin: [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS] };
   if (bucket === 'closed') return { $in: MY_LEADS_CLOSED_STATUSES };
   return null;
+}
+
+/**
+ * Inbox list status. Searching by name or phone looks across every live
+ * customer, including In Finance / Sold, unless the caller asked for one
+ * exact status. The default Open bucket is a browsing filter, not a search
+ * filter — In Finance is still an active lead.
+ */
+export function leadInboxStatusCondition(input: {
+  status?: unknown;
+  statusGroup?: unknown;
+  searching?: boolean;
+}): Record<string, unknown> {
+  const status = typeof input.status === 'string' ? input.status : '';
+  const statusGroup = typeof input.statusGroup === 'string' ? input.statusGroup : '';
+  if (status && status !== 'All') return status as unknown as Record<string, unknown>;
+  const group = input.searching && (statusGroup === 'open' || statusGroup === 'closed') ? '' : statusGroup;
+  if (group && Object.prototype.hasOwnProperty.call(LEAD_STATUS_CATEGORIES, group)) {
+    return { $in: LEAD_STATUS_CATEGORIES[group as keyof typeof LEAD_STATUS_CATEGORIES] };
+  }
+  const bucket = leadStatusBucketCondition(group);
+  if (bucket) return bucket;
+  return { $ne: NOT_A_LEAD_STATUS };
 }
 
 export function countedLeadFilter(): Record<string, unknown> {

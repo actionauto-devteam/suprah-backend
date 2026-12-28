@@ -65,6 +65,11 @@ function matches(doc: any, filter: any): boolean {
     const values = Array.isArray(value) ? value : [value];
     const is = (wanted: any) => values.some((entry) => (wanted instanceof RegExp ? wanted.test(String(entry ?? '')) : (text(entry) ?? null) === (text(wanted) ?? null)));
     if (!rule || typeof rule !== 'object' || rule instanceof Date || rule instanceof RegExp || rule instanceof mongoose.Types.ObjectId) return is(rule);
+    if (rule.$regex !== undefined) {
+      const pattern = rule.$regex instanceof RegExp ? rule.$regex.source : String(rule.$regex);
+      const flags = rule.$regex instanceof RegExp ? rule.$regex.flags : String(rule.$options || '');
+      return is(new RegExp(pattern, flags));
+    }
     return Object.entries(rule).every(([op, wanted]: [string, any]) => {
       if (op === '$in') return wanted.some(is);
       if (op === '$nin') return !wanted.some(is);

@@ -37,6 +37,9 @@ import { setAutomationStatus } from '../src/services/crmAutomation.service';
 import { checkAutomationAlerts, nextSendingTime, runDueSteps, sweepReplies, sweepTriggers } from '../src/services/crmAutomationEngine.service';
 import { automationForMissedCallText } from '../src/services/crmAutomationCalls.service';
 import DealershipPhoneNumber from '../src/models/DealershipPhoneNumber.model';
+import CrmLeadGroup from '../src/models/CrmLeadGroup.model';
+import CrmUser from '../src/models/CrmUser.model';
+import { forgetRepSlots } from '../src/utils/leadRepSlot';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -45,6 +48,9 @@ const orgId = new mongoose.Types.ObjectId();
 const org = String(orgId);
 const admin = new mongoose.Types.ObjectId();
 const rep = new mongoose.Types.ObjectId();
+const rep2 = new mongoose.Types.ObjectId();
+const online = new mongoose.Types.ObjectId();
+const online2 = new mongoose.Types.ObjectId();
 const orem = new mongoose.Types.ObjectId();
 const actor = { userId: String(admin), name: 'Engine Admin' };
 const later = (ms: number) => new Date(Date.now() + ms);
@@ -112,7 +118,12 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
     await User.collection.insertMany([
       { _id: admin, organizationId: orgId, name: 'Engine Admin', email: `admin-${admin}@example.com`, role: 'admin', isActive: true },
       { _id: rep, organizationId: orgId, name: 'Engine Rep', email: `rep-${rep}@example.com`, role: 'employee', isActive: true },
+      { _id: rep2, organizationId: orgId, name: 'Second Rep', email: `rep2-${rep2}@example.com`, role: 'employee', isActive: true },
+      { _id: online, organizationId: orgId, name: 'Online One', email: `online-${online}@example.com`, role: 'employee', isActive: true, personalInfo: { department: 'OnlineTeam' } },
+      { _id: online2, organizationId: orgId, name: 'Online Two', email: `online2-${online2}@example.com`, role: 'employee', isActive: true },
     ] as any[]);
+    await CrmUser.collection.insertOne({ _id: new mongoose.Types.ObjectId(), organizationId: orgId, fullName: 'Online Two', username: `online2-${online2}`, email: `online2-${online2}@example.com`, role: 'employee', isActive: true, password: 'x', department: 'Online Team' } as any);
+    forgetRepSlots(org);
     await CrmLocation.collection.insertOne({ _id: orem, organizationId: org, code: 'orem', name: 'Action Auto - Orem', aliases: [], aliasKeys: ['action auto - orem', 'orem'], status: 'active', archivedAt: null } as any);
     await DealershipPhoneNumber.collection.insertOne({ organizationId: orgId, number: '+18015550950', label: 'Orem line', kind: 'location', location: 'Orem', department: '', createdBy: admin, updatedBy: admin, createdAt: new Date(), updatedAt: new Date() } as any);
   });
@@ -129,12 +140,15 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
       CallLog.collection.deleteMany({ orgId: { $in: [org, orgId] } }),
       Conversation.collection.deleteMany({ orgId: { $in: [org, orgId] } }),
       CommunicationMessage.collection.deleteMany({ orgId: { $in: [org, orgId] } }),
+      CrmLeadGroup.collection.deleteMany({ organizationId: orgId }),
     ]);
   });
 
   afterAll(async () => {
     await Promise.all([
       Organization.collection.deleteOne({ _id: orgId }),
+      CrmUser.collection.deleteMany({ organizationId: orgId }),
+      CrmLeadGroup.collection.deleteMany({ organizationId: orgId }),
       DealershipPhoneNumber.collection.deleteMany({ organizationId: orgId }),
       User.collection.deleteMany({ organizationId: orgId }),
       CrmLocation.collection.deleteMany({ organizationId: org }),
@@ -203,24 +217,181 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
     expect(await sweepTriggers(later(2 * MINUTE))).toBe(0);
   });
 
-  it('14. assigning a lead to its split partner clears the split, and assigning it to someone else keeps the split', async () => {
+  it('14. the message step only fills an empty sales rep spot: it never moves a lead that has one, even to its split partner', async () => {
     const auto = await automation({
       steps: [{ id: 'm', type: 'send_message', config: { body: 'Hi {first_name}!', timing: { when: 'on', amount: null, unit: null }, assignTo: String(rep) } }],
     });
     await setAutomationStatus(org, actor, String(auto._id), 'active');
     await startCursor();
-    const other = new mongoose.Types.ObjectId();
-    const toPartner = await lead({ assignedTo: admin, splitRep: { userId: rep, name: 'Engine Rep', markedAt: new Date() } });
-    const keeps = await lead({ firstName: 'Kept', assignedTo: admin, splitRep: { userId: other, name: 'Other Rep', markedAt: new Date() } });
+    const empty = await lead({ firstName: 'Empty' });
+    const taken = await lead({ firstName: 'Taken', assignedTo: admin, splitRep: { userId: rep, name: 'Engine Rep', markedAt: new Date() } });
+    const onlineOnly = await lead({ firstName: 'Olive', onlineRep: online });
+    expect(await sweepTriggers(later(MINUTE))).toBe(3);
+    expect(await runDueSteps(later(MINUTE))).toBe(3);
+    const filled: any = await Lead.findById(empty._id).lean();
+    expect(String(filled.assignedTo)).toBe(String(rep));
+    expect(String(filled.assignmentUnseenBy)).toBe(String(rep));
+    expect(filled.assignmentHistory.at(-1)).toMatchObject({ to: rep });
+    const kept: any = await Lead.findById(taken._id).lean();
+    expect(String(kept.assignedTo)).toBe(String(admin));
+    expect(String(kept.splitRep.userId)).toBe(String(rep));
+    expect(kept.assignmentHistory ?? []).toHaveLength(0);
+    const both: any = await Lead.findById(onlineOnly._id).lean();
+    expect(String(both.assignedTo)).toBe(String(rep));
+    expect(String(both.onlineRep)).toBe(String(online));
+    const runs: any[] = await CrmAutomationRun.find({ automationId: auto._id }).lean();
+    const byName = Object.fromEntries(runs.map((run: any) => [run.contact.firstName, run]));
+    expect(byName.Empty.log.at(-1)).toMatchObject({ type: 'assign_team_member', status: 'done', detail: 'Assigned the lead' });
+    expect(byName.Taken.log.at(-1)).toMatchObject({ type: 'assign_team_member', status: 'skipped', detail: 'The lead already has a sales rep, so it was not changed' });
+    expect(byName.Olive.log.at(-1)).toMatchObject({ type: 'assign_team_member', status: 'done', detail: 'Assigned the lead' });
+  });
+
+  it('15. assigning an Online Team member fills only an empty online rep spot and never takes the sales rep spot', async () => {
+    const auto = await automation({ steps: [{ id: 'a', type: 'assign_team_member', config: { userId: String(online) } }] });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    const fresh = await lead({ firstName: 'Fresh' });
+    const withSales = await lead({ firstName: 'Sales', assignedTo: rep });
+    const takenOnline = await lead({ firstName: 'Taken', onlineRep: online2 });
+    const legacy = await lead({ firstName: 'Legacy', assignedTo: online });
+    const splitWith = await lead({ firstName: 'Split', assignedTo: rep, splitRep: { userId: online, name: 'Online One', markedAt: new Date() } });
+    expect(await sweepTriggers(later(MINUTE))).toBe(5);
+    expect(await runDueSteps(later(MINUTE))).toBe(5);
+    const added: any = await Lead.findById(fresh._id).lean();
+    expect(String(added.onlineRep)).toBe(String(online));
+    expect(added.assignedTo ?? null).toBeNull();
+    expect(added.assignmentHistory ?? []).toHaveLength(0);
+    expect(added.onlineRepHistory).toHaveLength(1);
+    expect(added.onlineRepHistory[0]).toMatchObject({ to: online, via: 'automation' });
+    const salesKept: any = await Lead.findById(withSales._id).lean();
+    expect(String(salesKept.assignedTo)).toBe(String(rep));
+    expect(String(salesKept.onlineRep)).toBe(String(online));
+    expect(salesKept.assignmentHistory ?? []).toHaveLength(0);
+    const onlineKept: any = await Lead.findById(takenOnline._id).lean();
+    expect(String(onlineKept.onlineRep)).toBe(String(online2));
+    expect(onlineKept.onlineRepHistory ?? []).toHaveLength(0);
+    expect((await Lead.findById(legacy._id).lean() as any).onlineRep ?? null).toBeNull();
+    expect((await Lead.findById(splitWith._id).lean() as any).onlineRep ?? null).toBeNull();
+    const runs: any[] = await CrmAutomationRun.find({ automationId: auto._id }).lean();
+    const byName = Object.fromEntries(runs.map((run: any) => [run.contact.firstName, run]));
+    expect(byName.Fresh.log.at(-1)).toMatchObject({ status: 'done', detail: 'Added the online rep' });
+    expect(byName.Sales.log.at(-1)).toMatchObject({ status: 'done', detail: 'Added the online rep' });
+    expect(byName.Taken.log.at(-1)).toMatchObject({ status: 'skipped', detail: 'The lead already has an online rep, so it was not changed' });
+    expect(byName.Legacy.log.at(-1)).toMatchObject({ status: 'skipped', detail: 'Already assigned to that team member' });
+    expect(byName.Split.log.at(-1)).toMatchObject({ status: 'skipped', detail: 'That team member is already a sales rep on this lead' });
+  });
+
+  it('16. removing the assigned team member clears only the sales rep, keeps the online rep, and freezes the sale credit first', async () => {
+    const auto = await automation({ steps: [{ id: 'u', type: 'unassign_team_member', config: {} }] });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    const both = await lead({ firstName: 'Both', assignedTo: rep, onlineRep: online, splitRep: { userId: rep2, name: 'Second Rep', markedAt: new Date() } });
+    const onlineOnly = await lead({ firstName: 'Olive', onlineRep: online });
+    const soldAt = new Date(Date.now() - DAY);
+    const sold = await lead({ firstName: 'Sold', status: 'Sold', assignedTo: rep, splitRep: { userId: rep2, name: 'Second Rep', markedAt: soldAt }, statusHistory: [{ from: 'New', to: 'Sold', changedAt: soldAt }] });
+    expect(await sweepTriggers(later(MINUTE))).toBe(3);
+    expect(await runDueSteps(later(MINUTE))).toBe(3);
+    const after: any = await Lead.findById(both._id).lean();
+    expect(after.assignedTo ?? null).toBeNull();
+    expect(String(after.onlineRep)).toBe(String(online));
+    expect(after.splitRep).toBeUndefined();
+    expect(after.assignmentHistory.at(-1)).toMatchObject({ from: rep });
+    expect(after.assignmentHistory.at(-1).to ?? null).toBeNull();
+    expect(after.soldCredit).toBeUndefined();
+    const untouched: any = await Lead.findById(onlineOnly._id).lean();
+    expect(String(untouched.onlineRep)).toBe(String(online));
+    const soldAfter: any = await Lead.findById(sold._id).lean();
+    expect(soldAfter.assignedTo ?? null).toBeNull();
+    expect(soldAfter.soldCredit).toMatchObject({ sellerId: rep, partnerId: rep2 });
+    const runs: any[] = await CrmAutomationRun.find({ automationId: auto._id }).lean();
+    const byName = Object.fromEntries(runs.map((run: any) => [run.contact.firstName, run]));
+    expect(byName.Both.log.at(-1)).toMatchObject({ type: 'unassign_team_member', status: 'done', detail: 'Removed the sales rep' });
+    expect(byName.Olive.log.at(-1)).toMatchObject({ type: 'unassign_team_member', status: 'skipped', detail: 'Already unassigned' });
+    expect(byName.Sold.log.at(-1)).toMatchObject({ type: 'unassign_team_member', status: 'done', detail: 'Removed the sales rep' });
+  });
+
+  it('17. round robin skips a lead that already has a sales rep, still moves the turn, and sends no group notice', async () => {
+    const group = await CrmLeadGroup.create({ organizationId: orgId, name: 'Weekend', memberIds: [rep, rep2], isActive: true, roundRobinCursor: 0, createdBy: admin });
+    const auto = await automation({ steps: [{ id: 'g', type: 'assign_lead_group', config: { groupId: String(group._id) } }] });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    const taken = await lead({ firstName: 'Taken', assignedTo: admin });
+    expect(await sweepTriggers(later(MINUTE))).toBe(1);
+    expect(await runDueSteps(later(MINUTE))).toBe(1);
+    expect(String((await Lead.findById(taken._id).lean() as any).assignedTo)).toBe(String(admin));
+    const first: any = await CrmAutomationRun.findOne({ automationId: auto._id, 'contact.firstName': 'Taken' }).lean();
+    expect(first.log.at(-1)).toMatchObject({ type: 'assign_lead_group', status: 'skipped', detail: 'The lead already has a sales rep, so it was not changed (Engine Rep from "Weekend" was next)' });
+    expect(mockNotifyUsers).not.toHaveBeenCalled();
+    expect((await CrmLeadGroup.findById(group._id).lean() as any).roundRobinCursor).toBe(1);
+
+    const open = await lead({ firstName: 'Open' });
+    expect(await sweepTriggers(later(2 * MINUTE))).toBe(1);
+    expect(await runDueSteps(later(2 * MINUTE))).toBe(1);
+    expect(String((await Lead.findById(open._id).lean() as any).assignedTo)).toBe(String(rep2));
+    expect(mockNotifyUsers).toHaveBeenCalledTimes(1);
+    expect(mockNotifyUsers.mock.calls[0][2]).toBe('lead_assigned');
+    expect(mockNotifyUsers.mock.calls[0][4]).toBe('Open Diaz was assigned to Second Rep by the automation "Engine test".');
+  });
+
+  it('18. "Assign to who handled it" never replaces anyone, and fills the right spot', async () => {
+    const auto = await automation({ steps: [{ id: 'd', type: 'assign_dynamic', config: {} }] });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    const taken = await lead({ firstName: 'Taken', assignedTo: admin });
+    const open = await lead({ firstName: 'Open' });
+    const onlineTaken = await lead({ firstName: 'Olive', onlineRep: online });
+    const texted = (leadId: unknown, userId: unknown, name: string) => ({ orgId, leadId, direction: 'outbound', body: 'Hi', from: '+18015550900', to: '+18015550111', status: 'delivered', sentBy: { userId: String(userId), name }, createdAt: new Date() });
+    await CommunicationMessage.collection.insertMany([
+      texted(taken._id, rep, 'Engine Rep'),
+      texted(open._id, rep, 'Engine Rep'),
+      texted(onlineTaken._id, online2, 'Online Two'),
+    ] as any[]);
+    expect(await sweepTriggers(later(MINUTE))).toBe(3);
+    expect(await runDueSteps(later(MINUTE))).toBe(3);
+    expect(String((await Lead.findById(taken._id).lean() as any).assignedTo)).toBe(String(admin));
+    expect(String((await Lead.findById(open._id).lean() as any).assignedTo)).toBe(String(rep));
+    const olive: any = await Lead.findById(onlineTaken._id).lean();
+    expect(String(olive.onlineRep)).toBe(String(online));
+    expect(olive.assignedTo ?? null).toBeNull();
+    const runs: any[] = await CrmAutomationRun.find({ automationId: auto._id }).lean();
+    const byName = Object.fromEntries(runs.map((run: any) => [run.contact.firstName, run]));
+    expect(byName.Taken.log.at(-1)).toMatchObject({ status: 'skipped', detail: 'The lead already has a sales rep, so it was not changed: Engine Rep, who last texted the customer' });
+    expect(byName.Open.log.at(-1)).toMatchObject({ status: 'done', detail: 'Assigned the lead: Engine Rep, who last texted the customer' });
+    expect(byName.Olive.log.at(-1)).toMatchObject({ status: 'skipped', detail: 'The lead already has an online rep, so it was not changed: Online Two, who last texted the customer' });
+  });
+
+  it('19. a status step to Sold saves the sale credit, and a move inside the sold group keeps it', async () => {
+    const auto = await automation({ steps: [{ id: 's', type: 'update_lead_status', config: { status: 'Sold' } }] });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    const selling = await lead({ firstName: 'Selling', assignedTo: rep, onlineRep: online, splitRep: { userId: rep2, name: 'Second Rep', markedAt: new Date() } });
+    const savedAt = new Date(Date.now() - DAY);
+    const financed = await lead({ firstName: 'Financed', status: 'In Finance', assignedTo: rep, soldCredit: { sellerId: admin, partnerId: null, savedAt } });
     expect(await sweepTriggers(later(MINUTE))).toBe(2);
     expect(await runDueSteps(later(MINUTE))).toBe(2);
-    const cleared: any = await Lead.findById(toPartner._id).lean();
-    expect(String(cleared.assignedTo)).toBe(String(rep));
-    expect(cleared.splitRep).toBeUndefined();
-    expect(cleared.splitHistory.at(-1)).toMatchObject({ fromName: 'Engine Rep', to: null, reason: 'reassigned', changedByName: 'Automation' });
-    const kept: any = await Lead.findById(keeps._id).lean();
-    expect(String(kept.assignedTo)).toBe(String(rep));
-    expect(String(kept.splitRep.userId)).toBe(String(other));
+    const sold: any = await Lead.findById(selling._id).lean();
+    expect(sold.status).toBe('Sold');
+    expect(sold.soldCredit).toMatchObject({ sellerId: rep, partnerId: rep2 });
+    expect(sold.soldCredit.savedAt).toBeInstanceOf(Date);
+    const moved: any = await Lead.findById(financed._id).lean();
+    expect(moved.status).toBe('Sold');
+    expect(moved.soldCredit).toMatchObject({ sellerId: admin, partnerId: null });
+    expect(moved.soldCredit.savedAt.getTime()).toBe(savedAt.getTime());
+  });
+
+  it('20. "notify the assigned person" goes to the online rep when the lead has no sales rep', async () => {
+    const auto = await automation({ steps: [{ id: 'n', type: 'send_notification', config: { recipients: 'assigned', userIds: [], message: 'Check on {first_name}' } }] });
+    await setAutomationStatus(org, actor, String(auto._id), 'active');
+    await startCursor();
+    await lead({ firstName: 'Olive', onlineRep: online });
+    await lead({ firstName: 'Bea', assignedTo: rep, onlineRep: online });
+    await lead({ firstName: 'Nobody' });
+    expect(await sweepTriggers(later(MINUTE))).toBe(3);
+    expect(await runDueSteps(later(MINUTE))).toBe(3);
+    const sentTo = Object.fromEntries(mockNotifyUsers.mock.calls.map((call: any[]) => [call[4], call[0]]));
+    expect(sentTo['Check on Olive']).toEqual([String(online)]);
+    expect(sentTo['Check on Bea']).toEqual([String(rep)]);
+    expect(sentTo['Check on Nobody']).toEqual([String(admin)]);
   });
 
   it('3. repeat once per 365 days per phone stops a second run for the same contact', async () => {

@@ -23,6 +23,8 @@ export const DEAL_STAGES = [
   'signed',
   'funded',
   'cancelled',
+  // parked until the customer responds; reachable from every other stage
+  'follow_up',
 ] as const;
 
 export type DealStage = (typeof DEAL_STAGES)[number];
@@ -44,26 +46,43 @@ export const STAGE_LABELS: Record<DealStage, string> = {
   signed: 'Signed',
   funded: 'Funded',
   cancelled: 'Cancelled',
+  follow_up: 'Follow Up',
 };
 
 /** Allowed transitions. Anything not listed here is rejected. */
 export const STAGE_TRANSITIONS: Record<DealStage, DealStage[]> = {
-  draft: ['submitted', 'cancelled'],
-  submitted: ['picked_up', 'needs_info', 'cancelled'],
-  picked_up: ['processing', 'structured', 'needs_info', 'submitted', 'cancelled'],
-  processing: ['structured', 'needs_info', 'picked_up'],
-  needs_info: ['submitted', 'cancelled'],
-  structured: ['processing', 'ready_for_fi', 'needs_info', 'picked_up', 'cancelled'],
+  draft: ['submitted', 'cancelled', 'follow_up'],
+  submitted: ['picked_up', 'needs_info', 'cancelled', 'follow_up'],
+  picked_up: ['processing', 'structured', 'needs_info', 'submitted', 'cancelled', 'follow_up'],
+  processing: ['structured', 'needs_info', 'picked_up', 'follow_up'],
+  needs_info: ['submitted', 'cancelled', 'follow_up'],
+  structured: ['processing', 'ready_for_fi', 'needs_info', 'picked_up', 'cancelled', 'follow_up'],
   // ready_for_fi → in_fi: a manager assigns an FM directly (skips the rotation)
   // a Finance Manager taking the deal puts it in Working / Deposit
-  ready_for_fi: ['offered', 'working', 'in_fi', 'structured', 'cancelled'],
-  offered: ['working', 'in_fi', 'ready_for_fi', 'structured', 'cancelled'],
+  ready_for_fi: ['offered', 'working', 'in_fi', 'structured', 'cancelled', 'follow_up'],
+  offered: ['working', 'in_fi', 'ready_for_fi', 'structured', 'cancelled', 'follow_up'],
   // Working / Deposit → In F&I (Start F&I), or the FM releases it / it's pulled back
-  working: ['in_fi', 'ready_for_fi', 'structured', 'cancelled'],
-  in_fi: ['signed', 'ready_for_fi', 'structured', 'cancelled'],
-  signed: ['funded', 'in_fi'],
-  funded: [],
-  cancelled: [],
+  working: ['in_fi', 'ready_for_fi', 'structured', 'cancelled', 'follow_up'],
+  in_fi: ['signed', 'ready_for_fi', 'structured', 'cancelled', 'follow_up'],
+  signed: ['funded', 'in_fi', 'follow_up'],
+  funded: ['follow_up'],
+  cancelled: ['follow_up'],
+  // Exit targets are checked against the stage the deal came from.
+  follow_up: [
+    'draft',
+    'submitted',
+    'picked_up',
+    'processing',
+    'needs_info',
+    'structured',
+    'ready_for_fi',
+    'offered',
+    'working',
+    'in_fi',
+    'signed',
+    'funded',
+    'cancelled',
+  ],
 };
 
 /**
@@ -95,6 +114,9 @@ export const OPEN_STAGES: DealStage[] = [
 
 export const CLOSED_STAGES: DealStage[] = ['signed', 'funded', 'cancelled'];
 
+/** Still being worked: live desk stages plus Follow Up. Not dead, signed, funded, or cancelled. */
+export const ACTIVE_STAGES: DealStage[] = [...OPEN_STAGES, 'follow_up'];
+
 /**
  * Deals that still hold a stock number. Funded and cancelled have released
  * the car. Draft and signed still hold it, so this is wider than OPEN_STAGES.
@@ -103,6 +125,9 @@ export const CLOSED_STAGES: DealStage[] = ['signed', 'funded', 'cancelled'];
 export const STOCK_HOLDING_STAGES: DealStage[] = DEAL_STAGES.filter(
   (stage) => stage !== 'funded' && stage !== 'cancelled',
 );
+
+/** Stages the SLA / ping timers watch. Follow Up is active but never pings. */
+export const SLA_WATCH_STAGES: DealStage[] = OPEN_STAGES.filter((stage) => stage !== 'offered');
 
 /** Default target minutes per stage (green until target, amber to 2×, red after). */
 export const DEFAULT_SLA_MINUTES: Partial<Record<DealStage, number>> = {

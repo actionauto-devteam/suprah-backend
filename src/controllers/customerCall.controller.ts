@@ -221,7 +221,7 @@ const requestCall = asyncHandler(async (req: Request, res: Response) => {
         type: 'customer_call_requested',
         title: `📞 ${mainUser.name || 'A customer'} requested a ${mode} call`,
         message: `${mainUser.name || 'A customer'} is waiting for a ${mode} call.`,
-        metadata: { route: `/crm/supra-space?conversationId=${conversation._id.toString()}` },
+        metadata: { route: `/supraspace?conversationId=${encodeURIComponent(conversation._id.toString())}` },
         dedupeKey: `customer-call:${userId}:${conversation._id.toString()}`,
         groupWindowMinutes: 10,
       }))

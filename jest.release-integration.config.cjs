@@ -10,6 +10,7 @@ module.exports = {
     '**/tests/appointmentRescheduleNotification.realdb.test.ts',
     '**/tests/calendarOAuthState.test.ts',
     '**/tests/appointmentSalespersonHistory.realdb.test.ts',
+    '**/tests/appointmentUpcomingDedup.realdb.test.ts',
     '**/tests/leadStoreAndType.realdb.test.ts',
     '**/tests/leadComposer.realdb.test.ts',
     '**/tests/leadNoticeRouting.realdb.test.ts',

@@ -221,8 +221,9 @@ export async function getCustomerProfile(orgId: string, id: string) {
   if (!customer) throw new ApiError(404, 'Customer not found');
 
   const leads: any[] = await Lead.find({ organizationId: orgObjectId(orgId), customerId: customer._id, 'customerLink.status': LINKED })
-    .select('firstName lastName status source sourceProvider channel createdAt updatedAt vehicle vehicleId statusHistory followUp.lastCustomerActivityAt assignedTo location notes._id')
+    .select('firstName lastName status source sourceProvider channel createdAt updatedAt vehicle vehicleId statusHistory followUp.lastCustomerActivityAt assignedTo onlineRep location notes._id')
     .populate('assignedTo', 'name')
+    .populate('onlineRep', 'name')
     .sort({ createdAt: -1 })
     .limit(200)
     .maxTimeMS(5000)
@@ -265,6 +266,7 @@ export async function getCustomerProfile(orgId: string, id: string) {
       channel: lead.channel || '',
       vehicle: [lead.vehicle?.year, lead.vehicle?.make, lead.vehicle?.model].filter(Boolean).join(' '),
       assignedTo: lead.assignedTo && typeof lead.assignedTo === 'object' ? lead.assignedTo.name || '' : '',
+      onlineRep: lead.onlineRep && typeof lead.onlineRep === 'object' ? lead.onlineRep.name || '' : '',
       location: lead.location || '',
       createdAt: lead.createdAt,
       lastActivity: latest(lead.followUp?.lastCustomerActivityAt, lead.createdAt),

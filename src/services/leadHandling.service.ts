@@ -156,6 +156,7 @@ export async function emailReplySenders(
   organizationId: string,
   leadId: unknown,
   emails: Array<{ gmailId: string; occurredAt: string | Date }>,
+  senderIds?: Map<string, string>,
 ): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   const leadKey = String(leadId || '');
@@ -182,6 +183,7 @@ export async function emailReplySenders(
     const fromClaim = identities.get(claimUserId)?.name;
     if (fromClaim) {
       names.set(email.gmailId, fromClaim);
+      senderIds?.set(email.gmailId, claimUserId);
       let own = -1;
       events.forEach((event, index) => {
         if (String(event.actor?.userId || '') !== claimUserId || !Number.isFinite(at)) return;
@@ -204,6 +206,7 @@ export async function emailReplySenders(
     if (!name || name.includes('@')) continue;
     usedEvents.add(pair.event);
     names.set(pair.gmailId, name);
+    if (event.actor?.userId) senderIds?.set(pair.gmailId, String(event.actor.userId));
   }
   return names;
 }

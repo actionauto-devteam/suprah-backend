@@ -59,12 +59,7 @@ export interface TradeTotals {
   trades: DealTrade[];
 }
 
-const num = (v: unknown): number => {
-  const x = typeof v === 'string' ? Number(v) : (v as number);
-  return Number.isFinite(x) ? (x as number) : 0;
-};
-
-const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const num = (v: unknown): number => numOrU(v) ?? 0;
 
 function numOrU(v: unknown): number | undefined {
   if (v === undefined || v === null || v === '') return undefined;
@@ -103,8 +98,10 @@ function compact(obj: Record<string, unknown>): Record<string, unknown> {
 /** The credit this trade contributes. Allowance wins over ACV, including 0. */
 export function tradeCredit(t: DealTrade | null | undefined): number {
   if (!t) return 0;
-  if (isNum(t.allowance)) return t.allowance;
-  if (isNum(t.acv)) return t.acv;
+  const allowance = numOrU(t.allowance);
+  if (allowance != null) return allowance;
+  const acv = numOrU(t.acv);
+  if (acv != null) return acv;
   return 0;
 }
 

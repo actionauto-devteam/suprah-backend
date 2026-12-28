@@ -20,6 +20,8 @@ import { orgIdVariants } from '../../utils/crmStaff';
 import logger from '../../utils/logger';
 import { getSettings } from '../dealDesk/access';
 import { submitProblems } from '../dealDesk/completeness';
+import { nudgeOwnerMissingInfo } from '../dealDesk/completenessNudge';
+import { ownerFromLead } from '../dealDesk/ownerFallback';
 import { dealSeedFromLead } from '../dealDesk/fromLead';
 import { logEvent, transition } from '../dealDesk/queue';
 import { emitDealChanged } from '../dealDesk/realtime';
@@ -36,6 +38,7 @@ import {
   safeCoApplicants,
 } from './creditAppDetection';
 import { applyImportedSmsConsent, lookupSmsConsentBadge } from '../smsConsent';
+import { findUnlinkedOpenDealForLead } from '../dealDesk/crmLeadLink';
 
 const AUTO_SUBMIT_MESSAGE = 'Submitted from DealersCloud credit app';
 
@@ -79,21 +82,25 @@ export async function resolveCreditAppSalesperson(
     if (match.status === 'matched') return { id: match.id, name: match.name };
     logger.info(
       { organizationId, salesperson: provided.slice(0, 80), reason: match.reason },
-      '[DealersCloud] Credit app salesperson did not match a Suprah user; deal left unassigned',
+      '[DealersCloud] Credit app salesperson did not match a Suprah user; trying the lead sales rep, then the online rep',
     );
-    return null;
   }
-  if (!assignedTo || !mongoose.isValidObjectId(String(assignedTo))) return null;
-  const assigneeId = String(assignedTo);
-  const byId = staff.find((person) => person.id === assigneeId);
-  if (byId) return { id: byId.id, name: byId.name };
-  const user: any = await User.findOne({ _id: assignedTo }).select('name email').lean();
-  if (!user) return null;
-  const email = String(user.email || '').trim().toLowerCase();
-  const byEmail = email ? staff.find((person) => person.email === email) : undefined;
-  if (byEmail) return { id: byEmail.id, name: byEmail.name };
-  const byName = matchStaffByName(user.name, staff, []);
-  return byName.status === 'matched' ? { id: byName.id, name: byName.name } : null;
+  if (assignedTo) {
+    const fromLead = await ownerFromLead(organizationId, { assignedTo }, staff);
+    if (fromLead) return fromLead;
+  }
+  return null;
+}
+
+/** Credit-app name, then the lead sales rep (`assignedTo`), then the online rep. */
+export async function resolveCreditAppOwner(
+  organizationId: string,
+  rawName: string | undefined,
+  lead: { assignedTo?: unknown; onlineRep?: unknown; salesRep?: unknown } | null | undefined,
+): Promise<{ id: string; name: string } | null> {
+  const named = await resolveCreditAppSalesperson(organizationId, rawName, undefined);
+  if (named) return named;
+  return ownerFromLead(organizationId, lead || {});
 }
 
 function refFromDraft(draft: Record<string, unknown> | null | undefined): DealersCloudRef {
@@ -190,12 +197,15 @@ export async function ensureDealersCloudCreditDeal(input: {
   if (open) return { status: 'skipped', reason: 'open_deal_exists', dealId: String(open._id) };
 
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(input.organizationId) } })
-    .select('firstName lastName email identityEmailExcluded phone address source status vehicle vehicleId customerId customerLink.status assignedTo')
+    .select('firstName lastName email identityEmailExcluded phone address source status vehicle vehicleId customerId customerLink.status assignedTo onlineRep')
     .lean();
   if (!lead) return { status: 'skipped', reason: 'lead_missing' };
   if (LIFECYCLE_TERMINAL_STATUSES.includes(lead.status)) return { status: 'skipped', reason: 'lead_closed' };
 
-  const salesperson = await resolveCreditAppSalesperson(input.organizationId, input.salespersonName, lead.assignedTo);
+  const unlinkedOpen = await findUnlinkedOpenDealForLead(organizationId, lead);
+  if (unlinkedOpen) return { status: 'skipped', reason: 'open_deal_exists', dealId: String(unlinkedOpen._id) };
+
+  const salesperson = await resolveCreditAppOwner(input.organizationId, input.salespersonName, lead);
   const settings = await getSettings(input.organizationId);
   const linkedCustomerId = lead.customerLink?.status === 'linked' && lead.customerId && mongoose.isValidObjectId(lead.customerId)
     ? lead.customerId
@@ -270,6 +280,8 @@ export async function ensureDealersCloudCreditDeal(input: {
     deal.smsConsent = consent;
     await deal.save().catch(() => undefined);
   }
+  const { ensureDealLinkedToCrmLeadSafe } = await import('../dealDesk/crmLeadLink');
+  await ensureDealLinkedToCrmLeadSafe(deal);
   await logEvent(deal, null, 'created', { source: 'dealerscloud', leadId: String(lead._id), dealersCloudId: dcId || undefined });
   emitDealChanged(deal, 'created');
   await maybeAutoSubmitCreditAppDraft(deal);
@@ -288,7 +300,10 @@ export async function maybeAutoSubmitCreditAppDraft(dealOrId: any): Promise<any>
       ? dealOrId
       : await DealDeskDeal.findById(dealOrId);
   if (!deal || deal.stage !== 'draft' || deal.dead?.at) return deal || dealOrId;
-  if (submitProblems(deal, false).length) return deal;
+  if (submitProblems(deal, false).length) {
+    await nudgeOwnerMissingInfo(deal).catch(() => undefined);
+    return deal;
+  }
   try {
     const updated = await transition(deal, 'submitted', null, {
       action: 'submitted',

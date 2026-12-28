@@ -11,7 +11,7 @@
  */
 import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
-import { AUTO_ADVANCE_SWEEP_MS, OPEN_STAGES, STAGE_LABELS, DealStage } from './constants';
+import { AUTO_ADVANCE_SWEEP_MS, SLA_WATCH_STAGES, STAGE_LABELS, DealStage } from './constants';
 import { expireOffer, offerNext } from './assignment';
 import { getSettings, slaFor } from './access';
 import { slaStatus, postSystemMessage, transition } from './queue';
@@ -92,7 +92,7 @@ async function soldTick() {
 }
 
 async function slaTick() {
-  const open = await DealDeskDeal.find({ stage: { $in: OPEN_STAGES.filter((s) => s !== 'offered') }, 'dead.at': null })
+  const open = await DealDeskDeal.find({ stage: { $in: SLA_WATCH_STAGES }, 'dead.at': null })
     .select('_id organizationId stage stageEnteredAt slaNotifiedStage dealNumber customer vehicle salesperson reviewer financeManager offer analysis offerAttempts escalatedAt documents timestamps createdAt updatedAt lastActivityAt source')
     .limit(2000)
     .lean();

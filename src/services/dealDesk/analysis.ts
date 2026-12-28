@@ -34,6 +34,19 @@ import {
   type DealWarning,
   type RankingFactor,
 } from './rankingV2';
+import { enteredNumber } from './completeness';
+import { cashTradeConfirmWarning } from './cashDealChecks';
+import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyAfcuDtiFallback } from './afcuDtiFallback';
+import {
+  collectBuilderAssumptions,
+  collectBuilderMissing,
+  lenderReasonsWhenNoneFit,
+  resolveBuilderScore,
+  type BuilderAssumption,
+  type BuilderLenderReason,
+  type BuilderMissingItem,
+} from './builderRun';
 
 export interface LenderInput {
   _id?: unknown;
@@ -66,6 +79,9 @@ export interface DealInput {
   creditApp?: any;
   coBuyer?: any;
   documents?: { kind: string }[];
+  customer?: any;
+  worksheet?: any;
+  creditBand?: string;
 }
 
 export interface Flag {
@@ -133,6 +149,10 @@ export interface LenderMatch {
     likelyRequired: boolean;
     message: string;
   } | null;
+  /** True when this lender is on the unverified-rates list. */
+  ratesUnverified?: boolean;
+  /** Set when Cyprus is suggested after America First cuts the deal back for DTI. */
+  fallbackFor?: string;
   /** Present only when DEAL_BUILDER_LENDER_RULES is on. */
   eligibility?: LenderEligibility;
   /** The in-force rule used for this lender, including source and last verification. */
@@ -185,6 +205,12 @@ export interface AnalysisResult {
   backendTarget?: number;
   /** Amount financed with backend products removed. */
   amountFinancedBeforeBackend?: number;
+  /** Pricing inputs the builder could not read. Empty when nothing is missing. */
+  missing?: BuilderMissingItem[];
+  /** Labeled estimates used so the deal could still be priced. */
+  assumptions?: BuilderAssumption[];
+  /** Per-lender reasons when no lender fits. Omitted when at least one lender prices. */
+  lenderReasons?: BuilderLenderReason[];
 }
 
 export interface AnalysisOptions {
@@ -221,7 +247,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const now = opts.now || new Date();
   const markup = opts.maxRateMarkup ?? 2;
 
-  const salePrice = has(fs.salePrice) ? fs.salePrice : v.price;
+  const salePrice = enteredNumber(fs.salePrice) ?? enteredNumber(v.price) ?? (has(fs.salePrice) ? fs.salePrice : v.price);
   // Flag off: the single tradeIn, and only when it is marked present.
   // Flag on: the sum of every trade (legacy tradeIn is one trade when no array is stored).
   const multi = multiTradeEnabled();
@@ -239,25 +265,33 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     tradePayoff: totals ? totals.payoff : t.present ? t.payoff : 0,
   });
 
-  const bookValue = has(v.bookValue) && v.bookValue > 0 ? v.bookValue : undefined;
+  const bookValueRaw = enteredNumber(v.bookValue);
+  const bookValue = bookValueRaw != null && bookValueRaw > 0 ? bookValueRaw : undefined;
   const ltvVal = calcLtv(structure.amountFinanced, bookValue);
-  const desiredTerm = has(fs.desiredTerm) ? Number(fs.desiredTerm) : 72;
-  const score: number | undefined = has(ca.creditScore) ? Number(ca.creditScore) : undefined;
+  const desiredTermEntered = enteredNumber(fs.desiredTerm);
+  const desiredTerm = desiredTermEntered != null && desiredTermEntered >= 1 ? desiredTermEntered : 72;
+  const resolvedScore = resolveBuilderScore(deal);
+  const enteredScore = resolvedScore.entered ? resolvedScore.score : undefined;
+  // Rate sheets need a score. Use the entered score, else a labeled band estimate.
+  const score: number | undefined = cash || purchaseContract ? enteredScore : resolvedScore.score;
+  const scoreAssumed = !cash && !purchaseContract && resolvedScore.assumed;
   const income = {
-    grossMonthlyIncome: ca.grossMonthlyIncome,
-    otherMonthlyIncome: ca.otherMonthlyIncome,
-    coBuyerIncome: co.present ? co.grossMonthlyIncome : 0,
-    monthlyDebt: ca.monthlyDebt,
-    housingPayment: ca.housingPayment,
+    grossMonthlyIncome: enteredNumber(ca.grossMonthlyIncome) ?? ca.grossMonthlyIncome,
+    otherMonthlyIncome: enteredNumber(ca.otherMonthlyIncome) ?? ca.otherMonthlyIncome,
+    coBuyerIncome: co.present ? (enteredNumber(co.grossMonthlyIncome) ?? co.grossMonthlyIncome) : 0,
+    monthlyDebt: enteredNumber(ca.monthlyDebt) ?? ca.monthlyDebt,
+    housingPayment: enteredNumber(ca.housingPayment) ?? ca.housingPayment,
   };
-  const vehicleAge = has(v.year) ? now.getFullYear() - Number(v.year) : undefined;
-  const backendProducts = has(fs.backendProducts) ? Math.max(0, Number(fs.backendProducts)) : 0;
+  const vehicleYear = enteredNumber(v.year);
+  const vehicleAge = vehicleYear != null ? now.getFullYear() - vehicleYear : undefined;
+  const backendProducts = Math.max(0, enteredNumber(fs.backendProducts) ?? 0);
   const amountBeforeBackend = round2(Math.max(0, structure.amountFinanced - backendProducts));
   const debtKnown = has(ca.monthlyDebt) || has(ca.housingPayment);
   const dtiInputsKnown = totalMonthlyIncome(income) > 0 && debtKnown;
   const rankingV2 = opts.rankingV2 ?? dealBuilderRankingV2Enabled();
   let rankingWarnings: DealWarning[] | undefined;
   let backendTarget: number | undefined;
+  let afcuFallbackWarning: { code: string; message: string } | null = null;
 
   /* ── lender matching ── */
   let matches: LenderMatch[];
@@ -294,8 +328,9 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   } else {
   const sheetInput = {
     score,
-    vehicleYear: has(v.year) ? Number(v.year) : undefined,
-    mileage: has(v.mileage) ? Number(v.mileage) : undefined,
+    scoreAssumed,
+    vehicleYear: enteredNumber(v.year) ?? (has(v.year) ? Number(v.year) : undefined),
+    mileage: enteredNumber(v.mileage) ?? (has(v.mileage) ? Number(v.mileage) : undefined),
     condition: v.condition,
     amountFinanced: structure.amountFinanced,
     ltv: ltvVal,
@@ -343,9 +378,12 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
 
       if (has(l.minScore)) {
         if (score == null) reasons.push('Credit score unknown');
-        else if (score < (l.minScore as number)) fails.push(`Score ${score} below ${l.minScore} minimum`);
-        else headroom.push(Math.min(1, (score - (l.minScore as number)) / 100));
+        else if (score < (l.minScore as number)) {
+          if (scoreAssumed) reasons.push(`Estimated score ${score} is below ${l.minScore} minimum — confirm the real score`);
+          else fails.push(`Score ${score} below ${l.minScore} minimum`);
+        } else headroom.push(Math.min(1, (score - (l.minScore as number)) / 100));
       }
+      if (scoreAssumed) reasons.push(`Priced with an estimated ${score} score because no credit score was entered`);
       if (has(l.maxLtv)) {
         if (ltvVal == null) reasons.push('LTV unknown (no book value)');
         else if (ltvVal > (l.maxLtv as number)) fails.push(`LTV ${ltvVal}% over ${l.maxLtv}% max`);
@@ -375,11 +413,13 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
         : 40;
       const fit: LenderMatch['fit'] = fails.length
         ? 'fail'
-        : score100 >= 30
-          ? 'strong'
-          : score100 >= 12
-            ? 'good'
-            : 'stretch';
+        : scoreAssumed
+          ? 'stretch'
+          : score100 >= 30
+            ? 'strong'
+            : score100 >= 12
+              ? 'good'
+              : 'stretch';
 
       return {
         lenderId: l._id,
@@ -418,7 +458,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
       dtiInputsKnown,
       useLenderRules,
       target: opts.backendTarget,
-      creditScore: score ?? null,
+      creditScore: enteredScore ?? null,
     });
     matches = applied.matches;
     doesntQualify = useLenderRules || applied.doesntQualify.length ? applied.doesntQualify : undefined;
@@ -426,6 +466,16 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     backendTarget = applied.backendTarget;
   } else {
     sortLenderMatches(matches, useLenderRules);
+  }
+
+  matches = applyUnverifiedLenderRanking(matches);
+  const previewPayment = matches.find((m) => m.fit !== 'fail')?.payment;
+  const previewDti = previewPayment != null && dtiInputsKnown ? calcDti(income, previewPayment) : dtiVal;
+  const afcuFallback = applyAfcuDtiFallback({ matches, doesntQualify, dealDti: previewDti ?? null });
+  matches = afcuFallback.matches;
+  afcuFallbackWarning = afcuFallback.warning;
+  if (afcuFallback.warning) {
+    rankingWarnings = [...(rankingWarnings || []), afcuFallback.warning];
   }
 
   best = matches.find((m) => m.fit !== 'fail');
@@ -441,7 +491,8 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const docKinds = new Set((deal.documents || []).map((d) => d.kind));
 
   if (!purchaseContract && !cash && !ca.consent?.granted) flags.push({ level: 'block', code: 'no_consent', message: 'Credit authorization not captured' });
-  if (!has(salePrice) || !(salePrice > 0)) flags.push({ level: 'block', code: 'no_price', message: 'Sale price missing' });
+  const salePriceNum = enteredNumber(salePrice);
+  if (salePriceNum == null || !(salePriceNum > 0)) flags.push({ level: 'block', code: 'no_price', message: 'Sale price missing' });
   if (!cash && totalMonthlyIncome(income) <= 0) flags.push({ level: 'block', code: 'no_income', message: 'Gross monthly income missing' });
   if (!cash && !rankingV2 && !bookValue) flags.push({ level: 'warn', code: 'no_book', message: 'Book value missing — LTV cannot be calculated' });
   if (!cash) {
@@ -450,7 +501,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
       else if (warning.code === 'dti_cap_unknown') flags.push({ level: 'info', code: warning.code, message: 'Some suggested lenders have no DTI cap on file, so DTI was not used to block them' });
     }
   }
-  if (!purchaseContract && !cash && score == null) flags.push({ level: 'warn', code: 'no_score', message: 'Credit score missing' });
+  if (!purchaseContract && !cash && enteredScore == null) flags.push({ level: 'warn', code: 'no_score', message: scoreAssumed ? `Credit score missing — priced with an estimated ${score} from the ${resolvedScore.band} band` : 'Credit score missing' });
   else if (!purchaseContract && !cash && ca.creditScoreSource !== 'bureau') flags.push({ level: 'info', code: 'score_unverified', message: 'Credit score is self-reported, not from a bureau pull' });
   if (ltvVal != null && ltvVal > 130) flags.push({ level: 'warn', code: 'ltv_high', message: `LTV ${ltvVal}% is high for most lenders` });
   if (dtiVal != null && dtiVal > 50) flags.push({ level: 'warn', code: 'dti_high', message: `DTI ${dtiVal}% is above 50%` });
@@ -462,7 +513,9 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   for (const kind of requiredDocsFor(deal)) {
     if (!docKinds.has(kind)) flags.push({ level: 'warn', code: `missing_${kind}`, message: `Missing document: ${kind.replace(/_/g, ' ')}` });
   }
-  if (!purchaseContract && !cash && lenders.length && !best) {
+  if (!purchaseContract && !cash && !lenders.length) {
+    flags.push({ level: 'warn', code: 'no_lender', message: 'No active lenders are set up for this store' });
+  } else if (!purchaseContract && !cash && lenders.length && !best) {
     flags.push({
       level: 'warn',
       code: 'no_lender',
@@ -482,12 +535,18 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   if (fs.downPaymentMethod === 'card' && has(fs.downPayment) && fs.downPayment > 0)
     flags.push({ level: 'info', code: 'card_fee', message: `Card down payment — 4% fee ≈ $${Math.round(fs.downPayment * 0.04).toLocaleString()}` });
   if (fs.purchaseType === 'cash') flags.push({ level: 'info', code: 'cash_deal', message: 'Marked as a cash deal — lender matches shown for reference' });
+  const cashTrade = cashTradeConfirmWarning(deal);
+  if (cashTrade) flags.push({ level: 'warn', code: cashTrade.code, message: cashTrade.message });
+  if (afcuFallbackWarning) flags.push({ level: 'warn', code: afcuFallbackWarning.code, message: afcuFallbackWarning.message });
   if ((deal as { worksheet?: { outOfState?: boolean } }).worksheet?.outOfState) flags.push({ level: 'info', code: 'out_of_state', message: 'Buyer is out of state' });
   if (has(fs.desiredPayment) && estPayment != null && estPayment > Number(fs.desiredPayment) * 1.1)
     flags.push({ level: 'info', code: 'over_target', message: `Estimated payment $${Math.round(estPayment)} is over the customer's $${fs.desiredPayment} target` });
 
   const penalty = flags.reduce((s, f) => s + (f.level === 'block' ? 35 : f.level === 'warn' ? 10 : 3), 0);
   const readiness = Math.max(0, Math.min(100, 100 - penalty));
+  const missing = collectBuilderMissing(deal, { lenderCount: cash || purchaseContract ? undefined : lenders.filter((l) => l.active !== false).length });
+  const assumptions = collectBuilderAssumptions(deal, { defaultTaxRate: opts.defaultTaxRate, defaultDocFee: opts.defaultDocFee });
+  const lenderReasons = !purchaseContract && !cash && !best ? lenderReasonsWhenNoneFit(matches, doesntQualify) : undefined;
 
   return {
     computedAt: now,
@@ -505,6 +564,9 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     readiness,
     flags,
     lenderMatches: matches,
+    missing,
+    assumptions,
+    ...(lenderReasons?.length ? { lenderReasons } : {}),
     ...(doesntQualify ? { doesntQualify } : {}),
     ...(rankingV2
       ? {

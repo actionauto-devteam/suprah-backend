@@ -34,7 +34,7 @@ async function loadDeal(req: Request) {
   const ctx = await contextFromRequest(req);
   const deal = await DealDeskDeal.findOne({ _id: id, organizationId: new Types.ObjectId(ctx.actor.orgId) });
   if (!deal) throw new ApiError(404, 'Deal not found');
-  assertCanView(ctx.actor, ctx.roles, deal);
+  await assertCanView(ctx.actor, ctx.roles, deal);
   return { ...ctx, deal };
 }
 
@@ -88,8 +88,8 @@ export const getDealByNumber = asyncHandler(async (req: Request, res: Response) 
   const deal = await DealDeskDeal.findOne({
     organizationId: new Types.ObjectId(ctx.actor.orgId),
     dealNumber,
-  }).select('_id stage salesperson createdBy reviewer financeManager');
+  }).select('_id stage salesperson createdBy reviewer financeManager customer.leadId');
   if (!deal) throw new ApiError(404, 'Deal not found');
-  assertCanView(ctx.actor, ctx.roles, deal);
+  await assertCanView(ctx.actor, ctx.roles, deal);
   ok(res, { id: String(deal._id) });
 });

@@ -3,7 +3,7 @@
  * never leave the server.
  */
 import { STAGE_LABELS } from './constants';
-import { creditAppReceived, missingItems } from './completeness';
+import { creditAppReceived, isDealIncomplete, missingItems, submitMissing } from './completeness';
 import { dealersCloudDetailRef, toDcHandoffDTO } from '../dealDeskDcHandoff.service';
 import { autoAdvanceStatus, currentHold, historyOf, signingOf } from './autoAdvanceDecision';
 import { hasOpenPriceRequest, holdPayload, storedHold } from './autoAdvanceHolds';
@@ -13,6 +13,7 @@ import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
 import type { DuplicateStockHit } from './duplicateStock';
+import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -175,12 +176,32 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     id: String(d._id),
     dealNumber: d.dealNumber,
     source: d.source,
-    /** True for a DealersCloud lead or a credit-application source. Drives the "Credit app received" badge. */
+    /** True when a credit app is on file (uploaded credit_app doc, or income plus authorization). Drives the "Credit app received" badge. DealersCloud source alone is not enough. */
     creditAppReceived: creditAppReceived(d),
     /** Gaps still open on this deal. Each entry leaves the list once that item is saved. */
     missingItems: missingItems(d),
+    /** True when the intake gate still has submit blockers. Computed, never stored. */
+    incomplete: isDealIncomplete(d),
+    /** Submit-gate gaps with machine codes and human labels. Same list as `missing`. */
+    missing: submitMissing(d).map((item) => ({ code: item.code, label: item.label })),
+    submitOverride: d.submitOverride?.reason
+      ? {
+          reason: d.submitOverride.reason,
+          at: d.submitOverride.at || null,
+          by: personDTO(d.submitOverride.by),
+          missing: d.submitOverride.missing || [],
+        }
+      : null,
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
+    ...(d.stage === 'follow_up'
+      ? {
+          followUpFromStatus: d.followUpFromStatus || null,
+          followUpFromStatusLabel: d.followUpFromStatus ? stageLabelOf(d.followUpFromStatus) : null,
+          followUpAt: d.followUpAt || null,
+          followUpBy: personDTO(d.followUpBy),
+        }
+      : {}),
     closedAs: d.closedAs || null,
     dead: d.dead?.at ? { at: d.dead.at, reason: d.dead.reason, fromStage: d.dead.fromStage, by: personDTO(d.dead.by) } : null,
     stageEnteredAt: d.stageEnteredAt,
@@ -222,7 +243,16 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     ...(duplicateStockWarningEnabled() && options && 'hasDuplicateStock' in options
       ? { hasDuplicateStock: !!options.hasDuplicateStock }
       : {}),
+    ...cashDealWarningFields(d),
   };
+}
+
+function cashDealWarningFields(d: any): Record<string, unknown> {
+  const attached = Array.isArray(d?.cashDealWarnings) ? d.cashDealWarnings : null;
+  const warnings = attached || cashDealWarnings(d, d?.dcClosedDeal || null);
+  const trade = cashTradeConfirmWarning(d);
+  if (!warnings.length && !trade) return {};
+  return { warnings };
 }
 
 function autoAdvanceFields(d: any): Record<string, unknown> {
@@ -308,7 +338,11 @@ function alternativesFields(d: any): Record<string, unknown> {
 
 /** Full deal for the workspace page. */
 export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[]; approval?: { currentPrediction?: unknown; outcome?: unknown } | null }) {
+  const attachedWarnings = d?.cashDealWarnings;
+  const attachedClosedDeal = d?.dcClosedDeal;
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
+  if (attachedWarnings) plain.cashDealWarnings = attachedWarnings;
+  if (attachedClosedDeal) plain.dcClosedDeal = attachedClosedDeal;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {
@@ -326,7 +360,10 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
         }
       : {}),
     worksheet: plain.worksheet || {},
-    customer: plain.customer || {},
+    customer: {
+      ...(plain.customer || {}),
+      ...(plain.customer?.leadId ? { leadId: String(plain.customer.leadId) } : {}),
+    },
     coBuyer: plain.coBuyer || {},
     vehicle: publicVehicle(plain.vehicle),
     tradeIn: exposedTradeIn(plain.tradeIn),

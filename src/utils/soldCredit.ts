@@ -17,3 +17,14 @@ export function soldCreditShares(assignedTo: unknown, splitRep?: { userId?: unkn
     { userId: partner, credit: 0.5 },
   ];
 }
+
+export function leadSoldCreditShares(lead: any): SoldCreditShare[] {
+  const saved = lead?.soldCredit;
+  if (saved) return soldCreditShares(saved.sellerId, saved.partnerId ? { userId: saved.partnerId } : null);
+  return soldCreditShares(lead?.assignedTo, lead?.splitRep);
+}
+
+export function creditOwnerId(lead: any, soldStatuses: string[]): string {
+  if (lead?.soldCredit && soldStatuses.includes(String(lead?.status ?? ''))) return idOf(lead.soldCredit.sellerId);
+  return idOf(lead?.assignedTo);
+}

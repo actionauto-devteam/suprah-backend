@@ -15,6 +15,8 @@ import {
   updateLeadDetails,
   assignLead,
   setLeadSplitHandler,
+  setLeadOnlineRepHandler,
+  getRepSlotsHandler,
   updateLead,
   createInquiry,
   markAsRead,
@@ -82,6 +84,7 @@ router.get("/stock-counts", secondaryReads, getLeadStockCounts);
 router.get("/assigned-new-count", secondaryReads, getAssignedNewCount);
 router.get("/vehicle-search", searchLeadVehiclesHandler);
 router.get("/needs-reply-count", secondaryReads, getNeedsReplyCount);
+router.get("/rep-slots", getRepSlotsHandler);
 router.get("/mentions", secondaryReads, listLeadMentionsHandler);
 router.get("/mentions/count", secondaryReads, getLeadMentionCountHandler);
 router.post("/mentions/complete", completeLeadMentionsHandler);
@@ -125,6 +128,7 @@ router.patch("/:id/contact", updateLeadContact);
 router.patch("/:id/details", updateLeadDetails);
 router.patch("/:id/assign", assignLead);
 router.patch("/:id/split", setLeadSplitHandler);
+router.patch("/:id/online-rep", setLeadOnlineRepHandler);
 
 router.patch("/:id", updateLead);
 

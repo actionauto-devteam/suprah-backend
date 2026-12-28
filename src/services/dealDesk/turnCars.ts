@@ -470,7 +470,8 @@ export async function selectTurnCar(deal: any, actor: Actor, vehicleId: unknown,
   let fresh: any = deal;
   try {
     const { recomputeNumbers } = await import('./pipeline');
-    if (deal.analysis?.computedAt || ['picked_up', 'structured', 'ready_for_fi', 'working', 'in_fi'].includes(deal.stage)) {
+    const liveStage = deal.stage === 'follow_up' ? deal.followUpFromStatus : deal.stage;
+    if (deal.analysis?.computedAt || ['picked_up', 'structured', 'ready_for_fi', 'working', 'in_fi'].includes(liveStage)) {
       fresh = (await recomputeNumbers(String(deal._id))) || deal;
     }
   } catch (err) {

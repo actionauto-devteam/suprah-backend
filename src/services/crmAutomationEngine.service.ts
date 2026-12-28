@@ -53,6 +53,8 @@ import { NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadS
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { clearSplitAfterOwnerChange } from './leadSplit.service';
+import { ensureSoldCreditSaved, entersSoldGroup, saveSoldCredit } from './leadSoldCredit.service';
+import { repSlotForUser } from '../utils/leadRepSlot';
 
 const MINUTE = 60 * 1000;
 const OVERLAP_MS = 2 * MINUTE;
@@ -491,23 +493,60 @@ function withStopLine(body: string): string {
   return /reply stop/i.test(body) ? body : `${body.trim()} Reply STOP to opt out.`;
 }
 
-async function assignLead(orgId: string, leadId: string | null, userId: string | null): Promise<string> {
-  if (!leadId || !mongoose.isValidObjectId(leadId)) return 'No lead to assign';
-  const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(orgId) } }).select('assignedTo').lean();
-  if (!lead) return 'The lead was not found';
-  const previous = lead.assignedTo ? String(lead.assignedTo) : null;
-  if (previous === userId) return userId ? 'Already assigned to that team member' : 'Already unassigned';
-  if (userId && !(await User.exists({ _id: userId, ...teamQuery(orgId) }))) return 'That team member is no longer active';
-  const history = { from: lead.assignedTo || undefined, to: userId ? new mongoose.Types.ObjectId(userId) : undefined, changedAt: new Date() };
-  await Lead.updateOne(
-    { _id: lead._id },
-    userId
-      ? { $set: { assignedTo: new mongoose.Types.ObjectId(userId), assignedAt: new Date(), assignmentUnseenBy: new mongoose.Types.ObjectId(userId) }, $push: { assignmentHistory: history } }
-      : { $set: { assignmentUnseenBy: null }, $unset: { assignedTo: '', assignedAt: '' }, $push: { assignmentHistory: history } },
+type AssignOutcome = { changed: boolean; detail: string };
+
+const SALES_REP_TAKEN = 'The lead already has a sales rep, so it was not changed';
+const ONLINE_REP_TAKEN = 'The lead already has an online rep, so it was not changed';
+
+async function removeSalesRep(orgId: string, lead: any): Promise<AssignOutcome> {
+  if (!lead.assignedTo) return { changed: false, detail: 'Already unassigned' };
+  await ensureSoldCreditSaved(orgId, lead._id);
+  const updated = await Lead.updateOne(
+    { _id: lead._id, assignedTo: lead.assignedTo },
+    { $set: { assignmentUnseenBy: null }, $unset: { assignedTo: '', assignedAt: '' }, $push: { assignmentHistory: { from: lead.assignedTo, changedAt: new Date() } } },
   );
-  await clearSplitAfterOwnerChange(orgId, lead._id, userId, { name: 'Automation' });
+  if (!updated.modifiedCount) return { changed: false, detail: 'The sales rep changed at the same time, so nothing was changed' };
+  await clearSplitAfterOwnerChange(orgId, lead._id, null, { name: 'Automation' });
   emitToOrg(orgId, 'lead:update', { leadId: String(lead._id) });
-  return userId ? 'Assigned the lead' : 'Removed the assigned team member';
+  return { changed: true, detail: 'Removed the sales rep' };
+}
+
+async function fillSalesRep(orgId: string, lead: any, target: mongoose.Types.ObjectId): Promise<AssignOutcome> {
+  if (lead.assignedTo) return { changed: false, detail: SALES_REP_TAKEN };
+  await ensureSoldCreditSaved(orgId, lead._id);
+  const now = new Date();
+  const updated = await Lead.updateOne(
+    { _id: lead._id, assignedTo: null, onlineRep: { $ne: target } },
+    { $set: { assignedTo: target, assignedAt: now, assignmentUnseenBy: target }, $push: { assignmentHistory: { to: target, changedAt: now } } },
+  );
+  if (!updated.modifiedCount) return { changed: false, detail: SALES_REP_TAKEN };
+  await clearSplitAfterOwnerChange(orgId, lead._id, String(target), { name: 'Automation' });
+  emitToOrg(orgId, 'lead:update', { leadId: String(lead._id) });
+  return { changed: true, detail: 'Assigned the lead' };
+}
+
+async function fillOnlineRep(orgId: string, lead: any, target: mongoose.Types.ObjectId): Promise<AssignOutcome> {
+  if (lead.onlineRep) return { changed: false, detail: ONLINE_REP_TAKEN };
+  if (String(lead.splitRep?.userId || '') === String(target)) return { changed: false, detail: 'That team member is already a sales rep on this lead' };
+  const updated = await Lead.updateOne(
+    { _id: lead._id, onlineRep: null, assignedTo: { $ne: target }, 'splitRep.userId': { $ne: target } },
+    { $set: { onlineRep: target }, $push: { onlineRepHistory: { to: target, changedAt: new Date(), via: 'automation' } } },
+  );
+  if (!updated.modifiedCount) return { changed: false, detail: ONLINE_REP_TAKEN };
+  emitToOrg(orgId, 'lead:update', { leadId: String(lead._id) });
+  return { changed: true, detail: 'Added the online rep' };
+}
+
+async function assignLead(orgId: string, leadId: string | null, userId: string | null): Promise<AssignOutcome> {
+  if (!leadId || !mongoose.isValidObjectId(leadId)) return { changed: false, detail: 'No lead to assign' };
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(orgId) } }).select('assignedTo onlineRep splitRep status').lean();
+  if (!lead) return { changed: false, detail: 'The lead was not found' };
+  if (!userId) return removeSalesRep(orgId, lead);
+  if (String(lead.assignedTo || '') === userId) return { changed: false, detail: 'Already assigned to that team member' };
+  if (String(lead.onlineRep || '') === userId) return { changed: false, detail: 'Already the online rep on this lead' };
+  if (!mongoose.isValidObjectId(userId) || !(await User.exists({ _id: userId, ...teamQuery(orgId) }))) return { changed: false, detail: 'That team member is no longer active' };
+  const target = new mongoose.Types.ObjectId(userId);
+  return (await repSlotForUser(orgId, target)) === 'online' ? fillOnlineRep(orgId, lead, target) : fillSalesRep(orgId, lead, target);
 }
 
 async function teamMemberFromActor(orgId: string, actorId: unknown, model?: string | null): Promise<{ id: string; name: string } | null> {
@@ -541,7 +580,8 @@ async function assignToLeadGroup(run: ICrmAutomationRun, groupId: string): Promi
   }
   const before: any = await CrmLeadGroup.findOneAndUpdate({ _id: group._id }, { $inc: { roundRobinCursor: 1 } }, { new: false }).select('roundRobinCursor').lean();
   const pick = members[(Number(before?.roundRobinCursor) || 0) % members.length];
-  const detail = await assignLead(orgId, leadId, String(pick._id));
+  const { changed, detail } = await assignLead(orgId, leadId, String(pick._id));
+  if (!changed) return { status: 'skipped', detail: `${detail} (${memberName(pick)} from "${group.name}" was next)` };
   const customer = run.contact.name || 'A customer';
   await notifyUsers(members.map((user) => String(user._id)), orgId, 'lead_assigned', `New lead for ${group.name}`, `${customer} was assigned to ${memberName(pick)} by the automation "${run.automationName}".`, {
     leadId,
@@ -597,8 +637,8 @@ async function assignToHandler(run: ICrmAutomationRun): Promise<ActionResult> {
     if (!member) return { status: 'skipped', detail: 'No team member has texted this customer yet, so the lead was not reassigned' };
   }
   if (run.mode === 'test') return { status: 'test', detail: `Would assign the lead to ${member.name}, who ${role}` };
-  const detail = await assignLead(orgId, leadId, member.id);
-  return { status: 'done', detail: `${detail}: ${member.name}, who ${role}` };
+  const { changed, detail } = await assignLead(orgId, leadId, member.id);
+  return { status: changed ? 'done' : 'skipped', detail: `${detail}: ${member.name}, who ${role}` };
 }
 
 async function changeLeadStatus(run: ICrmAutomationRun, status: string): Promise<ActionResult> {
@@ -616,6 +656,7 @@ async function changeLeadStatus(run: ICrmAutomationRun, status: string): Promise
   const entry = { from: lead.status, to: status, changedAt: new Date(), reason: `Changed by the automation "${run.automationName}"`, automationId: String(run.automationId) };
   const updated = await Lead.updateOne({ _id: lead._id, status: lead.status }, { $set: set, $push: { statusHistory: entry } });
   if (!updated.modifiedCount) return { status: 'skipped', detail: 'The status changed at the same time, so nothing was changed' };
+  if (entersSoldGroup(lead.status, status)) await saveSoldCredit(String(run.organizationId), lead._id);
   emitToOrg(run.organizationId, 'lead:update', { leadId: String(lead._id) });
   if (status === 'Sold') recordPurchaseFromSoldLeadSafely(String(run.organizationId), lead._id, { userId: 'automation', name: `Automation - ${run.automationName}`.slice(0, 160) });
   return { status: 'done', detail: `Changed the status from ${lead.status || 'none'} to ${status}` };
@@ -624,8 +665,9 @@ async function changeLeadStatus(run: ICrmAutomationRun, status: string): Promise
 async function recipientsFor(orgId: string, config: any, leadId: string | null): Promise<string[]> {
   if (config.recipients === 'people') return (config.userIds || []).map(String);
   if (config.recipients === 'assigned' && leadId && mongoose.isValidObjectId(leadId)) {
-    const lead: any = await Lead.findById(leadId).select('assignedTo').lean();
+    const lead: any = await Lead.findById(leadId).select('assignedTo onlineRep').lean();
     if (lead?.assignedTo) return [String(lead.assignedTo)];
+    if (lead?.onlineRep) return [String(lead.onlineRep)];
   }
   const admins = await User.find({ ...teamQuery(orgId), role: { $in: ['admin', 'super_admin'] } }).select('_id').lean();
   return admins.map((admin: any) => String(admin._id));
@@ -730,12 +772,16 @@ async function executeStep(run: ICrmAutomationRun, step: any, values: Record<str
       });
       return { status: 'sent', detail: `Notified ${userIds.length} team member${userIds.length === 1 ? '' : 's'}` };
     }
-    case 'assign_team_member':
+    case 'assign_team_member': {
       if (test) return { status: 'test', detail: 'Would assign the lead' };
-      return { status: 'done', detail: await assignLead(orgId, run.contact.leadId, String(config.userId || '') || null) };
-    case 'unassign_team_member':
+      const { changed, detail } = await assignLead(orgId, run.contact.leadId, String(config.userId || '') || null);
+      return { status: changed ? 'done' : 'skipped', detail };
+    }
+    case 'unassign_team_member': {
       if (test) return { status: 'test', detail: 'Would remove the assigned team member' };
-      return { status: 'done', detail: await assignLead(orgId, run.contact.leadId, null) };
+      const { changed, detail } = await assignLead(orgId, run.contact.leadId, null);
+      return { status: changed ? 'done' : 'skipped', detail };
+    }
     case 'create_task': {
       if (!run.contact.leadId) return { status: 'skipped', detail: 'No lead for the task' };
       const task = render(String(config.task || ''), values);
@@ -926,8 +972,10 @@ async function processRun(run: ICrmAutomationRun, now: Date) {
     const messaged = MESSAGE_STEPS.has(step.type) && (result.status === 'sent' || result.status === 'test');
     if (messaged) run.sentAnyMessage = true;
     if (messaged && step.config?.assignTo && step.config.assignTo !== AI_AGENT_ASSIGNEE) {
-      const detail = run.mode === 'test' ? 'Would assign the lead' : await assignLead(run.organizationId, run.contact.leadId, String(step.config.assignTo)).catch((err) => String(err?.message || err));
-      run.log.push({ stepId: step.id, type: 'assign_team_member', status: run.mode === 'test' ? 'test' : 'done', detail, at: new Date() });
+      const outcome: AssignOutcome = run.mode === 'test'
+        ? { changed: true, detail: 'Would assign the lead' }
+        : await assignLead(run.organizationId, run.contact.leadId, String(step.config.assignTo)).catch((err) => ({ changed: false, detail: String(err?.message || err) }));
+      run.log.push({ stepId: step.id, type: 'assign_team_member', status: run.mode === 'test' ? 'test' : outcome.changed ? 'done' : 'skipped', detail: outcome.detail, at: new Date() });
     }
     if (messaged && step.config?.assignTo === AI_AGENT_ASSIGNEE) {
       run.log.push({ stepId: step.id, type: 'assign_team_member', status: run.mode === 'test' ? 'test' : 'done', detail: `${agent.displayName} handles the replies`, at: new Date() });

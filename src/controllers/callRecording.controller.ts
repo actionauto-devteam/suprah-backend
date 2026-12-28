@@ -14,6 +14,7 @@ import { recordingSettingsInput, getRecordingSettings, controlRecording, startMa
 import { streamRecordingFile } from '../services/callRecordingStorage.service';
 import { defaultVoicemailGreeting } from '../utils/voicemailGreeting';
 import { recordingMediaAuth } from '../services/recordingMediaAuth.service';
+import { crmCookieSetOptions } from '../utils/authCookies';
 
 async function principal(req: Request) {
   return recordingPrincipal(String(req.crmUser?._id || req.user?._id), String(req.orgId));
@@ -238,7 +239,7 @@ export const createMediaSession = asyncHandler(async (req: Request, res: Respons
   const session = await CallRecordingMediaSession.create({ organizationId: p.orgId, recordingId: record._id, fileId: input.data.fileId, principalId: p.id, principalKind: p.kind, authKind: auth.authKind, authSessionId: auth.authSessionId, authUserId: auth.authUserId, mode: input.data.mode, tokenHash: hashToken(token), expiresAt, shareId: input.data.shareId });
   const path = `/api/crm/communications/recordings/media/${session._id}`;
   res.cookie('recording_media', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', path, maxAge: 15 * 60000 });
-  if (auth.crmToken && !req.cookies?.crm_token) res.cookie('crm_token', auth.crmToken, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
+  if (auth.crmToken && !req.cookies?.crm_token) res.cookie('crm_token', auth.crmToken, crmCookieSetOptions());
   await recordingAudit(p, input.data.mode === 'play' ? 'playback.requested' : 'download.requested', record._id, { fileId: input.data.fileId, shareId: input.data.shareId });
   res.setHeader('Cache-Control', 'no-store');
   res.json({ data: { path, expiresAt } });

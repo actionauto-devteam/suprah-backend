@@ -80,6 +80,9 @@ export async function onCustomerStageChange(
   if (!customerStatusEnabled() || !customerStatusAutoTextEnabled()) {
     return { action: 'skip' as const, reason: 'disabled' as const };
   }
+  if (String(current?.stage || '') === 'follow_up' || String(previous?.stage || '') === 'follow_up') {
+    return { action: 'skip' as const, reason: 'follow_up' as const };
+  }
   const before = stageSnapshot(current, previous);
   if (customerStage(before) === customerStage(current)) {
     return { action: 'skip' as const, reason: 'unchanged' as const };
@@ -99,6 +102,7 @@ export async function flushPendingCustomerStatusTexts(deps: StatusTextDeps = crm
       { new: true },
     );
     if (!claimed) continue;
+    if (String((claimed as any).stage || '') === 'follow_up') continue;
     await deliverCustomerStatusUpdate(claimed, deps, now);
   }
 }

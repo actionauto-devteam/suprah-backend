@@ -81,6 +81,16 @@ export interface ILead extends Document {
     changedByName?: string;
     reason?: 'reassigned' | 'unassigned';
   }>;
+  onlineRep?: mongoose.Types.ObjectId | null;
+  onlineRepHistory?: Array<{
+    from?: mongoose.Types.ObjectId | null;
+    to?: mongoose.Types.ObjectId | null;
+    changedAt: Date;
+    changedBy?: mongoose.Types.ObjectId;
+    changedByName?: string;
+    via: 'first_text' | 'manual' | 'automation' | 'extension' | 'combine' | 'undo' | 'became_sales_rep' | 'move_script';
+  }>;
+  soldCredit?: { sellerId?: mongoose.Types.ObjectId | null; partnerId?: mongoose.Types.ObjectId | null; savedAt: Date };
   firstContactBy?: 'customer' | 'team' | null;
   firstContactVia?: 'team_text' | 'team_call' | 'added_by_team' | null;
   campaignSentAt?: {
@@ -422,6 +432,44 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
           { _id: false },
         ),
       ],
+      default: undefined,
+    },
+
+    onlineRep: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+
+    onlineRepHistory: {
+      type: [
+        new mongoose.Schema(
+          {
+            from: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            to: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+            changedAt: { type: Date, required: true },
+            changedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            changedByName: { type: String, trim: true, maxlength: 120 },
+            via: {
+              type: String,
+              enum: ['first_text', 'manual', 'automation', 'extension', 'combine', 'undo', 'became_sales_rep', 'move_script'],
+              required: true,
+            },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
+
+    soldCredit: {
+      type: new mongoose.Schema(
+        {
+          sellerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          partnerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+          savedAt: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
       default: undefined,
     },
 
@@ -958,6 +1006,10 @@ LeadSchema.index(
   { partialFilterExpression: { 'splitRep.userId': { $exists: true } }, name: 'lead_org_split_rep' },
 );
 LeadSchema.index(
+  { organizationId: 1, onlineRep: 1 },
+  { partialFilterExpression: { onlineRep: { $exists: true } }, name: 'lead_org_online_rep' },
+);
+LeadSchema.index(
   { organizationId: 1, 'combinedInto.leadId': 1 },
   { partialFilterExpression: { 'combinedInto.leadId': { $exists: true } }, name: 'lead_org_combined_into' },
 );
@@ -1023,6 +1075,8 @@ async function synchronizeLeadDocument(document: any) {
 
 LeadSchema.post('save', async function (document) {
   if (document.$locals.syncCustomerIdentity) await synchronizeLeadDocument(document);
+  const { linkOpenDealsToLeadSafe } = await import('../services/dealDesk/crmLeadLink');
+  await linkOpenDealsToLeadSafe(document);
 });
 
 LeadSchema.pre('findOneAndUpdate', function () {
@@ -1059,6 +1113,11 @@ LeadSchema.post('findOneAndUpdate', async function (result) {
   if (!document?._id) return;
   if (syncIdentity) await synchronizeLeadDocument(document);
   if (syncArea) await refreshLeadCustomerArea(document);
+  const lead = document?.phone !== undefined || document?.email !== undefined
+    ? document
+    : await this.model.findOne({ _id: document._id }).select('organizationId phone email alternatePhone normalizedPhone normalizedEmail normalizedAlternatePhone status combinedInto').lean();
+  const { linkOpenDealsToLeadSafe } = await import('../services/dealDesk/crmLeadLink');
+  await linkOpenDealsToLeadSafe(lead);
 });
 
 export default leadsModel<ILead>('Lead', LeadSchema);

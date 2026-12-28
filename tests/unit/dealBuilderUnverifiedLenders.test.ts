@@ -1,0 +1,157 @@
+/**
+ * Unverified lender ranking and the America First DTI fallback to Cyprus.
+ */
+import { PARTNER_LENDERS } from '../../src/services/dealDesk/partnerLenders';
+import { analyzeDeal } from '../../src/services/dealDesk/analysis';
+import {
+  RATES_UNVERIFIED_LABEL,
+  unverifiedLenderRankingEnabled,
+  unverifiedLenders,
+} from '../../src/services/dealDesk/unverifiedLenders';
+import {
+  AFCU_DTI_FALLBACK_CODE,
+  AFCU_DTI_FALLBACK_MESSAGE,
+  afcuDtiFallbackEnabled,
+} from '../../src/services/dealDesk/afcuDtiFallback';
+
+const now = new Date('2026-12-23T00:00:00Z');
+
+function deal(over: Record<string, unknown> = {}) {
+  return {
+    vehicle: { year: 2022, mileage: 30000, condition: 'used' as const, price: 22000, bookValue: 24000 },
+    tradeIn: { present: false },
+    fourSquare: { salePrice: 22000, docFee: 0, taxRate: 0, downPayment: 2000, desiredTerm: 72, backendProducts: 0 },
+    creditApp: {
+      creditScore: 740,
+      grossMonthlyIncome: 8000,
+      monthlyDebt: 200,
+      housingPayment: 500,
+      consent: { granted: true },
+      creditScoreSource: 'bureau' as const,
+    },
+    customer: { address: { state: 'UT' } },
+    documents: [] as { kind: string }[],
+    ...over,
+  };
+}
+
+function partner(key: string) {
+  const program = PARTNER_LENDERS.find((row) => row.partnerKey === key);
+  if (!program) throw new Error(`missing partner ${key}`);
+  return { ...program, _id: key, active: true };
+}
+
+describe('unverified lender ranking', () => {
+  test('the labeled list names Ridgeline, Alpine, and OE Federal', () => {
+    expect(unverifiedLenders.map((row) => row.partnerKey)).toEqual(['ridgeline-fcu', 'alpine-fcu', 'oe-fcu']);
+  });
+
+  test('Ridgeline, Alpine, and OE Federal rank below UCCU, MACU, AFCU, and Cyprus and carry Rates unverified', () => {
+    const lenders = [
+      partner('ridgeline-fcu'),
+      partner('alpine-fcu'),
+      partner('oe-fcu'),
+      partner('uccu'),
+      partner('mountain-america-cu'),
+      partner('america-first-cu'),
+      partner('cyprus-cu'),
+    ];
+    const result = analyzeDeal(deal() as any, lenders as any, { now, rankingV2: true, lenderRules: false });
+    const names = result.lenderMatches.filter((match) => match.fit !== 'fail').map((match) => match.partnerKey);
+    const core = ['uccu', 'mountain-america-cu', 'america-first-cu', 'cyprus-cu'];
+    const unverified = ['ridgeline-fcu', 'alpine-fcu', 'oe-fcu'];
+    const lastCore = Math.max(...core.map((key) => names.indexOf(key)).filter((index) => index >= 0));
+    const firstUnverified = Math.min(...unverified.map((key) => names.indexOf(key)).filter((index) => index >= 0));
+    expect(lastCore).toBeGreaterThanOrEqual(0);
+    expect(firstUnverified).toBeGreaterThan(lastCore);
+    for (const key of unverified) {
+      const match = result.lenderMatches.find((row) => row.partnerKey === key);
+      if (!match || match.fit === 'fail') continue;
+      expect(match.ratesUnverified).toBe(true);
+      expect(match.reasons).toContain(RATES_UNVERIFIED_LABEL);
+      expect(match.notes).toContain(RATES_UNVERIFIED_LABEL);
+    }
+    for (const key of core) {
+      const match = result.lenderMatches.find((row) => row.partnerKey === key);
+      if (!match) continue;
+      expect(match.ratesUnverified).toBeUndefined();
+    }
+  });
+
+  test('turning DEAL_BUILDER_UNVERIFIED_LENDERS off restores payment ranking and drops the label', () => {
+    const prev = process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
+    try {
+      process.env.DEAL_BUILDER_UNVERIFIED_LENDERS = 'false';
+      expect(unverifiedLenderRankingEnabled()).toBe(false);
+      const lenders = [partner('ridgeline-fcu'), partner('uccu')];
+      const result = analyzeDeal(deal() as any, lenders as any, { now, rankingV2: true, lenderRules: false });
+      expect(result.lenderMatches.every((match) => !match.ratesUnverified)).toBe(true);
+      expect(result.lenderMatches.some((match) => (match.reasons || []).includes(RATES_UNVERIFIED_LABEL))).toBe(false);
+    } finally {
+      if (prev === undefined) delete process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
+      else process.env.DEAL_BUILDER_UNVERIFIED_LENDERS = prev;
+    }
+  });
+});
+
+describe('America First DTI fallback to Cyprus', () => {
+  test('#408: when AFCU is over its DTI cap, Cyprus is suggested as the fallback', () => {
+    const heavy = deal({
+      dealNumber: 408,
+      vehicle: { year: 2021, mileage: 28000, condition: 'used', price: 28000, bookValue: 27000 },
+      fourSquare: { salePrice: 28000, docFee: 0, taxRate: 0, downPayment: 1000, desiredTerm: 78, backendProducts: 3541 },
+      creditApp: {
+        creditScore: 720,
+        grossMonthlyIncome: 3200,
+        monthlyDebt: 900,
+        housingPayment: 1100,
+        consent: { granted: true },
+        creditScoreSource: 'bureau',
+      },
+    });
+    const lenders = [
+      { ...partner('america-first-cu'), maxDti: 35 },
+      partner('cyprus-cu'),
+      partner('uccu'),
+    ];
+    const result = analyzeDeal(heavy as any, lenders as any, { now, rankingV2: true, lenderRules: false });
+    const afcuBlocked =
+      result.doesntQualify?.find((match) => match.partnerKey === 'america-first-cu') ||
+      result.lenderMatches.find((match) => match.partnerKey === 'america-first-cu' && (match.fit === 'fail' || match.fit === 'stretch'));
+    expect(afcuBlocked).toBeTruthy();
+    expect(result.warnings?.some((warning) => warning.code === AFCU_DTI_FALLBACK_CODE)).toBe(true);
+    expect(result.flags.some((flag) => flag.code === AFCU_DTI_FALLBACK_CODE && flag.message === AFCU_DTI_FALLBACK_MESSAGE)).toBe(true);
+    const cyprus = result.lenderMatches.find((match) => match.partnerKey === 'cyprus-cu');
+    expect(cyprus).toBeTruthy();
+    expect(cyprus?.fallbackFor).toBe('america-first-cu');
+    expect(cyprus?.notes?.[0]).toBe(AFCU_DTI_FALLBACK_MESSAGE);
+  });
+
+  test('the Cyprus fallback can be turned off', () => {
+    const prev = process.env.DEAL_BUILDER_AFCU_DTI_FALLBACK;
+    try {
+      process.env.DEAL_BUILDER_AFCU_DTI_FALLBACK = 'off';
+      expect(afcuDtiFallbackEnabled()).toBe(false);
+      const heavy = deal({
+        fourSquare: { salePrice: 28000, docFee: 0, taxRate: 0, downPayment: 1000, desiredTerm: 78, backendProducts: 3541 },
+        creditApp: {
+          creditScore: 720,
+          grossMonthlyIncome: 3200,
+          monthlyDebt: 900,
+          housingPayment: 1100,
+          consent: { granted: true },
+          creditScoreSource: 'bureau',
+        },
+      });
+      const result = analyzeDeal(heavy as any, [{ ...partner('america-first-cu'), maxDti: 35 }, partner('cyprus-cu')] as any, {
+        now,
+        rankingV2: true,
+        lenderRules: false,
+      });
+      expect(result.warnings?.some((warning) => warning.code === AFCU_DTI_FALLBACK_CODE)).toBeFalsy();
+    } finally {
+      if (prev === undefined) delete process.env.DEAL_BUILDER_AFCU_DTI_FALLBACK;
+      else process.env.DEAL_BUILDER_AFCU_DTI_FALLBACK = prev;
+    }
+  });
+});

@@ -359,6 +359,25 @@ it('also hands the task to an active split partner, and leaves out an inactive o
   expect(other?.assigneeIds.map(String)).toEqual([String(ids.rep)]);
 });
 
+it('also hands the task to an active online rep once, and leaves out an online rep who left', async () => {
+  intent = 'human_request';
+  const f = await fixture('sms');
+  await Lead.collection.updateOne({ _id: new mongoose.Types.ObjectId(f.leadId) }, { $set: { onlineRep: ids.admin } });
+  await screenAiHumanAttention(await begin(f));
+  const task = await AiAgentTask.findOne({ leadId: f.leadId }).lean();
+  expect(task?.assigneeIds.map(String).sort()).toEqual([String(ids.rep), String(ids.admin)].sort());
+  const g = await fixture('sms');
+  await Lead.collection.updateOne({ _id: new mongoose.Types.ObjectId(g.leadId) }, { $set: { onlineRep: ids.admin, splitRep: { userId: ids.admin, name: 'Local Boss', markedAt: new Date() } } });
+  await screenAiHumanAttention(await begin(g));
+  const both = await AiAgentTask.findOne({ leadId: g.leadId }).lean();
+  expect(both?.assigneeIds.map(String).sort()).toEqual([String(ids.rep), String(ids.admin)].sort());
+  const h = await fixture('sms');
+  await Lead.collection.updateOne({ _id: new mongoose.Types.ObjectId(h.leadId) }, { $set: { onlineRep: ids.inactive } });
+  await screenAiHumanAttention(await begin(h));
+  const gone = await AiAgentTask.findOne({ leadId: h.leadId }).lean();
+  expect(gone?.assigneeIds.map(String)).toEqual([String(ids.rep)]);
+});
+
 it('keeps STOP/opt-outs ahead of semantic classification', async () => {
   const f = await fixture('sms');
   await handleInboundSms({ id: `attention-stop-${serial}`, from: f.phone, to: '+18015550999', text: 'STOP' }, ids.org);

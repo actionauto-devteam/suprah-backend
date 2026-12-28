@@ -49,6 +49,7 @@ export interface ICrmUser extends Document {
   };
   quickActionOrder?: string[];
   department?: string;
+  defaultLeaderboardLane?: 'auto' | 'sales' | 'online' | 'finance';
   screenshotExempt?: boolean;
   hourlyTrackingExempt?: boolean;
   otWarningExempt?: boolean;
@@ -62,6 +63,7 @@ export interface ICrmUser extends Document {
   hourlyRate?: number;
   payrollAccess?: boolean;
   leadReviewAccess?: boolean;
+  isAssistant?: boolean;
   payrollLocation?: 'Utah' | 'Philippines';
   googleCalendar?: {
     calendarConnected: boolean;
@@ -247,6 +249,11 @@ const CrmUserSchema = new Schema<ICrmUser>(
       trim: true,
       default: null,
     },
+    defaultLeaderboardLane: {
+      type: String,
+      enum: ['auto', 'sales', 'online', 'finance'],
+      default: 'auto',
+    },
     screenshotExempt: {
       type: Boolean,
       default: false,
@@ -263,6 +270,10 @@ const CrmUserSchema = new Schema<ICrmUser>(
       type: Boolean,
     },
     leadReviewAccess: {
+      type: Boolean,
+      default: false,
+    },
+    isAssistant: {
       type: Boolean,
       default: false,
     },

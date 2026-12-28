@@ -15,10 +15,17 @@ export interface ISession extends Document {
      * Set the first time this refresh token is used (rotated).
      * While `Date.now() - rotatedAt` is within AUTH_REFRESH_GRACE_SECONDS
      * (default 60, 0 disables), concurrent reuse is treated as benign and
-     * fresh tokens are issued. Outside the window, reuse is treated as
-     * theft and all of the user's sessions are revoked.
+     * fresh tokens are issued. Outside the window, the stale token is
+     * rejected and the successor session stays valid.
      */
     rotatedAt?: Date;
+    /**
+     * CRM tokens rotated out by /api/crm/token-refresh. Each hash stays
+     * valid until validUntil (AUTH_REFRESH_GRACE_SECONDS, default 60) so
+     * concurrent tabs keep working. Logout and revocation delete the
+     * session immediately, which drops every grace hash with it.
+     */
+    crmGraceTokens?: { hash: string; validUntil: Date }[];
     createdAt: Date;
     updatedAt: Date;
 }
@@ -54,6 +61,13 @@ const SessionSchema = new Schema(
         },
         rotatedAt: {
             type: Date,
+        },
+        crmGraceTokens: {
+            type: [{
+                hash: { type: String, required: true },
+                validUntil: { type: Date, required: true },
+            }],
+            default: undefined,
         },
     },
     {

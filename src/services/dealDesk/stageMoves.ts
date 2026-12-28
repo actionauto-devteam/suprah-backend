@@ -20,6 +20,7 @@ const STAGE_RANK: Record<string, number> = {
   signed: 10,
   funded: 11,
   cancelled: 12,
+  follow_up: -1,
 };
 
 const BACK_BLOCKED = new Set<DealStage>(['draft', 'processing', 'funded', 'cancelled']);
@@ -73,7 +74,7 @@ export function parseDcDealNumber(raw: unknown): number {
 }
 
 export function canMarkSignedFromStage(stage: string): boolean {
-  if (stage === 'signed') return false;
+  if (stage === 'signed' || stage === 'follow_up') return false;
   if ((CLOSED_STAGES as string[]).includes(stage) && stage !== 'signed') return false;
   return (OPEN_STAGES as string[]).includes(stage) || stage === 'draft';
 }

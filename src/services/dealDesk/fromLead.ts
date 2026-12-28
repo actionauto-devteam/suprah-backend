@@ -6,13 +6,15 @@ import Vehicle from '../../models/Vehicle.model';
 import Customer from '../../models/Customer.model';
 import { ApiError } from '../../utils/ApiError';
 import { orgIdVariants } from '../../utils/crmStaff';
-import { canViewDeal, Actor, Roles } from './access';
+import { canViewDeal, isUnassignedSalesperson, Actor, Roles } from './access';
 import { logEvent } from './queue';
 import { emitDealChanged } from './realtime';
+import { takeDealSalesperson } from './takeSalesperson';
+import { ownerForLeadDeal, ownerFromLead } from './ownerFallback';
 import { syncDealLocalityTax } from './localityTax';
 import { lookupSmsConsentBadge } from '../smsConsent';
+import { findOpenDealForLead } from './crmLeadLink';
 
-const FINISHED_STAGES = ['funded', 'cancelled'];
 const PLACEHOLDER_NAME = /^unknown$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -157,13 +159,26 @@ export async function startDealForLead(
   if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
   const orgIds = orgIdVariants(actor.orgId);
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIds } })
-    .select('firstName lastName email identityEmailExcluded phone address source sourceProvider vehicle vehicleId customerId customerLink.status')
+    .select('firstName lastName email identityEmailExcluded phone address source sourceProvider vehicle vehicleId customerId customerLink.status assignedTo onlineRep')
     .lean();
   if (!lead) throw new ApiError(404, 'Lead not found');
 
   const organizationId = new Types.ObjectId(actor.orgId);
-  const open = await DealDeskDeal.findOne({ organizationId, 'customer.leadId': lead._id, stage: { $nin: FINISHED_STAGES } }).sort({ createdAt: -1 });
+  const open = await findOpenDealForLead(organizationId, lead);
   if (open) {
+    if (isUnassignedSalesperson(open)) {
+      const leadOwner = await ownerFromLead(actor.orgId, lead);
+      if (leadOwner) {
+        const owned = await DealDeskDeal.findOneAndUpdate(
+          { _id: open._id, organizationId },
+          { $set: { salesperson: { id: new Types.ObjectId(leadOwner.id), name: leadOwner.name }, 'worksheet.salesRepName': leadOwner.name, lastActivityAt: new Date() } },
+          { new: true },
+        );
+        return { deal: owned || open, reused: true };
+      }
+      const claimed = await takeDealSalesperson(actor, String(open._id));
+      return { deal: claimed, reused: true };
+    }
     if (!canViewDeal(actor, roles, open)) {
       throw new ApiError(409, `Deal #${open.dealNumber} for this customer is already open with ${open.salesperson?.name || 'another salesperson'}.`);
     }
@@ -184,6 +199,8 @@ export async function startDealForLead(
 
   const now = new Date();
   const me = { id: new Types.ObjectId(actor.id), name: actor.name };
+  const owner = await ownerForLeadDeal(actor.orgId, lead, actor);
+  const seed = dealSeedFromLead(lead, inventory, customer, settings);
   const deal = new DealDeskDeal({
     organizationId,
     dealNumber: await nextDealNumber(actor.orgId),
@@ -191,10 +208,11 @@ export async function startDealForLead(
     stage: 'draft',
     stageEnteredAt: now,
     stageHistory: [{ stage: 'draft', enteredAt: now, actorId: me.id, actorName: actor.name }],
-    salesperson: me,
+    ...(owner ? { salesperson: { id: new Types.ObjectId(owner.id), name: owner.name } } : {}),
     createdBy: me,
     lastActivityAt: now,
-    ...dealSeedFromLead(lead, inventory, customer, settings),
+    ...seed,
+    worksheet: { ...(seed.worksheet || {}), ...(owner ? { salesRepName: owner.name } : {}) },
   });
   const { assertVehicleAssignable } = await import('./vehicleSoldGuard');
   await assertVehicleAssignable(
@@ -202,6 +220,8 @@ export async function startDealForLead(
     { isManager: roles.isManager },
   );
   await deal.save();
+  const { ensureDealLinkedToCrmLeadSafe } = await import('./crmLeadLink');
+  await ensureDealLinkedToCrmLeadSafe(deal);
   const consent = await lookupSmsConsentBadge(actor.orgId, lead.phone).catch(() => null);
   if (consent) {
     deal.smsConsent = consent;

@@ -25,6 +25,7 @@ export const getLeadConversation = asyncHandler(async (req: Request, res: Respon
   const data: any = await buildLeadConversation(orgId, String(req.params.id), {
     before: req.query.before ? String(req.query.before) : null,
     limit: Number(req.query.limit) || undefined,
+    includeCombined: true,
   });
   if (data.combine) {
     const user = (req as any).user || (req as any).crmUser;

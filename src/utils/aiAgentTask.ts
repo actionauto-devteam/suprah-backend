@@ -44,10 +44,32 @@ export async function createAiAgentTaskAndNotify(opts: {
   });
   const metadata = { leadId: opts.leadId, route: `/crm/leads?leadId=${opts.leadId}` };
 
-  const result =
-    notifyIds.length > 0
-      ? await notifyUsers(notifyIds, opts.organizationId, 'ai_agent_handoff_needed', title, message, metadata)
-      : await notifyOrgAdmins(opts.organizationId, 'ai_agent_handoff_needed', title, message, metadata);
-
-  return { notified: Boolean(result && result.successful > 0) };
+  try {
+    const { enqueueOrSendRepAlert } = await import('../services/delayedRepAlert.service');
+    if (notifyIds.length > 0) {
+      const outcome = await enqueueOrSendRepAlert({
+        organizationId: opts.organizationId,
+        leadId: opts.leadId,
+        kind: 'ai_handoff',
+        customerMessageAt: new Date(),
+        payload: {
+          userIds: notifyIds,
+          type: 'ai_agent_handoff_needed',
+          title,
+          message,
+          metadata,
+        },
+      });
+      return { notified: outcome !== 'skipped' };
+    }
+    const result = await notifyOrgAdmins(opts.organizationId, 'ai_agent_handoff_needed', title, message, metadata);
+    return { notified: Boolean(result && result.successful > 0) };
+  } catch (err) {
+    logger.error({ err }, '[AiAgentTask] Delayed handoff alert failed; sending now');
+    const result =
+      notifyIds.length > 0
+        ? await notifyUsers(notifyIds, opts.organizationId, 'ai_agent_handoff_needed', title, message, metadata)
+        : await notifyOrgAdmins(opts.organizationId, 'ai_agent_handoff_needed', title, message, metadata);
+    return { notified: Boolean(result && result.successful > 0) };
+  }
 }

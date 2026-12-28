@@ -13,7 +13,7 @@
  *  5. rate adds (vehicle age / mileage / LTV), capped at the sheet max rate
  *  6. lowest resulting rate wins; payment, ratios and dealer flat computed
  */
-import { monthlyPayment, round2, round1 } from './calc';
+import { CREDIT_BANDS, monthlyPayment, round2, round1 } from './calc';
 import type { FlatRule, LenderProgram, LenderTier, RateRow } from './lenderTypes';
 
 export interface MatchInput {
@@ -31,6 +31,8 @@ export interface MatchInput {
   monthlyDebt?: number;
   housingPayment?: number;
   now?: Date;
+  /** True when `score` is an estimated band, not a score entered on the deal. */
+  scoreAssumed?: boolean;
 }
 
 export interface RateStep {
@@ -138,9 +140,12 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
   const age = has(year) ? now.getFullYear() - year : undefined;
   const isNew = input.condition === 'new';
   const amount = input.amountFinanced;
-  const score = input.score;
+  const assumed = !has(input.score);
+  const score = has(input.score) ? input.score : CREDIT_BANDS.unsure;
+  const scoreAssumed = assumed || !!input.scoreAssumed;
   const fails: string[] = [];
   const reasons: string[] = [];
+  if (scoreAssumed) reasons.push(`Priced with an estimated ${score} score because no credit score was entered`);
   const stale = rateSheetMayBeStale(lender.effectiveDate, now);
   const notes = [...(stale ? [RATE_SHEET_STALE_LABEL] : []), ...(lender.notes || [])].slice(0, 6);
 
@@ -162,15 +167,17 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
 
   /* 1 — lender-wide hard limits */
   if (lender.firstTimeBuyerAllowed === false && input.firstTimeBuyer) fails.push('First-time buyers are not accepted on this rate sheet');
-  if (!has(score)) fails.push('Credit score needed to price this lender');
-  else if (lender.minScore != null && score < lender.minScore) fails.push(`Score ${score} below ${lender.minScore} minimum`);
+  if (lender.minScore != null && score < lender.minScore) {
+    if (scoreAssumed) reasons.push(`Estimated score ${score} is below ${lender.minScore} minimum — confirm the real score`);
+    else fails.push(`Score ${score} below ${lender.minScore} minimum`);
+  }
   if (lender.maxMileage != null && has(input.mileage) && input.mileage > lender.maxMileage)
     fails.push(`${input.mileage.toLocaleString()} mi over ${lender.maxMileage.toLocaleString()} mi limit`);
   if (lender.maxVehicleAge != null && has(age) && age > lender.maxVehicleAge) fails.push(`Vehicle is ${age} yrs old (max ${lender.maxVehicleAge})`);
   if (lender.minYear != null && has(year) && year < lender.minYear) fails.push(`Model year ${year} older than ${lender.minYear}`);
   if (lender.minAmount != null && amount < lender.minAmount) fails.push(`Amount under $${lender.minAmount.toLocaleString()} minimum`);
   if (lender.maxAmount != null && amount > lender.maxAmount) fails.push(`Amount over $${lender.maxAmount.toLocaleString()} maximum`);
-  if (fails.length || !has(score)) return { ...base, reasons: [...fails, ...reasons] };
+  if (fails.length) return { ...base, reasons: [...fails, ...reasons] };
 
   /* 2 — tier */
   const tiers = (lender.tiers || []).filter((t) => scoreInTier(score, t));
@@ -301,7 +308,7 @@ export function matchLender(lender: LenderProgram & { _id?: unknown }, input: Ma
   if (maxDti != null && dti != null) headroom.push((maxDti - dti) / maxDti);
   const room = headroom.length ? headroom.reduce((a, b) => a + b, 0) / headroom.length : 0.15;
   const score100 = Math.max(1, Math.round(room * 100) - (best.overLtv ? 10 : 0) - (lender.estimateOnly ? 15 : 0));
-  const fit: EngineMatch['fit'] = lender.estimateOnly || best.overLtv ? 'stretch' : score100 >= 25 ? 'strong' : score100 >= 10 ? 'good' : 'stretch';
+  const fit: EngineMatch['fit'] = lender.estimateOnly || best.overLtv || scoreAssumed ? 'stretch' : score100 >= 25 ? 'strong' : score100 >= 10 ? 'good' : 'stretch';
 
   const { flat, pct } = flatFor(lender, input, amount, best.term);
 

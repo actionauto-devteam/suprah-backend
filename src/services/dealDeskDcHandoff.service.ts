@@ -496,13 +496,15 @@ function missingMessage(missing: string[]): string {
 function hasFmApproval(deal: any): boolean {
   if (deal?.timestamps?.acceptedAt) return true;
   if ((deal?.offerAttempts || []).some((attempt: any) => attempt?.outcome === 'accepted')) return true;
-  return deal?.stage === 'working' || deal?.stage === 'in_fi' || deal?.stage === 'signed' || deal?.stage === 'funded';
+  const stage = deal?.stage === 'follow_up' ? deal?.followUpFromStatus : deal?.stage;
+  return stage === 'working' || stage === 'in_fi' || stage === 'signed' || stage === 'funded';
 }
 
 /** Null when the deal may be sent. Dead deals stay frozen, same as the rest of the desk. */
 export function handoffDenial(deal: any): { statusCode: number; message: string } | null {
   if (deal?.dead?.at) return { statusCode: 409, message: 'This deal is marked Dead. Restore it first.' };
-  if (deal?.stage === 'ready_for_fi' || hasFmApproval(deal)) return null;
+  const stage = deal?.stage === 'follow_up' ? deal?.followUpFromStatus : deal?.stage;
+  if (stage === 'ready_for_fi' || hasFmApproval(deal)) return null;
   return {
     statusCode: 409,
     message: 'Send to DealersCloud is available when the deal is Ready for F&I or a Finance Manager has approved it.',

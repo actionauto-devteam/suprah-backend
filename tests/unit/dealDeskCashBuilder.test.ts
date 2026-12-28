@@ -11,7 +11,15 @@ const mockExtract = jest.fn();
 
 jest.mock('../../src/models/DealDeskDeal.model', () => ({
   __esModule: true,
-  default: { findById: (...args: unknown[]) => mockFindById(...args) },
+  default: {
+    findById: (...args: unknown[]) => mockFindById(...args),
+    updateOne: jest.fn().mockResolvedValue({ matchedCount: 1 }),
+  },
+}));
+jest.mock('../../src/services/dealDesk/autoAdvance', () => ({
+  noteBuilderHeld: jest.fn().mockResolvedValue(undefined),
+  noteBuilderFailed: jest.fn().mockResolvedValue(undefined),
+  onDealStructured: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../../src/models/DealDeskSupport.model', () => ({
   DealDeskLender: { find: (...args: unknown[]) => mockLenderFind(...args) },

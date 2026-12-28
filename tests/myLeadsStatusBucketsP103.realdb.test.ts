@@ -42,7 +42,7 @@ const MINE: Array<[string, string]> = [
   ['Otto', 'Old Custom Status'],
   ['Nate', 'Not a Lead'],
 ];
-const OPEN_NAMES = ['Ada', 'Ava', 'Cole', 'Finn', 'Nora', 'Otto', 'Sasha'];
+const OPEN_NAMES = ['Ada', 'Ava', 'Cole', 'Finn', 'Nora', 'Olga', 'Opie', 'Otto', 'Sasha'];
 const CLOSED_NAMES = ['Ben', 'Cleo', 'Dan', 'Dee', 'Ivy', 'Mia', 'Nell', 'Sam'];
 
 function fakeRes() {
@@ -88,6 +88,9 @@ describe('Real-DB: My Leads open and closed buckets (local test DB only)', () =>
     await Lead.collection.insertMany([
       ...MINE.map(([firstName, status]) => ({ ...base, firstName, status, assignedTo: rep })),
       { ...base, firstName: 'Sasha', status: 'Contacted', assignedTo: otherRep, splitRep: { userId: rep, name: 'Rep One' } },
+      { ...base, firstName: 'Olga', status: 'Contacted', assignedTo: otherRep, onlineRep: rep },
+      { ...base, firstName: 'Opie', status: 'New', onlineRep: rep },
+      { ...base, firstName: 'Omar', status: 'Sold', onlineRep: otherRep },
       { ...base, firstName: 'Zed', status: 'Contacted', assignedTo: otherRep },
       { ...base, firstName: 'Zoe', status: 'Sold', assignedTo: otherRep },
       { ...base, firstName: 'Gone', status: 'Contacted', assignedTo: rep, combinedInto: { leadId: new mongoose.Types.ObjectId() } },
@@ -116,19 +119,26 @@ describe('Real-DB: My Leads open and closed buckets (local test DB only)', () =>
   });
 
   it('lets one status win over the bucket and keeps the old groups working', async () => {
-    expect(await names({ assignedTo: String(rep), status: 'Contacted', statusGroup: 'closed' })).toEqual(['Cole', 'Sasha']);
+    expect(await names({ assignedTo: String(rep), status: 'Contacted', statusGroup: 'closed' })).toEqual(['Cole', 'Olga', 'Sasha']);
     expect(await names({ assignedTo: String(rep), statusGroup: 'Sold' })).toEqual(['Ivy', 'Sam']);
-    expect(await names({ statusGroup: 'nonsense' })).toEqual([...OPEN_NAMES, ...CLOSED_NAMES, 'Zed', 'Zoe'].sort());
+    expect(await names({ statusGroup: 'nonsense' })).toEqual([...OPEN_NAMES, ...CLOSED_NAMES, 'Omar', 'Zed', 'Zoe'].sort());
+  });
+
+  it('shows leads where I am the online rep, with or without a sales rep', async () => {
+    expect(await names({ assignedTo: String(rep), status: 'New' })).toEqual(['Nora', 'Opie']);
+    expect(await names({ assignedTo: String(otherRep), statusGroup: 'closed' })).toEqual(['Omar', 'Zoe']);
+    expect(await names({ assignedTo: 'unassigned', statusGroup: 'open' })).toEqual(['Opie']);
   });
 
   it('counts statuses for my leads only when asked', async () => {
     const mine = await statusCounts(rep, true);
-    expect(mine.Contacted).toBe(2);
+    expect(mine.Contacted).toBe(3);
+    expect(mine.New).toBe(2);
     expect(mine.Sold).toBe(1);
     expect(mine['Not a Lead']).toBe(1);
     const all = await statusCounts(rep, false);
-    expect(all.Contacted).toBe(3);
-    expect(all.Sold).toBe(2);
+    expect(all.Contacted).toBe(4);
+    expect(all.Sold).toBe(3);
   });
 
   it('gives empty counts to someone who is not on the team', async () => {

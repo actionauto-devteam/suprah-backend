@@ -1,4 +1,4 @@
-import { isCourtesyReply, thanksAddressee } from '../../src/utils/courtesyReply';
+import { isCourtesyReply, isReactionText, thanksAddressee } from '../../src/utils/courtesyReply';
 
 const STAFF = ['Jason Miller', 'Keaton Hall', 'José Ramirez', 'Leo'];
 
@@ -121,5 +121,38 @@ describe('isCourtesyReply', () => {
   it('treats missing text as not a courtesy reply', () => {
     expect(isCourtesyReply(undefined)).toBe(false);
     expect(isCourtesyReply(null)).toBe(false);
+  });
+});
+
+describe('isReactionText', () => {
+  it.each([
+    'Liked “It is $24,900.”',
+    'Loved "See you at 3"',
+    'Emphasized “Your car is ready”',
+    'Laughed at “Ha, sure”',
+    'Disliked “The price went up”',
+    'Questioned “We close at 6”',
+    '  liked "ok"  ',
+    'Reacted 👍 to “See you tomorrow”',
+    'Reacted ❤️ to "Thanks for coming in"',
+    'Reacted 👎🏽 to your message',
+    'Reacted 😂 to your message',
+  ])('treats %p as a reaction', (body) => {
+    expect(isReactionText(body)).toBe(true);
+  });
+
+  it.each([
+    'ok thanks',
+    'Thanks!',
+    'Liked it, can I come see it today?',
+    'Loved "the blue one" but is it still for sale?',
+    'I liked “the red one”, do you have it?',
+    'Reacted to your message',
+    'Reacted 👍 to the price, can you go lower?',
+    '',
+    undefined,
+    null,
+  ])('does not treat %p as a reaction', (body) => {
+    expect(isReactionText(body)).toBe(false);
   });
 });

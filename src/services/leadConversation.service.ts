@@ -64,7 +64,8 @@ export interface ConversationItem {
   attachments?: string[];
   media?: Array<{ index: number; name: string; contentType: string; size: number; kind: 'image' | 'file' }>;
   messageId?: string;
-  note?: { authorType?: string; milestone?: boolean; kind?: string };
+  sourceLeadId?: string;
+  note?: { authorType?: string; milestone?: boolean; kind?: string; combined?: boolean };
 }
 
 const DELIVERY_LABELS: Record<DeliveryCode, string> = {
@@ -290,11 +291,51 @@ function leadName(lead: any) {
   return [lead?.firstName, lead?.lastName].filter(Boolean).join(' ').trim() || lead?.email || lead?.phone || 'Customer';
 }
 
-export async function loadConversationItems(organizationId: string, lead: any, options: { before?: string | null; limit?: number } = {}) {
+export const MERGED_LEAD_LIMIT = 50;
+const MERGED_LEAD_FIELDS = 'createdAt comments subject source sourceProvider channel vehicle sourceInquiryId notes threadId previousThreadIds combinedInto';
+
+export async function leadsMergedInto(organizationId: string, leadId: unknown, max = MERGED_LEAD_LIMIT): Promise<any[]> {
+  if (!mongoose.isValidObjectId(String(leadId))) return [];
+  const found: any[] = [];
+  const seen = new Set<string>([String(leadId)]);
+  let parents = [new mongoose.Types.ObjectId(String(leadId))];
+  while (parents.length && found.length < max) {
+    const rows: any[] = await Lead.find({
+      organizationId,
+      'combinedInto.leadId': { $exists: true, $in: parents },
+      'combinedInto.via': { $ne: 'link' },
+    })
+      .select(MERGED_LEAD_FIELDS)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(max - found.length)
+      .lean();
+    parents = [];
+    for (const row of rows) {
+      const id = String(row._id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      found.push(row);
+      parents.push(row._id);
+    }
+  }
+  return found;
+}
+
+const sameInquiryWindow = (a: unknown, b: unknown) =>
+  Math.abs(new Date(a as any).getTime() - new Date(b as any).getTime()) <= SAME_REQUEST_WINDOW_MS;
+
+export async function loadConversationItems(
+  organizationId: string,
+  lead: any,
+  options: { before?: string | null; limit?: number; mergedLeads?: any[] } = {},
+) {
   const limit = Math.min(200, Math.max(1, options.limit || 100));
   const cursor = decodeCursor(options.before);
   const cursorDate = cursor ? new Date(cursor.occurredAt) : null;
   const leadId = String(lead._id);
+  const merged = Array.isArray(options.mergedLeads) ? options.mergedLeads.filter((entry) => entry?._id && String(entry._id) !== leadId) : [];
+  const leadObjectIds = [lead._id, ...merged.map((entry) => entry._id)].map((id) => new mongoose.Types.ObjectId(String(id)));
+  const leadMatch = merged.length ? { $in: leadObjectIds } : leadId;
   const customerName = leadName(lead);
   const orgIds = orgIdsOf(organizationId);
   const unavailableSources: string[] = [];
@@ -308,29 +349,47 @@ export async function loadConversationItems(organizationId: string, lead: any, o
   };
   const timeFilter = cursorDate ? { $lte: cursorDate } : undefined;
   const fetchLimit = limit + 1;
-  const emailThreadIds = leadEmailThreadIds(lead);
+  const threadOwners = new Map<string, string>();
+  for (const source of [lead, ...merged]) {
+    for (const threadId of leadEmailThreadIds(source)) {
+      if (!threadOwners.has(threadId)) threadOwners.set(threadId, String(source._id));
+    }
+  }
+  const emailThreadIds = [...threadOwners.keys()];
+  const emailOwners = new Map<string, string>();
 
   const [sms, calls, chats, inquiries, emails, foreignGmail, agent] = await Promise.all([
-    safe('sms', () => CommunicationMessage.find({ orgId: orgIds, leadId, ...(timeFilter ? { createdAt: timeFilter } : {}) })
+    safe('sms', () => CommunicationMessage.find({ orgId: orgIds, leadId: leadMatch, ...(timeFilter ? { createdAt: timeFilter } : {}) })
       .sort({ createdAt: -1, _id: -1 }).limit(fetchLimit).lean(), [] as any[]),
-    safe('call', () => CallLog.find({ orgId: orgIds, leadId, ...(timeFilter ? { createdAt: timeFilter } : {}) })
+    safe('call', () => CallLog.find({ orgId: orgIds, leadId: leadMatch, ...(timeFilter ? { createdAt: timeFilter } : {}) })
       .sort({ createdAt: -1, _id: -1 }).limit(fetchLimit).lean(), [] as any[]),
-    safe('webchat', () => WebChatMessage.find({ organizationId, leadId, aiDispatchPending: { $ne: true }, ...(timeFilter ? { createdAt: timeFilter } : {}) })
+    safe('webchat', () => WebChatMessage.find({ organizationId, leadId: leadMatch, aiDispatchPending: { $ne: true }, ...(timeFilter ? { createdAt: timeFilter } : {}) })
       .sort({ createdAt: -1, _id: -1 }).limit(fetchLimit).lean(), [] as any[]),
-    safe('inquiry', () => LeadInquiry.find({ organizationId, 'association.leadId': leadId, 'association.state': 'associated' })
+    safe('inquiry', () => LeadInquiry.find({ organizationId, 'association.leadId': leadMatch, 'association.state': 'associated' })
       .select('kind source sourceProvider channel subject comments vehicle receivedAt sourceIds contact')
       .sort({ receivedAt: -1 }).limit(200).lean(), [] as any[]),
     emailThreadIds.length
-      ? safe('email', async () => (await Promise.all(emailThreadIds.map((threadId) => loadEmailThread(organizationId, leadId, threadId).catch((error) => {
-          unavailableSources.push(isMissingGmailThread(error) ? 'email_not_in_mailbox' : 'email');
-          return [] as EmailEntry[];
-        })))).flat(), [] as EmailEntry[])
+      ? safe('email', async () => (await Promise.all(emailThreadIds.map((threadId) => {
+          const owner = threadOwners.get(threadId) || leadId;
+          return loadEmailThread(organizationId, owner, threadId)
+            .then((entries) => {
+              for (const entry of entries) if (!emailOwners.has(entry.gmailId)) emailOwners.set(entry.gmailId, owner);
+              return entries;
+            })
+            .catch((error) => {
+              unavailableSources.push(isMissingGmailThread(error) ? 'email_not_in_mailbox' : 'email');
+              return [] as EmailEntry[];
+            });
+        }))).flat(), [] as EmailEntry[])
       : Promise.resolve([] as EmailEntry[]),
     emailThreadIds.length
       ? safe('email', () => LeadInquiry.find({
           organizationId,
           'sourceIds.gmailThreadId': { $in: emailThreadIds },
-          $or: [{ 'association.leadId': { $ne: new mongoose.Types.ObjectId(leadId) } }, { 'association.state': { $in: ['received', 'pending_review'] } }],
+          $or: [
+            { 'association.leadId': merged.length ? { $nin: leadObjectIds } : { $ne: new mongoose.Types.ObjectId(leadId) } },
+            { 'association.state': { $in: ['received', 'pending_review'] } },
+          ],
         }).select('sourceIds.gmailMessageId association').lean(), [] as any[])
       : Promise.resolve([] as any[]),
     resolveAiAgentIdentity(organizationId),
@@ -362,6 +421,7 @@ export async function loadConversationItems(organizationId: string, lead: any, o
       author: authorFor(message.sentBy, customerName, inbound, agent.displayName),
       status: smsDeliveryStatus(message),
       messageId: String(message._id),
+      ...(message.leadId && String(message.leadId) !== leadId ? { sourceLeadId: String(message.leadId) } : {}),
       ...(Array.isArray(message.media) && message.media.length
         ? { media: message.media.map((item: any, index: number) => ({ index, name: String(item.name || ''), contentType: String(item.contentType || ''), size: Number(item.size) || 0, kind: item.kind === 'image' ? 'image' as const : 'file' as const })) }
         : {}),
@@ -412,16 +472,29 @@ export async function loadConversationItems(organizationId: string, lead: any, o
       author: authorFor(chat.sentBy, customerName, inbound, agent.displayName),
       status: deliveryStatus(inbound ? 'received' : 'sent'),
       messageId: String(chat._id),
+      ...(chat.leadId && String(chat.leadId) !== leadId ? { sourceLeadId: String(chat.leadId) } : {}),
     });
   }
 
   const foreignIds = new Set((foreignGmail as any[]).map((entry) => entry.sourceIds?.gmailMessageId).filter(Boolean));
   const sentEmails = (emails as EmailEntry[]).filter((email) => email.direction === 'outbound');
-  const senderNames = sentEmails.length
-    ? await import('./leadHandling.service')
-      .then(({ emailReplySenders }) => emailReplySenders(organizationId, leadId, sentEmails))
-      .catch(() => new Map<string, string>())
-    : new Map<string, string>();
+  const senderIds = new Map<string, string>();
+  const senderNames = new Map<string, string>();
+  if (sentEmails.length) {
+    const sentByLead = new Map<string, EmailEntry[]>();
+    for (const email of sentEmails) {
+      const owner = emailOwners.get(email.gmailId) || leadId;
+      sentByLead.set(owner, [...(sentByLead.get(owner) || []), email]);
+    }
+    await import('./leadHandling.service')
+      .then(async ({ emailReplySenders }) => {
+        for (const [owner, list] of sentByLead) {
+          const names = await emailReplySenders(organizationId, owner, list, senderIds);
+          names.forEach((name, gmailId) => senderNames.set(gmailId, name));
+        }
+      })
+      .catch(() => undefined);
+  }
   const threadIds = new Set<string>();
   for (const email of emails as EmailEntry[]) {
     threadIds.add(email.gmailId);
@@ -437,7 +510,7 @@ export async function loadConversationItems(organizationId: string, lead: any, o
       subject: email.subject || undefined,
       author: email.direction === 'inbound'
         ? { name: email.fromName || customerName, kind: 'customer' }
-        : { name: senderNames.get(email.gmailId) || personNameOf(email.fromName) || email.fromName || 'Your dealership', kind: 'staff' },
+        : { name: senderNames.get(email.gmailId) || personNameOf(email.fromName) || email.fromName || 'Your dealership', kind: 'staff', userId: senderIds.get(email.gmailId) || null },
       status: deliveryStatus(email.direction === 'inbound' ? 'received' : 'sent'),
       attachments: email.attachments.length ? email.attachments : undefined,
       messageId: email.gmailId,
@@ -454,6 +527,10 @@ export async function loadConversationItems(organizationId: string, lead: any, o
     && inquiryHasText(text)
     && inquiryTextAddsNothing(message.body, text));
   const shownRequests: any[] = [];
+  if (merged.length) {
+    const mainOriginal = (inquiries as any[]).find((inquiry) => String(inquiry._id) === String(lead.sourceInquiryId || ''));
+    shownRequests.push(mainOriginal || { comments: lead.comments, vehicle: lead.vehicle, receivedAt: lead.createdAt });
+  }
   const inquiriesOldestFirst = [...(inquiries as any[])].sort((a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime());
   for (const inquiry of inquiriesOldestFirst) {
     if (['sms', 'call'].includes(inquiry.kind)) continue;
@@ -536,19 +613,65 @@ export async function loadConversationItems(organizationId: string, lead: any, o
     });
   }
 
-  (Array.isArray(lead.notes) ? lead.notes : []).forEach((note: any, index: number) => {
+  const loadedInquiryIds = new Set((inquiries as any[]).map((inquiry) => String(inquiry._id)));
+  for (const source of merged) {
+    if (source.sourceInquiryId && loadedInquiryIds.has(String(source.sourceInquiryId))) continue;
+    const comments = String(source.comments || '');
+    const createdAtMs = new Date(source.createdAt).getTime();
+    const alreadyStored = Boolean(comments.trim()) && items.some((item) =>
+      item.kind === 'message'
+      && item.direction === 'inbound'
+      && (item.channel === 'sms' || item.channel === 'webchat')
+      && item.body.trim() === comments.trim()
+      && Math.abs(new Date(item.occurredAt).getTime() - createdAtMs) <= 10 * 60 * 1000);
+    if (alreadyStored) continue;
+    const request = { comments, vehicle: source.vehicle, receivedAt: source.createdAt };
+    if (shownRequests.some((earlier) => sameInquiryWindow(earlier.receivedAt, source.createdAt) && isSameRequest(earlier, request))) continue;
+    shownRequests.push(request);
     items.push({
-      id: `note:${note._id || `${leadId}-${index}`}`,
-      kind: 'note',
-      channel: 'note',
-      occurredAt: toIso(note.createdAt),
-      body: note.text || '',
-      author: { name: note.authorName || 'Team member', kind: note.authorType === 'ai' ? 'ai' : 'staff' },
-      note: { authorType: note.authorType || 'user', milestone: Boolean(note.milestone), ...(note.noteKind ? { kind: note.noteKind } : {}) },
+      id: `inquiry:lead:${source._id}`,
+      kind: 'inquiry',
+      channel: 'inquiry',
+      direction: 'inbound',
+      occurredAt: toIso(source.createdAt),
+      body: shownNear(comments, createdAtMs) ? '' : comments,
+      subject: source.subject || undefined,
+      author: { name: customerName, kind: 'customer' },
+      inquiry: {
+        isOriginal: false,
+        kind: 'original',
+        source: source.source || null,
+        sourceProvider: source.sourceProvider || null,
+        channel: source.channel || null,
+        vehicle: source.vehicle || null,
+      },
     });
-  });
+  }
 
-  const ordered = items.filter((item) => isOlder(item, cursor)).sort(newestFirst);
+  for (const source of [lead, ...merged]) {
+    const sourceId = String(source._id);
+    const combined = sourceId !== leadId;
+    (Array.isArray(source.notes) ? source.notes : []).forEach((note: any, index: number) => {
+      items.push({
+        id: `note:${note._id || `${sourceId}-${index}`}`,
+        kind: 'note',
+        channel: 'note',
+        occurredAt: toIso(note.createdAt),
+        body: note.text || '',
+        author: { name: note.authorName || 'Team member', kind: note.authorType === 'ai' ? 'ai' : 'staff' },
+        note: {
+          authorType: note.authorType || 'user',
+          milestone: Boolean(note.milestone),
+          ...(note.noteKind ? { kind: note.noteKind } : {}),
+          ...(combined ? { combined: true } : {}),
+        },
+      });
+    });
+  }
+
+  const listedIds = new Set<string>();
+  const listed = merged.length ? items.filter((item) => !listedIds.has(item.id) && Boolean(listedIds.add(item.id))) : items;
+  const ordered = listed.filter((item) => isOlder(item, cursor)).sort(newestFirst);
   const page = ordered.slice(0, limit);
   await Promise.all(page.map(async (item: any) => {
     if (item.channel === 'email' || item.kind === 'inquiry') item.body = await readableEmailText(item.body);
@@ -606,12 +729,16 @@ async function leadsCombinedInto(organizationId: string, leadId: unknown): Promi
   return rows.map((row) => String(row._id));
 }
 
-export async function listEarlierConversations(organizationId: string, lead: any) {
-  const [same, combinedIds] = await Promise.all([sameCustomerLeadIds(organizationId, lead), leadsCombinedInto(organizationId, lead._id)]);
+export async function listEarlierConversations(organizationId: string, lead: any, options: { combinedInline?: boolean } = {}) {
+  const [same, combinedIds] = await Promise.all([
+    sameCustomerLeadIds(organizationId, lead),
+    options.combinedInline ? Promise.resolve([] as string[]) : leadsCombinedInto(organizationId, lead._id),
+  ]);
   if (!same.available && !combinedIds.length) return { available: false, reason: same.reason, leads: [], unlinkedCount: 0 };
   const earlierIds = [...new Set([...combinedIds, ...(same.available ? same.leadIds : [])])];
+  const combinedFilter = options.combinedInline ? { 'combinedInto.leadId': { $exists: false } } : { 'combinedInto.via': { $ne: 'link' } };
   const leads = earlierIds.length
-    ? await Lead.find({ _id: { $in: earlierIds }, organizationId, 'combinedInto.via': { $ne: 'link' } }).select('firstName lastName status source channel createdAt updatedAt combinedInto').sort({ createdAt: -1 }).limit(10).lean()
+    ? await Lead.find({ _id: { $in: earlierIds }, organizationId, ...combinedFilter }).select('firstName lastName status source channel createdAt updatedAt combinedInto').sort({ createdAt: -1 }).limit(10).lean()
     : [];
   let unlinkedCount = 0;
   if (same.available && same.phoneSafe && lead.phone) {
@@ -679,13 +806,25 @@ async function loadLead(organizationId: string, leadId: string) {
   return lead;
 }
 
-export async function buildLeadConversation(organizationId: string, leadId: string, options: { before?: string | null; limit?: number } = {}) {
+export async function buildLeadConversation(
+  organizationId: string,
+  leadId: string,
+  options: { before?: string | null; limit?: number; includeCombined?: boolean } = {},
+) {
   const lead = await loadLead(organizationId, leadId);
+  const includeCombined = options.includeCombined === true;
+  let mergedUnavailable = false;
+  const mergedLeads = includeCombined
+    ? await leadsMergedInto(organizationId, lead._id).catch(() => {
+        mergedUnavailable = true;
+        return [] as any[];
+      })
+    : [];
   const [page, earlier, channelState, intakeMode, combine] = await Promise.all([
-    loadConversationItems(organizationId, lead, options),
+    loadConversationItems(organizationId, lead, { before: options.before, limit: options.limit, mergedLeads }),
     options.before
       ? Promise.resolve(null)
-      : listEarlierConversations(organizationId, lead).catch(() => ({ available: false, reason: 'unavailable', leads: [], unlinkedCount: 0 })),
+      : listEarlierConversations(organizationId, lead, { combinedInline: includeCombined }).catch(() => ({ available: false, reason: 'unavailable', leads: [], unlinkedCount: 0 })),
     channelStateFor(organizationId, lead).catch(() => null),
     getLeadIntakeMode(organizationId).catch(() => 'off' as const),
     options.before ? Promise.resolve(null) : combineInfoForLead(organizationId, lead).catch(() => null),
@@ -707,7 +846,7 @@ export async function buildLeadConversation(organizationId: string, leadId: stri
     },
     items: page.items,
     nextCursor: page.nextCursor,
-    unavailableSources: page.unavailableSources,
+    unavailableSources: mergedUnavailable ? [...page.unavailableSources, 'combined'] : page.unavailableSources,
     earlier,
     channelState,
     combine,
@@ -749,7 +888,9 @@ export async function getEarlierConversation(organizationId: string, leadId: str
   const allowed = combinedIds.includes(String(earlierId)) || (same.available && same.leadIds.includes(String(earlierId)));
   if (!allowed) throw new ApiError(404, 'Earlier conversation not found');
   const earlierLead = await loadLead(organizationId, earlierId);
-  const page = await loadConversationItems(organizationId, earlierLead, { limit: 200 });
+  const mergedLeads = (await leadsMergedInto(organizationId, earlierLead._id).catch(() => [] as any[]))
+    .filter((entry) => String(entry._id) !== String(lead._id));
+  const page = await loadConversationItems(organizationId, earlierLead, { limit: 200, mergedLeads });
   return {
     lead: { _id: String(earlierLead._id), name: leadName(earlierLead), status: earlierLead.status },
     items: page.items,

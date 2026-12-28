@@ -531,6 +531,33 @@ describe('Real-DB: Phase 132 Last Engagement on leads (local MongoDB only)', () 
     expect(splitLead.followUp.lastEngagementAt).toBeNull();
   });
 
+  it('Leads view rows carry the online rep, and its sales rep and online rep filters work together', async () => {
+    const salesPerson = new mongoose.Types.ObjectId();
+    const onlinePerson = new mongoose.Types.ObjectId();
+    const both = await makeLead(offOrgId, { assignedTo: salesPerson, onlineRep: onlinePerson });
+    const salesOnly = await makeLead(offOrgId, { assignedTo: salesPerson });
+    const onlineOnly = await makeLead(offOrgId, { onlineRep: onlinePerson });
+    const view = async (query: Record<string, string>) => {
+      const res = await request(app).get('/api/leads').set(auth())
+        .query({ limit: '25', page: '1', sortBy: 'latest_activity', statusGroup: 'open', ...query });
+      expect(res.status).toBe(200);
+      expect(res.body.data.total).toBe(res.body.data.leads.length);
+      return res.body.data.leads as any[];
+    };
+    const idsOf = (rows: any[]) => rows.map((row) => String(row._id)).sort();
+    const expected = (...leads: any[]) => leads.map((lead) => String(lead._id)).sort();
+
+    const bothRows = await view({ salesRep: String(salesPerson), onlineRep: String(onlinePerson) });
+    expect(idsOf(bothRows)).toEqual(expected(both));
+    expect(bothRows[0].onlineRep).toBe(String(onlinePerson));
+    expect(String(bothRows[0].assignedTo)).toBe(String(salesPerson));
+    expect(idsOf(await view({ salesRep: String(salesPerson) }))).toEqual(expected(both, salesOnly));
+    expect(idsOf(await view({ onlineRep: String(onlinePerson) }))).toEqual(expected(both, onlineOnly));
+    expect(idsOf(await view({ salesRep: 'unassigned', onlineRep: String(onlinePerson) }))).toEqual(expected(onlineOnly));
+    expect(idsOf(await view({ salesRep: String(salesPerson), onlineRep: 'unassigned' }))).toEqual(expected(salesOnly));
+    expect(idsOf(await view({ salesRep: String(salesPerson), onlineRep: 'assigned', sortBy: 'newest' }))).toEqual(expected(both));
+  });
+
   it('customer list rows show the newest Last Engagement, falling back to the last customer activity', async () => {
     const customer = (firstName: string, createdAt: Date) => ({
       _id: new mongoose.Types.ObjectId(),

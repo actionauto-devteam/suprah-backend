@@ -59,6 +59,11 @@ async function activeSplitIds(organizationId: string, lead: any): Promise<string
   return id ? [id] : [];
 }
 
+async function activeOnlineRepIds(organizationId: string, lead: any): Promise<string[]> {
+  const id = lead?.onlineRep ? await firstActiveOwner(organizationId, [lead.onlineRep]) : '';
+  return id ? [id] : [];
+}
+
 function phoneKey(raw: unknown): string {
   const digits = String(raw || '').replace(/\D/g, '');
   return digits.length >= 10 ? digits.slice(-10) : '';
@@ -194,12 +199,16 @@ async function pickLeadNoticePeople(
 ): Promise<{ audience: Exclude<LeadNoticeAudience, 'admins' | 'nobody'>; ids: string[] } | null> {
   const leadId = validId(input.leadId);
   const lead: any = leadId
-    ? await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo splitRep status comments notes.authorType notes.mentionedGroupIds phone').lean()
+    ? await Lead.findOne({ _id: leadId, organizationId }).select('assignedTo splitRep onlineRep status comments notes.authorType notes.mentionedGroupIds phone').lean()
     : null;
 
   const customerReply = input.assignedOwnerOnly || input.type === 'lead_message';
   const owner = await firstActiveOwner(organizationId, customerReply ? [lead?.assignedTo] : [...(input.ownerIds || []), lead?.assignedTo]);
-  const owners = [...new Set([owner, ...(await activeSplitIds(organizationId, lead))].filter(Boolean))];
+  const owners = [...new Set([
+    owner,
+    ...(await activeSplitIds(organizationId, lead)),
+    ...(await activeOnlineRepIds(organizationId, lead)),
+  ].filter(Boolean))];
   const dealReplyIds = input.type === 'lead_message' && lead && lead.status !== NOT_A_LEAD_STATUS
     ? await dealCustomerReplyIds(organizationId, lead)
     : [];

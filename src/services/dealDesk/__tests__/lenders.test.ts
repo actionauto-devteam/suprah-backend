@@ -128,10 +128,11 @@ test('CPS mileage table caps the term', () => {
   assert.equal(m.term, 48);
 });
 
-test('no score → every sheet lender explains it needs one', () => {
+test('no score → sheet lenders still price with a labeled estimated band', () => {
   const m = matchLender(L('alpine-fcu'), { ...base, score: undefined });
-  assert.equal(m.fit, 'fail');
-  assert.ok(m.reasons[0].includes('Credit score'));
+  assert.notEqual(m.fit, 'fail', m.reasons.join('; '));
+  assert.ok(m.rate != null && m.rate > 0);
+  assert.ok(m.reasons.some((reason) => /estimated 660 score/i.test(reason)));
 });
 
 test('analysis uses the sheet engine for partner lenders', () => {

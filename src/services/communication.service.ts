@@ -41,7 +41,8 @@ import {
   processAlexTurn,
 } from "./aiAgent.service";
 import { getRelevantAiCoaching } from "./aiAgentCoaching.service";
-import { buildSmsTranscript } from "./aiReplyContext.service";
+import { buildSmsTranscript, resolveCurrentVehicleAndPrice } from "./aiReplyContext.service";
+import { carfaxLinkFromVehicle } from "../utils/aiCustomerOutboundGuard";
 import { describeVehicleInterest } from "./vehicleInterest.service";
 import { queueShadowDraft, queueShadowAttentionSkip, ShadowDraftSource } from "./aiShadowDraft.service";
 import {
@@ -69,6 +70,7 @@ import {
   isSmsKeyword,
   normalizeSmsCommand,
 } from "../utils/smsKeywords";
+import { isReactionText } from "../utils/courtesyReply";
 
 const lifecycleIntake = () => import("./leadIntake.service");
 const appointmentTexts = () => import("./appointmentTexts.service");
@@ -96,7 +98,7 @@ import { canSendAutomatedText, claimAutomatedOutreachLock, noteOpenDealInternalO
 import { buildSoldVehicleContextNote } from './aiSalesRepVehicle.service';
 import { logSalesRepTiming, markSalesRepTiming, startSalesRepTiming, type SalesRepTiming } from '../utils/aiSalesRepTiming';
 import { customerNumberOf, dealershipNumberOf, LIVE_CALL_STATUSES, liveCallCutoff } from "../utils/callActivity";
-import { markLeadAwaitingReply, recordLeadAnswered, touchLeadActivity, touchLeadEngagement } from "../utils/leadActivity";
+import { markLeadAwaitingReply, recordLeadAnswered, recordPhoneAnswered, touchLeadActivity, touchLeadEngagement } from "../utils/leadActivity";
 import { initializeIvr, handleIvrGather, handleIvrCustomerAnswered, emitIvrCall, clearIvrTimer, canReceiveIvrCall, ivrAgentFailed, recoverIvrCalls, startHoldAudio, stopHoldAudio, armIvrTimer } from './ivr.service';
 
 const AI_AGENT_ACTOR_ID = "ai-agent";
@@ -298,10 +300,18 @@ export async function sendStaffAttributedSms(opts: {
   aiWorkflow?: AiWorkflow;
 }): Promise<false | Awaited<ReturnType<typeof sendSmsFromUser>>> {
   if (await isSmsOptedOut(opts.orgId, opts.toPhone)) return false;
+  let body = opts.body;
+  if (opts.aiWorkflow) {
+    const { guardCustomerOutboundText } = await import("../utils/aiCustomerOutboundGuard");
+    const guarded = guardCustomerOutboundText(body, { internalOnly: true });
+    if (guarded.action === "hold") return false;
+    if (guarded.action === "strip") body = guarded.text;
+  }
   const { actor, aiWorkflow, beforeDispatch, ...rest } = opts;
   const aiGuard = aiWorkflow ? aiSmsDispatchGuard(opts.orgId, aiWorkflow, opts.toPhone, opts.leadId) : undefined;
   return sendSmsFromUser({
     ...rest,
+    body,
     user: actor,
     answersCustomer: aiWorkflow === "sms_reply",
     beforeDispatch: aiGuard || beforeDispatch
@@ -1438,8 +1448,13 @@ export async function sendSmsFromUser(opts: {
   }
 
   await bumpConversationAfterSend(conversation._id, message);
-  if (leadId && (opts.answersCustomer ?? opts.destinationPolicy === "manual")) {
+  const { senderClearsNeedsReply } = await import("../utils/leadActivity");
+  const humanReply = senderClearsNeedsReply(opts.user?.userId);
+  if (humanReply && leadId && (opts.answersCustomer ?? opts.destinationPolicy === "manual")) {
     await recordLeadAnswered(leadId, opts.orgId, message.sentAt);
+  }
+  if (humanReply && opts.destinationPolicy === "manual" && opts.answersCustomer !== false) {
+    await recordPhoneAnswered(to, opts.orgId, message.sentAt);
   }
   emitToOrg(opts.orgId, "comm:message:new", { message: message.toObject() });
   return { conversation, message };
@@ -1636,6 +1651,7 @@ export async function triggerSmsAiReply(
         }),
         describeVehicleInterest(replyLead, orgId),
       ]);
+      const carfaxVehicle = await resolveCurrentVehicleAndPrice(replyLead).catch(() => null);
       markSalesRepTiming(timing, "context_loaded");
 
       await processAlexTurn({
@@ -1655,6 +1671,7 @@ export async function triggerSmsAiReply(
         coachingRuleIds: coaching.ids,
         coachingRules: coaching.rules,
         knowledgeCandidates,
+        carfaxLink: carfaxLinkFromVehicle(carfaxVehicle?.vehicle),
         vehicleResolution: vehicleContext.resolution,
         vehicleContextNote: [buildVehicleContextNote(vehicleContext), soldNote].filter(Boolean).join(" "),
         vehicleClarification: vehicleContext.resolution === "ambiguous" ? vehicleContext.ambiguousCandidates : undefined,
@@ -1685,9 +1702,7 @@ export async function triggerSmsAiReply(
               : claimAiReplyDispatch(check)),
           });
           if (!result) throw new AiReplySuppressedError();
-          if (lead?._id && String(lead._id) !== String(replyLead._id)) {
-            await recordLeadAnswered(lead._id, orgId, result.message.sentAt);
-          }
+          // An AI reply does not clear needs-reply. A human rep still has to answer.
           return { messageId: String(result.message._id) };
         },
         notifyHandoff: async (reason, topic) => {
@@ -1704,12 +1719,24 @@ export async function triggerSmsAiReply(
             assignedTo: replyLead.assignedTo,
           });
         },
+        noteInternal: async (note) => {
+          await addLeadNoteAndNotify({
+            organizationId: String(orgId),
+            leadId: String(replyLead._id),
+            text: note,
+            authorType: "ai",
+            authorName: agentName,
+          }).catch((err) => console.error("[comm] withheld history note failed:", err));
+        },
         notifyMilestone: async (note) => {
           try {
+            const { decideAiInternalNote } = await import("../utils/aiInternalNotePolicy");
+            const decision = decideAiInternalNote(note, { agentName, kind: "milestone" });
+            if (!decision.keep) return;
             await addLeadNoteAndNotify({
               organizationId: String(orgId),
               leadId: String(replyLead._id),
-              text: note,
+              text: decision.text,
               authorType: "ai",
               authorName: agentName,
               milestone: true,
@@ -2074,8 +2101,9 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
 
   await bumpConversation(conversation._id, message);
   const receivedAt = new Date(message.createdAt || Date.now());
+  const reaction = isReactionText(body);
   if (lead?._id) {
-    if (!lifecycle && !isSmsKeyword(body)) await markLeadAwaitingReply(lead._id, receivedAt);
+    if (!lifecycle && !isSmsKeyword(body) && !reaction) await markLeadAwaitingReply(lead._id, receivedAt);
     await touchLeadOnInbound(lead._id, orgId);
   }
   emitToOrg(orgId, "comm:message:new", {
@@ -2108,7 +2136,7 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
       if (!(await screenAiHumanAttention({ ...check, leadId: String(lead._id), body, agentName, phone: conversation.customerPhone }))) {
         if (screeningMode === "training") queueShadowAttentionSkip(smsShadowSource(orgId, conversation, lead, check));
         if (lifecycle) settleLifecycleSms().catch((err) => console.error("[comm] lead intake for inbound SMS failed:", err));
-        else await markLeadAwaitingReply(lead._id, receivedAt, orgId);
+        else if (!reaction) await markLeadAwaitingReply(lead._id, receivedAt, orgId);
         void notifyLeadMessageUnlessHandoff(orgId, lead, "sms", body);
         if (!lifecycle) {
           notifyExternalRepSafe({
@@ -2206,7 +2234,7 @@ export async function handleInboundSms(payload: any, orgOverride?: any, retained
     if (ownNumber) {
       await finishAiAttentionCheck(check);
     } else {
-      if (lead?._id) await markLeadAwaitingReply(lead._id, receivedAt, orgId);
+      if (lead?._id && !reaction) await markLeadAwaitingReply(lead._id, receivedAt, orgId);
       if (lead) void notifyLeadMessage(orgId, lead, "sms", body);
       if (pictureOnly) {
         await finishAiAttentionCheck(check);
@@ -2280,7 +2308,10 @@ export async function handleSmsStatus(payload: any) {
       conversationId: message.conversationId,
       status: message.status,
     });
-    if (wasUncertain) await touchLeadEngagement(message.leadId, message.sentAt || message.createdAt);
+    if (wasUncertain) {
+      await recordLateTextAnswer(message);
+      await touchLeadEngagement(message.leadId, message.sentAt || message.createdAt);
+    }
   }
 
   if (status === "delivered" || status === "failed") {
@@ -2306,6 +2337,14 @@ async function isUncertainLeadText(providerMessageId: string): Promise<boolean> 
   } catch {
     return false;
   }
+}
+
+async function recordLateTextAnswer(message: any): Promise<void> {
+  const sender = String(message?.sentBy?.userId ?? "");
+  if (message?.direction !== "outbound" || !message.leadId || !mongoose.isValidObjectId(sender)) return;
+  const at = message.sentAt || message.createdAt;
+  await recordLeadAnswered(message.leadId, message.orgId, at);
+  await recordPhoneAnswered(message.to, message.orgId, at);
 }
 
 /* ------------------------------ voice: inbound --------------------------- */

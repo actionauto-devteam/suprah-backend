@@ -11,6 +11,7 @@ import { getSocketIO } from '../utils/socketEmitter';
 import { crmStaffRoom } from '../utils/crmStaffRoom';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
+import { ensureSoldCreditSaved, setSoldCreditPartner } from './leadSoldCredit.service';
 
 export type SplitActor = { userId: string | null; actorId: string; name: string; canManage: boolean };
 
@@ -25,7 +26,7 @@ type SplitEntry = {
   reason?: 'reassigned' | 'unassigned';
 };
 
-const LEAD_FIELDS = 'firstName lastName phone email status assignedTo combinedInto splitRep';
+const LEAD_FIELDS = 'firstName lastName phone email status assignedTo combinedInto splitRep onlineRep';
 
 export const SOLD_STATUSES: string[] = LEAD_STATUS_CATEGORIES.Sold;
 
@@ -121,7 +122,7 @@ async function tellPeople(orgId: string, lead: any, actor: SplitActor, ownerId: 
 export async function setLeadSplit(input: { orgId: string; leadId: string; partnerId: unknown; actor: SplitActor; ipAddress?: string }) {
   const { orgId, leadId, actor } = input;
   if (!mongoose.isValidObjectId(leadId)) throw new ApiError(404, 'Lead not found');
-  const lead: any = await Lead.findOne({ _id: leadId, organizationId: orgId }).select(LEAD_FIELDS).lean();
+  const lead: any = await Lead.findOne({ _id: leadId, organizationId: orgId }).select(`${LEAD_FIELDS} soldCredit`).lean();
   if (!lead) throw new ApiError(404, 'Lead not found');
   if (lead.combinedInto?.leadId) throw new ApiError(409, 'This card was combined into another lead. Split the main lead instead.');
   if (lead.status === NOT_A_LEAD_STATUS) throw new ApiError(400, "A lead marked Not a Lead can't be split.");
@@ -129,6 +130,7 @@ export async function setLeadSplit(input: { orgId: string; leadId: string; partn
   const isOwner = Boolean(actor.userId) && actor.userId === ownerId;
   if (!actor.canManage && !isOwner) throw new ApiError(403, "Only the lead's main rep, a manager or an admin can split this deal.");
   if (!actor.canManage && isSoldStatus(lead.status)) throw new ApiError(403, 'This lead is sold, so only a manager or an admin can change the split.');
+  const sellerId = isSoldStatus(lead.status) ? idOf(lead.soldCredit?.sellerId) : '';
 
   const currentId = idOf(lead.splitRep?.userId);
   const removing = input.partnerId === null || input.partnerId === undefined || input.partnerId === '';
@@ -140,7 +142,9 @@ export async function setLeadSplit(input: { orgId: string; leadId: string; partn
     partner = await requireTeamMember(orgId, input.partnerId);
     if (!partner) throw new ApiError(400, 'Pick a team member from the list');
     if (String(partner.id) === ownerId) throw new ApiError(400, 'Pick a different rep. The main rep already gets the other half.');
+    if (sellerId && String(partner.id) === sellerId) throw new ApiError(400, 'Pick a different rep. The person who sold this lead already gets the other half.');
     if (String(partner.id) === currentId) return { lead, changed: false };
+    if (String(partner.id) === idOf(lead.onlineRep)) throw new ApiError(400, 'That person is the online rep on this lead. Pick a different rep.');
   }
 
   const now = new Date();
@@ -160,6 +164,7 @@ export async function setLeadSplit(input: { orgId: string; leadId: string; partn
     assignedTo: lead.assignedTo ?? null,
     status: lead.status,
     ...(currentId ? { 'splitRep.userId': lead.splitRep.userId } : { 'splitRep.userId': { $exists: false } }),
+    ...(partner ? { onlineRep: { $ne: partner.id } } : {}),
   };
   const update = partner
     ? {
@@ -174,8 +179,10 @@ export async function setLeadSplit(input: { orgId: string; leadId: string; partn
         $push: { splitHistory: entry },
       }
     : { $unset: { splitRep: '' }, $push: { splitHistory: entry } };
+  await ensureSoldCreditSaved(orgId, lead._id, now);
   const saved: any = await Lead.findOneAndUpdate(filter, update, { new: true }).select(LEAD_FIELDS).lean();
   if (!saved) throw new ApiError(409, 'This lead just changed. Refresh and try again.');
+  if (isSoldStatus(saved.status)) await setSoldCreditPartner(orgId, saved._id, partner ? partner.id : null);
 
   const customer = leadDisplayName(saved);
   const title = !partner ? 'Split deal removed' : currentId ? 'Split deal changed' : 'Split deal marked';
@@ -192,7 +199,7 @@ export async function setLeadSplit(input: { orgId: string; leadId: string; partn
     ipAddress: input.ipAddress,
   }).catch((err: unknown) => logger.warn({ err, leadId }, 'Could not record the split deal change'));
 
-  await tellPeople(orgId, saved, actor, ownerId, { id: currentId, name: lead.splitRep?.name || '' }, partner ? { id: String(partner.id), name: partner.name } : null)
+  await tellPeople(orgId, saved, actor, sellerId || ownerId, { id: currentId, name: lead.splitRep?.name || '' }, partner ? { id: String(partner.id), name: partner.name } : null)
     .catch((err: unknown) => logger.warn({ err, leadId }, 'Could not send the split deal notices'));
 
   const io = getSocketIO();

@@ -15,6 +15,7 @@ import DriverRequest from "../models/DriverRequest.model";
 import DriverStatusChangeRequest from "../models/DriverStatusChangeRequest.model";
 import Notification from "../models/Notification.model";
 import WebAuthnCredential from "../models/WebAuthnCredential.model";
+import UserPasskey from "../models/UserPasskey.model";
 import { SavedVehicle } from "../models/SavedVehicle.model";
 import { OwnedVehicle } from "../models/OwnedVehicle.model";
 import CustomerShopAiSession from "../models/CustomerShopAiSession.model";
@@ -230,6 +231,7 @@ export async function eraseAccount(
   const steps: Array<Promise<unknown>> = [
     Notification.deleteMany({ userId: id }),
     WebAuthnCredential.deleteMany({ userId: id }),
+    UserPasskey.deleteMany({ userId: id }),
   ];
   if (moreSteps) await moreSteps(id, steps, privateFiles);
 

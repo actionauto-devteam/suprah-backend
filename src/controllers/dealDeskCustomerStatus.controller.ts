@@ -28,7 +28,7 @@ export async function loadCustomerStatusDeal(req: Request) {
   if (!Types.ObjectId.isValid(id)) throw new ApiError(404, 'Deal not found');
   const deal = await DealDeskDeal.findOne(scopedDealFilter(ctx.actor.orgId, id));
   if (!deal) throw new ApiError(404, 'Deal not found');
-  assertCanView(ctx.actor, ctx.roles, deal);
+  await assertCanView(ctx.actor, ctx.roles, deal);
   return { ...ctx, deal };
 }
 

@@ -8,7 +8,7 @@ import { analyzeDeal } from '../../src/services/dealDesk/analysis';
 import { creditAppReceived, fiGateMessage, missingItems } from '../../src/services/dealDesk/completeness';
 import { emitDealChanged, setDealDeskNamespace } from '../../src/services/dealDesk/realtime';
 import { toDealDetail, toDealSummary } from '../../src/services/dealDesk/serialize';
-import { legacyTradeFromTrades, tradeTotals } from '../../src/services/dealDesk/trades';
+import { legacyTradeFromTrades, tradeCredit, tradeTotals } from '../../src/services/dealDesk/trades';
 
 const { buildDealSet } = _internal;
 
@@ -51,7 +51,7 @@ describe('flags off leave the API unchanged', () => {
     const keys = summaryKeys(baseSummary());
     expect(keys).not.toEqual(expect.arrayContaining(['trades', 'tradeCount', 'tradeValue', 'tradePayoff', 'netTradeEquity', 'contract']));
     expect(keys).toEqual([
-      'id', 'dealNumber', 'source', 'creditAppReceived', 'missingItems', 'stage', 'stageLabel', 'closedAs', 'dead',
+      'id', 'dealNumber', 'source', 'creditAppReceived', 'missingItems', 'incomplete', 'missing', 'submitOverride', 'stage', 'stageLabel', 'closedAs', 'dead',
       'stageEnteredAt', 'customerName', 'vehicleLabel', 'stockNumber', 'purchaseType', 'outOfState', 'salesperson',
       'createdBy', 'reviewer', 'financeManager', 'offer', 'rotations', 'escalated', 'amountFinanced', 'ltv', 'dti',
       'pti', 'readiness', 'estPayment', 'bestLender', 'selectedLender', 'blockingFlags', 'warningFlags', 'docCount',
@@ -74,7 +74,7 @@ describe('flags off leave the API unchanged', () => {
     expect(summary.purchaseType).toBe('purchase_contract');
     expect(missingItems(deal).map((item) => item.code)).toEqual(expect.arrayContaining(['credit_app', 'credit_authorization', 'gross_monthly_income']));
     expect(missingItems(deal).map((item) => item.code)).not.toEqual(expect.arrayContaining(['rate', 'term', 'monthly_payment']));
-    expect(creditAppReceived({ ...deal, source: 'dealerscloud' })).toBe(true);
+    expect(creditAppReceived({ ...deal, source: 'dealerscloud' })).toBe(false);
 
     const analysis = analyzeDeal(deal, [], { now: new Date('2026-11-20') });
     const single = analyzeDeal(
@@ -164,6 +164,13 @@ describe('multiple trade-ins', () => {
     expect(toDealDetail(deal).tradeIn.allowance).toBe(12500);
   });
 
+  test('a worksheet string allowance and payoff still count, and a zero allowance wins', () => {
+    expect(tradeCredit({ allowance: '$4,000', acv: 1000 } as any)).toBe(4000);
+    expect(tradeCredit({ allowance: '0', acv: 5000 } as any)).toBe(0);
+    const totals = tradeTotals({ trades: [{ allowance: '$8,000', payoff: '1,500' } as any] });
+    expect(totals).toMatchObject({ allowance: 8000, payoff: 1500, net: 6500 });
+  });
+
   test('allowance wins over ACV, including a zero allowance', () => {
     const totals = tradeTotals({
       trades: [
@@ -245,13 +252,15 @@ describe('purchase contract', () => {
       documents: [],
     };
     expect(missingItems(deal).map((item) => item.code)).toEqual([
+      'down_payment',
       'gross_monthly_income',
       'rate',
       'term',
       'monthly_payment',
       'drivers_license',
     ]);
-    expect(missingItems(deal).every((item) => item.blocksSubmit === false && item.blocksFi === true)).toBe(true);
+    expect(missingItems(deal).find((item) => item.code === 'down_payment')).toMatchObject({ blocksSubmit: true });
+    expect(missingItems(deal).filter((item) => item.code !== 'down_payment').every((item) => item.blocksSubmit === false && item.blocksFi === true)).toBe(true);
     expect(missingItems(deal).map((item) => item.code)).not.toEqual(expect.arrayContaining(['credit_app', 'credit_authorization']));
 
     deal.creditApp = { grossMonthlyIncome: 4200 };

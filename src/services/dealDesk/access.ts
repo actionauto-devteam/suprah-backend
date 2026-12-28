@@ -11,9 +11,11 @@
  * Enforced here at the API — the UI only mirrors it.
  */
 import { Request } from 'express';
-import { Types } from 'mongoose';
+import mongoose, { Types } from 'mongoose';
 import { ApiError } from '../../utils/ApiError';
 import { DealDeskSettings, IDealDeskSettings } from '../../models/DealDeskSupport.model';
+import Lead from '../../models/lead.model';
+import { orgIdVariants, resolveCrmStaff } from '../../utils/crmStaff';
 import { DEFAULT_SLA_MINUTES } from './constants';
 
 export interface Actor {
@@ -81,29 +83,109 @@ export function rolesFor(actor: Actor, settings: IDealDeskSettings): Roles {
 }
 
 type PersonLike = { id?: unknown } | undefined;
+type DealPeople = { salesperson?: PersonLike; salespersonId?: unknown; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike };
+export type DealOpenContext = {
+  lead?: { assignedTo?: unknown } | null;
+  staffUserId?: string | null;
+};
+
+export function salespersonIdOf(deal: { salesperson?: PersonLike; salespersonId?: unknown } | null | undefined): string {
+  const raw = deal?.salesperson?.id ?? deal?.salespersonId;
+  const id = raw ? String((raw as any)?._id ?? raw) : '';
+  return id && id !== 'undefined' && id !== 'null' ? id : '';
+}
+
+export function isUnassignedSalesperson(deal: { salesperson?: PersonLike; salespersonId?: unknown } | null | undefined): boolean {
+  return !salespersonIdOf(deal);
+}
+
+/** Mongo clauses that match a deal with no salesperson on record. */
+export function unassignedSalespersonQuery(): Record<string, unknown>[] {
+  return [
+    { salesperson: { $exists: false } },
+    { salesperson: null },
+    { 'salesperson.id': { $exists: false } },
+    { 'salesperson.id': null },
+  ];
+}
+
+function leadAssignedId(lead: { assignedTo?: unknown } | null | undefined): string {
+  const raw = lead?.assignedTo;
+  return raw ? String((raw as any)?._id ?? raw) : '';
+}
+
+function leadOpenToSalesperson(actor: Actor, lead: { assignedTo?: unknown } | null | undefined, staffUserId?: string | null): boolean {
+  if (!lead) return false;
+  const assigned = leadAssignedId(lead);
+  if (!assigned) return true;
+  return assigned === actor.id || (!!staffUserId && assigned === staffUserId);
+}
+
 /**
  * Shared rule — who may see a deal's details ANYWHERE in the CRM (customer chats,
  * notifications, other features). Deal Desk staff, or someone on the deal.
  * Other features rely on this staying strict; don't loosen it for the Deal Desk.
  */
-export function canViewDeal(actor: Actor, roles: Roles, deal: { salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
+export function canViewDeal(actor: Actor, roles: Roles, deal: DealPeople): boolean {
   if (roles.isStaff) return true;
   // Anyone the deal is assigned to can see it, even if they aren't in a Deal Desk role list.
-  return [deal.salesperson?.id, deal.createdBy?.id, deal.reviewer?.id, deal.financeManager?.id].some((id) => String(id || '') === actor.id);
+  return [deal.salesperson?.id, deal.salespersonId, deal.createdBy?.id, deal.reviewer?.id, deal.financeManager?.id].some((id) => String(id || '') === actor.id);
 }
 
 /**
  * Deal Desk only — on the Deal Desk pages everyone can open any deal (the member filter
  * and "All open" need it), except someone else's unfinished draft. Editing is still limited
  * by permissionsFor() in the controller.
+ *
+ * Salespeople may also open a draft when it has no salesperson yet, or when the linked
+ * lead is unassigned or assigned to them.
  */
-export function canOpenOnDealDesk(actor: Actor, roles: Roles, deal: { stage?: string; salesperson?: PersonLike; createdBy?: PersonLike; reviewer?: PersonLike; financeManager?: PersonLike }): boolean {
+export function canOpenOnDealDesk(actor: Actor, roles: Roles, deal: DealPeople & { stage?: string }, ctx?: DealOpenContext): boolean {
   if (deal.stage !== 'draft') return true;
-  return canViewDeal(actor, roles, deal);
+  if (canViewDeal(actor, roles, deal)) return true;
+  if (isUnassignedSalesperson(deal)) return true;
+  return leadOpenToSalesperson(actor, ctx?.lead, ctx?.staffUserId);
 }
 
-export function assertCanView(actor: Actor, roles: Roles, deal: any) {
-  if (!canOpenOnDealDesk(actor, roles, deal)) throw new ApiError(404, 'Deal not found');
+/** Drafts a salesperson may see: their own, plus unassigned drafts and drafts on leads they own or that are free. */
+export function salespersonDraftListOr(actorId: string, leadIds: unknown[] = []): Record<string, unknown>[] {
+  const me = mongoose.isValidObjectId(actorId) ? new Types.ObjectId(actorId) : actorId;
+  const ors: Record<string, unknown>[] = [
+    { 'salesperson.id': me },
+    { 'createdBy.id': me },
+    { 'reviewer.id': me },
+    { 'financeManager.id': me },
+    ...unassignedSalespersonQuery(),
+  ];
+  if (leadIds.length) ors.push({ 'customer.leadId': { $in: leadIds } });
+  return ors;
+}
+
+export async function leadIdsVisibleToSalesperson(actor: Actor): Promise<unknown[]> {
+  const staff = await resolveCrmStaff(actor.orgId, { _id: actor.id, email: actor.email, role: actor.role, fullName: actor.name }).catch(() => null);
+  const assigneeIds = [...new Set([staff?.userId, actor.id].filter((id): id is string => !!id && mongoose.isValidObjectId(id)))].map((id) => new Types.ObjectId(id));
+  const rows: any[] = await Lead.find({
+    organizationId: { $in: orgIdVariants(actor.orgId) },
+    $or: [{ assignedTo: null }, { assignedTo: { $exists: false } }, ...(assigneeIds.length ? [{ assignedTo: { $in: assigneeIds } }] : [])],
+  }).select('_id').limit(5000).lean();
+  return rows.map((row) => row._id);
+}
+
+async function openContextForDeal(actor: Actor, deal: any): Promise<DealOpenContext> {
+  const leadId = deal?.customer?.leadId;
+  const [staff, lead] = await Promise.all([
+    resolveCrmStaff(actor.orgId, { _id: actor.id, email: actor.email, role: actor.role, fullName: actor.name }).catch(() => null),
+    leadId && mongoose.isValidObjectId(String(leadId))
+      ? Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(actor.orgId) } }).select('assignedTo').lean()
+      : null,
+  ]);
+  return { lead: lead as DealOpenContext['lead'], staffUserId: staff?.userId ?? null };
+}
+
+export async function assertCanView(actor: Actor, roles: Roles, deal: any) {
+  if (deal?.stage !== 'draft' || canOpenOnDealDesk(actor, roles, deal)) return;
+  const ctx = await openContextForDeal(actor, deal);
+  if (!canOpenOnDealDesk(actor, roles, deal, ctx)) throw new ApiError(404, 'Deal not found');
 }
 
 export function assertReviewer(roles: Roles) {

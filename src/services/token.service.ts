@@ -3,6 +3,7 @@ import config from '../config';
 import { ApiError } from '../utils/ApiError';
 import mongoose from 'mongoose';
 import crypto from 'crypto';
+import { resolveRefreshExpiration } from '../utils/sessionTtl';
 
 export interface TokenPayload {
     sub: string;
@@ -23,7 +24,7 @@ class TokenService {
         this.accessSecret = (config.jwt.accessSecret as Secret) || 'access-secret-change-me';
         this.refreshSecret = (config.jwt.refreshSecret as Secret) || 'refresh-secret-change-me';
         this.accessExpires = config.jwt.accessExpiration || '15m';
-        this.refreshExpires = config.jwt.refreshExpiration || '7d';
+        this.refreshExpires = resolveRefreshExpiration(config.jwt.refreshExpiration);
     }
 
     generateAccessToken(user: { _id: mongoose.Types.ObjectId; email: string; role: string; organizationId?: mongoose.Types.ObjectId }): string {

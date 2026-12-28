@@ -196,7 +196,7 @@ describe('Start Deal from a CRM lead', () => {
     expect(res.body.data.reused).toBe(false);
     const deal = res.body.data.deal;
     expect(deal.stage).toBe('submitted');
-    expect(deal.creditAppReceived).toBe(true);
+    expect(deal.creditAppReceived).toBe(false);
     expect(deal.worksheet).toMatchObject({ leadSource: 'Third-Party Lead', sourceProvider: 'DealersCloud' });
     const codes = deal.missingItems.map((item: { code: string }) => item.code);
     expect(codes).toEqual(expect.arrayContaining(['vehicle', 'stock_number', 'sale_price', 'gross_monthly_income', 'credit_authorization', 'credit_app', 'drivers_license']));

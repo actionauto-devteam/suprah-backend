@@ -8,6 +8,8 @@ import { isDbOutageError } from '../utils/dbOutage';
 import { validateInviteLink, registerViaInvite } from '../controllers/customerInvite.controller';
 import { submitDealershipInquiry } from '../controllers/dealershipInquiry.controller';
 import { inviteLinkSignupLimiter } from '../middleware/inviteLinkSignupLimit.middleware';
+import passkeyController from '../controllers/passkey.controller';
+import { refreshCookieSetOptions } from '../utils/authCookies';
 
 const router = express.Router();
 
@@ -70,14 +72,8 @@ router.get('/google/callback',
             // req.user is populated by Passport
             const tokens = await authController.handleOAuthCallback(req.user);
 
-            const isProduction = process.env.NODE_ENV === 'production';
             // Set Refresh Token in Cookie
-            res.cookie('refreshToken', tokens.refreshToken, {
-                httpOnly: true,
-                secure: isProduction,
-                sameSite: isProduction ? 'none' : 'lax',
-                maxAge: 7 * 24 * 60 * 60 * 1000,
-            });
+            res.cookie('refreshToken', tokens.refreshToken, refreshCookieSetOptions());
 
             console.log('[Google Callback] Redirecting to frontend with redirect_url:', redirect_url);
             // Redirect to frontend with Access Token and any preserved redirect_url
@@ -97,6 +93,13 @@ router.get('/google/callback',
 
 router.post('/complete-onboarding', authMiddleware(), authController.completeOnboarding);
 router.get('/crm-sso', authMiddleware(), authController.getCrmSsoToken);
+
+router.post('/passkey/register/options', authMiddleware(), passkeyController.registerOptions);
+router.post('/passkey/register/verify', authMiddleware(), passkeyController.registerVerify);
+router.get('/passkey', authMiddleware(), passkeyController.list);
+router.delete('/passkey/:credentialId', authMiddleware(), passkeyController.remove);
+router.post('/passkey/login/options', authLimiter, passkeyController.loginOptions);
+router.post('/passkey/login/verify', authLimiter, passkeyController.loginVerify);
 
 // Customer invite link (public — no auth required)
 router.get('/invite/:shortCode', validateInviteLink);

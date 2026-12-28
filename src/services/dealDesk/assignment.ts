@@ -17,6 +17,7 @@ import { DealDeskFmPresence } from '../../models/DealDeskSupport.model';
 import { ApiError } from '../../utils/ApiError';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage, logEvent } from './queue';
+import { financeManagerAssigned } from './signedFm';
 import { emitToStaff, emitToUser, emitDealChanged } from './realtime';
 import { toDealSummary } from './serialize';
 
@@ -285,7 +286,7 @@ export async function assignDeal(
   const forWho = actor.id === target.id ? '' : ` to ${target.name}`;
   const note = opts.note ? ` — ${opts.note}` : '';
   const now = new Date();
-  const stage = deal.stage;
+  const stage = deal.stage === 'follow_up' ? String((deal as any).followUpFromStatus || deal.stage) : deal.stage;
   let updated: any = null;
 
   if (role === 'fm') {
@@ -352,7 +353,14 @@ export async function assignDeal(
     if (['funded', 'cancelled'].includes(stage)) throw new ApiError(400, 'This deal is closed.');
     const prev = String(deal.salesperson?.id || '');
     if (prev === target.id) throw new ApiError(400, `${target.name} is already the salesperson.`);
-    updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { salesperson: person, lastActivityAt: now } }, { new: true });
+    updated = await DealDeskDeal.findOneAndUpdate(
+      { _id: deal._id },
+      { $set: { salesperson: person, 'worksheet.salesRepName': target.name, lastActivityAt: now } },
+      { new: true },
+    );
+    if (!updated) throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+    const savedId = String(updated.salesperson?.id || '');
+    if (savedId !== String(target.id)) throw new ApiError(500, 'The salesperson change did not save. Refresh and try again.');
     await logEvent(updated, actor, 'reassigned_salesperson', { from: prev || undefined, fromName: deal.salesperson?.name, to: target.id, toName: target.name, note: opts.note });
     await postSystemMessage(updated, `${actor.name} set the salesperson to ${target.name}${note}.`);
     emitDealChanged(updated, 'reassigned');
@@ -380,6 +388,10 @@ export async function claimDeal(dealId: string, actor: Actor, opts: { isManager?
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
   if (!['ready_for_fi', 'offered'].includes(deal.stage)) throw new ApiError(409, 'This deal isn’t waiting for a Finance Manager any more.');
   if (deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id) return acceptOffer(dealId, actor);
+  // Claiming fills an empty FM. An existing FM is left in place unless this claim replaces them through assignDeal.
+  if (financeManagerAssigned(deal) && String(deal.financeManager?.id) !== actor.id && !opts.isManager) {
+    throw new ApiError(409, `${deal.financeManager?.name || 'Another Finance Manager'} is already assigned to this deal.`);
+  }
   if (!opts.isManager) {
     const settings = await getSettings(actor.orgId);
     const me = await DealDeskFmPresence.findOne({ organizationId: deal.organizationId, userId: oid(actor.id) }).lean();

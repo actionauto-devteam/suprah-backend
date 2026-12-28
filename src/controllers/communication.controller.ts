@@ -47,7 +47,14 @@ import { claimUnassignedLeadSafely } from '../services/leadAutoAssign.service';
 import { recordContactAttempt } from '../services/contactAttempt.service';
 
 function assignmentOf(lead: any) {
-  return lead ? { leadId: String(lead._id), assignedTo: lead.assignedTo ? String(lead.assignedTo) : null, assignedAt: lead.assignedAt || null } : null;
+  return lead
+    ? {
+        leadId: String(lead._id),
+        assignedTo: lead.assignedTo ? String(lead.assignedTo) : null,
+        assignedAt: lead.assignedAt || null,
+        onlineRep: lead.onlineRep ? String(lead.onlineRep) : null,
+      }
+    : null;
 }
 
 const isBulkSend = (value: unknown) => value === true || value === "true";
@@ -149,6 +156,7 @@ export const replyToConversation = asyncHandler(async (req: Request, res: Respon
     body,
     customerId: conversation.customerId,
     customerName: conversation.customerName,
+    leadId: (conversation as any).leadId,
     destinationPolicy: "manual",
   });
 

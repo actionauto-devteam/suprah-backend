@@ -11,6 +11,9 @@ import CrmUser from "../models/CrmUser.model";
 import User, { IUser } from "../models/User.model";
 import TimeproofArchive from "../models/TimeproofArchive.model";
 import { hasPayrollAccess } from "../utils/payrollAccess.util";
+import { assistantSenders } from "../utils/assistantAccounts";
+import { clearBoardCache } from "../services/leaderboardBoard.service";
+import { clearLeaderboardCache } from "../services/leaderboardStats.service";
 import {
   suspendLinkedMainAccount,
   restoreLinkedMainAccount,
@@ -27,6 +30,7 @@ import {
   renewCrmSessionToken,
   CRM_TOKEN_COOKIE,
 } from "../middleware/crmAuth.middleware";
+import { crmCookieOptions, crmCookieSetOptions } from "../utils/authCookies";
 import emailService from "../services/email.service";
 import { extensionMessagingServerEnabled } from "../utils/extensionMessagingSwitch";
 import {
@@ -103,13 +107,7 @@ import { invalidateUserCache } from "../utils/cache.util";
 import CrmLeadGroup from "../models/CrmLeadGroup.model";
 import { cleanAiHandoffTopicTeams } from "../constants/aiHandoffTopics";
 
-const COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax" as const,
-  path: "/",
-  maxAge: 12 * 60 * 60 * 1000,
-};
+const COOKIE_OPTIONS = crmCookieSetOptions();
 
 const CRM_AVATAR_FILENAME = /^\d{13}-\d{1,10}\.(?:jpe?g|png|webp|gif)$/i;
 const CRM_AVATAR_DATABASE_ID = /^db-([a-f\d]{24})$/i;
@@ -174,12 +172,7 @@ const login = asyncHandler(async (req: Request, res: Response) => {
 const logout = asyncHandler(async (req: Request, res: Response) => {
   await revokeRecordingMediaForLogin(req);
   await revokeCrmSession(req, res);
-  res.clearCookie(CRM_TOKEN_COOKIE, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-  });
+  res.clearCookie(CRM_TOKEN_COOKIE, crmCookieOptions());
 
   res.json(new ApiResponse(200, null, "Logged out successfully"));
 });
@@ -1199,7 +1192,7 @@ const getUsers = asyncHandler(async (req: Request, res: Response) => {
   const [users, total] = await Promise.all([
     CrmUser.find(filter)
       .select(
-        "fullName username email avatar role isActive lastLoginAt createdAt birthday hireDate gender department screenshotExempt locationRequiredOverride monitoringModeOverride trayDeviceAuthOverride deviceSwitchOverride autoSwitchOverride desktopLocationOverride payrollLocation hourlyTrackingExempt isOffboarded offboardedAt payrollAccess leadReviewAccess isSystem",
+        "fullName username email avatar role isActive lastLoginAt createdAt birthday hireDate gender department screenshotExempt locationRequiredOverride monitoringModeOverride trayDeviceAuthOverride deviceSwitchOverride autoSwitchOverride desktopLocationOverride payrollLocation hourlyTrackingExempt isOffboarded offboardedAt payrollAccess leadReviewAccess isAssistant isSystem",
       )
       .sort(sortQuery)
       .skip(skip)
@@ -1236,6 +1229,17 @@ const getUsers = asyncHandler(async (req: Request, res: Response) => {
   );
 });
 
+const getAssistantSenders = asyncHandler(async (req: Request, res: Response) => {
+  const actor = req.crmUser;
+
+  if (!actor) {
+    throw new ApiError(401, "Authentication required");
+  }
+
+  const senders = await assistantSenders(actor.organizationId);
+  res.json(new ApiResponse(200, senders, "Assistant accounts fetched"));
+});
+
 const updateUser = asyncHandler(async (req: Request, res: Response) => {
   const actor = req.crmUser;
 
@@ -1264,6 +1268,7 @@ const updateUser = asyncHandler(async (req: Request, res: Response) => {
     otWarningExempt,
     payrollAccess,
     leadReviewAccess,
+    isAssistant,
   } = req.body;
 
   const user = await CrmUser.findOne({
@@ -1440,6 +1445,12 @@ const updateUser = asyncHandler(async (req: Request, res: Response) => {
     user.leadReviewAccess = !!leadReviewAccess;
   }
 
+  const assistantChanged =
+    isAssistant !== undefined && !!user.isAssistant !== !!isAssistant;
+  if (assistantChanged) {
+    user.isAssistant = !!isAssistant;
+  }
+
   // Validate the CRM document before touching the main User record. This keeps
   // ordinary validation failures from partially changing the user's main-app
   // authorization state.
@@ -1588,6 +1599,11 @@ const updateUser = asyncHandler(async (req: Request, res: Response) => {
     });
   }
 
+  if (assistantChanged || (user.isAssistant && normalizeEmail(user.email) !== linkedCoreEmail)) {
+    clearBoardCache(user.organizationId ? String(user.organizationId) : undefined);
+    clearLeaderboardCache();
+  }
+
   res.json(
     new ApiResponse(
       200,
@@ -1596,6 +1612,7 @@ const updateUser = asyncHandler(async (req: Request, res: Response) => {
         fullName: user.fullName,
         email: user.email,
         role: user.role,
+        isAssistant: !!user.isAssistant,
       },
       "User updated successfully",
     ),
@@ -2055,6 +2072,7 @@ export default {
   getNextEmployeeId,
   createUser,
   getUsers,
+  getAssistantSenders,
   updateUser,
   toggleUserStatus,
   deleteUser,

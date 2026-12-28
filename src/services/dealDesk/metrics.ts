@@ -4,7 +4,7 @@
  */
 import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
-import { OPEN_STAGES, STAGE_LABELS, DealStage } from './constants';
+import { ACTIVE_STAGES, STAGE_LABELS, DealStage } from './constants';
 import { slaStatus } from './queue';
 import { getSettings, slaFor } from './access';
 import { listPresence } from './assignment';
@@ -48,7 +48,7 @@ export async function getQueueMetrics(orgId: string, range: MetricsRange, scope:
   const scopeFilter = scope.onlySalespersonId ? { 'salesperson.id': new Types.ObjectId(scope.onlySalespersonId) } : {};
 
   const [open, recent, presence] = await Promise.all([
-    DealDeskDeal.find({ organizationId: org, stage: { $in: OPEN_STAGES }, 'dead.at': null, ...scopeFilter })
+    DealDeskDeal.find({ organizationId: org, stage: { $in: ACTIVE_STAGES }, 'dead.at': null, ...scopeFilter })
       .select('stage stageEnteredAt source')
       .lean(),
     DealDeskDeal.find({
@@ -66,7 +66,7 @@ export async function getQueueMetrics(orgId: string, range: MetricsRange, scope:
   const now = Date.now();
   /* live queue */
   const byStage: Record<string, { count: number; ok: number; warn: number; late: number; oldestMs: number }> = {};
-  for (const s of OPEN_STAGES) byStage[s] = { count: 0, ok: 0, warn: 0, late: 0, oldestMs: 0 };
+  for (const s of ACTIVE_STAGES) byStage[s] = { count: 0, ok: 0, warn: 0, late: 0, oldestMs: 0 };
   let lateCount = 0;
   for (const d of open as any[]) {
     const b = byStage[d.stage];
@@ -184,9 +184,10 @@ export async function getQueueMetrics(orgId: string, range: MetricsRange, scope:
     generatedAt: new Date(),
     sla,
     live: {
-      open: open.length,
+      open: (open as any[]).filter((d) => d.stage !== 'follow_up').length,
+      followUp: byStage.follow_up?.count || 0,
       late: lateCount,
-      byStage: OPEN_STAGES.map((s) => ({ stage: s, label: STAGE_LABELS[s as DealStage], target: sla[s], ...byStage[s] })),
+      byStage: ACTIVE_STAGES.map((s) => ({ stage: s, label: STAGE_LABELS[s as DealStage], target: sla[s], ...byStage[s] })),
     },
     timings: {
       firstPickup: stat(pickup),

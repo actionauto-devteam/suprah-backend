@@ -21,6 +21,7 @@ import { isDemoPhone } from '../utils/demoPhone';
 import { resolveGroupMemberIds, addLeadNoteAndNotify, shouldSuppressHandoffNoteNotification } from '../utils/leadNote';
 import { crmNotificationRecipients } from '../utils/crmNotificationRecipients';
 import { AiHandoffRouting, resolveAiHandoffRouting } from './aiHandoffRouting.service';
+import { leadExtraRepIds } from '../utils/leadAssignees';
 import logger from '../utils/logger';
 import notificationService from './notification.service';
 import { emitToOrg } from '../utils/socketEmitter';
@@ -309,13 +310,13 @@ async function ensureHandoffNote(
     const mentionedUserIds = tags?.mentionedUserIds || [];
     const mentionedGroupIds = tags?.mentionedGroupIds || [];
 
-    const customerName = [lead.firstName, lead.lastName].filter(Boolean).join(' ');
-    const summary = describeAttentionReason(attention, customerName, agentName);
-    const topic = tags?.topicLabel ? ` Topic: ${tags.topicLabel}.` : '';
-    const status = attentionKindOf(attention) === 'technical'
-      ? ` ${agentName} is paused until someone resumes it.${quiet ? ' Training mode: logged under Technical in AI Tasks; no staff were notified.' : ''}`
-      : ` ${agentName} is paused — a human needs to respond.`;
-    const text = `${tags?.mentionPrefix || ''}${summary}.${topic}${status}${mockLabel(attention)}`;
+    const reason = attentionKindOf(attention) === 'technical'
+      ? 'safety check'
+      : attention.code === 'ai_identity_concern' || attention.reason === 'AI identity concern'
+        ? 'asked if automated'
+        : 'asked for a person';
+    const { shortAiPauseNote } = await import('../utils/aiInternalNotePolicy');
+    const text = `${shortAiPauseNote(agentName, reason, tags?.mentionPrefix || '')}${quiet ? ' Training mode: logged under Technical in AI Tasks; no staff were notified.' : ''}${mockLabel(attention)}`;
 
     await addLeadNoteAndNotify({
       organizationId: input.organizationId,
@@ -341,8 +342,8 @@ async function ensureHandoffNote(
   }
 }
 
-async function activeSplitIds(organizationId: string, lead: any): Promise<string[]> {
-  const ids = [String(lead?.splitRep?.userId || '')].filter((id) => mongoose.isValidObjectId(id));
+async function activeExtraRepIds(organizationId: string, lead: any): Promise<string[]> {
+  const ids = leadExtraRepIds(lead);
   if (!ids.length) return [];
   const active = await User.find({ _id: { $in: ids }, organizationId, isActive: true }).select('_id').lean();
   return (active as any[]).map((user) => String(user._id));
@@ -350,24 +351,26 @@ async function activeSplitIds(organizationId: string, lead: any): Promise<string
 
 async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention, leadId: string, agentName: string): Promise<void> {
   const lead = await Lead.findOne({ _id: leadId, organizationId: input.organizationId })
-    .select('firstName lastName assignedTo splitRep').lean();
+    .select('firstName lastName assignedTo splitRep onlineRep').lean();
   if (!lead) throw new Error('Human-attention lead is not in this organization');
   const kind = attentionKindOf(attention);
   const quiet = kind === 'technical' && (await resolveAiChannelMode(input.organizationId, input.channel)).mode === 'training';
+  const extraIds = leadExtraRepIds(lead);
   const routing = quiet
     ? null
     : await resolveAiHandoffRouting({
       organizationId: input.organizationId,
       assignedTo: lead.assignedTo,
       topic: kind === 'technical' ? null : 'person',
+      additionalIds: extraIds,
     }).catch((err: any) => {
       logger.warn({ organizationId: input.organizationId, errorName: err?.name }, '[AiHumanAttention] Could not work out who to tag');
       return null;
     });
-  const routedIds = routing?.assigneeIds.length
+  const routedIds = routing?.assigneeIds.some((id) => !extraIds.includes(id))
     ? routing.assigneeIds
     : await recipients(input.organizationId, lead.assignedTo);
-  const assigneeIds = [...new Set([...routedIds, ...(await activeSplitIds(input.organizationId, lead))])];
+  const assigneeIds = [...new Set([...routedIds, ...(await activeExtraRepIds(input.organizationId, lead))])];
   await AiAgentTask.findOneAndUpdate({ _id: attention.taskId, organizationId: input.organizationId }, {
     $setOnInsert: {
       organizationId: input.organizationId, leadId, channel: input.channel,
@@ -396,17 +399,27 @@ async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention,
         if (!assigneeIds.length) throw new Error('No active human-attention recipient is configured');
         const customerName = [lead.firstName, lead.lastName].filter(Boolean).join(' ');
         const notificationIds = await crmNotificationRecipients(input.organizationId, assigneeIds);
-        await Promise.all(notificationIds.map(userId => notificationService.createNotification({
-          userId, organizationId: input.organizationId, type: 'ai_agent_handoff_needed',
-          title: `${attention.reason} - customer waiting`,
-          message: `${describeAttentionReason(attention, customerName, agentName)}. ${agentName} is paused. Open the conversation to respond.${mockLabel(attention)}`,
-          metadata: { leadId, taskId: String(attention.taskId), channel: input.channel,
-            route: `/crm/leads?leadId=${leadId}`, reason: attention.reason, attentionKind: kind,
-            ...(attention.code ? { attentionCode: attention.code } : {}),
-            ...(attention.classifierSource ? { classifierSource: attention.classifierSource } : {}),
-            ...(input.channel === 'sms' ? { conversationId: input.targetId } : { sessionId: input.targetId }) },
-          idempotencyKey: `ai-human-attention:${attention.taskId}:${userId}`,
-        })));
+        const { enqueueOrSendRepAlert, shortHandoffAlert } = await import('./delayedRepAlert.service').then(async (mod) => ({
+          enqueueOrSendRepAlert: mod.enqueueOrSendRepAlert,
+          shortHandoffAlert: `${agentName} paused, needs a human reply`,
+        }));
+        await enqueueOrSendRepAlert({
+          organizationId: input.organizationId,
+          leadId,
+          kind: 'ai_handoff',
+          customerMessageAt: new Date(),
+          payload: {
+            userIds: notificationIds,
+            type: 'ai_agent_handoff_needed',
+            title: `${agentName} paused, needs a human reply`,
+            message: `${shortHandoffAlert}. Open the conversation to respond.${mockLabel(attention)}`,
+            metadata: { leadId, taskId: String(attention.taskId), channel: input.channel,
+              route: `/crm/leads?leadId=${leadId}`, reason: attention.reason, attentionKind: kind,
+              ...(attention.code ? { attentionCode: attention.code } : {}),
+              ...(attention.classifierSource ? { classifierSource: attention.classifierSource } : {}),
+              ...(input.channel === 'sms' ? { conversationId: input.targetId } : { sessionId: input.targetId }) },
+          },
+        });
         await AiAgentTask.updateOne({ _id: attention.taskId, organizationId: input.organizationId, notificationLease: lease }, {
           $set: { notificationsCompletedAt: new Date() }, $unset: { notificationLease: '', notificationLeaseUntil: '' },
         });

@@ -207,6 +207,88 @@ describe('Real-DB: Leaderboard numbers from real records (local test DB only)', 
     }
   });
 
+  it('reads the saved sale credit, so a hand-off after the sale or an online rep never moves the seller numbers', async () => {
+    const reconMain = new mongoose.Types.ObjectId();
+    const onlineMain = new mongoose.Types.ObjectId();
+    const handedOff = new mongoose.Types.ObjectId();
+    const splitSaved = new mongoose.Types.ObjectId();
+    const onlineOnly = new mongoose.Types.ObjectId();
+    const reopened = new mongoose.Types.ObjectId();
+    const soldAt = mst('2026-07-15T16:00:00');
+    const savedAt = mst('2026-07-15T16:00:01');
+    await User.collection.insertMany([
+      { _id: reconMain, name: 'Rex Recon', email: 'rex@p55.test', organizationId: orgId, role: 'employee', isActive: true },
+      { _id: onlineMain, name: 'Ola Online', email: 'ola@p55.test', organizationId: orgId, role: 'employee', isActive: true },
+    ] as any[]);
+    await Lead.collection.insertMany([
+      { _id: handedOff, organizationId: orgId, firstName: 'Rhea', lastName: 'Recon', phone: '+18015550021', source: 'Website', status: 'Sold', assignedTo: reconMain, onlineRep: onlineMain, soldCredit: { sellerId: anaMain, partnerId: null, savedAt }, createdAt: mst('2026-07-15T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: anaCrm }] },
+      { _id: splitSaved, organizationId: orgId, firstName: 'Sue', lastName: 'Saved', phone: '+18015550022', source: 'Website', status: 'In Finance', assignedTo: reconMain, soldCredit: { sellerId: anaMain, partnerId: benMain, savedAt }, createdAt: mst('2026-07-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: anaCrm }, { from: 'Sold', to: 'In Finance', changedAt: mst('2026-07-15T17:00:00'), changedBy: caraCrm }] },
+      { _id: onlineOnly, organizationId: orgId, firstName: 'Odin', lastName: 'Online', phone: '+18015550023', source: 'Website', status: 'Sold', onlineRep: onlineMain, createdAt: mst('2026-07-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: caraCrm }] },
+      { _id: reopened, organizationId: orgId, firstName: 'Rey', lastName: 'Reopened', phone: '+18015550024', source: 'Website', status: 'Contacted', assignedTo: benMain, soldCredit: { sellerId: anaMain, partnerId: null, savedAt }, createdAt: mst('2026-07-15T10:00:00') },
+    ] as any[]);
+    const purchases = await CustomerPurchase.collection.insertMany([
+      { organizationId: ORG, leadId: handedOff, vehicle: { label: '2020 Toyota Camry' }, soldAt: mst('2026-07-15T18:00:00'), salespersonId: anaMain, salespersonName: 'Ana Caller', source: 'manual', createdBy: { userId: String(caraCrm), name: 'Cara Admin' }, createdAt: mst('2026-07-15T18:05:00') },
+      { organizationId: ORG, leadId: splitSaved, vehicle: { label: '2019 Mazda 3' }, soldAt: mst('2026-07-15T18:30:00'), salespersonId: anaMain, salespersonName: 'Ana Caller', source: 'manual', createdBy: { userId: String(caraCrm), name: 'Cara Admin' }, createdAt: mst('2026-07-15T18:35:00') },
+    ] as any[]);
+    try {
+      clearLeaderboardCache();
+      const period = resolvePeriod({ period: 'custom', from: '2026-07-15', to: '2026-07-15' }, NOW);
+      const data = await loadPeriodData(ORG, period.start, period.end);
+      const byPerson = kpisByPerson(data);
+      expect(byPerson.get('ana@p55.test')).toMatchObject({ leadsConverted: 1.5, transactionsCompleted: 1.5, leadsCreated: 1 });
+      expect(byPerson.get('ben@p55.test')).toMatchObject({ leadsConverted: 0.5, transactionsCompleted: 0.5, leadsCreated: 1 });
+      expect(byPerson.get('cara@p55.test')).toMatchObject({ leadsConverted: 1 });
+      for (const email of ['rex@p55.test', 'ola@p55.test']) {
+        expect(byPerson.get(email)?.leadsConverted ?? 0).toBe(0);
+        expect(byPerson.get(email)?.transactionsCompleted ?? 0).toBe(0);
+        expect(byPerson.get(email)?.leadsCreated ?? 0).toBe(0);
+      }
+      expect(teamTotals(data, byPerson)).toMatchObject({ transactionsCompleted: 2, leadsCreated: 2 });
+      const sold = buildFeed(data, 50).filter((item) => item.actionType === 'lead_converted' && item.customer === 'Sue Saved');
+      expect(sold.map((item) => item.user?.fullName).sort()).toEqual(['Ana Caller', 'Ben Main']);
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: [handedOff, splitSaved, onlineOnly, reopened] } });
+      await CustomerPurchase.collection.deleteMany({ _id: { $in: Object.values(purchases.insertedIds) } });
+      await User.collection.deleteMany({ _id: { $in: [reconMain, onlineMain] } });
+      clearLeaderboardCache();
+    }
+  });
+
+  it('gives no sale to an online rep who marks their own online-only lead Sold, by main or CRM account', async () => {
+    const onlineMain = new mongoose.Types.ObjectId();
+    const onlineCrm = new mongoose.Types.ObjectId();
+    const soldByMain = new mongoose.Types.ObjectId();
+    const soldByCrm = new mongoose.Types.ObjectId();
+    const soldByOther = new mongoose.Types.ObjectId();
+    const soldAt = mst('2026-07-20T16:00:00');
+    const savedAt = mst('2026-07-20T16:00:01');
+    const emptyCredit = { sellerId: null, partnerId: null, savedAt };
+    await User.collection.insertOne({ _id: onlineMain, name: 'Oli Online', email: 'oli@p55.test', organizationId: orgId, role: 'employee', isActive: true } as any);
+    await CrmUser.collection.insertOne({ _id: onlineCrm, organizationId: orgId, fullName: 'Oli Online', username: 'oli', email: 'oli@p55.test', password: 'x', role: 'employee', department: 'OnlineTeam', isActive: true, isOffboarded: false, isSystem: false } as any);
+    await Lead.collection.insertMany([
+      { _id: soldByMain, organizationId: orgId, firstName: 'Mo', lastName: 'Main', phone: '+18015550031', source: 'Website', status: 'Sold', onlineRep: onlineMain, soldCredit: emptyCredit, createdAt: mst('2026-07-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: onlineMain }] },
+      { _id: soldByCrm, organizationId: orgId, firstName: 'Cy', lastName: 'Crm', phone: '+18015550032', source: 'Website', status: 'Sold', onlineRep: onlineMain, soldCredit: emptyCredit, createdAt: mst('2026-07-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: onlineCrm }] },
+      { _id: soldByOther, organizationId: orgId, firstName: 'Oz', lastName: 'Other', phone: '+18015550033', source: 'Website', status: 'Sold', onlineRep: onlineMain, soldCredit: emptyCredit, createdAt: mst('2026-07-01T09:00:00'), statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt, changedBy: anaCrm }] },
+    ] as any[]);
+    const purchase = await CustomerPurchase.collection.insertOne({ organizationId: ORG, leadId: soldByMain, vehicle: { label: '2021 Ford Escape' }, soldAt: mst('2026-07-20T17:00:00'), salespersonId: null, salespersonName: '', source: 'lead_sold', createdBy: { userId: String(onlineCrm), name: 'Oli Online' }, createdAt: mst('2026-07-20T17:00:00') } as any);
+    try {
+      clearLeaderboardCache();
+      const period = resolvePeriod({ period: 'custom', from: '2026-07-20', to: '2026-07-20' }, NOW);
+      const data = await loadPeriodData(ORG, period.start, period.end);
+      const byPerson = kpisByPerson(data);
+      expect(byPerson.get('oli@p55.test')?.leadsConverted ?? 0).toBe(0);
+      expect(byPerson.get('oli@p55.test')?.transactionsCompleted ?? 0).toBe(0);
+      expect(byPerson.get('ana@p55.test')).toMatchObject({ leadsConverted: 1 });
+      expect(teamTotals(data, byPerson)).toMatchObject({ transactionsCompleted: 0 });
+    } finally {
+      await Lead.collection.deleteMany({ _id: { $in: [soldByMain, soldByCrm, soldByOther] } });
+      await CustomerPurchase.collection.deleteOne({ _id: purchase.insertedId });
+      await User.collection.deleteOne({ _id: onlineMain });
+      await CrmUser.collection.deleteOne({ _id: onlineCrm });
+      clearLeaderboardCache();
+    }
+  });
+
   it('ranks everyone by calls, hides former staff and compares with the day before', async () => {
     const period = resolvePeriod({ period: 'custom', from: '2026-11-10', to: '2026-11-10' }, NOW);
     const prev = previousPeriod(period);

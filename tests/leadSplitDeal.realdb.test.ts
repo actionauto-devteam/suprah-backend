@@ -43,7 +43,7 @@ import leadRoutes from '../src/routes/lead.route';
 import communicationRoutes from '../src/routes/communication.routes';
 import { encrypt } from '../src/utils/crypto';
 import { notifyLeadPeople } from '../src/services/leadNoticeRouting.service';
-import { soldCreditShares } from '../src/utils/soldCredit';
+import { leadSoldCreditShares, soldCreditShares } from '../src/utils/soldCredit';
 import { clearSplitAfterOwnerChange, splitEntryForOwnerChange } from '../src/services/leadSplit.service';
 
 const app = express();
@@ -93,6 +93,8 @@ async function makeLead(extra: Record<string, unknown> = {}) {
 
 const saved = async (leadId: unknown): Promise<any> =>
   Lead.findById(leadId).select('assignedTo status helperReps splitRep splitHistory').lean();
+const creditOf = async (leadId: unknown): Promise<any> =>
+  ((await Lead.findById(leadId).select('soldCredit').lean()) as any)?.soldCredit;
 const splitNotices = (leadId: unknown) =>
   Notification.find({ type: 'lead_split_deal', 'metadata.leadId': String(leadId) }).select('userId title message').lean();
 const noticeUsers = async (leadId: unknown) => (await splitNotices(leadId)).map((n: any) => String(n.userId)).sort();
@@ -244,6 +246,85 @@ describe('Real-DB: Phase 85 Part 2 split deals (local MongoDB only)', () => {
       const notLead = await makeLead({ status: 'Not a Lead' });
       expect((await split(notLead, 'manager', String(people.keaton.user))).status).toBe(400);
       expect((await saved(lead._id)).splitRep ?? null).toBeNull();
+    });
+
+    it('the online rep cannot be the split partner', async () => {
+      const lead = await makeLead({ onlineRep: people.keaton.user });
+      const res = await split(lead, 'manager', String(people.keaton.user));
+      expect(res.status).toBe(400);
+      expect(res.body.message).toBe('That person is the online rep on this lead. Pick a different rep.');
+      expect((await saved(lead._id)).splitRep ?? null).toBeNull();
+      await split(lead, 'manager', String(people.third.user)).expect(200);
+      expect(String((await saved(lead._id)).splitRep.userId)).toBe(String(people.third.user));
+    });
+
+    it('a split change on a sold lead saves the old credit first, then moves the half to the new partner', async () => {
+      const soldAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      const history = [{ from: 'Contacted', to: 'Sold', changedAt: soldAt }];
+      const legacy = await makeLead({ status: 'Sold', statusHistory: history, splitRep: { userId: people.keaton.user, name: people.keaton.name, markedAt: soldAt } });
+      expect(await creditOf(legacy._id)).toBeUndefined();
+      await split(legacy, 'manager', String(people.third.user)).expect(200);
+      expect(await creditOf(legacy._id)).toMatchObject({ sellerId: people.ivan.user, partnerId: people.third.user });
+      await split(legacy, 'manager', null).expect(200);
+      expect(await creditOf(legacy._id)).toMatchObject({ sellerId: people.ivan.user, partnerId: null });
+
+      const handedOff = await makeLead({ status: 'In Finance', statusHistory: history, soldCredit: { sellerId: people.owner.user, partnerId: null, savedAt: soldAt } });
+      await split(handedOff, 'manager', String(people.keaton.user)).expect(200);
+      const handedCredit = await creditOf(handedOff._id);
+      expect(handedCredit).toMatchObject({ sellerId: people.owner.user, partnerId: people.keaton.user });
+      expect(handedCredit.savedAt.getTime()).toBe(soldAt.getTime());
+
+      const reopened = await makeLead({ status: 'Contacted', statusHistory: [...history, { from: 'Sold', to: 'Contacted', changedAt: new Date() }], splitRep: { userId: people.keaton.user, name: people.keaton.name, markedAt: soldAt } });
+      await split(reopened, 'ivan', String(people.third.user)).expect(200);
+      expect(await creditOf(reopened._id)).toMatchObject({ sellerId: people.ivan.user, partnerId: people.keaton.user });
+      expect(String((await saved(reopened._id)).splitRep.userId)).toBe(String(people.third.user));
+
+      const neverSold = await makeLead();
+      await split(neverSold, 'ivan', String(people.keaton.user)).expect(200);
+      expect(await creditOf(neverSold._id)).toBeUndefined();
+    });
+
+    it('a split on a sold lead with no saved seller gives the current sales rep the other half', async () => {
+      const soldAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      const lead = await makeLead({ status: 'Sold', statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt }], soldCredit: { sellerId: null, partnerId: null, savedAt: soldAt } });
+      await split(lead, 'manager', String(people.keaton.user)).expect(200);
+      const credit = await creditOf(lead._id);
+      expect(credit).toMatchObject({ sellerId: people.ivan.user, partnerId: people.keaton.user });
+      expect(credit.savedAt.getTime()).toBe(soldAt.getTime());
+      expect(leadSoldCreditShares({ status: 'Sold', soldCredit: credit })).toEqual([
+        { userId: String(people.ivan.user), credit: 0.5 },
+        { userId: String(people.keaton.user), credit: 0.5 },
+      ]);
+      await split(lead, 'manager', null).expect(200);
+      expect(await creditOf(lead._id)).toMatchObject({ sellerId: people.ivan.user, partnerId: null });
+
+      const keptSeller = await makeLead({ status: 'Sold', statusHistory: [{ from: 'Contacted', to: 'Sold', changedAt: soldAt }], soldCredit: { sellerId: people.owner.user, partnerId: null, savedAt: soldAt } });
+      await split(keptSeller, 'manager', String(people.keaton.user)).expect(200);
+      expect(await creditOf(keptSeller._id)).toMatchObject({ sellerId: people.owner.user, partnerId: people.keaton.user });
+    });
+
+    it('on a sold lead handed to someone else, the seller cannot be the partner and the seller is the one told about the split', async () => {
+      const soldAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+      const history = [{ from: 'Contacted', to: 'Sold', changedAt: soldAt }];
+      const lead = await makeLead({ status: 'Sold', statusHistory: history, soldCredit: { sellerId: people.owner.user, partnerId: null, savedAt: soldAt } });
+      const denied = await split(lead, 'manager', String(people.owner.user));
+      expect(denied.status).toBe(400);
+      expect(denied.body.message).toBe('Pick a different rep. The person who sold this lead already gets the other half.');
+      expect((await saved(lead._id)).splitRep ?? null).toBeNull();
+      expect(await creditOf(lead._id)).toMatchObject({ sellerId: people.owner.user, partnerId: null });
+
+      await split(lead, 'manager', String(people.keaton.user)).expect(200);
+      expect(await creditOf(lead._id)).toMatchObject({ sellerId: people.owner.user, partnerId: people.keaton.user });
+      expect(await noticeUsers(lead._id)).toEqual([String(people.owner.crm), String(people.keaton.crm)].sort());
+      const notices = await splitNotices(lead._id);
+      const partnerNotice: any = notices.find((n: any) => String(n.userId) === String(people.keaton.crm));
+      expect(partnerNotice).toMatchObject({ title: 'Split deal with you', message: `Mia Manager split Pat ${lead.lastName} with you. You and Olivia Owner each get half a sale.` });
+      const sellerNotice: any = notices.find((n: any) => String(n.userId) === String(people.owner.crm));
+      expect(sellerNotice).toMatchObject({ title: `Split deal on Pat ${lead.lastName}`, message: `Mia Manager split Pat ${lead.lastName} between you and Keaton Rep. You each get half a sale.` });
+
+      const reopened = await makeLead({ status: 'Contacted', statusHistory: [...history, { from: 'Sold', to: 'Contacted', changedAt: new Date() }], soldCredit: { sellerId: people.owner.user, partnerId: null, savedAt: soldAt } });
+      await split(reopened, 'ivan', String(people.owner.user)).expect(200);
+      expect(String((await saved(reopened._id)).splitRep.userId)).toBe(String(people.owner.user));
     });
 
     it('saving the same partner again changes nothing, and removing a split that is not there changes nothing', async () => {
