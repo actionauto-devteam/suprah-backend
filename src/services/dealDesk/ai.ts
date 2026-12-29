@@ -90,22 +90,71 @@ Shape:
 const EXTRACTABLE = ['four_square', 'credit_app', 'drivers_license', 'proof_income', 'proof_residence', 'trade_title'];
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
+/**
+ * Temporary hold. Credit applications and proof of income are not sent to
+ * any AI provider. A follow-up redaction change should replace this list.
+ * Driver licenses and the other extractable kinds continue.
+ */
+export const DEAL_AI_HELD_DOCUMENT_KINDS = ['credit_app', 'proof_income'] as const;
+
+const HELD_DOCUMENT_LABELS: Record<string, string> = {
+  credit_app: 'Credit application',
+  proof_income: 'Proof of income',
+};
+
+export function heldDealAiDocumentKinds(documents: { kind?: string }[] = []): string[] {
+  const held = new Set<string>(DEAL_AI_HELD_DOCUMENT_KINDS);
+  return [...new Set(documents.map((doc) => String(doc.kind || '')).filter((kind) => held.has(kind)))];
+}
+
+export function dealAiHoldNote(kinds: string[]): string {
+  const labels = kinds.map((kind) => HELD_DOCUMENT_LABELS[kind] || kind);
+  const subject = labels.length === 2 ? `${labels[0]} and ${labels[1]}` : labels[0] || 'Those documents';
+  const verb = labels.length === 1 ? 'was' : 'were';
+  return `${subject} ${verb} not sent to AI. Enter those details by hand.`;
+}
+
+/** Remove SSN-like values from free text before it is stored or shown. */
+export function scrubSsnLikeText(text: string): string {
+  return String(text || '')
+    .replace(/\b\d{3}[-\s]\d{2}[-\s]\d{4}\b/g, '[redacted]')
+    .replace(/\b(?:ssn|social\s+security(?:\s+number)?)\b[^0-9]{0,24}\d{3}[-\s]?\d{2}[-\s]?\d{4}\b/gi, '[redacted]')
+    .replace(/\b(?:ssn|social\s+security(?:\s+number)?)\b[^0-9]{0,24}\d{9}\b/gi, '[redacted]')
+    .replace(/\b\d{9}\b/g, '[redacted]');
+}
+
+function scrubFreeText(value: any): any {
+  if (typeof value === 'string') return scrubSsnLikeText(value);
+  if (Array.isArray(value)) return value.map(scrubFreeText);
+  if (value && typeof value === 'object') {
+    for (const key of Object.keys(value)) value[key] = scrubFreeText(value[key]);
+  }
+  return value;
+}
+
 export interface ExtractionResult {
   data: any;
   provider: Provider;
   documentsRead: number;
+  skippedHeldDocuments: string[];
 }
 
 export async function extractFromDocuments(documents: { kind: string; key: string; mime: string; name: string; size: number }[]): Promise<ExtractionResult | null> {
   const provider = aiProvider();
   if (provider === 'none') return null;
 
+  const skippedHeldDocuments = heldDealAiDocumentKinds(documents);
+  const held = new Set<string>(DEAL_AI_HELD_DOCUMENT_KINDS);
   const docs = documents
-    .filter((d) => EXTRACTABLE.includes(d.kind))
+    .filter((d) => EXTRACTABLE.includes(d.kind) && !held.has(d.kind))
     .filter((d) => d.mime === 'application/pdf' ? provider === 'anthropic' : IMAGE_MIMES.includes(d.mime))
     .filter((d) => d.size <= 10 * 1024 * 1024)
     .slice(0, 6);
-  if (!docs.length) return null;
+  if (!docs.length) {
+    return skippedHeldDocuments.length
+      ? { data: {}, provider, documentsRead: 0, skippedHeldDocuments }
+      : null;
+  }
 
   const blocks: any[] = [];
   let total = 0;
@@ -115,15 +164,16 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
       total += buf.length;
       if (total > 24 * 1024 * 1024) break;
       const b64 = buf.toString('base64');
+      const safeName = scrubSsnLikeText(d.name);
       if (provider === 'anthropic') {
-        blocks.push({ type: 'text', text: `Document type: ${d.kind.replace(/_/g, ' ')} (${d.name})` });
+        blocks.push({ type: 'text', text: `Document type: ${d.kind.replace(/_/g, ' ')} (${safeName})` });
         blocks.push(
           d.mime === 'application/pdf'
             ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } }
             : { type: 'image', source: { type: 'base64', media_type: d.mime, data: b64 } },
         );
       } else {
-        blocks.push({ type: 'text', text: `Document type: ${d.kind.replace(/_/g, ' ')} (${d.name})` });
+        blocks.push({ type: 'text', text: `Document type: ${d.kind.replace(/_/g, ' ')} (${safeName})` });
         blocks.push({ type: 'image_url', image_url: { url: `data:${d.mime};base64,${b64}` } });
       }
     } catch (err) {
@@ -138,7 +188,8 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
   const data = parseJson(text);
   if (!data) return null;
   stripSensitive(data);
-  return { data, provider, documentsRead };
+  scrubFreeText(data);
+  return { data, provider, documentsRead, skippedHeldDocuments };
 }
 
 function stripSensitive(obj: any) {
@@ -272,10 +323,10 @@ export async function summarizeDeal(input: SummaryInput): Promise<{ text: string
   const provider = aiProvider();
   if (provider === 'none') return { text: templateSummary(input), provider };
   try {
-    const facts = JSON.stringify(input, null, 1);
+    const facts = scrubSsnLikeText(JSON.stringify(input, null, 1));
     const content = [{ type: 'text', text: `Deal facts (JSON):\n${facts}\n\nWrite the summary.` }];
     const text = provider === 'anthropic' ? await callAnthropic(SUMMARY_SYSTEM, content, 400) : await callOpenAI(SUMMARY_SYSTEM, content, 400);
-    return { text: text.trim() || templateSummary(input), provider };
+    return { text: scrubSsnLikeText(text.trim()) || templateSummary(input), provider };
   } catch (err) {
     console.error('[deal-desk] AI summary failed, using template', err);
     return { text: templateSummary(input), provider: 'none' };
