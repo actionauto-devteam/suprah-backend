@@ -375,6 +375,13 @@ export interface IDealDeskDeal extends Document {
   discountRequest?: { status?: string; amount?: number; note?: string } | null;
   /** Numeric DealersCloud deal number recorded when the deal is marked signed. */
   dcDealNumber?: number | null;
+  /** FM confirmation recorded when the deal is marked Signed. */
+  signedConfirmation?: {
+    confirmedBy?: IDealPersonRef;
+    confirmedAt?: Date;
+    financeManager?: IDealPersonRef;
+    onBehalf?: boolean;
+  } | null;
   /** Visible auto-advance hold. Cleared when a later evaluation finds no reasons. */
   autoAdvanceHold?: { reasons: { code: string; label: string }[]; at: Date } | null;
   cancelReason?: string;
@@ -923,6 +930,13 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     pricingApproval: { status: String, amount: Number, note: String },
     discountRequest: { status: String, amount: Number, note: String },
     dcDealNumber: { type: Number, default: undefined },
+    /** FM confirmation recorded when the deal is marked Signed from the Mark signed dialog. */
+    signedConfirmation: {
+      confirmedBy: PersonRef,
+      confirmedAt: Date,
+      financeManager: PersonRef,
+      onBehalf: Boolean,
+    },
     autoAdvanceHold: {
       reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },
       at: Date,

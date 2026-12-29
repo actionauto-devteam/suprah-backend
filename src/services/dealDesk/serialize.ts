@@ -12,6 +12,7 @@ import { soldVehicleDto, unresolvedVehicleSold } from './vehicleSoldFlag';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
+import { signedConfirmationDTO } from './signedConfirmation';
 import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 
@@ -409,6 +410,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     needsInfoItems: plain.needsInfoItems || [],
     priceRequest: plain.priceRequest || null,
     dcDealNumber: plain.dcDealNumber ?? (plain.externalRefs?.dealersCloud?.dealId && /^\d+$/.test(String(plain.externalRefs.dealersCloud.dealId)) ? Number(plain.externalRefs.dealersCloud.dealId) : null),
+    signedConfirmation: signedConfirmationDTO(plain.signedConfirmation),
     autoAdvanceHold: visibleHold(plain),
     cancelReason: plain.cancelReason,
     declineReason: plain.declineReason || undefined,
