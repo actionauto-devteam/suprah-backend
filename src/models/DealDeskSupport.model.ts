@@ -27,6 +27,8 @@ export interface IDealDeskSettings extends Document {
   assignmentMode: 'manual' | 'auto';
   /** Show the live payment / likely-lenders panel while a deal is being entered. */
   showLiveEstimate: boolean;
+  /** Show the separate desk owner (deal.reviewer). Off by default: the UI shows the Finance Manager instead. */
+  showDeskOwner?: boolean;
   /** Home state for out-of-state lender rules. Defaults to Utah. */
   dealershipState?: string;
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
@@ -63,6 +65,7 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     requireDocsToSubmit: { type: Boolean, default: true },
     assignmentMode: { type: String, enum: ['manual', 'auto'], default: 'manual' },
     showLiveEstimate: { type: Boolean, default: true },
+    showDeskOwner: { type: Boolean, default: false },
     dealershipState: { type: String, default: 'UT', uppercase: true, trim: true },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },

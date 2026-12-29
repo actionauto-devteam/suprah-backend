@@ -51,7 +51,15 @@ import {
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
-import { financeManagerIfEmpty } from '../services/dealDesk/signedFm';
+import { canBeFinanceManager, financeManagerIfEmpty } from '../services/dealDesk/signedFm';
+import {
+  SIGNED_CONFIRM_FM_MESSAGE,
+  assertSignedConfirmed,
+  buildSignedConfirmation,
+  signedConfirmationMeta,
+  signedConfirmationSentence,
+  type SignedConfirmationRecord,
+} from '../services/dealDesk/signedConfirmation';
 import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDesk/cashDealChecksLookup';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
@@ -455,6 +463,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
       requireDocsToSubmit: settings.requireDocsToSubmit,
       assignmentMode: settings.assignmentMode || 'manual',
       showLiveEstimate: settings.showLiveEstimate !== false,
+      showDeskOwner: settings.showDeskOwner === true,
       defaultTaxRate: settings.defaultTaxRate,
       defaultDocFee: settings.defaultDocFee,
       aiEnabled: settings.aiEnabled,
@@ -492,7 +501,10 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   const filter: Record<string, any> = { organizationId: new Types.ObjectId(actor.orgId) };
   const me = new Types.ObjectId(actor.id);
 
-  const involvesMe = [{ 'salesperson.id': me }, { 'createdBy.id': me }, { 'reviewer.id': me }, { 'financeManager.id': me }];
+  // Desk owner hidden (showDeskOwner off): filters key off the Finance Manager instead of the desk owner.
+  const deskOwnerShown = settings.showDeskOwner === true;
+  const deskKey = deskOwnerShown ? 'reviewer.id' : 'financeManager.id';
+  const involvesMe = [{ 'salesperson.id': me }, { 'createdBy.id': me }, ...(deskOwnerShown ? [{ 'reviewer.id': me }] : []), { 'financeManager.id': me }];
   // Everyone can see every deal now (all open, closed and dead deals). "My deals" is still
   // just yours. Salespeople can also see unassigned drafts, and drafts on leads they own or that are free.
   if (scope === 'mine') filter.$or = involvesMe;
@@ -527,7 +539,7 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     if (roles.isReviewer || roles.isFm) ors.push({ stage: 'submitted' });
     // assigned work shows up for whoever it was assigned to, whatever their role;
     // the desk owner keeps seeing the deal (including while the AI runs) until a Finance Manager has it
-    ors.push({ stage: { $in: ['picked_up', 'processing', 'structured', 'ready_for_fi', 'offered'] }, 'reviewer.id': me });
+    ors.push({ stage: { $in: ['picked_up', 'processing', 'structured', 'ready_for_fi', 'offered'] }, [deskKey]: me });
     ors.push({ stage: 'offered', 'offer.fmId': me }, { stage: { $in: ['working', 'in_fi'] }, 'financeManager.id': me });
     // approved and waiting for a Finance Manager: every FM can claim it (either mode), managers watch it
     if (roles.isFm || roles.isManager) ors.push({ stage: 'ready_for_fi' });
@@ -541,7 +553,7 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   const member = String(req.query.member || '');
   if (member && mongoose.isValidObjectId(member)) {
     const m = new Types.ObjectId(member);
-    (filter.$and ||= []).push({ $or: [{ 'salesperson.id': m }, { 'createdBy.id': m }, { 'reviewer.id': m }, { 'financeManager.id': m }] });
+    (filter.$and ||= []).push({ $or: [{ 'salesperson.id': m }, { 'createdBy.id': m }, ...(deskOwnerShown ? [{ 'reviewer.id': m }] : []), { 'financeManager.id': m }] });
   }
 
   const stages = String(req.query.stage || '')
@@ -678,7 +690,9 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
 
 /** Reviewer powers on this deal: the online sales team, or whoever the deal was assigned to. */
 function isDeskFor(deal: any, actor: any, roles: any) {
-  return roles.isReviewer || (!!deal.reviewer?.id && String(deal.reviewer.id) === actor.id);
+  if (roles.isReviewer || (!!deal.reviewer?.id && String(deal.reviewer.id) === actor.id)) return true;
+  // Desk owner hidden (showDeskOwner off): the deal's Finance Manager has the desk owner's powers on it.
+  return roles.showDeskOwner !== true && !!deal.financeManager?.id && String(deal.financeManager.id) === actor.id;
 }
 
 function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
@@ -1263,6 +1277,8 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       reason: z.string().max(500).optional(),
       dcDealNumber: z.union([z.string(), z.number()]).optional(),
       dcDealId: z.union([z.string(), z.number()]).optional(),
+      fmConfirmed: z.union([z.boolean(), z.string()]).optional(),
+      confirmedFmId: z.string().trim().max(40).optional(),
     })
     .parse(req.body || {});
   const to = body.to as DealStage;
@@ -1292,12 +1308,38 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
 
   const signedSet: Record<string, unknown> = {};
   let dcDealNumber: number | undefined;
+  const fmConfirmed = to === 'signed' ? assertSignedConfirmed(body.fmConfirmed) : false;
+  let confirmedFm: { id: unknown; name: string } | null = null;
+  let confirmation: SignedConfirmationRecord | null = null;
   if (to === 'signed') {
     // Back to Signed can reuse the DealersCloud number already stored on the deal.
     dcDealNumber = parseDcDealNumber(body.dcDealNumber ?? body.dcDealId ?? deal.dcDealNumber ?? deal.externalRefs?.dealersCloud?.dealId);
     signedSet.dcDealNumber = dcDealNumber;
     signedSet['externalRefs.dealersCloud.dealId'] = String(dcDealNumber);
     if (deal.dcHandoff) signedSet['dcHandoff.dcDealId'] = String(dcDealNumber);
+    // FM confirmation from the Mark signed dialog. Optional on the wire so an
+    // older page can still sign; an explicit "not confirmed" is refused.
+    if (fmConfirmed) {
+      confirmedFm = deal.financeManager?.id ? { id: deal.financeManager.id, name: deal.financeManager.name || '' } : null;
+      const pickedId = body.confirmedFmId && /^[a-f0-9]{24}$/i.test(body.confirmedFmId) ? body.confirmedFmId : '';
+      if (body.confirmedFmId && !pickedId) throw new ApiError(400, SIGNED_CONFIRM_FM_MESSAGE);
+      if (pickedId && pickedId !== String(deal.financeManager?.id || '')) {
+        const picked: any = await CrmUser.findOne({ _id: pickedId, organizationId: { $in: orgIdVariants(actor.orgId) }, isActive: { $ne: false } })
+          .select('fullName email')
+          .lean();
+        if (!picked) throw new ApiError(400, SIGNED_CONFIRM_FM_MESSAGE);
+        confirmedFm = { id: picked._id, name: picked.fullName || picked.email || 'User' };
+        // Only fills an empty FM. An assigned FM is never changed from this dialog.
+        if (!deal.financeManager?.id) signedSet.financeManager = { id: picked._id, name: confirmedFm.name };
+      }
+      // No FM yet and none picked: Signed assigns the acting user when their role can be an FM.
+      if (!confirmedFm && canBeFinanceManager(roles)) confirmedFm = { id: actor.id, name: actor.name };
+      confirmation = buildSignedConfirmation({ actor, financeManager: confirmedFm });
+      signedSet.signedConfirmation = confirmation;
+    } else if (deal.signedConfirmation) {
+      // Signed again from an older page: don't keep a confirmation from an earlier signing.
+      signedSet.signedConfirmation = null;
+    }
   }
 
   const liveFrom = parked ? String(deal.followUpFromStatus || '') : deal.stage;
@@ -1305,7 +1347,7 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   const wasOffered = liveFrom === 'offered' ? String(deal.offer?.fmId || '') : '';
   const messages: Record<string, string> = {
     follow_up: `${actor.name} moved the deal to Follow Up.`,
-    signed: `${actor.name} marked the deal signed${dcDealNumber != null ? ` (DealersCloud #${dcDealNumber})` : ''}.`,
+    signed: `${actor.name} marked the deal signed${dcDealNumber != null ? ` (DealersCloud #${dcDealNumber})` : ''}.${signedConfirmationSentence(confirmation)}`,
     funded: `${actor.name} marked the deal funded.`,
     cancelled: `${actor.name} cancelled the deal: ${reason}`,
     structured: `${actor.name} pulled the deal back from the F&I queue.`,
@@ -1314,7 +1356,7 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
     force: to === 'signed' || leavingFollowUp,
     set: to === 'cancelled' ? { cancelReason: reason, offer: { round: 1 } } : to === 'structured' ? { offer: { round: 1 }, escalatedAt: null } : signedSet,
     action: to === FOLLOW_UP_STAGE ? 'follow_up' : leavingFollowUp && to === deal.followUpFromStatus ? 'follow_up_returned' : to,
-    meta: { reason, from: deal.stage, ...(deal.followUpFromStatus ? { followUpFromStatus: deal.followUpFromStatus } : {}), ...(dcDealNumber != null ? { dcDealNumber } : {}) },
+    meta: { reason, from: deal.stage, ...(deal.followUpFromStatus ? { followUpFromStatus: deal.followUpFromStatus } : {}), ...(dcDealNumber != null ? { dcDealNumber } : {}), ...signedConfirmationMeta(confirmation) },
     systemMessage: messages[to] || `${actor.name} moved the deal to “${STAGE_LABELS[to] || to}”.`,
   });
   if (wasInFi && (to === 'signed' || to === 'cancelled')) await onLeaveFi(deal);
@@ -1606,6 +1648,7 @@ const settingsSchema = z
     requireDocsToSubmit: z.boolean(),
     assignmentMode: z.enum(['manual', 'auto']),
     showLiveEstimate: z.boolean(),
+    showDeskOwner: z.boolean(),
     dealershipState: z.string().trim().min(2).max(32),
     lenderRuleApproverRoles: z.array(z.enum(['employee', 'manager', 'admin'])).max(3),
     lenderRuleApproverIds: idList,
