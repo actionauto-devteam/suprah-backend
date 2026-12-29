@@ -10,7 +10,7 @@ import linkedAccountService from '../services/linkedAccount.service';
 import logger from '../utils/logger';
 import { notifyOrgAdmins } from '../utils/safeNotification';
 import { withdrawalRequestFrom } from '../utils/walletWithdrawal';
-import { cashWithdrawalsAllowed, getLaunchSettings } from '../services/loyaltyLaunch.service';
+import { customerMayWithdrawExistingBalance, getLaunchSettings } from '../services/loyaltyLaunch.service';
 import { resolveCustomerDealership } from '../services/customerDealership.service';
 
 
@@ -48,6 +48,12 @@ const getWalletDashboard = asyncHandler(async (req: Request, res: Response) => {
 
     const dealership = await resolveCustomerDealership(user);
     const settings = await getLaunchSettings(dealership.organizationId || user.organizationId?.toString());
+    const pendingWithdrawals = await Transaction.aggregate([
+        { $match: { userId: userId, type: 'withdrawal', status: 'pending' } },
+        { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]);
+    const totalPending = pendingWithdrawals.length > 0 ? pendingWithdrawals[0].total : 0;
+    const availableBalance = Math.max(0, (userProfile.walletBalance ?? 0) - totalPending);
 
     res.json(new ApiResponse(200, {
         walletBalance: userProfile.walletBalance,
@@ -59,7 +65,7 @@ const getWalletDashboard = asyncHandler(async (req: Request, res: Response) => {
         launch: {
             referralTrackingEnabled: true,
             automaticCashReferralPayouts: settings.automaticCashReferralPayouts,
-            cashWithdrawalsEnabled: settings.cashWithdrawalsEnabled,
+            cashWithdrawalsEnabled: customerMayWithdrawExistingBalance(availableBalance, settings.cashWithdrawalsEnabled),
             referralRewardEnabled: settings.referralRewardEnabled,
             referralRewardAmount: settings.referralRewardAmount,
         },
@@ -138,12 +144,6 @@ const requestWithdrawal = asyncHandler(async (req: Request, res: Response) => {
 
     const dealership = await resolveCustomerDealership(dbUser);
     const organizationId = dealership.organizationId || dbUser.organizationId || req.orgId;
-    if (!(await cashWithdrawalsAllowed(organizationId?.toString()))) {
-        return res.status(403).json(new ApiResponse(403, {
-            cashWithdrawalsEnabled: false,
-            existingBalancePreserved: true,
-        }, 'New cash withdrawals are turned off. Existing balances and already-submitted requests stay available for staff to settle.'));
-    }
     if (!organizationId) {
         return res.status(400).json(new ApiResponse(400, null, 'No organization context for this withdrawal'));
     }

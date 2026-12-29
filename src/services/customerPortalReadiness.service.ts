@@ -31,7 +31,7 @@ export function customerPortalSections(): PortalSectionReadiness[] {
       id: 'refer',
       path: '/customer/refer',
       ready: true,
-      summary: 'Referral tracking stays available. Cash rewards and withdrawals stay off until an admin configures them.',
+      summary: 'Referral tracking stays available. New automatic cash rewards stay off. Existing balances can still be withdrawn for staff review.',
     },
     {
       id: 'network',

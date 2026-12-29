@@ -86,16 +86,17 @@ describe('Withdrawal Security & Audit Integration Tests', () => {
             .post('/api/customer/wallet/withdraw')
             .set('Authorization', `Bearer ${customerToken}`)
             .send({ amount: 100, methodType: 'venmo', methodDetails: '@user' })
-            .expect(403);
+            .expect(201);
 
-        // New cash withdrawals stay off; existing balances are preserved.
+        // Second withdrawal attempt: $150 (Total pending would be 250, but balance is only 200)
         const res = await request(app)
             .post('/api/customer/wallet/withdraw')
             .set('Authorization', `Bearer ${customerToken}`)
             .send({ amount: 150, methodType: 'venmo', methodDetails: '@user' })
-            .expect(403);
+            .expect(400);
 
-        expect(res.body.data.cashWithdrawalsEnabled).toBe(false);
+        expect(res.body.message).toMatch(/Insufficient available balance/);
+        expect(res.body.message).toMatch(/\$100\.00 in pending withdrawals/);
     });
 
     /**

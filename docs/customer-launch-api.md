@@ -11,7 +11,7 @@ Until a dealership admin configures otherwise:
 | Rule | Default |
 | --- | --- |
 | Automatic cash referral payouts | off |
-| New cash withdrawals | off |
+| Withdrawal of an existing cash balance | on, staff-reviewed as before |
 | Uncapped member pricing on vehicles and parts | off |
 | Dealer-funded perks | inactive |
 | Counter offer text and terms | blank |
@@ -160,23 +160,16 @@ Existing:
   "launch": {
     "referralTrackingEnabled": true,
     "automaticCashReferralPayouts": false,
-    "cashWithdrawalsEnabled": false,
+    "cashWithdrawalsEnabled": true,
     "referralRewardEnabled": false,
     "referralRewardAmount": null
   }
 }
 ```
 
-`POST /api/customer/wallet/withdraw` returns **403** while cash withdrawals are off:
+**Flag meaning change:** `launch.cashWithdrawalsEnabled` is no longer the dealership admin switch alone. It is `true` when this customer has an available existing cash balance (`walletBalance` minus pending withdrawals) or when an admin has turned cash withdrawals on. Frontend clients that hide the withdraw button from this flag should show it for customers who already earned cash. Admin `GET/PATCH /api/crm/loyalty/settings.cashWithdrawalsEnabled` still defaults to `false` and does not start new automatic cash rewards.
 
-```json
-{
-  "cashWithdrawalsEnabled": false,
-  "existingBalancePreserved": true
-}
-```
-
-Message: `New cash withdrawals are turned off. Existing balances and already-submitted requests stay available for staff to settle.`
+`POST /api/customer/wallet/withdraw` keeps the previous staff-reviewed request flow for an existing balance. It still returns `201` with a `pending` withdrawal. Insufficient available balance still returns `400`. New automatic cash rewards remain blocked.
 
 Referral linking still records the relationship. `POST /link-referral` now stores `organizationId`.
 
@@ -217,6 +210,8 @@ CRM admin only. Base: `/api/crm/loyalty`.
 ```
 
 `memberPricingMaxShareOfMargin` and `referralRewardMaxShareOfMargin` are fractions from `0` to `1`. Enabling member pricing without a cap is rejected. Enabling a referral reward without an admin-entered amount and a cap is rejected. Automatic cash payouts cannot turn on until the referral reward is configured.
+
+Admin `cashWithdrawalsEnabled` still defaults to `false`. That setting does not block a customer from requesting withdrawal of cash they already earned. The customer wallet flag is documented above.
 
 ### Perks
 
@@ -330,6 +325,7 @@ Concern and call conversations store `metadata.organizationId`. CRM concern list
 ## Existing users
 
 - Wallet balances stay.
+- Customers who already earned a cash balance can still request withdrawal of that balance. Staff review stays the same.
 - Pending withdrawals stay pending and can still be approved or rejected in the existing admin payout tools.
 - Point history stays.
 - Hardcoded automatic `$100` referral credits stop, including credits that previously fired from shipping/load payments.

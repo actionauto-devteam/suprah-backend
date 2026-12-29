@@ -12,7 +12,7 @@ import { firstNameOf, isEnumerableMemberId } from '../../src/services/memberVeri
 import { SUPPORT_FALLBACK_EMAIL, UNLINKED_SUPPORT_MESSAGE, supportRoutingPayload } from '../../src/services/customerDealership.service';
 
 describe('loyalty launch defaults', () => {
-  it('keeps dealer-funded cash, withdrawals, and member pricing off with no invented amounts', () => {
+  it('keeps dealer-funded cash rewards and member pricing off with no invented amounts', () => {
     expect(LAUNCH_DEFAULTS.automaticCashReferralPayouts).toBe(false);
     expect(LAUNCH_DEFAULTS.cashWithdrawalsEnabled).toBe(false);
     expect(LAUNCH_DEFAULTS.memberPricingEnabled).toBe(false);

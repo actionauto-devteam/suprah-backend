@@ -237,7 +237,8 @@ export const getLoyaltyImpact = asyncHandler(async (req: Request, res: Response)
     notes: [
       'Existing wallet balances are kept.',
       'Already-submitted withdrawal requests stay pending so staff can settle them.',
-      'New cash withdrawals and automatic cash referral payouts stay off until an admin turns them on.',
+      'Customers with an existing cash balance can still request a staff-reviewed withdrawal of that balance.',
+      'Automatic cash referral payouts stay off until an admin turns them on.',
       'Uncapped member pricing on vehicles and parts is off until an admin enables it with caps.',
       'Shipping or load payments previously could trigger the hardcoded $100 referral credit; those automatic payouts stop.',
     ],

@@ -1,4 +1,4 @@
-import { cashWithdrawalsAllowed, getLaunchSettings } from '../../src/services/loyaltyLaunch.service';
+import { cashWithdrawalsAllowed, customerMayWithdrawExistingBalance, getLaunchSettings } from '../../src/services/loyaltyLaunch.service';
 
 jest.mock('../../src/models/LoyaltyLaunchSettings.model', () => ({
   __esModule: true,
@@ -8,10 +8,16 @@ jest.mock('../../src/models/LoyaltyLaunchSettings.model', () => ({
 }));
 
 describe('wallet launch withdrawals', () => {
-  it('keeps new cash withdrawals off when the dealership has not configured them', async () => {
+  it('keeps the admin cash-withdrawal switch and automatic payouts off by default', async () => {
     await expect(cashWithdrawalsAllowed('64b0f0c2a1b2c3d4e5f60001')).resolves.toBe(false);
     const settings = await getLaunchSettings('64b0f0c2a1b2c3d4e5f60001');
     expect(settings.cashWithdrawalsEnabled).toBe(false);
     expect(settings.automaticCashReferralPayouts).toBe(false);
+  });
+
+  it('lets a customer withdraw an existing available cash balance', () => {
+    expect(customerMayWithdrawExistingBalance(200, false)).toBe(true);
+    expect(customerMayWithdrawExistingBalance(0, false)).toBe(false);
+    expect(customerMayWithdrawExistingBalance(0, true)).toBe(true);
   });
 });

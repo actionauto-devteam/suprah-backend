@@ -313,3 +313,12 @@ export async function cashWithdrawalsAllowed(organizationId?: string | null): Pr
   const settings = await getLaunchSettings(organizationId);
   return settings.cashWithdrawalsEnabled === true;
 }
+
+/**
+ * Customer-facing withdraw flag. Admin `cashWithdrawalsEnabled` still defaults
+ * off for new cash programs. A customer who already has an available cash
+ * balance may still request a staff-reviewed withdrawal of that balance.
+ */
+export function customerMayWithdrawExistingBalance(availableBalance: number, adminCashWithdrawalsEnabled = false): boolean {
+  return availableBalance > 0 || adminCashWithdrawalsEnabled === true;
+}
