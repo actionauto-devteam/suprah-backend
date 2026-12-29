@@ -103,41 +103,10 @@ jobs:
           username: ${{ secrets.VPS_SSH_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 10m
-          envs: DEMO_REVIEWER_PROVISION,DEMO_REVIEWER_STAFF_EMAIL,DEMO_REVIEWER_STAFF_PASSWORD_HASH,DEMO_REVIEWER_DRIVER_EMAIL,DEMO_REVIEWER_DRIVER_PASSWORD_HASH,DEMO_REVIEWER_RESET_PASSWORDS
           script: |
             set -e
 
             cd /opt/actionauto/deploy
-
-            # Reviewer demo secrets come from GitHub Actions, never from the
-            # immutable /opt/actionauto/.env. Missing secrets write an empty
-            # file so a normal deploy stays a no-op for provisioning.
-            if ! python3 - <<'PY'
-            import os
-            keys = [
-                "DEMO_REVIEWER_PROVISION",
-                "DEMO_REVIEWER_STAFF_EMAIL",
-                "DEMO_REVIEWER_STAFF_PASSWORD_HASH",
-                "DEMO_REVIEWER_DRIVER_EMAIL",
-                "DEMO_REVIEWER_DRIVER_PASSWORD_HASH",
-                "DEMO_REVIEWER_RESET_PASSWORDS",
-            ]
-            path = "/opt/actionauto/deploy/reviewer-demo.env"
-            lines = []
-            for key in keys:
-                value = os.environ.get(key, "")
-                if value:
-                    lines.append(f"{key}={value}")
-            with open(path, "w", encoding="utf-8") as handle:
-                # Compose treats $ as interpolation. Escape so bcrypt hashes survive.
-                escaped = [line.replace("$", "$$") for line in lines]
-                handle.write("\n".join(escaped) + ("\n" if escaped else ""))
-            print("reviewer demo env file updated" if lines else "reviewer demo secrets absent; provisioning stays off")
-            PY
-            then
-              : > /opt/actionauto/deploy/reviewer-demo.env
-              echo "reviewer demo env writer unavailable; provisioning stays off"
-            fi
 
             # Free disk space BEFORE pulling — the old prune-after-deploy-only order meant
             # a disk that was already full from a prior deploy's leftovers had no chance to

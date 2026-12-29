@@ -148,10 +148,31 @@ export async function suppressExternalSideEffects(organizationId: unknown): Prom
   return isDemoWorkspaceOrg(organizationId);
 }
 
+export async function demoStaffResetEmail(): Promise<string | null> {
+  if (mongoose.connection.readyState !== 1) return null;
+  const org = await Organization.findOne({ isDemoWorkspace: true, slug: DEMO_WORKSPACE_SLUG })
+    .select('metadata')
+    .lean();
+  const email = String((org as any)?.metadata?.demoStaffEmail ?? '').trim().toLowerCase();
+  return email || null;
+}
+
+export async function isAllowedDemoPasswordReset(to: unknown): Promise<boolean> {
+  const email = String(to ?? '').trim().toLowerCase();
+  const allowed = await demoStaffResetEmail();
+  if (!email || !allowed || email !== allowed) return false;
+  const user = await User.findOne({ email }).select('organizationId').lean();
+  return Boolean(user) && (await isDemoWorkspaceOrg((user as any).organizationId));
+}
+
 export async function suppressOutboundEmail(options: {
   organizationId?: string;
   to?: string;
+  purpose?: string;
 }): Promise<boolean> {
+  if (options.purpose === 'demo_password_reset' && (await isAllowedDemoPasswordReset(options.to))) {
+    return false;
+  }
   if (options.organizationId && (await isDemoWorkspaceOrg(options.organizationId))) return true;
   const recipients = String(options.to ?? '')
     .split(',')
@@ -176,7 +197,9 @@ export async function isProtectedDemoLogin(userId: unknown): Promise<boolean> {
   const user = await User.findById(id).select('email organizationId').lean();
   if (!user) return false;
   const email = String((user as any).email ?? '').toLowerCase();
-  if (!(PROTECTED_DEMO_LOGIN_EMAILS as readonly string[]).includes(email)) return false;
+  const configured = await demoStaffResetEmail();
+  const protectedEmail = (PROTECTED_DEMO_LOGIN_EMAILS as readonly string[]).includes(email) || email === configured;
+  if (!protectedEmail) return false;
   return isDemoWorkspaceOrg((user as any).organizationId);
 }
 

@@ -41,6 +41,11 @@ export const createOrganization = asyncHandler(async (req: Request, res: Respons
         throw new ApiError(401, 'Unauthorized');
     }
 
+    const { isDemoWorkspaceOrg } = await import('../services/demoWorkspace.service');
+    if (await isDemoWorkspaceOrg(user.organizationId)) {
+        throw new ApiError(403, 'This demo dealership cannot create another organization.');
+    }
+
     const existingOrg = await Organization.findOne({ slug });
     if (existingOrg) {
         res.status(400).json({

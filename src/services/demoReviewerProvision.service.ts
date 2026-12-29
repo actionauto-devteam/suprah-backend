@@ -21,7 +21,6 @@ import {
 import { invalidateActiveOrganizations } from './activeOrganizations.service';
 
 const STAFF_EMAIL_DEFAULT = 'store-reviewer@example.com';
-const DRIVER_EMAIL_DEFAULT = 'driver-reviewer@example.com';
 const TEAMMATE_EMAIL = 'teammate@example.com';
 const OWNER_EMAIL = 'demo-owner@example.com';
 const CRM_STAFF_USERNAME = 'REVIEWERDEMO';
@@ -36,39 +35,16 @@ export interface DemoReviewerProvisionResult {
   createdOrg?: boolean;
 }
 
-function envFlag(name: string): boolean {
-  return String(process.env[name] ?? '').trim().toLowerCase() === 'true';
+function unusablePassword(): string {
+  return crypto.randomBytes(32).toString('base64url');
 }
 
-function requiredPassword(name: string): string | null {
-  const value = String(process.env[name] ?? '');
-  if (!value) return null;
-  if (value.length < 12) {
-    throw new Error(`${name} must be at least 12 characters.`);
-  }
-  return value;
+function normalizeEmail(value: unknown): string {
+  return String(value ?? '').trim().toLowerCase();
 }
 
-function passwordHash(name: string): string | null {
-  const value = String(process.env[name] ?? '').trim();
-  if (!value) return null;
-  if (!/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(value)) {
-    throw new Error(`${name} must be a bcrypt hash.`);
-  }
-  return value;
-}
-
-async function applyStoredPassword(model: { updateOne: Function }, id: unknown, hash: string | null): Promise<void> {
-  if (!hash) return;
-  await model.updateOne({ _id: id }, { $set: { password: hash } });
-}
-
-function staffEmail(): string {
-  return String(process.env.DEMO_REVIEWER_STAFF_EMAIL || STAFF_EMAIL_DEFAULT).trim().toLowerCase();
-}
-
-function driverEmail(): string {
-  return String(process.env.DEMO_REVIEWER_DRIVER_EMAIL || DRIVER_EMAIL_DEFAULT).trim().toLowerCase();
+function staffEmail(requested?: string): string {
+  return normalizeEmail(requested || STAFF_EMAIL_DEFAULT);
 }
 
 async function refuseIfEmailTakenByRealAccount(email: string, orgId: mongoose.Types.ObjectId): Promise<void> {
@@ -122,9 +98,6 @@ async function ensureUser(opts: {
     isActive: true,
     isApproved: true,
   };
-  if (opts.password && envFlag('DEMO_REVIEWER_RESET_PASSWORDS')) {
-    user.password = opts.password;
-  }
   Object.assign(user, updates);
   await user.save();
   return user;
@@ -163,9 +136,6 @@ async function ensureCrmUser(opts: {
   crm.role = opts.role;
   crm.department = opts.department;
   crm.isActive = true;
-  if (opts.password && envFlag('DEMO_REVIEWER_RESET_PASSWORDS')) {
-    crm.password = opts.password;
-  }
   await crm.save();
   return crm;
 }
@@ -320,25 +290,17 @@ async function seedSampleData(org: any, staff: any, staffCrm: any, teammateCrm: 
 
 /**
  * Idempotent production provisioner for the isolated reviewer dealership.
- * Runs only when DEMO_REVIEWER_PROVISION=true. Passwords come from env and
- * are never logged. Existing real organizations are never modified.
+ * Creates or refreshes the isolated reviewer dealership. The staff account
+ * starts with an unusable password. Existing real organizations are never modified.
  */
-export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProvisionResult> {
-  if (!envFlag('DEMO_REVIEWER_PROVISION')) {
-    return { skipped: true, reason: 'DEMO_REVIEWER_PROVISION is not true' };
+export async function provisionDemoReviewerWorkspace(input: {
+  staffEmail?: string;
+  driverEmail?: string;
+} = {}): Promise<DemoReviewerProvisionResult> {
+  const requestedStaffEmail = staffEmail(input.staffEmail);
+  if (!requestedStaffEmail || !requestedStaffEmail.includes('@')) {
+    throw new Error('A demo staff email is required.');
   }
-
-  const staffPassword = requiredPassword('DEMO_REVIEWER_STAFF_PASSWORD');
-  const staffPasswordHash = passwordHash('DEMO_REVIEWER_STAFF_PASSWORD_HASH');
-  if (!staffPassword && !staffPasswordHash) {
-    logger.error('[demo-reviewer] DEMO_REVIEWER_PROVISION=true but no staff password or hash is set. Skipping.');
-    return { skipped: true, reason: 'missing staff password' };
-  }
-
-  const driverPassword = process.env.DEMO_REVIEWER_DRIVER_PASSWORD
-    ? requiredPassword('DEMO_REVIEWER_DRIVER_PASSWORD')
-    : null;
-  const driverPasswordHash = passwordHash('DEMO_REVIEWER_DRIVER_PASSWORD_HASH');
 
   let org = await Organization.findOne({ slug: DEMO_WORKSPACE_SLUG });
   let createdOrg = false;
@@ -355,6 +317,7 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
       metadata: {
         physicalMailingAddress: '100 Sample Street, Salt Lake City, UT 84101',
         demoWorkspace: true,
+        demoStaffEmail: requestedStaffEmail,
       },
       subscription: {
         tier: 'suprah_premium_ultra',
@@ -367,9 +330,14 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
     });
     createdOrg = true;
   } else {
+    const storedEmail = normalizeEmail((org.metadata as any)?.demoStaffEmail);
+    if (storedEmail && storedEmail !== requestedStaffEmail) {
+      throw new Error('Refusing to provision: the demo staff email is already set to a different address.');
+    }
     org.isDemoWorkspace = true;
     org.status = 'active';
     org.suprahPay = { ...(org.suprahPay || {}), enabled: false };
+    org.metadata = { ...(org.metadata || {}), demoWorkspace: true, demoStaffEmail: requestedStaffEmail };
     await org.save();
   }
 
@@ -392,26 +360,23 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
   });
 
   const staff = await ensureUser({
-    email: staffEmail(),
-    password: staffPassword || crypto.randomBytes(24).toString('base64url'),
+    email: requestedStaffEmail,
+    password: unusablePassword(),
     name: 'Store Reviewer',
     role: 'admin',
     organizationId: orgId,
     organizationRole: 'admin',
     phone: '+18015550100',
   });
-  if (staffPasswordHash) {
-    await applyStoredPassword(User, staff._id, staffPasswordHash);
-  }
 
   org.ownerId = owner._id;
   org.members = [owner._id, staff._id];
   await org.save();
 
   const staffCrm = await ensureCrmUser({
-    email: staffEmail(),
+    email: requestedStaffEmail,
     username: CRM_STAFF_USERNAME,
-    password: staffPassword || crypto.randomBytes(24).toString('base64url'),
+    password: unusablePassword(),
     fullName: 'Store Reviewer',
     role: 'admin',
     organizationId: orgId,
@@ -420,11 +385,7 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
   staffCrm.monitoringModeOverride = 'always';
   staffCrm.locationRequiredOverride = 'required';
   await staffCrm.save();
-  if (staffPasswordHash) {
-    await applyStoredPassword(CrmUser, staffCrm._id, staffPasswordHash);
-  }
-
-  const teammatePassword = crypto.randomBytes(24).toString('base64url');
+  const teammatePassword = unusablePassword();
   const teammateCrm = await ensureCrmUser({
     email: TEAMMATE_EMAIL,
     username: CRM_TEAMMATE_USERNAME,
@@ -445,19 +406,17 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
   });
 
   let driver: any = null;
-  if (driverPassword || driverPasswordHash) {
+  const requestedDriverEmail = normalizeEmail(input.driverEmail);
+  if (requestedDriverEmail) {
     driver = await ensureUser({
-      email: driverEmail(),
-      password: driverPassword || crypto.randomBytes(24).toString('base64url'),
+      email: requestedDriverEmail,
+      password: unusablePassword(),
       name: 'Demo Driver',
       role: 'driver',
       organizationId: orgId,
       organizationRole: 'driver',
       phone: '+18015550110',
     });
-    if (driverPasswordHash) {
-      await applyStoredPassword(User, driver._id, driverPasswordHash);
-    }
   }
 
   await seedSampleData(org, staff, staffCrm, teammateCrm, driver);
@@ -468,9 +427,9 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
     {
       orgId: String(orgId),
       slug: DEMO_WORKSPACE_SLUG,
-      staffEmail: staffEmail(),
+      staffEmail: requestedStaffEmail,
       staffCrmUsername: CRM_STAFF_USERNAME,
-      driverEmail: driver ? driverEmail() : null,
+      driverEmail: driver ? requestedDriverEmail : null,
       createdOrg,
     },
     '[demo-reviewer] Isolated reviewer workspace is ready',
@@ -479,20 +438,25 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
   return {
     skipped: false,
     orgId: String(orgId),
-    staffEmail: staffEmail(),
-    driverEmail: driver ? driverEmail() : null,
+    staffEmail: requestedStaffEmail,
+    driverEmail: driver ? requestedDriverEmail : null,
     createdOrg,
   };
 }
 
-export async function provisionDemoReviewerWorkspaceOnStartup(): Promise<void> {
-  if (process.env.NODE_ENV === 'test') return;
-  try {
-    await provisionDemoReviewerWorkspace();
-  } catch (err) {
-    logger.error(
-      { reason: err instanceof Error ? err.message : 'error' },
-      '[demo-reviewer] Provisioning failed; real dealerships were not changed',
-    );
-  }
+/** Copies a password only between the demo staff User and its linked CRM login. */
+export async function syncDemoReviewerPassword(email: unknown, newPassword: string): Promise<void> {
+  const normalized = normalizeEmail(email);
+  const { isAllowedDemoPasswordReset } = await import('./demoWorkspace.service');
+  if (!(await isAllowedDemoPasswordReset(normalized))) return;
+  const [user, crm] = await Promise.all([
+    User.findOne({ email: normalized }).select('+password organizationId'),
+    CrmUser.findOne({ email: normalized }).select('+password organizationId'),
+  ]);
+  if (!user || !crm) return;
+  if (String(user.organizationId) !== String(crm.organizationId)) return;
+  user.password = newPassword;
+  crm.password = newPassword;
+  await user.save();
+  await crm.save();
 }

@@ -1,46 +1,28 @@
 # Isolated reviewer demo workspace
 
-Apple and Google Play reviewers need a login that cannot see a real dealership.
-This backend can provision one isolated fictional dealership on boot.
-
-## Existing paths that are not enough
-
-- Public dealership signup is closed. New dealerships need a super-admin setup link.
-- `POST /api/organizations` can create an org, but it moves the signed-in owner onto that org and does not isolate marketplace, load boards, Radar, or the shared driver pool.
-- A leftover reviewer account that was removed from a real dealership lands on `/org-selection` and can offer to create a first dealership. That self-created org cannot open the previous dealership's CRM customers or leads, because those reads stay on `organizationId`. It is still not a safe reviewer shortcut: the new org is a normal dealership, so Shop, Radar, the driver directory, and outbound SMS/email/payments still reach real production data. Use a fresh reviewer email. Do not reuse the deactivated account.
-- Demo Lab adds fictional leads inside an existing dealership. It does not create a separate tenant.
-- `demo-seed-permanent.ts` refuses anything except a local database and contains a committed sample password.
+Do not edit `/opt/actionauto/.env`. Activation does not use deploy secrets.
 
 ## Activate
 
-Do not edit `/opt/actionauto/.env`. That file is immutable. Set these GitHub Actions secrets on `actionauto-devteam/suprah-backend`, then deploy `main`:
+1. Deploy this backend.
+2. Sign in as a super admin.
+3. Call `POST /api/admin/demo-reviewer/provision` with:
 
-- `DEMO_REVIEWER_PROVISION` = `true`
-- `DEMO_REVIEWER_STAFF_EMAIL` = `store-reviewer@example.com` (optional; this is the default)
-- `DEMO_REVIEWER_STAFF_PASSWORD_HASH` = bcrypt hash of the reviewer password
-- optional `DEMO_REVIEWER_DRIVER_PASSWORD_HASH` to also create the driver login
-- optional `DEMO_REVIEWER_DRIVER_EMAIL` = `driver-reviewer@example.com`
-
-Produce a hash without putting the password in shell history files you commit:
-
-```
-node -e "console.log(require('bcryptjs').hashSync(process.argv[1], 12))" 'choose-a-password'
+```json
+{ "staffEmail": "jason+demo@suprahai.com" }
 ```
 
-The deploy workflow writes those secrets into `deploy/reviewer-demo.env` and mounts that file into `actionauto-api`. If the secrets are absent, the file is empty and provisioning stays off. A normal deploy is unchanged.
+The call is idempotent. It creates one fictional dealership and a locked staff account. It never changes a real dealership. If that email already belongs to another account, it refuses.
 
-Staff sign in on the main app with `store-reviewer@example.com` and the password that matches the hash. That same login opens CRM, including TimeProof, because the CRM account is linked by email. `REVIEWERDEMO` is the CRM employee id if a screen asks for one; it uses the same password.
+4. Open `https://www.suprah-app.com/forgot-password`.
+5. Enter the same demo email. Only that address receives the reset email. Every other demo outbound message stays suppressed.
+6. Open `https://www.suprah-app.com/reset-password`, enter the code, and set the password from the password manager.
+7. Sign in at `https://www.suprah-app.com/sign-in` with that email and password.
 
-The reviewer is a dealership admin, not the owner, so Request account deletion works. The shared login is kept for the next reviewer.
+The main login also opens CRM, including `/crm/supra-leo` and the seeded chat with the fictional teammate. If a CRM screen asks for an employee id, use `REVIEWERDEMO` and the same password.
 
-## What reviewers get
+A later provision call does not overwrite a password that was already set.
 
-- Dealership `Suprah Reviewer Demo` (`suprah-reviewer-demo`)
-- Sample leads, inventory, a team feed post, and location-sharing / TimeProof settings on Lot Tech (`mobileMonitoringMode: always`)
-- Optional pre-approved demo driver and sample load `DEMO-LOAD-1`
+## Reviewer limits
 
-## Isolation
-
-The demo dealership is flagged `isDemoWorkspace`. Its cars, loads, drivers, and Radar rows stay out of real users' views. Demo accounts cannot see real marketplace cars, real board loads, real Radar dealers, or unassigned garage customers. Outbound email, SMS, calls, SuprahPay, payouts, and sales-rep / SupraSpace webhooks are suppressed for this workspace.
-
-Sample contacts use `example.com` and `555-01xx` numbers.
+The demo staff account is a dealership admin, not a platform super admin. It cannot create another organization or invite real email addresses.

@@ -43,6 +43,25 @@ router.use(requireSuperAdmin);
 
 router.get("/organizations", adminController.getAllOrganizations);
 
+router.post("/demo-reviewer/provision", async (req, res, next) => {
+  try {
+    const staffEmail = String(req.body?.staffEmail ?? "").trim().toLowerCase();
+    const driverEmail = String(req.body?.driverEmail ?? "").trim().toLowerCase();
+    if (!staffEmail) {
+      res.status(400).json({ success: false, message: "staffEmail is required" });
+      return;
+    }
+    const { provisionDemoReviewerWorkspace } = await import("../services/demoReviewerProvision.service");
+    const result = await provisionDemoReviewerWorkspace({
+      staffEmail,
+      driverEmail: driverEmail || undefined,
+    });
+    res.status(200).json({ success: true, data: result });
+  } catch (err) {
+    next(err);
+  }
+});
+
 // SuprahPay (2026-11-21): Suprah's fee (percentage and fixed amount), the largest payment, and the switch per dealership.
 router.get("/suprahpay/settings", getPlatformSettingsForAdmin);
 // The day plan limits start (2026-11-27, Phase 2a); unset = limits off.

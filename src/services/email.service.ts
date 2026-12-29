@@ -29,6 +29,7 @@ interface EmailOptions {
     icalEvent?: any;
     organizationId?: string;
     headers?: Record<string, string>;
+    purpose?: string;
 }
 
 export interface CampaignEmailInput {
@@ -250,7 +251,7 @@ class EmailService {
         }
 
         const { suppressOutboundEmail } = await import('./demoWorkspace.service');
-        if (await suppressOutboundEmail({ organizationId: options.organizationId, to: options.to })) {
+        if (await suppressOutboundEmail({ organizationId: options.organizationId, to: options.to, purpose: options.purpose })) {
             logger.info({ organizationId: options.organizationId, to: recipientsForLog(options.to) }, '[EmailService] Suppressed outbound email for demo workspace');
             return;
         }
@@ -1544,6 +1545,7 @@ Unsubscribe from automated emails: ${unsubscribeUrl}
             text: `Hi ${fullName},\n\nYour CRM password reset code is: ${otp}\n\nThis code expires in 15 minutes.\n\nIf you did not request this, ignore this email.\n\n— ${dealerName} CRM`,
             html,
             organizationId,
+            purpose: 'demo_password_reset',
         });
     }
 }

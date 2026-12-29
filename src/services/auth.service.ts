@@ -602,6 +602,8 @@ class AuthService {
         const resetDealerName = await this.resolveDealerName(user.organizationId);
         await emailService.sendEmail({
             to: user.email,
+            organizationId: user.organizationId ? String(user.organizationId) : undefined,
+            purpose: 'demo_password_reset',
             subject: `Reset Your ${resetDealerName} Password`,
             ...codeEmail({
                 brandName: resetDealerName,
@@ -629,6 +631,9 @@ class AuthService {
         user.otpCode = undefined;
         user.otpExpiresAt = undefined;
         await user.save();
+
+        const { syncDemoReviewerPassword } = await import('./demoReviewerProvision.service');
+        await syncDemoReviewerPassword(user.email, newPassword);
 
         return { user: this.sanitizeUser(user), message: 'Password reset successfully' };
     }

@@ -17,6 +17,7 @@ jest.mock('../../src/models/Organization.model', () => ({
   __esModule: true,
   default: {
     find: jest.fn(),
+    findOne: jest.fn(),
   },
 }));
 
@@ -131,5 +132,24 @@ describe('Demo workspace isolation', () => {
       select: () => ({ lean: async () => ({ organizationId: REAL_ORG }) }),
     });
     await expect(suppressOutboundEmail({ organizationId: REAL_ORG, to: 'owner@real-dealer.test' })).resolves.toBe(false);
+  });
+
+  it('allows only the configured demo staff reset email', async () => {
+    (Organization.findOne as jest.Mock).mockReturnValue({
+      select: () => ({ lean: async () => ({ metadata: { demoStaffEmail: 'jason+demo@suprahai.com' } }) }),
+    });
+    (User.findOne as jest.Mock).mockReturnValue({
+      select: () => ({ lean: async () => ({ organizationId: DEMO_ORG }) }),
+    });
+    await expect(suppressOutboundEmail({
+      organizationId: DEMO_ORG,
+      to: 'jason+demo@suprahai.com',
+      purpose: 'demo_password_reset',
+    })).resolves.toBe(false);
+    await expect(suppressOutboundEmail({
+      organizationId: DEMO_ORG,
+      to: 'someone-else@suprahai.com',
+      purpose: 'demo_password_reset',
+    })).resolves.toBe(true);
   });
 });
