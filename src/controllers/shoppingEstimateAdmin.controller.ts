@@ -18,9 +18,12 @@ import {
 import { confirmMileage, getOrCreateProfile } from '../services/shopping/profile';
 import { mileageConfirmationFresh } from '../services/shopping/mileage';
 import { recordStaffValuation, reviewHeldValuation } from '../services/shopping/valuation';
-import { TradeValuation } from '../models/TradeValuation.model';
 import { ShoppingValuationAudit } from '../models/ShoppingValuationAudit.model';
-import { listShoppingInterests } from '../services/shopping/interest';
+import {
+  listHeldValuationsForStaff,
+  listShoppingInterestsForStaff,
+  listStaffShoppingCustomers,
+} from '../services/shopping/staffLists';
 import User from '../models/User.model';
 import { writeShoppingAudit } from '../services/shopping/audit';
 
@@ -160,25 +163,21 @@ export const postStaffMileageCorrection = asyncHandler(async (req: Request, res:
 
 export const getHeldValuations = asyncHandler(async (req: Request, res: Response) => {
   const { organizationId } = requireStaffOrg(req);
-  const rows = await TradeValuation.find({ organizationId, status: 'held' }).sort({ createdAt: -1 }).lean();
-  res.json(
-    new ApiResponse(
-      200,
-      rows.map((row) => ({
-        id: String(row._id),
-        userId: String(row.userId),
-        ownedVehicleId: String(row.ownedVehicleId),
-        source: row.source,
-        grade: row.grade,
-        value: row.value,
-        asOf: row.asOf,
-        mileageBasis: row.mileageBasis,
-        holdReason: row.holdReason,
-        lookupId: row.lookupId,
-      })),
-      'Held valuations',
-    ),
-  );
+  res.json(new ApiResponse(200, await listHeldValuationsForStaff(organizationId), 'Held valuations'));
+});
+
+export const getStaffShoppingCustomers = asyncHandler(async (req: Request, res: Response) => {
+  const { organizationId } = requireStaffOrg(req);
+  const settings = await loadSettings(organizationId);
+  const result = await listStaffShoppingCustomers({
+    organizationId,
+    settings,
+    scope: req.query.scope,
+    q: req.query.q,
+    page: req.query.page,
+    limit: req.query.limit,
+  });
+  res.json(new ApiResponse(200, result, 'Shopping customers'));
 });
 
 export const postReviewHeldValuation = asyncHandler(async (req: Request, res: Response) => {
@@ -228,5 +227,5 @@ export const getShoppingAudit = asyncHandler(async (req: Request, res: Response)
 
 export const getStaffInterests = asyncHandler(async (req: Request, res: Response) => {
   const { organizationId } = requireStaffOrg(req);
-  res.json(new ApiResponse(200, await listShoppingInterests(organizationId), 'Shopping interests'));
+  res.json(new ApiResponse(200, await listShoppingInterestsForStaff(organizationId), 'Shopping interests'));
 });

@@ -7,6 +7,7 @@ import {
   getHeldValuations,
   getShoppingAudit,
   getStaffInterests,
+  getStaffShoppingCustomers,
   getValuationKeys,
   postEnableFeature,
   postReviewHeldValuation,
@@ -25,6 +26,7 @@ router.get('/settings', getAdminSettings);
 router.put('/settings', putAdminSettings);
 router.post('/settings/enabled', postEnableFeature);
 router.post('/valuations', postStaffValuation);
+router.get('/customers', getStaffShoppingCustomers);
 router.post('/customers/:userId/mileage', postStaffMileageCorrection);
 router.get('/valuations/held', getHeldValuations);
 router.post('/valuations/:valuationId/review', postReviewHeldValuation);

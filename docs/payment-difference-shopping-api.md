@@ -275,8 +275,72 @@ A key cannot be created until `assistantValuationSource` is set.
 
 ### Staff visibility
 
-`GET /audit`  
-`GET /interests` — includes payment-difference context for each interest
+`GET /audit`
+
+#### `GET /customers?scope=needs_valuation|all&q=&page=&limit=`
+
+Staff only. Returns customers in the staff member's own organization who have a shopping profile. Users with a missing `organizationId` are never included. `scope` defaults to `needs_valuation`, which keeps `valuation_pending` and `valuation_held`. `scope=all` returns every shopping-profile customer in the org.
+
+```json
+{
+  "success": true,
+  "data": {
+    "customers": [
+      {
+        "userId": "…",
+        "name": "Alex Buyer",
+        "email": "alex@example.com",
+        "state": "valuation_pending",
+        "tradeVehicle": {
+          "ownedVehicleId": "…",
+          "year": "2019",
+          "make": "Honda",
+          "model": "Civic",
+          "trim": "LX",
+          "vin": "1HG…"
+        },
+        "mileage": { "miles": 41880, "confirmedAt": "2026-12-29T03:00:00.000Z" },
+        "valuation": null,
+        "reason": "new",
+        "requestedAt": "2026-12-29T03:01:00.000Z"
+      }
+    ],
+    "total": 1,
+    "pagination": { "page": 1, "limit": 25, "total": 1, "totalPages": 1 }
+  }
+}
+```
+
+`reason` is `new`, `expired`, `mileage_changed`, `held`, `rejected`, or `null`.
+
+#### Held and interest lists
+
+`GET /valuations/held` and `GET /interests` keep their existing fields and add:
+
+```json
+"customer": { "userId": "…", "name": "Alex Buyer", "email": "alex@example.com" },
+"tradeVehicle": {
+  "ownedVehicleId": "…",
+  "year": "2019",
+  "make": "Honda",
+  "model": "Civic",
+  "trim": "LX",
+  "vin": "1HG…"
+}
+```
+
+Held items also include `previousValue` (`number | null`). Interest items also include:
+
+```json
+"listing": {
+  "vehicleId": "…",
+  "year": 2022,
+  "make": "Toyota",
+  "model": "RAV4",
+  "trim": "XLE",
+  "stockNumber": "L1234"
+}
+```
 
 ## Valuation assistant endpoints
 

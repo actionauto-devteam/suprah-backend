@@ -4,6 +4,9 @@ const mockListInventory = jest.fn();
 const mockListJobs = jest.fn();
 const mockSubmitJob = jest.fn();
 const mockAuthValuationKey = jest.fn();
+const mockListStaffCustomers = jest.fn();
+const mockListHeld = jest.fn();
+const mockListInterests = jest.fn();
 
 jest.mock('../../src/middleware/auth.middleware', () => ({
   __esModule: true,
@@ -69,6 +72,12 @@ jest.mock('../../src/services/shopping/valuation', () => ({
   reviewHeldValuation: jest.fn(),
 }));
 
+jest.mock('../../src/services/shopping/staffLists', () => ({
+  listStaffShoppingCustomers: (...args: unknown[]) => mockListStaffCustomers(...args),
+  listHeldValuationsForStaff: (...args: unknown[]) => mockListHeld(...args),
+  listShoppingInterestsForStaff: (...args: unknown[]) => mockListInterests(...args),
+}));
+
 jest.mock('../../src/services/shopping/apiKey', () => ({
   authenticateShoppingValuationApiKey: (...args: unknown[]) => mockAuthValuationKey(...args),
   createShoppingValuationApiKey: jest.fn(),
@@ -122,6 +131,27 @@ describe('payment-difference shopping auth and isolation', () => {
     });
     mockListJobs.mockResolvedValue([{ lookupId: 'vl_1', vin: 'VIN', mileage: 1000, requestedGrade: 4 }]);
     mockSubmitJob.mockResolvedValue({ status: 'accepted', lookupId: 'vl_1' });
+    mockListStaffCustomers.mockResolvedValue({
+      customers: [{ userId: 'cust-1', name: 'Alex Buyer', email: 'alex@example.com', state: 'valuation_pending' }],
+      total: 1,
+      pagination: { page: 1, limit: 25, total: 1, totalPages: 1 },
+    });
+    mockListHeld.mockResolvedValue([
+      {
+        id: 'held-1',
+        previousValue: 12000,
+        customer: { userId: 'cust-1', name: 'Alex Buyer', email: 'alex@example.com' },
+        tradeVehicle: { ownedVehicleId: 'ov-1', year: '2019', make: 'Honda', model: 'Civic', trim: 'LX', vin: 'VIN' },
+      },
+    ]);
+    mockListInterests.mockResolvedValue([
+      {
+        id: 'int-1',
+        customer: { userId: 'cust-1', name: 'Alex Buyer', email: 'alex@example.com' },
+        tradeVehicle: { ownedVehicleId: 'ov-1', year: '2019', make: 'Honda', model: 'Civic', trim: 'LX', vin: 'VIN' },
+        listing: { vehicleId: 'car-1', year: 2022, make: 'Toyota', model: 'RAV4', trim: 'XLE', stockNumber: 'L1' },
+      },
+    ]);
     mockAuthValuationKey.mockImplementation(async (authorization: unknown) => {
       const { ApiError } = require('../../src/utils/ApiError');
       if (typeof authorization !== 'string' || !authorization.startsWith('Bearer svk_')) {
@@ -172,6 +202,43 @@ describe('payment-difference shopping auth and isolation', () => {
     expect(mockListJobs).toHaveBeenCalledWith('org-a');
     expect(res.body.data.jobs[0].lookupId).toBe('vl_1');
     expect(JSON.stringify(res.body)).not.toMatch(/email|phone|userId|payoff/i);
+  });
+
+  test('staff customer and recognition lists stay staff-only and org-scoped', async () => {
+    await request(app()).get('/api/shopping-estimates/customers').set('x-test-role', 'customer').expect(403);
+    await request(app())
+      .get('/api/shopping-valuation/jobs')
+      .set('Authorization', 'Bearer svk_test')
+      .expect(200);
+    await request(app()).get('/api/shopping-estimates/customers').set('Authorization', 'Bearer svk_test').expect(401);
+
+    const customers = await request(app())
+      .get('/api/shopping-estimates/customers?scope=needs_valuation&q=alex&page=1&limit=25')
+      .set('x-test-role', 'employee')
+      .set('x-test-org', 'org-a')
+      .expect(200);
+    expect(mockListStaffCustomers).toHaveBeenCalledWith(
+      expect.objectContaining({ organizationId: 'org-a', scope: 'needs_valuation', q: 'alex' }),
+    );
+    expect(customers.body.data.customers[0].email).toBe('alex@example.com');
+    expect(customers.body.data.pagination.limit).toBe(25);
+
+    const held = await request(app())
+      .get('/api/shopping-estimates/valuations/held')
+      .set('x-test-role', 'employee')
+      .set('x-test-org', 'org-a')
+      .expect(200);
+    expect(mockListHeld).toHaveBeenCalledWith('org-a');
+    expect(held.body.data[0].customer.name).toBe('Alex Buyer');
+    expect(held.body.data[0].previousValue).toBe(12000);
+
+    const interests = await request(app())
+      .get('/api/shopping-estimates/interests')
+      .set('x-test-role', 'admin')
+      .set('x-test-org', 'org-a')
+      .expect(200);
+    expect(mockListInterests).toHaveBeenCalledWith('org-a');
+    expect(interests.body.data[0].listing.stockNumber).toBe('L1');
   });
 
   test('revoked or missing assistant keys are rejected', async () => {
