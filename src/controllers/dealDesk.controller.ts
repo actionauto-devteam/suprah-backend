@@ -624,7 +624,19 @@ export const stockCheck = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, roles, actor, settings } = await loadDeal(req);
+  const loaded = await loadDeal(req);
+  const { roles, actor, settings } = loaded;
+  let deal = loaded.deal;
+  // A stored "sold on deal #N" flag is re-checked on open, so a deal whose blocker was
+  // moved back, cancelled, or marked Dead unblocks without waiting for the sweep.
+  if (deal?.vehicleSold?.at && !deal.vehicleSold.resolvedAt && deal.vehicleSold.source === 'deal') {
+    try {
+      const { refreshStaleVehicleSold } = await import('../services/dealDesk/vehicleSoldGuard');
+      deal = (await refreshStaleVehicleSold(deal)) || deal;
+    } catch (err) {
+      console.error('[deal-desk] stale sold flag refresh failed', err);
+    }
+  }
   if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) {
     if (deal.analysis?.computedAt) {
       await deal.save();
@@ -1031,6 +1043,10 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: null });
+  // A Dead deal no longer sells its unit: clear "sold on deal #N" flags it left on other deals.
+  import('../services/dealDesk/vehicleSoldGuard')
+    .then(({ releaseSoldFlagsFromDeal }) => releaseSoldFlagsFromDeal(updated))
+    .catch((err) => console.error('[deal-desk] releasing sold flags failed', err));
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Marked Dead');
 });
 
@@ -1049,6 +1065,11 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
   await logEvent(updated, actor, 'restored', { note, deadSince: was.at, deadReason: was.reason, stage: updated.stage });
   await postSystemMessage(updated, `${actor.name} restored the deal to ${STAGE_LABELS[updated.stage as DealStage]}${note ? `. ${note}` : '.'}`);
   emitDealChanged(updated, 'restored');
+  if (updated.stage === 'signed' || updated.stage === 'funded') {
+    import('../services/dealDesk/vehicleSoldGuard')
+      .then(({ propagateSoldFromDeal }) => propagateSoldFromDeal(updated))
+      .catch((err) => console.error('[deal-desk] vehicle sold propagate failed', err));
+  }
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: was });
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Restored');
 });

@@ -427,7 +427,9 @@ export function evaluateAutoAdvanceHolds(deal: any, ctx?: HoldContext): HoldReas
       'vehicle_unavailable',
       soldFlag.soldOnDealNumber
         ? `Stock ${soldFlag.stockNumber || deal?.vehicle?.stockNumber || ''} sold on Deal #${soldFlag.soldOnDealNumber}`.trim()
-        : 'The vehicle is sold or pending sold',
+        : soldFlag.source === 'dealerscloud'
+          ? 'Vehicle is sold in DealersCloud'
+          : 'The vehicle is sold or pending sold',
     );
   }
 
