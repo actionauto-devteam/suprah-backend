@@ -6,6 +6,7 @@
 import express from 'express';
 import multer from 'multer';
 import crmAuth from '../middleware/crmAuth.middleware';
+import { requireMobileAiConsent } from '../middleware/requireMobileAiConsent.middleware';
 import { ApiError } from '../utils/ApiError';
 import * as c from '../controllers/dealDesk.controller';
 import * as lenderRules from '../controllers/dealDeskLenderRules.controller';
@@ -72,7 +73,7 @@ router.delete('/deals/:id', c.deleteDraftDeal);
 router.post('/deals/:id/submit', c.submitDeal);
 router.post('/deals/:id/pickup', c.pickupDeal);
 router.post('/deals/:id/return', c.returnToQueue);
-router.post('/deals/:id/analyze', c.analyzeDealHandler);
+router.post('/deals/:id/analyze', requireMobileAiConsent, c.analyzeDealHandler);
 router.post('/deals/:id/request-info', c.requestInfo);
 router.post('/deals/:id/approve', c.approveDeal);
 router.post('/deals/:id/offer/accept', c.acceptOfferHandler);

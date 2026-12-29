@@ -14,6 +14,7 @@ Comprehensive documentation for the ActionAuto automotive CRM and logistics plat
 - [API Overview](./api/api-overview.md) - API conventions and request/response patterns
 - [Authentication API](./api/authentication.md) - JWT dual-token system and Google OAuth
 - [Rate Limiting](./api/rate-limiting.md) - Rate limiting strategies and configuration
+- [App safety API](./app-safety-api.md) - AI consent, message reports, and user blocking for mobile review
 
 ### Features
 

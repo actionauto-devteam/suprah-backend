@@ -14,6 +14,7 @@ import {
   supraSpaceMessagePermalink,
 } from './supraspaceAgentProtocol';
 import { resolveAgentWebhookDeliveryForChannel } from './supraspaceAgentSettings.service';
+import { shouldSkipThirdPartyAiForMobileSender } from './aiConsent.service';
 
 const TIMEOUT_MS = 5_000;
 const MAX_RETRIES = 2;
@@ -267,6 +268,13 @@ async function safeNotify(message: any, conversation?: any): Promise<void> {
     const senderId = idOf(message.sender);
     if (!senderId) return;
     if (message.sender && typeof message.sender === 'object' && message.sender.isBot) return;
+    const sender = await CrmUser.findById(senderId).select('organizationId').lean();
+    if (sender?.organizationId && await shouldSkipThirdPartyAiForMobileSender({
+      organizationId: String(sender.organizationId),
+      senderIds: [senderId],
+    })) {
+      return;
+    }
     try {
       if (await senderIsAgentBot(senderId)) return;
     } catch {

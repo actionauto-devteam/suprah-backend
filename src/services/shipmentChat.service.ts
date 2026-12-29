@@ -25,6 +25,7 @@ import { safeCreateNotification } from "../utils/safeNotification";
 import { ApiError } from "../utils/ApiError";
 import { SUPPORT_EMAIL } from "../utils/userMessages";
 import logger from "../utils/logger";
+import { assertDirectMessageAllowed, filterBlockedMessages } from "./userBlock.service";
 
 /*
  * The customer chats on a shipment (rules in shipmentChatAccess.ts): the
@@ -443,7 +444,13 @@ export async function listChatMessages(ctx: ShipmentChatContext, before?: unknow
     .limit(PAGE_SIZE + 1)
     .lean<MessageRecord[]>();
   const hasMore = rows.length > PAGE_SIZE;
-  const page = rows.slice(0, PAGE_SIZE).reverse();
+  const visible = await filterBlockedMessages({
+    organizationId: String(ctx.thread.organizationId || ""),
+    viewerIds: [ctx.viewer.id],
+    messages: rows.slice(0, PAGE_SIZE),
+    senderIdOf: (row) => (row?.senderId ? String(row.senderId) : null),
+  });
+  const page = visible.reverse();
   return { messages: await Promise.all(page.map((row) => serializeChatMessage(ctx, row, ctx.viewer.id))), hasMore };
 }
 
@@ -551,6 +558,11 @@ export interface SendChatMessageInput {
 /** Sends a message (text, photos or both) from the viewer to the other person. */
 export async function sendChatMessage(ctx: ShipmentChatContext, input: SendChatMessageInput): Promise<{ message: ShipmentChatMessageView; repeated: boolean }> {
   const { load, quote, customer, participant } = requireOpenChat(ctx);
+  await assertDirectMessageAllowed({
+    organizationId: String(load.organizationId),
+    senderIds: [ctx.viewer.id],
+    recipientIds: [ctx.viewer.id === customer.id ? participant.id : customer.id],
+  });
   const content = typeof input.content === "string" ? input.content.trim() : "";
   const files = input.photos ?? [];
   if (!content && files.length === 0) throw new ApiError(400, "Type a message or add a photo before sending.");
