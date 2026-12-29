@@ -242,6 +242,13 @@ export async function transition(
       .then(({ recordTurnCarOutcome }) => recordTurnCarOutcome(updated, true))
       .catch((err) => console.error('[deal-desk] turn car outcome failed', err));
   }
+  // A deal that was Signed/Funded and is moved back or cancelled no longer sells its unit:
+  // clear the "sold on deal #N" flags it left on other deals.
+  if ((from === 'signed' || from === 'funded' || to === 'cancelled') && to !== 'signed' && to !== 'funded') {
+    import('./vehicleSoldGuard')
+      .then(({ releaseSoldFlagsFromDeal }) => releaseSoldFlagsFromDeal(updated))
+      .catch((err) => console.error('[deal-desk] releasing sold flags failed', err));
+  }
   return updated;
 }
 
