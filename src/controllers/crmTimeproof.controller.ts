@@ -1110,7 +1110,7 @@ export const postHeartbeat = asyncHandler(async (req: Request, res: Response) =>
     for (const admin of admins) {
       emitToUser(admin._id.toString(), 'agent:idle', idlePayload);
     }
-    emitToShiftBoard('agent:idle', idlePayload);
+    emitToShiftBoard(user.organizationId?.toString(), 'agent:idle', idlePayload);
 
     for (const admin of admins) {
       notificationService.createNotification({
@@ -1173,7 +1173,7 @@ export const postHeartbeat = asyncHandler(async (req: Request, res: Response) =>
     for (const admin of admins) {
       emitToUser(admin._id.toString(), 'agent:idle', stage2Payload);
     }
-    emitToShiftBoard('agent:idle', stage2Payload);
+    emitToShiftBoard(user.organizationId?.toString(), 'agent:idle', stage2Payload);
   }
 
   if (existingIdleStage < 3 && idleStage >= 3) {
@@ -1210,7 +1210,7 @@ export const postHeartbeat = asyncHandler(async (req: Request, res: Response) =>
     for (const admin of admins) {
       emitToUser(admin._id.toString(), 'agent:break-exceeded', breakExceededPayload);
     }
-    emitToShiftBoard('agent:break-exceeded', breakExceededPayload);
+    emitToShiftBoard(user.organizationId?.toString(), 'agent:break-exceeded', breakExceededPayload);
 
     fireShiftAlert({
       organizationId: user.organizationId.toString(),

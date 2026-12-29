@@ -69,6 +69,7 @@ import {
   formatSignedDate,
   missingRequiredFields,
   propagateCanonicalValues,
+  sensitiveCanonicalKeys,
   splitAndEncryptValues,
 } from './values';
 
@@ -135,6 +136,15 @@ export async function serializeAssignment(
   delete obj.managerSignatureStorageKey;
   delete obj.publicTokenHash;
   delete obj.publicTokenEncrypted;
+  // Keep SSN and bank numbers out of API responses. Signed PDFs are built
+  // server-side from stored field values, so HR download does not need these
+  // keys on canonicalValues. The fill form still receives them on fieldValues
+  // when includeSensitive is set for the person completing the packet.
+  if (obj.canonicalValues && typeof obj.canonicalValues === 'object') {
+    const canonical = { ...(obj.canonicalValues as Record<string, string>) };
+    for (const key of sensitiveCanonicalKeys()) delete canonical[key];
+    obj.canonicalValues = canonical;
+  }
   const decrypted = options.fields
     ? decryptAssignmentValues(options.fields, assignment.fieldValues, assignment.encryptedFieldValues)
     : { ...(assignment.fieldValues || {}) };

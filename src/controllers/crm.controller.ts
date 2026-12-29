@@ -8,6 +8,7 @@ import { verifyCrmCredentials } from "../services/crmCredentials.service";
 import { ApiResponse } from "../utils/ApiResponse";
 import { ApiError } from "../utils/ApiError";
 import CrmUser from "../models/CrmUser.model";
+import Session from "../models/Session.model";
 import User, { IUser } from "../models/User.model";
 import TimeproofArchive from "../models/TimeproofArchive.model";
 import { hasPayrollAccess } from "../utils/payrollAccess.util";
@@ -1643,10 +1644,24 @@ const toggleUserStatus = asyncHandler(async (req: Request, res: Response) => {
   if (!user.isActive)
     revokeUserTrayDevices(user._id, "user_deactivated").catch(() => {});
 
+  // Deactivate used to leave the linked main login open, so a deactivated
+  // employee could still see inventory and payments. Suspend that main
+  // account the same way offboard does. Owners and super admins stay
+  // protected inside suspendLinkedMainAccount. Reactivation restores only
+  // an account this path suspended.
+  let mainAccount: string | undefined;
+  if (!user.isActive) {
+    await Session.deleteMany({ authKind: "crm", crmUserId: user._id });
+    mainAccount = await suspendLinkedMainAccount(user).catch(() => "none");
+  } else {
+    const restored = await restoreLinkedMainAccount(user).catch(() => false);
+    mainAccount = restored ? "restored" : "unchanged";
+  }
+
   res.json(
     new ApiResponse(
       200,
-      { isActive: user.isActive },
+      { isActive: user.isActive, mainAccount },
       `User ${user.isActive ? "reactivated" : "deactivated"} successfully`,
     ),
   );
