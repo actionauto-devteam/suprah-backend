@@ -18,6 +18,7 @@ import mongoSanitize from "express-mongo-sanitize";
 import cookieParser from "cookie-parser";
 import connectDB from "./config/db";
 import routes from "./routes";
+import dealDeskPublicRoute from "./routes/dealDeskPublic.routes";
 import { errorHandler } from "./middleware/error.middleware";
 import { mobileClientMiddleware } from "./utils/mobileClientContext";
 import passport from "./config/passport";
@@ -193,6 +194,11 @@ const corsOptions = {
 app.use(userActivityLogMiddleware);
 
 app.use("/api/crm/extension", crmExtensionRoute);
+
+// Website Purchase Widget is embedded on dealer sites (e.g. actionautoutah.com),
+// which are not app origins in CORS_ORIGIN. Mount it ahead of the app CORS check
+// so the route's own per-dealer widgetCors decides which sites may read it.
+app.use("/api/public/deal-desk", dealDeskPublicRoute);
 
 app.use(cors(corsOptions));
 
