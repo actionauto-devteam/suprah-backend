@@ -10,6 +10,7 @@
 import { toDealSummary, toMessageDTO } from './serialize';
 import { duplicateStockWarningEnabled, normalizeStockNumber } from './duplicateStock';
 import { findOpenDuplicateStock } from './duplicateStockQuery';
+import { attachDcContractedAlert, dcContractedAlertLookupNeeded } from './dcContractedAlert';
 
 type Nsp = {
   to: (room: string | string[]) => { emit: (event: string, payload: unknown) => void };
@@ -44,25 +45,36 @@ export function emitDealChanged(deal: any, reason = 'updated') {
   if (deal.salesperson?.id) targets.push(rooms.user(String(deal.salesperson.id)));
   if (deal.createdBy?.id && String(deal.createdBy.id) !== String(deal.salesperson?.id)) targets.push(rooms.user(String(deal.createdBy.id)));
   const send = (summary: ReturnType<typeof toDealSummary>) => safeEmit(targets, 'deal:upsert', { reason, deal: summary });
-  if (!duplicateStockWarningEnabled()) {
-    send(toDealSummary(deal));
-    return;
-  }
-  // No stock number means there is nothing to match, so the card can update immediately.
-  if (!normalizeStockNumber(deal.vehicle?.stockNumber)) {
-    send(toDealSummary(deal, { hasDuplicateStock: false }));
-    return;
-  }
-  void findOpenDuplicateStock({
-    organizationId: deal.organizationId,
-    stockNumber: deal.vehicle?.stockNumber,
-    excludeDealId: deal._id,
-  })
-    .then((rows) => send(toDealSummary(deal, { hasDuplicateStock: rows.length > 0 })))
-    .catch((err) => {
-      console.error('[deal-desk] duplicate stock lookup failed', err);
+  const emitRest = () => {
+    if (!duplicateStockWarningEnabled()) {
+      send(toDealSummary(deal));
+      return;
+    }
+    // No stock number means there is nothing to match, so the card can update immediately.
+    if (!normalizeStockNumber(deal.vehicle?.stockNumber)) {
       send(toDealSummary(deal, { hasDuplicateStock: false }));
-    });
+      return;
+    }
+    void findOpenDuplicateStock({
+      organizationId: deal.organizationId,
+      stockNumber: deal.vehicle?.stockNumber,
+      excludeDealId: deal._id,
+    })
+      .then((rows) => send(toDealSummary(deal, { hasDuplicateStock: rows.length > 0 })))
+      .catch((err) => {
+        console.error('[deal-desk] duplicate stock lookup failed', err);
+        send(toDealSummary(deal, { hasDuplicateStock: false }));
+      });
+  };
+  // Only wait on the DealersCloud lookup when it can actually change the card; otherwise
+  // keep the original (synchronous) emit timing.
+  if (!dcContractedAlertLookupNeeded(deal)) {
+    emitRest();
+    return;
+  }
+  void attachDcContractedAlert(deal)
+    .catch((err) => console.error('[deal-desk] DealersCloud contracted lookup failed', err))
+    .then(emitRest);
 }
 
 export function emitDealMessage(message: any) {

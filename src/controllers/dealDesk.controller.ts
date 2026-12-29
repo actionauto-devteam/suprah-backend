@@ -53,6 +53,7 @@ import {
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
 import { financeManagerIfEmpty } from '../services/dealDesk/signedFm';
 import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDesk/cashDealChecksLookup';
+import { attachDcContractedAlert } from '../services/dealDesk/dcContractedAlert';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -649,6 +650,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
         await withLiveSmsConsent(recomputed);
         await ensureDealLinkedToCrmLeadSafe(recomputed);
         await attachCashDealWarnings(recomputed);
+        await attachDcContractedAlert(recomputed);
         return ok(res, {
           deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
           messages: messages.reverse().map(toMessageDTO),
@@ -668,6 +670,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   await withLiveSmsConsent(deal);
   await ensureDealLinkedToCrmLeadSafe(deal);
   await attachCashDealWarnings(deal);
+  await attachDcContractedAlert(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),

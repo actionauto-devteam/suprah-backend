@@ -14,6 +14,7 @@ import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
 import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
+import { dcContractedAlertEnabled } from './flags';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -244,7 +245,15 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       ? { hasDuplicateStock: !!options.hasDuplicateStock }
       : {}),
     ...cashDealWarningFields(d),
+    ...dcContractedAlertFields(d),
   };
+}
+
+/** Amber DealersCloud contracted alert, attached by attachDcContractedAlerts. Null when nothing matches or the flag is off. */
+function dcContractedAlertFields(d: any): Record<string, unknown> {
+  if (!dcContractedAlertEnabled()) return {};
+  if (!d || !('dcContractedAlert' in d)) return {};
+  return { dcContractedAlert: d.dcContractedAlert ?? null };
 }
 
 function cashDealWarningFields(d: any): Record<string, unknown> {
@@ -340,9 +349,12 @@ function alternativesFields(d: any): Record<string, unknown> {
 export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[]; approval?: { currentPrediction?: unknown; outcome?: unknown } | null }) {
   const attachedWarnings = d?.cashDealWarnings;
   const attachedClosedDeal = d?.dcClosedDeal;
+  const hasDcAlert = !!d && 'dcContractedAlert' in d;
+  const attachedDcAlert = d?.dcContractedAlert ?? null;
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
   if (attachedWarnings) plain.cashDealWarnings = attachedWarnings;
   if (attachedClosedDeal) plain.dcClosedDeal = attachedClosedDeal;
+  if (hasDcAlert) plain.dcContractedAlert = attachedDcAlert;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {
