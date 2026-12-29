@@ -35,11 +35,12 @@ const resolveMode = (user: DeviceSwitchSubject) =>
 
 const announce = (
   userId: string,
+  organizationId: string | null | undefined,
   payload: { activeDevice: MonitoringDevice; switchedAt: Date; by: string; placeName?: string | null },
 ) => {
   try {
     emitToUser(userId, 'monitoring-device', { userId, ...payload });
-    emitToShiftBoard('monitoring-device', { userId, ...payload });
+    emitToShiftBoard(organizationId, 'monitoring-device', { userId, ...payload });
   } catch {
     return;
   }
@@ -99,7 +100,7 @@ export async function initShiftDevice(
     },
     { upsert: true },
   );
-  announce(user._id.toString(), { activeDevice: device, switchedAt: at, by: 'shift-start' });
+  announce(user._id.toString(), user.organizationId?.toString(), { activeDevice: device, switchedAt: at, by: 'shift-start' });
 }
 
 export async function getDeviceSwitchView(
@@ -227,7 +228,7 @@ export async function switchMonitoringDevice(params: {
     { locationIssueDetectedAt: null, locationWarningStage: 0, connectionLostNotifiedAt: null },
   ).catch(() => {});
   audit(user, current, to, actor, actorId, placeName);
-  announce(user._id.toString(), { activeDevice: to, switchedAt: at, by: actor, ...(placeName ? { placeName } : {}) });
+  announce(user._id.toString(), user.organizationId?.toString(), { activeDevice: to, switchedAt: at, by: actor, ...(placeName ? { placeName } : {}) });
 
   return { ok: true, activeDevice: to, switchedAt: at, unchanged: false };
 }
