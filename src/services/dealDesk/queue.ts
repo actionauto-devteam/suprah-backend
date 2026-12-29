@@ -235,6 +235,9 @@ export async function transition(
     .then(({ scheduleMissingItemReminders }) => scheduleMissingItemReminders(updated))
     .catch((err) => console.error('[deal-desk] missing-item reminder schedule failed', err));
   if (to === 'signed' || to === 'funded') {
+    import('../lifetimeValue/hooks')
+      .then(({ hookDealDeskSale }) => hookDealDeskSale(updated))
+      .catch((err) => console.error('[deal-desk] lifetime value capture failed', err));
     import('./vehicleSoldGuard')
       .then(({ propagateSoldFromDeal }) => propagateSoldFromDeal(updated))
       .catch((err) => console.error('[deal-desk] vehicle sold propagate failed', err));

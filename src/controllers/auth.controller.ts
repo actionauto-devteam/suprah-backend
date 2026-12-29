@@ -130,6 +130,8 @@ class AuthController {
             req.ip,
             req.get('user-agent')
         );
+        const { hookCustomerLogin } = await import('../services/lifetimeValue/hooks');
+        hookCustomerLogin(result.user);
 
         await sendPersistentLogin(res, result, 'Email verified successfully');
     });
@@ -144,6 +146,8 @@ class AuthController {
             req.ip,
             req.get('user-agent')
         );
+        const { hookCustomerLogin } = await import('../services/lifetimeValue/hooks');
+        hookCustomerLogin(result.user);
 
         logger.info({ userId: result.user._id, email }, 'User login successful');
 

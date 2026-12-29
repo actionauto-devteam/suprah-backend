@@ -217,6 +217,20 @@ async function verifyAndConsumeDiscountToken(tokenString: string, userId: string
   if (!consumed) return { valid: false, discountPercent: 0, reason: 'token_already_used' };
   if (consumed.expiresAt < new Date()) return { valid: false, discountPercent: 0, reason: 'token_expired' };
 
+  try {
+    const User = (await import('../models/User.model')).default;
+    const user = await User.findById(userId).select('organizationId').lean<{ organizationId?: unknown } | null>();
+    const { hookDiscountUsed } = await import('./lifetimeValue/hooks');
+    hookDiscountUsed({
+      organizationId: user?.organizationId,
+      userId,
+      jti: consumed.jti,
+      discountPercent: consumed.discountPercent,
+    });
+  } catch {
+    // Discount verification must succeed even if perk-cost capture fails.
+  }
+
   return { valid: true, discountPercent: consumed.discountPercent };
 }
 

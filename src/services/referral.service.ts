@@ -115,6 +115,13 @@ export class ReferralService {
                 }
             }
         );
+        const { hookReferralReward } = await import('./lifetimeValue/hooks');
+        hookReferralReward({
+            organizationId: referrer.organizationId,
+            userId: referrer._id,
+            referralId: referral._id,
+            amount: rewardAmount,
+        });
 
         // G. Update Notification Preferences (Logic assumed to be elsewhere or here)
         // Ensure we find the right referral for final updates

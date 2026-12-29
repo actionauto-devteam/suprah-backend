@@ -55,6 +55,9 @@ export const saveVehicle = asyncHandler(async (req: Request, res: Response) => {
         if (error?.code !== 11000) throw error;
     }
 
+    const { hookVehicleSaved } = await import('../services/lifetimeValue/hooks');
+    hookVehicleSaved(req.user as any, vehicleId);
+
     res.status(201).json({ success: true, message: 'Added to your Wishlist.' });
 });
 

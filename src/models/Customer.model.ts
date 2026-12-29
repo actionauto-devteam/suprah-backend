@@ -91,7 +91,17 @@ export interface ICustomer extends Document {
     totalAppointments: number;
     lastContactedAt?: Date;
     firstContactedAt?: Date;
+    /**
+     * Realized lifetime value from available profit fields only.
+     * Sale price is never stored here. Loyalty perk cost is kept separately
+     * and is not subtracted from this headline figure.
+     */
     lifetimeValue?: number;
+    purchaseCount?: number;
+    lastPurchaseAt?: Date;
+    realizedValue?: number | null;
+    realizedValueComplete?: boolean;
+    perkCost?: number;
   };
 
   createdAt: Date;
@@ -219,6 +229,11 @@ const CustomerSchema = new Schema<ICustomer>(
       lastContactedAt: { type: Date },
       firstContactedAt: { type: Date },
       lifetimeValue: { type: Number, default: 0 },
+      purchaseCount: { type: Number, default: 0 },
+      lastPurchaseAt: { type: Date },
+      realizedValue: { type: Number, default: null },
+      realizedValueComplete: { type: Boolean, default: false },
+      perkCost: { type: Number, default: 0 },
     },
   },
   { timestamps: true, ...IDENTITY_SCHEMA_OPTIONS }

@@ -102,6 +102,8 @@ export async function recordPurchaseFromDeal(orgId: string, deal: any, actor: Ac
   if (fromLeadSold) {
     fromLeadSold.set({ ...fields, dealId: deal._id, source: 'deal' });
     await fromLeadSold.save();
+    const { hookPurchaseWritten } = await import('./lifetimeValue/hooks');
+    hookPurchaseWritten(fromLeadSold);
     return;
   }
   try {
@@ -110,6 +112,11 @@ export async function recordPurchaseFromDeal(orgId: string, deal: any, actor: Ac
       { $set: fields, $setOnInsert: { source: 'deal', notes: '', importKey: null, createdBy: actor } },
       { upsert: true },
     );
+    const saved = await CustomerPurchase.findOne({ organizationId: orgId, dealId: deal._id });
+    if (saved) {
+      const { hookPurchaseWritten } = await import('./lifetimeValue/hooks');
+      hookPurchaseWritten(saved);
+    }
   } catch (err: any) {
     if (err?.code !== 11000) throw err;
   }
@@ -125,7 +132,7 @@ export async function recordPurchaseFromSoldLead(orgId: string, leadId: unknown,
   if (await CustomerPurchase.exists({ organizationId: orgId, leadId })) return;
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(orgId) } }).select('customerId vehicle vehicleId assignedTo status').lean();
   if (!lead || lead.status !== 'Sold') return;
-  await CustomerPurchase.create({
+  const created = await CustomerPurchase.create({
     organizationId: orgId,
     customerId: lead.customerId || null,
     leadId: lead._id,
@@ -140,6 +147,8 @@ export async function recordPurchaseFromSoldLead(orgId: string, leadId: unknown,
     importKey: null,
     createdBy: actor,
   });
+  const { hookPurchaseWritten } = await import('./lifetimeValue/hooks');
+  hookPurchaseWritten(created);
 }
 
 export function recordPurchaseFromSoldLeadSafely(orgId: string, leadId: unknown, actor: Actor): void {
@@ -236,6 +245,8 @@ export async function createPurchase(orgId: string, customerId: string, staff: C
     importKey: null,
     createdBy: { userId: staff.actorId, name: staff.name },
   });
+  const { hookPurchaseWritten } = await import('./lifetimeValue/hooks');
+  hookPurchaseWritten(doc);
   return serialize(doc.toObject());
 }
 
@@ -266,6 +277,8 @@ export async function updatePurchase(orgId: string, customerId: string, purchase
   if (body?.notes !== undefined) doc.notes = text(body.notes, MAX_NOTES);
   if (!doc.customerId) doc.customerId = new mongoose.Types.ObjectId(customerId);
   await doc.save();
+  const { hookPurchaseWritten } = await import('./lifetimeValue/hooks');
+  hookPurchaseWritten(doc);
   return serialize(doc.toObject());
 }
 
@@ -392,8 +405,14 @@ export async function importPurchases(orgId: string, staff: CrmStaff, rows: unkn
         },
         { upsert: true },
       );
-      if (outcome.upsertedCount) result.added += 1;
-      else result.duplicates += 1;
+      if (outcome.upsertedCount) {
+        result.added += 1;
+        const saved = await CustomerPurchase.findOne({ organizationId: orgId, importKey });
+        if (saved) {
+          const { hookPurchaseWritten } = await import('./lifetimeValue/hooks');
+          hookPurchaseWritten(saved);
+        }
+      } else result.duplicates += 1;
     } catch (err: any) {
       if (err?.code !== 11000) throw err;
       result.duplicates += 1;
