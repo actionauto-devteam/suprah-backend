@@ -86,6 +86,13 @@ export const SUPRAH_APPOINTMENT_PROPERTY = 'suprahAppointment';
 export const isSuprahAppointmentEvent = (event: calendar_v3.Schema$Event | null | undefined): boolean =>
   Boolean(event?.extendedProperties?.private?.[SUPRAH_APPOINTMENT_PROPERTY]);
 
+/**
+ * Deleting its Google copy leaves these as they are (2026-12-29): a cancelled
+ * one already is, and a visit marked Completed or No-show keeps its outcome,
+ * so tidying old events in Google never changes Suprah's records.
+ */
+const KEPT_WHEN_DELETED_IN_GOOGLE = ['cancelled', 'completed', 'no-show'];
+
 /** An entry saved without a kind is an appointment, the same as on the page. */
 const isAppointmentEntry = (appointment: { entryType?: string | null }): boolean =>
   (appointment.entryType || 'appointment') === 'appointment';
@@ -389,12 +396,12 @@ class GoogleCalendarService {
     if (cancelledIds.length > 0) {
       // SENIOR: We perform a hard status update to 'cancelled' for deleted events
       await Appointment.updateMany(
-        { googleCalendarEventId: { $in: cancelledIds }, createdBy: userIdForAttribution, status: { $ne: 'cancelled' } },
+        { googleCalendarEventId: { $in: cancelledIds }, createdBy: userIdForAttribution, status: { $nin: KEPT_WHEN_DELETED_IN_GOOGLE } },
         { $set: { status: 'cancelled' }, $push: { changeHistory: historyEntry(GOOGLE_ACTOR, 'cancelled') } }
       );
       for (const id of cancelledIds) {
         const doc = existingMap.get(id);
-        if (doc && doc.status !== 'cancelled') recorded.push({ appointment: doc, action: 'cancelled', changes: [] });
+        if (doc && !KEPT_WHEN_DELETED_IN_GOOGLE.includes(String(doc.status))) recorded.push({ appointment: doc, action: 'cancelled', changes: [] });
       }
       if (target.type === 'crmUser') {
         await Meeting.deleteMany({ organizationId,

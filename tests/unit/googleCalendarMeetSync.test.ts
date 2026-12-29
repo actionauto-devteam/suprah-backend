@@ -168,7 +168,8 @@ describe('an appointment already in Suprah (2026-12-22)', () => {
     saved(doc());
     await service.syncCrmUserCalendar(String(userId));
     const [filter, update] = appointmentUpdate.mock.calls[0];
-    expect(filter.status).toEqual({ $ne: 'cancelled' });
+    // A Completed or No-show visit keeps its outcome (2026-12-29).
+    expect(filter.status).toEqual({ $nin: ['cancelled', 'completed', 'no-show'] });
     expect(update).toMatchObject({ $set: { status: 'cancelled' }, $push: { changeHistory: { byName: 'Google Calendar', action: 'cancelled' } } });
     expect(addLeadNote).toHaveBeenCalledTimes(1);
     saved(doc({ status: 'cancelled' }));

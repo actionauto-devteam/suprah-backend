@@ -9,12 +9,14 @@
  * a sent appointment never becomes a second Meet room, and presses are limited.
  *
  * Later on 2026-12-29: earlier days go too, from 3 months back (the window the
- * pull reads), everything but cancelled ones, the coming ones first.
+ * pull reads), everything but cancelled ones, the coming ones first; and a
+ * Completed or No-show visit deleted in Google keeps its outcome in Suprah.
  */
 import fs from 'fs';
 import path from 'path';
 import express from 'express';
 import request from 'supertest';
+import { addLeadNoteAndNotify } from '../../src/utils/leadNote';
 
 const ME = '650000000000000000000001';
 const ORG = '650000000000000000000099';
@@ -479,6 +481,47 @@ describe('a sent appointment never becomes a second Suprah Meet room', () => {
   test('a meeting made in Google itself still gets its room, as before', async () => {
     await pull(call(false));
     expect(mockRoom).toHaveBeenCalledWith(expect.objectContaining({ sourceKey: `google:${ME}:evt-ana`, title: 'Phone call with Ana' }));
+  });
+});
+
+describe('deleting a finished visit in Google keeps it as it is in Suprah', () => {
+  const pullDeleted = async (saved: { status: string; leadId?: string }) => {
+    const google = realGoogle();
+    jest.spyOn(google.default as any, 'getCalendarClient').mockResolvedValue({});
+    jest.spyOn(google.default as any, 'getSyncWindow').mockReturnValue({ timeMin: new Date('2026-09-01'), timeMax: new Date('2027-12-31') });
+    jest.spyOn(google.default as any, 'fetchAllEventsFromGoogle').mockResolvedValue({ items: [{ id: 'evt-old', status: 'cancelled' }], nextSyncToken: 'next' });
+    mockCrm.findById.mockResolvedValue({ _id: ME, organizationId: ORG,
+      googleCalendar: { lastSyncAt: new Date(), syncToken: 't', meetRoomsSyncedAt: new Date(), meetRoomsSyncVersion: 2 } });
+    mockCrm.find.mockReturnValue({ select: () => ({ lean: async () => [] }) });
+    mockCrm.updateOne.mockResolvedValue({});
+    mockAppointment.find.mockReturnValue({ select: () => ({ lean: async () => [{ _id: 'apt-old', googleCalendarEventId: 'evt-old',
+      organizationId: ORG, title: 'Store visit: Ana', startTime: new Date('2026-11-02T17:00:00Z'), endTime: new Date('2026-11-02T18:00:00Z'), ...saved }] }) });
+    mockAppointment.updateMany.mockResolvedValue({ modifiedCount: 0 });
+    mockAppointment.bulkWrite.mockResolvedValue({ insertedCount: 0, modifiedCount: 0 });
+    mockMeeting.deleteMany.mockResolvedValue({});
+    (addLeadNoteAndNotify as jest.Mock).mockResolvedValue(undefined);
+    await (google.default as any).syncInternal({ type: 'crmUser', id: ME });
+  };
+
+  test('only one still on is cancelled: Completed, No-show and cancelled ones are left out of the change', async () => {
+    await pullDeleted({ status: 'completed' });
+    expect(mockAppointment.updateMany).toHaveBeenCalledWith(
+      { googleCalendarEventId: { $in: ['evt-old'] }, createdBy: ME, status: { $nin: ['cancelled', 'completed', 'no-show'] } },
+      { $set: { status: 'cancelled' }, $push: { changeHistory: expect.objectContaining({ action: 'cancelled' }) } });
+  });
+
+  test("a finished visit's lead notes never say it was cancelled", async () => {
+    for (const status of ['completed', 'no-show']) {
+      jest.clearAllMocks();
+      await pullDeleted({ status, leadId: 'lead-1' });
+      expect(addLeadNoteAndNotify).not.toHaveBeenCalled();
+    }
+  });
+
+  test('one still on is cancelled and its lead hears it, as before', async () => {
+    await pullDeleted({ status: 'scheduled', leadId: 'lead-1' });
+    expect(addLeadNoteAndNotify).toHaveBeenCalledTimes(1);
+    expect((addLeadNoteAndNotify as jest.Mock).mock.calls[0][0]).toMatchObject({ leadId: 'lead-1', authorName: 'Google Calendar' });
   });
 });
 
