@@ -82,18 +82,11 @@ const getCustomers = asyncHandler(async (req: Request, res: Response) => {
 
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
+  const { garageCustomerScope } = await import('../services/demoWorkspace.service');
   // Default list is this dealership's customers only. An exact email can also
   // find a genuine buyer whose account is not linked to a dealership yet.
-  const exactEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(search) ? search.toLowerCase() : '';
-  const scope = exactEmail
-    ? {
-        $or: [
-          { organizationId: orgId },
-          { organizationId: null, role: 'customer', email: exactEmail },
-          { organizationId: { $exists: false }, role: 'customer', email: exactEmail },
-        ],
-      }
-    : { organizationId: orgId, role: 'customer' };
+  // The reviewer demo never sees unassigned real customers.
+  const scope = await garageCustomerScope(orgId, search);
   const notSuperAdmin = { role: { $ne: 'super_admin' } };
 
   const filter: Record<string, unknown> = search

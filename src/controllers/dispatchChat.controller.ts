@@ -22,6 +22,7 @@ import { recordAvailableLoadInquiry } from "../services/availableLoadInquiry.ser
 import { safeCreateNotification } from "../utils/safeNotification";
 import { loadContactIds, NO_DISPATCH_CHAT_CONTACT, pickLoadContact } from "../services/dispatchChatContact";
 import { customerChatUnreadTotal } from "../services/shipmentChatInbox.service";
+import { assertDirectMessageAllowed, filterBlockedMessages } from "../services/userBlock.service";
 
 const STAFF_ROLES = ["employee", "admin", "super_admin"];
 const MAX_MESSAGE_LENGTH = 4000;
@@ -1609,8 +1610,14 @@ const getMessages = asyncHandler(async (req: ExpressRequest, res: ExpressRespons
 
   // New private rows win. Safe legacy rows are merged only when their ownership
   // is explicit and their ids are not already present.
+  const visiblePrivateRows = await filterBlockedMessages({
+    organizationId,
+    viewerIds: [String(actor._id)],
+    messages: privateRows as any[],
+    senderIdOf: (row: any) => (row?.senderId?._id ? String(row.senderId._id) : row?.senderId ? String(row.senderId) : null),
+  });
   const rowMap = new Map<string, any>();
-  for (const row of [...privateRows, ...safeLegacyRows]) {
+  for (const row of [...visiblePrivateRows, ...safeLegacyRows]) {
     rowMap.set(String((row as any)._id), row);
   }
   const rows = [...rowMap.values()]
@@ -1804,6 +1811,13 @@ const sendMessage = asyncHandler(async (req: ExpressRequest, res: ExpressRespons
     { createForDispatcher: true, requireActiveDispatcher: true },
   );
 
+  const otherPartyId = String(actor._id) === String(thread.driverId) ? String(thread.dispatcherId) : String(thread.driverId);
+  await assertDirectMessageAllowed({
+    organizationId,
+    senderIds: [String(actor._id)],
+    recipientIds: [otherPartyId],
+  });
+
   const rawContent =
     typeof req.body?.content === "string" ? req.body.content : "";
   const content = rawContent.trim();
@@ -1903,6 +1917,13 @@ const uploadAttachments = asyncHandler(
       req.params.driverId,
       { createForDispatcher: true, requireActiveDispatcher: true },
     );
+
+    const otherPartyId = String(actor._id) === String(thread.driverId) ? String(thread.dispatcherId) : String(thread.driverId);
+    await assertDirectMessageAllowed({
+      organizationId,
+      senderIds: [String(actor._id)],
+      recipientIds: [otherPartyId],
+    });
 
     const files = (req.files || []) as Express.Multer.File[];
     const content =

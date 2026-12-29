@@ -15,6 +15,7 @@ import DispatchChannelMessage from "../models/DispatchChannelMessage.model";
 import Load from "../models/Load.model";
 import { storageService, BucketType } from "../services/storage.service";
 import { peopleSearchScope } from "../utils/dispatchPeopleSearch";
+import { filterBlockedMessages } from "../services/userBlock.service";
 
 // Business rules live in models/DispatchChannel.model.ts.
 
@@ -730,7 +731,13 @@ const getMessages = asyncHandler(async (req: ExpressRequest, res: ExpressRespons
 
   const rows = await DispatchChannelMessage.find(filter).sort({ createdAt: -1, _id: -1 }).limit(limit + 1).lean();
   const hasMore = rows.length > limit;
-  const page = rows.slice(0, limit).reverse();
+  const visible = await filterBlockedMessages({
+    organizationId: String(channel.organizationId),
+    viewerIds: [String(user._id)],
+    messages: rows.slice(0, limit),
+    senderIdOf: (row: any) => (row?.senderId ? String(row.senderId) : null),
+  });
+  const page = visible.reverse();
   return res.status(200).json(new ApiResponse(200, { messages: await serializeMessages(page), hasMore }, "Messages fetched"));
 });
 

@@ -266,6 +266,8 @@ export async function notifyExternalRep(input: ExternalRepNotifyInput): Promise<
   const organizationId = idOf(input.organizationId);
   const inboundMessageId = idOf(input.inboundMessageId);
   if (!organizationId || !inboundMessageId) return { sent: false, skipped: 'missing_ids' };
+  const { suppressExternalSideEffects } = await import('./demoWorkspace.service');
+  if (await suppressExternalSideEffects(organizationId)) return { sent: false, skipped: 'demo_workspace' };
 
   const delivery = await resolveExternalRepWebhookDelivery(organizationId);
   if (!delivery.active) return { sent: false, skipped: 'disabled' };

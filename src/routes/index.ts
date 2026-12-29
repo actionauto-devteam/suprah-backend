@@ -90,6 +90,7 @@ import publicFilesRoute from "./publicFiles.route";
 import cannedReplyRoute from "./cannedReply.routes";
 import leadFollowUpRoute from "./leadFollowUp.routes";
 import webchatRoute from "./webchat.route";
+import appSafetyRoute from "./appSafety.route";
 import crmWebchatRoute from "./crmWebchat.routes";
 import crmDemoRoute from "./crmDemo.routes";
 import smsCampaignRoute from "./smsCampaign.routes";
@@ -398,6 +399,10 @@ const defaultRoutes = [
   {
     path: "/webchat",
     route: webchatRoute,
+  },
+  {
+    path: "/app-safety",
+    route: appSafetyRoute,
   },
   {
     path: "/crm/calendar",

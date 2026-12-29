@@ -11,6 +11,7 @@ import { emitToUser } from '../utils/socketEmitter';
 import notificationService from '../services/notification.service';
 import logger from '../utils/logger';
 import jwt from 'jsonwebtoken';
+import { filterBlockedMessages, viewerIdsForCrm, viewerIdsForUser } from '../services/userBlock.service';
 
 
 
@@ -252,10 +253,15 @@ const getCustomerMessages = asyncHandler(async (req: Request, res: Response) => 
   const filter: any = { conversationId: conversation._id, isDeleted: false };
   if (before) filter.createdAt = { $lt: new Date(before as string) };
 
-  const messages = await SupraSpaceMessage.find(filter)
-    .sort({ createdAt: -1 })
-    .limit(parseInt(limit as string))
-    .lean();
+  const orgId = String(req.orgId || mainUser.organizationId || '');
+  const messages = await filterBlockedMessages({
+    organizationId: orgId,
+    viewerIds: await viewerIdsForUser(customerUserId, orgId, mainUser.email),
+    messages: await SupraSpaceMessage.find(filter)
+      .sort({ createdAt: -1 })
+      .limit(parseInt(limit as string))
+      .lean(),
+  });
 
   res.json(new ApiResponse(200, messages.reverse(), 'Call messages fetched'));
 });
@@ -357,11 +363,16 @@ const crmGetMessages = asyncHandler(async (req: Request, res: Response) => {
   const filter: any = { conversationId: id, isDeleted: false };
   if (before) filter.createdAt = { $lt: new Date(before as string) };
 
-  const messages = await SupraSpaceMessage.find(filter)
-    .populate('sender', 'fullName username avatar role')
-    .sort({ createdAt: -1 })
-    .limit(parseInt(limit as string))
-    .lean();
+  const orgId = String((req as any).orgId || req.crmUser?.organizationId || '');
+  const messages = await filterBlockedMessages({
+    organizationId: orgId,
+    viewerIds: await viewerIdsForCrm(String(userId), orgId, req.crmUser?.email),
+    messages: await SupraSpaceMessage.find(filter)
+      .populate('sender', 'fullName username avatar role')
+      .sort({ createdAt: -1 })
+      .limit(parseInt(limit as string))
+      .lean(),
+  });
 
   await SupraSpaceMessage.updateMany(
     { conversationId: id, readBy: { $ne: userId } },

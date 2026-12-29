@@ -37,6 +37,7 @@ export const setupCORS = (app: Application): void => {
       'Access-Control-Request-Headers',
       'x-impersonate-org-id',
       'x-shop-session-id',
+      'x-suprah-client',
     ],
     exposedHeaders: ['Content-Range', 'X-Content-Range'],
     maxAge: 86400, // 24 hours

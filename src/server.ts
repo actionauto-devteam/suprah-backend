@@ -19,6 +19,7 @@ import cookieParser from "cookie-parser";
 import connectDB from "./config/db";
 import routes from "./routes";
 import { errorHandler } from "./middleware/error.middleware";
+import { mobileClientMiddleware } from "./utils/mobileClientContext";
 import passport from "./config/passport";
 import config from "./config";
 import { initSyncScheduler } from "./schedulers/sync.scheduler";
@@ -182,6 +183,8 @@ const corsOptions = {
     "Accept",
     "Origin",
     "x-impersonate-org-id",
+    "x-suprah-client",
+    "x-shop-session-id",
   ],
   exposedHeaders: ["Content-Range", "X-Content-Range"],
   maxAge: 86400,
@@ -219,8 +222,8 @@ app.use(healthRoute);
 // API Routes
 // ========================================
 app.use(activityAuditMiddleware);
-app.use("/api", routes);
-app.use("/supraspace", supraSpaceRoute); // Aliased for client-side legacy compatibility
+app.use("/api", mobileClientMiddleware, routes);
+app.use("/supraspace", mobileClientMiddleware, supraSpaceRoute); // Aliased for client-side legacy compatibility
 
 // ========================================
 // Global Error Handler
@@ -250,6 +253,11 @@ if (require.main === module) {
       } catch (err) {
         logger.error({ reason: err instanceof Error ? err.message : "error" }, "Partner lender sheet sync failed");
       }
+      void import("./services/demoReviewerProvision.service")
+        .then(({ provisionDemoReviewerWorkspaceOnStartup }) => provisionDemoReviewerWorkspaceOnStartup())
+        .catch((err) => {
+          logger.error({ reason: err instanceof Error ? err.message : "error" }, "Demo reviewer workspace provisioning failed");
+        });
     } catch (err) {
       logger.fatal({ err }, "Failed to establish DB connection on startup");
       process.exit(1);

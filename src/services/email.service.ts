@@ -29,6 +29,7 @@ interface EmailOptions {
     icalEvent?: any;
     organizationId?: string;
     headers?: Record<string, string>;
+    purpose?: string;
 }
 
 export interface CampaignEmailInput {
@@ -247,6 +248,12 @@ class EmailService {
     async sendEmail(options: EmailOptions): Promise<void> {
         if (isLocalUiAcceptanceMode()) {
             throw new ApiError(500, '[LOCAL_UI_ACCEPTANCE_MODE] Blocked outbound email send.');
+        }
+
+        const { suppressOutboundEmail } = await import('./demoWorkspace.service');
+        if (await suppressOutboundEmail({ organizationId: options.organizationId, to: options.to, purpose: options.purpose })) {
+            logger.info({ organizationId: options.organizationId, to: recipientsForLog(options.to) }, '[EmailService] Suppressed outbound email for demo workspace');
+            return;
         }
 
         // Attempt Org-Level Gmail API first
@@ -1538,6 +1545,7 @@ Unsubscribe from automated emails: ${unsubscribeUrl}
             text: `Hi ${fullName},\n\nYour CRM password reset code is: ${otp}\n\nThis code expires in 15 minutes.\n\nIf you did not request this, ignore this email.\n\n— ${dealerName} CRM`,
             html,
             organizationId,
+            ...(String(to).trim().toLowerCase() === 'jason+demo@suprahai.com' ? { purpose: 'demo_password_reset' } : {}),
         });
     }
 }

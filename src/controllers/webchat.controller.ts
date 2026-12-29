@@ -34,6 +34,8 @@ import { notifyExternalRepSafe } from '../services/externalRepNotify';
 import { recordHumanTakeover } from '../utils/aiAutoPause';
 import { isWithinSendingHours } from '../utils/sendingWindow';
 import logger from '../utils/logger';
+import { isMobileAppRequest } from '../utils/mobileClientContext';
+import { webchatSessionHasConsent } from './appSafety.controller';
 import {
   resolveAiAgentSettings,
   processAlexTurn,
@@ -261,6 +263,10 @@ function webchatShadowSource(session: any, check: AttentionCheck): ShadowDraftSo
 }
 
 async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: string): Promise<void> {
+  if (session?.skipAiForConsent) {
+    await finishAiAttentionCheck(check).catch(() => undefined);
+    return;
+  }
   const timing = startSalesRepTiming('webchat', session.leadId ? String(session.leadId) : undefined);
   try {
     const salesRep = await resolveSalesRepSettings(session.organizationId);
@@ -1104,6 +1110,9 @@ export const sendVisitorMessage = asyncHandler(async (req: Request, res: Respons
     throw new ApiError(409, `We're texting you at ${maskPhone(session.visitorPhone || '')}. Please reply to our text to keep chatting.`);
   }
   const body = validateMessageBody(req.body?.message);
+  if (isMobileAppRequest(req) && !(await webchatSessionHasConsent(String(session.organizationId), String(session._id)))) {
+    (session as any).skipAiForConsent = true;
+  }
 
   const recentCount = await WebChatMessage.countDocuments({
     sessionId: session._id,
@@ -1117,6 +1126,7 @@ export const sendVisitorMessage = asyncHandler(async (req: Request, res: Respons
   if ((await getLeadIntakeMode(String(session.organizationId))) !== 'off'
     && !(await openLeadSession(session._id, String(session.organizationId)))) {
     const continued = await continueInFreshConversation(session, body);
+    if ((session as any).skipAiForConsent) (continued.session as any).skipAiForConsent = true;
     triggerWebchatAiReply(continued.session, continued.check, body).catch(() => undefined);
     return res.status(201).json(new ApiResponse(201, {
       message: serializeForVisitor(continued.chatMessage),

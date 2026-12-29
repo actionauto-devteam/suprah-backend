@@ -65,7 +65,7 @@ export async function sendOnboardingDocumentSms(params: {
         error: 'No dealership texting number is configured.',
       };
     }
-    const sent = await telnyx.sendSms(destination.e164, params.body, fromNumber);
+    const sent = await telnyx.sendSms(destination.e164, params.body, fromNumber, [], String(params.organizationId));
     return {
       sent: true,
       status: 'sent',
