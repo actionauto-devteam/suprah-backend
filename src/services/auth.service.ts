@@ -212,6 +212,9 @@ class AuthService {
         user.otpExpiresAt = undefined;
         await user.save();
 
+        const { completeFinanceHandoffsForCustomerSafe } = await import('./financeOfficeHandoff.service');
+        await completeFinanceHandoffsForCustomerSafe(user);
+
         const tokens = await this.generateAuthTokens(user);
         return { user: this.sanitizeUser(user), ...tokens };
     }
@@ -409,6 +412,9 @@ class AuthService {
         // them to do, so login is blocked until an admin approves the account.
         await this.assertDriverMayLogin(user);
 
+        const { completeFinanceHandoffsForCustomerSafe } = await import('./financeOfficeHandoff.service');
+        await completeFinanceHandoffsForCustomerSafe(user);
+
         const tokens = await this.generateAuthTokens(user);
         return { user: this.sanitizeUser(user), ...tokens };
     }
@@ -419,6 +425,8 @@ class AuthService {
      */
     async issueLoginSession(user: IUser) {
         await this.assertDriverMayLogin(user);
+        const { completeFinanceHandoffsForCustomerSafe } = await import('./financeOfficeHandoff.service');
+        await completeFinanceHandoffsForCustomerSafe(user);
         const tokens = await this.generateAuthTokens(user);
         return { user: this.sanitizeUser(user), ...tokens };
     }

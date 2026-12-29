@@ -1031,6 +1031,9 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: null });
+  import('../services/financeOfficeHandoff.service')
+    .then(({ revokePendingHandoffsForDealSafe }) => revokePendingHandoffsForDealSafe(updated, 'deal_dead'))
+    .catch((err) => console.error('[deal-desk] finance-office invite revoke failed', err));
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Marked Dead');
 });
 

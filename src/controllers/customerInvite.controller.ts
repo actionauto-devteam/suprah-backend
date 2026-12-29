@@ -199,11 +199,33 @@ export const validateInviteLink = asyncHandler(async (req: Request, res: Respons
   if (!token) {
     return res.json(new ApiResponse(200, { valid: false, reason: 'not_found' }, 'Invalid link'));
   }
+  if ((token as any).revokedAt) {
+    return res.json(new ApiResponse(200, { valid: false, reason: 'expired' }, 'Link has expired'));
+  }
   if (!token.multiUse && token.isUsed) {
     return res.json(new ApiResponse(200, { valid: false, reason: 'used' }, 'Link already used'));
   }
   if (new Date() > token.expiresAt) {
     return res.json(new ApiResponse(200, { valid: false, reason: 'expired' }, 'Link has expired'));
+  }
+
+  if ((token as any).purpose === 'finance_handoff') {
+    const { publicHandoffState } = await import('../services/financeOfficeHandoff.service');
+    const handoff = await publicHandoffState(shortCode);
+    if (handoff.kind !== 'valid') {
+      const reason = handoff.kind === 'invalid' ? handoff.reason : 'not_found';
+      return res.json(new ApiResponse(200, { valid: false, reason }, 'Invalid link'));
+    }
+    return res.json(new ApiResponse(200, {
+      valid: true,
+      orgName: handoff.orgName,
+      orgLogo: handoff.orgLogo,
+      expiresAt: handoff.expiresAt,
+      accountType: 'customer',
+      handoff: true,
+      nextPath: '/customer',
+      boundEmailMasked: handoff.boundEmailMasked,
+    }, 'Invite link is valid'));
   }
 
   const accountType = resolveAccountType(token.accountType);
@@ -272,6 +294,7 @@ export const registerViaInvite = asyncHandler(async (req: Request, res: Response
 
   const token = await CustomerInviteToken.findOne({ shortCode });
   if (!token) throw new ApiError(404, "This invite link isn't valid. Ask the person who sent it for a new one.");
+  if ((token as any).revokedAt) throw new ApiError(410, 'This invite link has expired');
   if (!token.multiUse && token.isUsed) throw new ApiError(410, 'This invite link has already been used');
   if (new Date() > token.expiresAt) throw new ApiError(410, 'This invite link has expired');
 
@@ -279,6 +302,17 @@ export const registerViaInvite = asyncHandler(async (req: Request, res: Response
 
 
   const normalizedEmail = email.trim().toLowerCase();
+
+  if ((token as any).purpose === 'finance_handoff' || ((token as any).email && accountType === 'customer')) {
+    const { assertHandoffRegistrationEmail, publicHandoffState } = await import('../services/financeOfficeHandoff.service');
+    if ((token as any).purpose === 'finance_handoff') {
+      const handoff = await publicHandoffState(shortCode);
+      if (handoff.kind !== 'valid') {
+        throw new ApiError(410, 'This invite link has expired');
+      }
+    }
+    assertHandoffRegistrationEmail(token as any, normalizedEmail);
+  }
 
   if (accountType === 'dealership') {
     if (token.email && token.email.toLowerCase() !== normalizedEmail) {
@@ -372,12 +406,23 @@ export const registerViaInvite = asyncHandler(async (req: Request, res: Response
     await token.save();
   }
 
+  if ((token as any).purpose === 'finance_handoff') {
+    const { markHandoffRegistered } = await import('../services/financeOfficeHandoff.service');
+    await markHandoffRegistered(token as any, user._id);
+  }
+
   // The 6-digit code; the next page is where it's entered (2026-11-11).
   const emailSent = await authService.sendSignupCode(user, inviteSignupCodeIntro('customer', org.name));
 
   res.status(201).json(new ApiResponse(
     201,
-    { email: normalizedEmail, accountType, verifyEmail: true, emailSent },
+    {
+      email: normalizedEmail,
+      accountType,
+      verifyEmail: true,
+      emailSent,
+      ...((token as any).purpose === 'finance_handoff' ? { nextPath: '/customer', handoff: true } : {}),
+    },
     'Account created. Enter the code we emailed you to confirm your email.',
   ));
 });

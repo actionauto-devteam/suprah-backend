@@ -14,6 +14,8 @@ export interface ICustomerInviteToken extends Document {
   createdByUser?: mongoose.Types.ObjectId;
   // Only set for dealership invites — binds the link to one specific email,
   // unlike customer/driver links which stay shareable.
+  // Finance-office handoff invites also set this, plus purpose, so the link
+  // can only be used by that buyer.
   email?: string;
   expiresAt: Date;
   isUsed: boolean;
@@ -22,6 +24,9 @@ export interface ICustomerInviteToken extends Document {
   usedAt?: Date;
   usedBy?: mongoose.Types.ObjectId;
   createdAt: Date;
+  purpose?: 'finance_handoff';
+  financeHandoffId?: mongoose.Types.ObjectId;
+  revokedAt?: Date | null;
 }
 
 const CustomerInviteTokenSchema = new Schema<ICustomerInviteToken>(
@@ -81,6 +86,20 @@ const CustomerInviteTokenSchema = new Schema<ICustomerInviteToken>(
     usedBy: {
       type: Schema.Types.ObjectId,
       ref: 'User',
+      default: null,
+    },
+    purpose: {
+      type: String,
+      enum: ['finance_handoff'],
+      required: false,
+    },
+    financeHandoffId: {
+      type: Schema.Types.ObjectId,
+      ref: 'FinanceOfficeHandoff',
+      required: false,
+    },
+    revokedAt: {
+      type: Date,
       default: null,
     },
   },

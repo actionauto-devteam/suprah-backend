@@ -242,6 +242,11 @@ export async function transition(
       .then(({ recordTurnCarOutcome }) => recordTurnCarOutcome(updated, true))
       .catch((err) => console.error('[deal-desk] turn car outcome failed', err));
   }
+  // Unwound or cancelled deals drop any pending finance-office invite.
+  // Signing itself never creates or sends an invite.
+  import('../financeOfficeHandoff.service')
+    .then(({ revokePendingHandoffsForDealSafe }) => revokePendingHandoffsForDealSafe(updated, to === 'cancelled' ? 'deal_cancelled' : 'deal_unwound'))
+    .catch((err) => console.error('[deal-desk] finance-office invite revoke failed', err));
   return updated;
 }
 
