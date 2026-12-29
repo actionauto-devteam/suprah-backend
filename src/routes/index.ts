@@ -14,6 +14,7 @@ import appointmentDashboardRoute from "./appointmentDashboard.routes";
 import userRoute from "./user.route";
 import googleCalendarRoute from "./googleCalendar.routes";
 import organizationRoute from "./organization.routes";
+import demoReviewerRoute from "./demoReviewer.routes";
 import invitationRoute from "./invitation.routes";
 import staffDeletionRequestRoute from "./staffDeletionRequest.routes";
 import driverTrackingRoute from "./driverTracking.routes";
@@ -199,6 +200,10 @@ const defaultRoutes = [
   {
     path: "/organizations",
     route: organizationRoute,
+  },
+  {
+    path: "/demo-reviewer",
+    route: demoReviewerRoute,
   },
   {
     path: "/leads",
