@@ -6,7 +6,11 @@ import { ApiError } from '../utils/ApiError';
 import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
 import SupraSpaceMessage from '../models/SupraSpaceMessage.model';
 import CrmUser from '../models/CrmUser.model';
-import Organization from '../models/Organization.model';
+import {
+  UNLINKED_SUPPORT_MESSAGE,
+  resolveCustomerDealership,
+  supportRoutingPayload,
+} from '../services/customerDealership.service';
 import { storageService, BucketType } from '../services/storage.service';
 import { getIO } from '../socket/supraspace.socket';
 import { emitToUser } from '../utils/socketEmitter';
@@ -18,15 +22,18 @@ const idIn = (arr: any[], id: any) =>
   (arr || []).map(String).includes(id.toString());
 
 async function resolveCustomerOrg(req: Request): Promise<string | undefined> {
-  if (req.orgId) return req.orgId;
-
-  const orgCount = await Organization.countDocuments({});
-  if (orgCount === 1) {
-    const only = await Organization.findOne().select('_id');
-    if (only) return only._id.toString();
-  }
-  return undefined;
+  const user = req.user as any;
+  if (!user?._id) return req.orgId;
+  const link = await resolveCustomerDealership(user);
+  return link.organizationId;
 }
+
+export const getConcernRouting = asyncHandler(async (req: Request, res: Response) => {
+  const user = req.user as any;
+  if (!user?._id) throw new ApiError(401, 'Not authenticated');
+  const link = await resolveCustomerDealership(user);
+  res.json(new ApiResponse(200, supportRoutingPayload(link), link.linked ? 'Dealership linked' : 'Support fallback'));
+});
 
 function emitToConversation(conv: any, event: string, payload: any) {
   try {
@@ -105,13 +112,18 @@ export const initConcernConversation = asyncHandler(
     if (!user?._id) throw new ApiError(401, 'Not authenticated');
 
     const orgId = await resolveCustomerOrg(req);
-    if (!orgId) throw new ApiError(403, 'No organization context for this account.');
+    if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
     const customerId = user._id.toString();
 
     const conversation = await SupraSpaceConversation.findOne({
       'metadata.type': 'customer_concern',
       'metadata.customerUserId': customerId,
+      $or: [
+        { 'metadata.organizationId': orgId },
+        { 'metadata.organizationId': { $in: [null, ''] } },
+        { 'metadata.organizationId': { $exists: false } },
+      ],
       isActive: true,
     }).sort({ lastMessageAt: -1, createdAt: -1 });
 
@@ -137,12 +149,20 @@ export const getCustomerCases = asyncHandler(
     const user = req.user as any;
     if (!user?._id) throw new ApiError(401, 'Not authenticated');
 
+    const orgId = await resolveCustomerOrg(req);
+    if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
+
     const customerId = user._id.toString();
     const sentinelId = customerSentinelId(customerId);
 
     const conversations = await SupraSpaceConversation.find({
       'metadata.type': 'customer_concern',
       'metadata.customerUserId': customerId,
+      $or: [
+        { 'metadata.organizationId': orgId },
+        { 'metadata.organizationId': { $in: [null, ''] } },
+        { 'metadata.organizationId': { $exists: false } },
+      ],
       isActive: true,
     })
       .populate({ path: 'lastMessage', select: 'content createdAt' })
@@ -191,7 +211,7 @@ export const createCustomerCase = asyncHandler(
     if (!user?._id) throw new ApiError(401, 'Not authenticated');
 
     const orgId = await resolveCustomerOrg(req);
-    if (!orgId) throw new ApiError(403, 'No organization context for this account.');
+    if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
     const customerId = user._id.toString();
     const customerName =
@@ -230,6 +250,7 @@ export const createCustomerCase = asyncHandler(
       createdBy: staffIds[0] || new mongoose.Types.ObjectId(),
       metadata: {
         type: 'customer_concern',
+        organizationId: orgId,
         customerUserId: customerId,
         customerName,
         customerEmail,
@@ -257,7 +278,7 @@ export const customerGetMessages = asyncHandler(
     if (!user?._id) throw new ApiError(401, 'Not authenticated');
 
     const orgId = await resolveCustomerOrg(req);
-    if (!orgId) throw new ApiError(403, 'No organization context for this account.');
+    if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
     const customerId = user._id.toString();
     const { before, limit = '40', conversationId } = req.query;
@@ -319,7 +340,7 @@ export const customerSendMessage = asyncHandler(
     if (!user?._id) throw new ApiError(401, 'Not authenticated');
 
     const orgId = await resolveCustomerOrg(req);
-    if (!orgId) throw new ApiError(403, 'No organization context for this account.');
+    if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
     const { content, replyTo, conversationId } = req.body;
     if (!content?.trim()) throw new ApiError(400, 'Message content is required');
@@ -379,7 +400,7 @@ export const customerUploadAttachment = asyncHandler(
     if (!user?._id) throw new ApiError(401, 'Not authenticated');
 
     const orgId = await resolveCustomerOrg(req);
-    if (!orgId) throw new ApiError(403, 'No organization context for this account.');
+    if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
     const files = req.files as Express.Multer.File[];
     if (!files || files.length === 0) throw new ApiError(400, 'No files uploaded');
@@ -466,10 +487,23 @@ export const crmListConcernConversations = asyncHandler(
     const { search } = req.query;
     const crmUserId = (req as any).crmUser?._id;
 
+    const orgId = String((req as any).crmUser?.organizationId || '');
+    if (!orgId) throw new ApiError(403, 'Account not linked to an organization');
+
+    const staffIds = await getCrmStaffIds(orgId);
     const query: any = {
       'metadata.type': 'customer_concern',
       'metadata.source': { $ne: 'aftermarket' },
       isActive: true,
+      $or: [
+        { 'metadata.organizationId': orgId },
+        {
+          $and: [
+            { $or: [{ 'metadata.organizationId': { $in: [null, ''] } }, { 'metadata.organizationId': { $exists: false } }] },
+            { members: { $in: staffIds } },
+          ],
+        },
+      ],
     };
 
     if (search) {
@@ -535,6 +569,14 @@ export const crmGetConcernMessages = asyncHandler(
       isActive: true,
     });
     if (!conversation) throw new ApiError(404, 'Concern conversation not found');
+    const staffOrgId = String((req as any).crmUser?.organizationId || '');
+    const conversationOrgId = String((conversation.metadata as any)?.organizationId || '');
+    if (staffOrgId && conversationOrgId && conversationOrgId !== staffOrgId) {
+      throw new ApiError(404, 'Concern conversation not found');
+    }
+    if (staffOrgId && !conversationOrgId && !idIn(conversation.members as any, crmUserId)) {
+      throw new ApiError(404, 'Concern conversation not found');
+    }
 
     const filter: any = { conversationId, isDeleted: false };
     if (before) filter.createdAt = { $lt: new Date(before as string) };

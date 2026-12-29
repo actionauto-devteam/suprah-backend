@@ -2,6 +2,7 @@ import express, { RequestHandler } from 'express';
 import multer from 'multer';
 import {
   initConcernConversation,
+  getConcernRouting,
   getCustomerCases,
   createCustomerCase,
   customerSendMessage,
@@ -48,6 +49,7 @@ const uploadFiles: RequestHandler = (req, res, next) => {
 // aftermarket.route.ts. It populates req.user and req.orgId so the controller
 // can call resolveCustomerOrg(req) without any additional setup.
 
+router.get('/routing',  auth(), getConcernRouting);
 router.get('/init',     auth(), initConcernConversation);
 router.get('/cases',    auth(), getCustomerCases);
 router.post('/cases',   auth(), createCustomerCase);

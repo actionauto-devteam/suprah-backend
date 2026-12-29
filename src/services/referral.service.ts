@@ -8,6 +8,13 @@ import { IPayment } from '../models/Payment.model';
 import notificationService from './notification.service';
 import { notificationTemplates } from '../utils/notificationTemplates';
 import activityService from './activity.service';
+import {
+    applyRewardCaps,
+    dealerFundedSpendForCustomer,
+    getLaunchSettings,
+    isRealizedVehicleBusiness,
+    recordDealerCost,
+} from './loyaltyLaunch.service';
 
 export class ReferralService {
     static async processPaymentReward(payment: IPayment, performedBy?: string) {
@@ -69,7 +76,36 @@ export class ReferralService {
             return;
         }
 
-        const rewardAmount = 100;
+        // Launch default: referral tracking stays, automatic cash does not.
+        // A payout happens only after realized vehicle business, and only when
+        // the referrer's dealership admin has configured the amount and caps.
+        if (!isRealizedVehicleBusiness(payment)) {
+            console.log(`[ReferralService] Payment ${payment._id} is not realized vehicle business. Referral stays tracked; no cash reward.`);
+            return;
+        }
+
+        const referrerOrgId = referrer.organizationId?.toString();
+        const settings = await getLaunchSettings(referrerOrgId);
+        if (!settings.automaticCashReferralPayouts || !settings.referralRewardEnabled || settings.referralRewardAmount == null) {
+            console.log(`[ReferralService] Automatic cash referral payouts are off for this dealership. Skipping.`);
+            return;
+        }
+
+        const alreadySpent = referrerOrgId
+            ? await dealerFundedSpendForCustomer(referrerOrgId, referrer._id.toString())
+            : 0;
+        const capped = applyRewardCaps({
+            requestedAmount: settings.referralRewardAmount,
+            alreadySpent,
+            capPerCustomer: settings.referralRewardCapPerCustomer,
+            maxShareOfMargin: settings.referralRewardMaxShareOfMargin,
+            saleMargin: null,
+        });
+        if (!capped.allowed) {
+            console.log(`[ReferralService] Referral reward not issued (${capped.reason}).`);
+            return;
+        }
+        const rewardAmount = capped.amount;
 
         // Only one payment can claim the reward, even when two are confirmed at
         // the same moment (2026-11-30): the claim is a single conditional update.
@@ -115,6 +151,21 @@ export class ReferralService {
                 }
             }
         );
+
+        if (referrerOrgId) {
+            await recordDealerCost({
+                organizationId: referrerOrgId,
+                customerUserId: referrer._id.toString(),
+                kind: 'referral_reward',
+                amount: rewardAmount,
+                sourceType: 'referral_reward',
+                sourceId: referral._id.toString(),
+                paymentId: payment._id?.toString(),
+                referralId: referral._id.toString(),
+                alreadyInSaleProfit: false,
+                notes: 'Admin-configured referral reward after realized vehicle business',
+            }).catch((err) => console.error('[ReferralService] Cost record failed:', err));
+        }
 
         // G. Update Notification Preferences (Logic assumed to be elsewhere or here)
         // Ensure we find the right referral for final updates

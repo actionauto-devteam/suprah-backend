@@ -12,6 +12,11 @@ import notificationService from '../services/notification.service';
 import logger from '../utils/logger';
 import jwt from 'jsonwebtoken';
 import { filterBlockedMessages, viewerIdsForCrm, viewerIdsForUser } from '../services/userBlock.service';
+import {
+  UNLINKED_SUPPORT_MESSAGE,
+  resolveCustomerDealership,
+  supportRoutingPayload,
+} from '../services/customerDealership.service';
 
 
 
@@ -107,26 +112,36 @@ function shapeConversation(conv: any) {
  * Resolve (or lazily create) the calling customer's call conversation.
  * Auth: mainAuth (req.user is the main-app customer).
  */
+const getCallRouting = asyncHandler(async (req: Request, res: Response) => {
+  const mainUser = req.user as IUser;
+  const link = await resolveCustomerDealership(mainUser);
+  res.json(new ApiResponse(200, supportRoutingPayload(link), link.linked ? 'Dealership linked' : 'Support fallback'));
+});
+
 const init = asyncHandler(async (req: Request, res: Response) => {
   const mainUser = req.user as IUser;
-  const orgId = req.orgId;
-  if (!orgId) throw new ApiError(403, 'Your account is not linked to any organization.');
+  const link = await resolveCustomerDealership(mainUser);
+  const orgId = link.organizationId;
+  if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
   const customerUserId = mainUser._id.toString();
+  const staff = await CrmUser.find({ organizationId: orgId, isActive: true })
+    .select('_id')
+    .lean();
+  const staffIds = staff.map((s: any) => s._id);
 
   let conversation: any = await SupraSpaceConversation.findOne({
     'metadata.type': 'customer_call',
     'metadata.customerUserId': customerUserId,
+    $or: [
+      { 'metadata.organizationId': orgId },
+      { 'metadata.organizationId': { $in: [null, ''] } },
+      { 'metadata.organizationId': { $exists: false } },
+    ],
     isActive: true,
-  }).lean();
+  });
 
   if (!conversation) {
-    // Staff members of the org who can field calls become channel members.
-    const staff = await CrmUser.find({ organizationId: orgId, isActive: true })
-      .select('_id')
-      .lean();
-    const staffIds = staff.map((s: any) => s._id);
-
     const created = await SupraSpaceConversation.create({
       type: 'group',
       name: `${mainUser.name || 'Customer'} — Call`,
@@ -135,6 +150,7 @@ const init = asyncHandler(async (req: Request, res: Response) => {
       createdBy: staffIds[0] || mainUser._id,
       metadata: {
         type: 'customer_call',
+        organizationId: orgId,
         customerUserId,
         customerName: mainUser.name || 'Customer',
         customerEmail: mainUser.email || null,
@@ -142,6 +158,15 @@ const init = asyncHandler(async (req: Request, res: Response) => {
       },
     });
     conversation = created.toObject();
+  } else {
+    conversation.members = staffIds.length ? staffIds : conversation.members;
+    conversation.metadata = {
+      ...(conversation.metadata || {}),
+      organizationId: orgId,
+    };
+    conversation.markModified('metadata');
+    await conversation.save();
+    conversation = conversation.toObject();
   }
 
   res.json(new ApiResponse(200, shapeConversation(conversation), 'Call channel ready'));
@@ -155,8 +180,9 @@ const init = asyncHandler(async (req: Request, res: Response) => {
  */
 const requestCall = asyncHandler(async (req: Request, res: Response) => {
   const mainUser = req.user as IUser;
-  const orgId = req.orgId;
-  if (!orgId) throw new ApiError(403, 'Your account is not linked to any organization.');
+  const link = await resolveCustomerDealership(mainUser);
+  const orgId = link.organizationId;
+  if (!orgId) throw new ApiError(403, UNLINKED_SUPPORT_MESSAGE);
 
   const { mode } = req.body as { mode?: CallMode };
   if (!mode || !VALID_MODES.includes(mode)) {
@@ -168,6 +194,11 @@ const requestCall = asyncHandler(async (req: Request, res: Response) => {
   const conversation = await SupraSpaceConversation.findOne({
     'metadata.type': 'customer_call',
     'metadata.customerUserId': customerUserId,
+    $or: [
+      { 'metadata.organizationId': orgId },
+      { 'metadata.organizationId': { $in: [null, ''] } },
+      { 'metadata.organizationId': { $exists: false } },
+    ],
     isActive: true,
   });
   if (!conversation) throw new ApiError(404, 'Call channel not found. Please reopen the page.');
@@ -314,11 +345,19 @@ const crmGetConversations = asyncHandler(async (req: Request, res: Response) => 
   const userId = req.crmUser!._id;
   const search = (req.query.search as string) || '';
 
+  const orgId = String(req.crmUser?.organizationId || '');
   const filter: any = {
     'metadata.type': 'customer_call',
     members: userId,
     isActive: true,
   };
+  if (orgId) {
+    filter.$or = [
+      { 'metadata.organizationId': orgId },
+      { 'metadata.organizationId': { $in: [null, ''] } },
+      { 'metadata.organizationId': { $exists: false } },
+    ];
+  }
   if (search.trim()) {
     const rx = new RegExp(escapeRegex(search.trim()), 'i');
     filter.$or = [{ 'metadata.customerName': rx }, { 'metadata.customerEmail': rx }];
@@ -611,6 +650,7 @@ const crmGetVideoToken = asyncHandler(async (req: Request, res: Response) => {
 const customerCallController = {
   // customer
   init,
+  getCallRouting,
   requestCall,
   getCustomerMessages,
   getCustomerVideoToken,

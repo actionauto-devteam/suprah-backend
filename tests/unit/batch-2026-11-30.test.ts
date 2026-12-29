@@ -10,11 +10,31 @@ jest.mock('../../src/models/AuditLog.model', () => ({ __esModule: true, default:
 jest.mock('../../src/models/Load.model', () => ({ __esModule: true, default: { findById: jest.fn() } }));
 jest.mock('../../src/services/notification.service', () => ({ __esModule: true, default: { createNotification: jest.fn() } }));
 jest.mock('../../src/services/activity.service', () => ({ __esModule: true, default: { logFinancialActivity: jest.fn() } }));
+jest.mock('../../src/services/loyaltyLaunch.service', () => ({
+  isRealizedVehicleBusiness: jest.fn(() => true),
+  getLaunchSettings: jest.fn(async () => ({
+    automaticCashReferralPayouts: true,
+    referralRewardEnabled: true,
+    referralRewardAmount: 100,
+    referralRewardCapPerCustomer: 1000,
+    referralRewardMaxShareOfMargin: null,
+  })),
+  dealerFundedSpendForCustomer: jest.fn(async () => 0),
+  applyRewardCaps: jest.fn(({ requestedAmount }: { requestedAmount: number }) => ({ allowed: true, amount: requestedAmount })),
+  recordDealerCost: jest.fn(async () => ({ recorded: true })),
+}));
 
 import User from '../../src/models/User.model';
 import Referral from '../../src/models/referral.model';
 import Transaction from '../../src/models/transaction.model';
 import ReferralService from '../../src/services/referral.service';
+import {
+  applyRewardCaps,
+  dealerFundedSpendForCustomer,
+  getLaunchSettings,
+  isRealizedVehicleBusiness,
+  recordDealerCost,
+} from '../../src/services/loyaltyLaunch.service';
 
 const users = User as unknown as Record<string, jest.Mock>;
 const referrals = Referral as unknown as Record<string, jest.Mock>;
@@ -24,6 +44,17 @@ const EMAIL = 'pat.customer@example.com';
 const payment = { _id: 'pay1', quoteId: 'q1', status: 'succeeded', customerEmail: EMAIL, loadId: null } as any;
 
 function setUp() {
+  (isRealizedVehicleBusiness as jest.Mock).mockReturnValue(true);
+  (getLaunchSettings as jest.Mock).mockResolvedValue({
+    automaticCashReferralPayouts: true,
+    referralRewardEnabled: true,
+    referralRewardAmount: 100,
+    referralRewardCapPerCustomer: 1000,
+    referralRewardMaxShareOfMargin: null,
+  });
+  (dealerFundedSpendForCustomer as jest.Mock).mockResolvedValue(0);
+  (applyRewardCaps as jest.Mock).mockImplementation(({ requestedAmount }: { requestedAmount: number }) => ({ allowed: true, amount: requestedAmount }));
+  (recordDealerCost as jest.Mock).mockResolvedValue({ recorded: true });
   users.findOne.mockResolvedValue({ _id: 'cust1', name: 'Pat', email: EMAIL });
   referrals.findOne.mockResolvedValue({ _id: 'ref1', referrerId: 'refr1' });
   referrals.findById.mockResolvedValue({ _id: 'ref1' });
@@ -73,6 +104,17 @@ describe('referral reward (2026-11-30, for sir RJ review)', () => {
 
   it("a referral rewarded before this change (its reward already saved) is never paid again", async () => {
     transactions.findOne.mockResolvedValueOnce({ _id: 'old-tx' });
+    expect(await ReferralService.processPaymentReward(payment)).toBeUndefined();
+    expect(referrals.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(transactions.create).not.toHaveBeenCalled();
+  });
+
+  it('does not pay an automatic cash reward when the dealership has not configured one', async () => {
+    (getLaunchSettings as jest.Mock).mockResolvedValueOnce({
+      automaticCashReferralPayouts: false,
+      referralRewardEnabled: false,
+      referralRewardAmount: null,
+    });
     expect(await ReferralService.processPaymentReward(payment)).toBeUndefined();
     expect(referrals.findOneAndUpdate).not.toHaveBeenCalled();
     expect(transactions.create).not.toHaveBeenCalled();

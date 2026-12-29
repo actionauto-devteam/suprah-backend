@@ -100,7 +100,7 @@ describe('Digital Wallet and Referral Engine Integration Tests', () => {
     });
 
     // 2. Withdrawal Lock security
-    test('POST /api/customer/wallet/withdraw should create pending requested without instantly draining wallet', async () => {
+    test('POST /api/customer/wallet/withdraw stays off by default and keeps the existing balance', async () => {
         const initialUser = await User.findOne({ email: referrerEmail });
         expect(initialUser?.walletBalance).toBe(200);
 
@@ -112,18 +112,16 @@ describe('Digital Wallet and Referral Engine Integration Tests', () => {
                 methodType: 'venmo',
                 methodDetails: '@cris_venmo'
             })
-            .expect(201);
+            .expect(403);
 
-        expect(res.body.success).toBe(true);
-        expect(res.body.data.status).toBe('pending');
-        expect(res.body.data.withdrawalMethod.type).toBe('venmo');
+        expect(res.body.success).toBe(false);
+        expect(res.body.data.existingBalancePreserved).toBe(true);
 
-        // CRITICAL: Ensure wallet is NOT DRAINED. Wait for admin approval.
         const untouchedUser = await User.findOne({ email: referrerEmail });
         expect(untouchedUser?.walletBalance).toBe(200);
     });
 
-    test('POST /api/customer/wallet/withdraw should block insufficient funds', async () => {
+    test('POST /api/customer/wallet/withdraw still refuses new requests while cash-out is off', async () => {
         const res = await request(app)
             .post('/api/customer/wallet/withdraw')
             .set('Authorization', `Bearer ${referrerToken}`)
@@ -132,8 +130,8 @@ describe('Digital Wallet and Referral Engine Integration Tests', () => {
                 methodType: 'bank_transfer',
                 methodDetails: '123456789'
             })
-            .expect(400);
+            .expect(403);
 
-        expect(res.body.message).toBe('Insufficient wallet balance');
+        expect(res.body.data.cashWithdrawalsEnabled).toBe(false);
     });
 });

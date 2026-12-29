@@ -86,17 +86,16 @@ describe('Withdrawal Security & Audit Integration Tests', () => {
             .post('/api/customer/wallet/withdraw')
             .set('Authorization', `Bearer ${customerToken}`)
             .send({ amount: 100, methodType: 'venmo', methodDetails: '@user' })
-            .expect(201);
+            .expect(403);
 
-        // Second withdrawal attempt: $150 (Total pending would be 250, but balance is only 200)
+        // New cash withdrawals stay off; existing balances are preserved.
         const res = await request(app)
             .post('/api/customer/wallet/withdraw')
             .set('Authorization', `Bearer ${customerToken}`)
             .send({ amount: 150, methodType: 'venmo', methodDetails: '@user' })
-            .expect(400);
+            .expect(403);
 
-        expect(res.body.message).toMatch(/Insufficient available balance/);
-        expect(res.body.message).toMatch(/\$100\.00 in pending withdrawals/);
+        expect(res.body.data.cashWithdrawalsEnabled).toBe(false);
     });
 
     /**
@@ -122,8 +121,19 @@ describe('Withdrawal Security & Audit Integration Tests', () => {
             referralId: referral._id
         });
 
-        // Get the pending withdrawal we created earlier
-        const pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        // Already-submitted requests stay settleable even after new cash-outs are turned off.
+        let pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        if (!pendingWithdrawal) {
+            pendingWithdrawal = await Transaction.create({
+                organizationId: testOrg._id,
+                userId: customer?._id,
+                type: 'withdrawal',
+                status: 'pending',
+                amount: 50,
+                note: 'Withdrawal request to venmo',
+                withdrawalMethod: { type: 'venmo', details: '@user' },
+            });
+        }
 
         // Admin audit request
         const res = await request(app)
@@ -141,7 +151,18 @@ describe('Withdrawal Security & Audit Integration Tests', () => {
      */
     test('Admin should be able to reject a withdrawal', async () => {
         const customer = await User.findOne({ email: customerEmail });
-        const pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        let pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        if (!pendingWithdrawal) {
+            pendingWithdrawal = await Transaction.create({
+                organizationId: testOrg._id,
+                userId: customer?._id,
+                type: 'withdrawal',
+                status: 'pending',
+                amount: 50,
+                note: 'Withdrawal request to venmo',
+                withdrawalMethod: { type: 'venmo', details: '@user' },
+            });
+        }
 
         const res = await request(app)
             .post(`/api/admin/referrals/withdrawals/${pendingWithdrawal?._id}/reject`)

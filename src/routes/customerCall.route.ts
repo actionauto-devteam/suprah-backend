@@ -6,6 +6,7 @@ import crmAuth from '../middleware/crmAuth.middleware';
 const router = express.Router();
 
 
+router.get('/routing', mainAuth(), customerCallController.getCallRouting);
 router.get('/init', mainAuth(), customerCallController.init);
 router.post('/request', mainAuth(), customerCallController.requestCall);
 router.get('/messages', mainAuth(), customerCallController.getCustomerMessages);

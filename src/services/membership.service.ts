@@ -97,7 +97,7 @@ async function creditPoints(params: CreditPointsParams): Promise<CreditPointsRes
         organizationId,
         type: 'system',
         title: `You've reached ${newTier.name} Class!`,
-        message: `Welcome to ${newTier.name}! Enjoy ${newTier.discountPercent > 0 ? newTier.discountPercent + '% member pricing on vehicles & parts' : 'your new member perks'}.`,
+        message: `Welcome to ${newTier.name}! Your membership status is updated.`,
         metadata: { tierSlug: newTier.slug, tierRank: newTier.rank },
       }).catch((err: unknown) => logger.error({ err }, 'Membership: class upgrade notification failed'));
     }
@@ -140,11 +140,17 @@ async function getMembershipStatus(userId: string) {
   };
 }
 
-async function getMemberPricingForUser(userId: string): Promise<{ discountPercent: number; tierName: string; tierSlug: string }> {
+async function getTierPricingForUser(userId: string): Promise<{ discountPercent: number; tierName: string; tierSlug: string }> {
   const tiers = await getTierList();
   const points = await MembershipPoints.findOne({ userId: new mongoose.Types.ObjectId(userId) }).lean();
   const tier = computeTierForPoints(points?.lifetimePoints ?? 0, tiers);
   return { discountPercent: tier.discountPercent, tierName: tier.name, tierSlug: tier.slug };
+}
+
+async function getMemberPricingForUser(userId: string, organizationId?: string | null): Promise<{ discountPercent: number; tierName: string; tierSlug: string }> {
+  const launch = await import('./loyaltyLaunch.service');
+  const priced = await launch.memberPricingForCustomer(userId, organizationId);
+  return { discountPercent: priced.discountPercent, tierName: priced.tierName, tierSlug: priced.tierSlug };
 }
 
 function computeMemberPrice(price: number, cost: number | undefined, discountPercent: number): number {
@@ -162,7 +168,8 @@ async function generateDiscountToken(userId: string, organizationId: string) {
   const lifetimePoints = points?.lifetimePoints ?? 0;
 
   const tier = computeTierForPoints(lifetimePoints, tiers);
-  const discountPercent = tier.discountPercent;
+  const launchPricing = await getMemberPricingForUser(userId, organizationId);
+  const discountPercent = launchPricing.discountPercent;
 
   const jti = randomUUID();
   const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
@@ -303,5 +310,6 @@ export default {
   getTierList,
   computeTierForPoints,
   getMemberPricingForUser,
+  getTierPricingForUser,
   computeMemberPrice,
 };
