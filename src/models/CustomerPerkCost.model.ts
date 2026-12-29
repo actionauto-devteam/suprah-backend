@@ -5,8 +5,8 @@ export type PerkCostSource = (typeof PERK_COST_SOURCES)[number];
 
 /**
  * Cost of a reward or discount given to a customer.
- * Reported beside realized lifetime value. Loyalty cost is not subtracted from
- * the headline realized value.
+ * Dollar rewards are subtracted from headline lifetime value. A discount
+ * already reflected in the sale's profit is flagged and not subtracted again.
  */
 export interface ICustomerPerkCost extends Document {
   organizationId: string;
@@ -17,6 +17,8 @@ export interface ICustomerPerkCost extends Document {
   amount: number | null;
   amountMeaning: 'dollars' | 'percent_only' | 'unknown';
   discountPercent?: number | null;
+  /** True when the sale profit already includes this discount. */
+  alreadyInSaleProfit?: boolean;
   occurredAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -32,6 +34,7 @@ const CustomerPerkCostSchema = new Schema<ICustomerPerkCost>(
     amount: { type: Number, default: null },
     amountMeaning: { type: String, enum: ['dollars', 'percent_only', 'unknown'], required: true },
     discountPercent: { type: Number, default: null },
+    alreadyInSaleProfit: { type: Boolean, default: false },
     occurredAt: { type: Date, required: true, default: Date.now },
   },
   { timestamps: true },

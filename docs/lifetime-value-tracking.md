@@ -19,6 +19,8 @@ CRM admin:
 
 `saleAuthority` defaults to `funded` (Deal Desk funded, or DealersCloud Contracted/Funded). `signed` also counts Deal Desk signed deals. `lead_sold` also counts a lead marked Sold.
 
+With `funded` authority, a lead marked Sold that has no Deal Desk deal is **not** dropped. It is stored as a provisional sale and counted in `recordedSales`, monthly `sales`, and `provisionalLeadSold`. It is not counted as a completed sale or in realized value until a funded Deal Desk or DealersCloud close exists.
+
 The reviewer demo org (`slug: suprah-reviewer-demo`, or `isDemoWorkspace: true`) is never tracked.
 
 ## Backfill
@@ -36,7 +38,11 @@ Or `POST /api/crm/lifetime-value/backfill` with `{ "dryRun": true }`.
 
 `GET /api/crm/lifetime-value/cohorts?from=ISO&to=ISO` — admin only, org scoped.
 
-Headline realized value uses profit fields (`netPl`, otherwise `vgp`). Sale price is never treated as profit. Perk cost is reported separately and is not subtracted from headline lifetime value.
+Headline realized lifetime value is known gross profit minus deductible reward and discount cost. Gross profit uses `netPl`, otherwise `vgp`. Sale price is never treated as profit. If profit is unknown, the headline stays unknown rather than becoming a cost-only negative. Gross profit and perk cost are also returned separately.
+
+A membership discount that already reduced the deal is already inside VGP/netPl. Those discount tokens are stored as percent-only and flagged `alreadyInSaleProfit`, so they are not subtracted again. Referral rewards are dollar costs after the sale and are subtracted.
+
+Daily inventory snapshots run at 02:20 server time and are included on the cohort report as `inventorySnapshots`. Snapshots skip the reviewer demo org. They do not wait for customer tracking to be enabled, so lot-size history can start immediately.
 
 ## Client event contract
 

@@ -1,6 +1,9 @@
 import {
+  deductiblePerkCostDollars,
+  headlineLifetimeValue,
   isCompletedSale,
   isExcludedDemoOrg,
+  isProvisionalLeadSold,
   paidThirdPartyFromSource,
   realizedProfitFromFields,
   saleKeyFor,
@@ -36,6 +39,26 @@ describe('lifetime value rules', () => {
     expect(paidThirdPartyFromSource('Third-Party Lead')).toBe(true);
     expect(paidThirdPartyFromSource('DealersCloud Lead')).toBe(true);
     expect(paidThirdPartyFromSource('Website Inquiry')).toBe(false);
+  });
+
+  it('nets headline lifetime value only when profit is known', () => {
+    expect(headlineLifetimeValue(1800, 100)).toBe(1700);
+    expect(headlineLifetimeValue(null, 100)).toBeNull();
+    expect(headlineLifetimeValue(50, 100)).toBe(-50);
+  });
+
+  it('does not subtract a discount already inside sale profit', () => {
+    expect(deductiblePerkCostDollars([
+      { amount: 100, amountMeaning: 'dollars', alreadyInSaleProfit: false },
+      { amount: null, amountMeaning: 'percent_only', alreadyInSaleProfit: true },
+      { amount: 250, amountMeaning: 'dollars', alreadyInSaleProfit: true },
+    ])).toBe(100);
+  });
+
+  it('keeps a lead marked Sold visible as provisional under funded authority', () => {
+    expect(isCompletedSale('lead_sold', 'funded')).toBe(false);
+    expect(isProvisionalLeadSold('lead_sold', false)).toBe(true);
+    expect(isProvisionalLeadSold('deal_desk_funded', true)).toBe(false);
   });
 
   it('builds a stable sale key and allowlists client events', () => {

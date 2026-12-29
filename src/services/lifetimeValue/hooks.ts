@@ -90,5 +90,7 @@ export function hookDiscountUsed(input: { organizationId: unknown; userId: unkno
     amount: null,
     amountMeaning: 'percent_only',
     discountPercent: input.discountPercent,
+    // A used member discount that changed the deal price is already in VGP/netPl.
+    alreadyInSaleProfit: true,
   }));
 }

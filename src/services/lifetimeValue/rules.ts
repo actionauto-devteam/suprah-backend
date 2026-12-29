@@ -55,6 +55,36 @@ export function realizedProfitFromFields(profit: { vgp?: number | null; netPl?: 
   return null;
 }
 
+/**
+ * Dollar perk costs that are not already inside the sale's profit.
+ * Percent-only discounts are excluded: a vehicle discount that changed the
+ * deal price is already in VGP/netPl, and inventing a dollar amount would
+ * double count it.
+ */
+export function deductiblePerkCostDollars(
+  rows: Array<{ amount?: number | null; amountMeaning?: string | null; alreadyInSaleProfit?: boolean | null }>,
+): number {
+  return rows.reduce((sum, row) => {
+    if (row.alreadyInSaleProfit) return sum;
+    if (row.amountMeaning !== 'dollars' || typeof row.amount !== 'number' || !Number.isFinite(row.amount)) return sum;
+    return sum + row.amount;
+  }, 0);
+}
+
+/**
+ * Headline realized lifetime value is gross profit minus deductible perk cost.
+ * If profit is unknown, the headline stays unknown. It is never a cost-only negative.
+ */
+export function headlineLifetimeValue(grossProfit: number | null, perkCost: number): number | null {
+  if (grossProfit === null || !Number.isFinite(grossProfit)) return null;
+  const cost = Number.isFinite(perkCost) ? perkCost : 0;
+  return grossProfit - cost;
+}
+
+export function isProvisionalLeadSold(authority: unknown, completed: unknown): boolean {
+  return String(authority || '') === 'lead_sold' && completed !== true;
+}
+
 export function paidThirdPartyFromSource(source?: string | null, channel?: string | null, sourceProvider?: string | null): boolean {
   const normalized = normalizeLeadSourceForDisplay({ source, channel, sourceProvider });
   return normalized.source === LEAD_SOURCE.THIRD_PARTY_LEAD;

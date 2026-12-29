@@ -3,7 +3,7 @@ import CustomerOnboarding from '../../models/CustomerOnboarding.model';
 import CustomerPurchase from '../../models/CustomerPurchase.model';
 import CustomerPerkCost from '../../models/CustomerPerkCost.model';
 import InventorySnapshot from '../../models/InventorySnapshot.model';
-import { realizedProfitFromFields } from './rules';
+import { deductiblePerkCostDollars, headlineLifetimeValue, isProvisionalLeadSold, realizedProfitFromFields } from './rules';
 import { getLifetimeValueSettings } from './settings';
 
 function monthKey(date: Date): string {
@@ -27,7 +27,7 @@ export async function buildCohortSummary(organizationId: string, from: Date, to:
     CustomerActivityEvent.find({ organizationId, occurredAt: { $gte: from, $lte: to } })
       .select('userId customerId type occurredAt')
       .lean(),
-    CustomerPerkCost.find({ organizationId, occurredAt: { $gte: from, $lte: to } }).select('amount amountMeaning').lean(),
+    CustomerPerkCost.find({ organizationId, occurredAt: { $gte: from, $lte: to } }).select('amount amountMeaning alreadyInSaleProfit').lean(),
     InventorySnapshot.find({ organizationId, capturedAt: { $gte: from, $lte: to } }).sort({ snapshotDate: 1 }).lean(),
   ]);
 
@@ -82,21 +82,22 @@ export async function buildCohortSummary(organizationId: string, from: Date, to:
     }
   }
 
-  const perkCostDollars = perks
-    .filter((row) => row.amountMeaning === 'dollars' && typeof row.amount === 'number')
-    .reduce((sum, row) => sum + Number(row.amount), 0);
+  const perkCostDollars = deductiblePerkCostDollars(perks);
+  const grossProfit = salesWithProfit ? realizedValue : null;
+  const provisionalLeadSold = sales.filter((sale) => isProvisionalLeadSold(sale.authority, sale.completed)).length;
 
-  const cohorts: Record<string, { sales: number; completedSales: number; accountsCreated: number }> = {};
+  const cohorts: Record<string, { sales: number; completedSales: number; provisionalLeadSold: number; accountsCreated: number }> = {};
   for (const sale of sales) {
     const key = monthKey(sale.soldAt);
-    cohorts[key] = cohorts[key] || { sales: 0, completedSales: 0, accountsCreated: 0 };
+    cohorts[key] = cohorts[key] || { sales: 0, completedSales: 0, provisionalLeadSold: 0, accountsCreated: 0 };
     cohorts[key].sales += 1;
     if (sale.completed) cohorts[key].completedSales += 1;
+    if (isProvisionalLeadSold(sale.authority, sale.completed)) cohorts[key].provisionalLeadSold += 1;
   }
   for (const row of onboarding) {
     if (!row.accountCreatedAt) continue;
     const key = monthKey(row.accountCreatedAt);
-    cohorts[key] = cohorts[key] || { sales: 0, completedSales: 0, accountsCreated: 0 };
+    cohorts[key] = cohorts[key] || { sales: 0, completedSales: 0, provisionalLeadSold: 0, accountsCreated: 0 };
     cohorts[key].accountsCreated += 1;
   }
 
@@ -127,6 +128,10 @@ export async function buildCohortSummary(organizationId: string, from: Date, to:
       recordedSales: sales.length,
       completedSales: completedSales.length,
       provisionalSales: sales.filter((sale) => sale.provisional).length,
+      provisionalLeadSold,
+      provisionalLeadSoldNote: settings.saleAuthority === 'funded'
+        ? 'Leads marked Sold with no funded Deal Desk or DealersCloud close stay visible as provisional sales. They are not counted as completed sales or in realized value until a funded/finalized record exists.'
+        : null,
       customersWithCompletedSale: customersWithSale.size,
       repeatCustomers,
       repeatRate: customersWithSale.size ? repeatCustomers / customersWithSale.size : null,
@@ -138,14 +143,15 @@ export async function buildCohortSummary(organizationId: string, from: Date, to:
       priceIsNotProfit: true,
     },
     realizedValue: {
-      amount: salesWithProfit ? realizedValue : null,
-      meaning: 'sum of available netPl, otherwise vgp; sale price is excluded',
+      grossProfit,
+      perkCost: perkCostDollars,
+      amount: headlineLifetimeValue(grossProfit, perkCostDollars),
+      meaning: 'headline is known gross profit minus deductible perk cost; unknown profit stays unknown; sale price is excluded',
       complete: completedSales.length > 0 && salesWithProfit === completedSales.length,
-      loyaltyDoesNotReduceHeadlineValue: true,
     },
     perkCost: {
       dollars: perkCostDollars,
-      meaning: 'rewards and discounts recorded separately so loyalty cost is visible without reducing headline lifetime value',
+      meaning: 'dollar rewards not already inside sale profit; percent-only discounts are listed on the perk records and are not subtracted again',
     },
     inventorySnapshots: snapshots.map((row) => ({
       snapshotDate: row.snapshotDate,

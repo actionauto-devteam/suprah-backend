@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import Customer from '../../models/Customer.model';
 import CustomerPerkCost, { type PerkCostSource } from '../../models/CustomerPerkCost.model';
 import { isTrackingEnabled } from './settings';
 import { customerIdForAppUser } from './identityLink';
@@ -13,6 +12,7 @@ export async function recordPerkCost(input: {
   amount: number | null;
   amountMeaning: 'dollars' | 'percent_only' | 'unknown';
   discountPercent?: number | null;
+  alreadyInSaleProfit?: boolean;
   occurredAt?: Date;
 }): Promise<void> {
   if (!(await isTrackingEnabled(input.organizationId))) return;
@@ -31,6 +31,7 @@ export async function recordPerkCost(input: {
         amount: input.amount,
         amountMeaning: input.amountMeaning,
         discountPercent: input.discountPercent ?? null,
+        alreadyInSaleProfit: input.alreadyInSaleProfit === true,
         occurredAt: input.occurredAt || new Date(),
       },
     },
@@ -41,7 +42,6 @@ export async function recordPerkCost(input: {
 }
 
 export async function refreshPerkCost(organizationId: string, customerId: string): Promise<void> {
-  const rows = await CustomerPerkCost.find({ organizationId, customerId, amountMeaning: 'dollars' }).select('amount').lean();
-  const perkCost = rows.reduce((sum, row) => sum + (typeof row.amount === 'number' ? row.amount : 0), 0);
-  await Customer.updateOne({ _id: customerId, organizationId }, { $set: { 'stats.perkCost': perkCost } });
+  const { refreshCustomerLifetimeStats } = await import('./sales');
+  await refreshCustomerLifetimeStats(organizationId, customerId);
 }

@@ -10,10 +10,13 @@ import {
   isCompletedSale,
   paidThirdPartyFromSource,
   preferAuthority,
+  deductiblePerkCostDollars,
+  headlineLifetimeValue,
   realizedProfitFromFields,
   saleKeyFor,
   salePriceMeaning,
 } from './rules';
+import CustomerPerkCost from '../../models/CustomerPerkCost.model';
 
 export interface SaleUpsertInput {
   organizationId: string;
@@ -75,16 +78,22 @@ export async function refreshCustomerLifetimeStats(organizationId: string, custo
   }
 
   const complete = sales.length > 0 && withProfit === sales.length;
+  const grossProfit = withProfit ? realized : null;
+  const perkRows = await CustomerPerkCost.find({ organizationId, customerId })
+    .select('amount amountMeaning alreadyInSaleProfit')
+    .lean();
+  const perkCost = deductiblePerkCostDollars(perkRows);
   await Customer.updateOne(
     { _id: customerId, organizationId },
     {
       $set: {
         'stats.purchaseCount': sales.length,
         'stats.lastPurchaseAt': lastPurchaseAt || null,
-        'stats.realizedValue': withProfit ? realized : null,
+        'stats.realizedValue': grossProfit,
         'stats.realizedValueComplete': complete,
-        // Headline lifetime value is realized profit only. Price is never copied here.
-        'stats.lifetimeValue': withProfit ? realized : 0,
+        'stats.perkCost': perkCost,
+        // Headline is net of deductible perk cost. Unknown profit stays unknown.
+        'stats.lifetimeValue': headlineLifetimeValue(grossProfit, perkCost),
       },
     },
   );
