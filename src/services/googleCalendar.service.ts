@@ -15,6 +15,7 @@ import { randomUUID } from 'crypto';
 import logger from '../utils/logger';
 import Notification from '../models/Notification.model';
 import { emitToCrmUser, emitToUser } from '../utils/socketEmitter';
+import { appointmentSnapshot, diffAppointment, historyEntry, recordAppointmentHistory } from './appointmentHistory.service';
 
 interface GoogleTokens {
   access_token: string;
@@ -26,6 +27,18 @@ interface GoogleTokens {
 
 const MAX_PAGES = 100;
 export const GOOGLE_MEET_SYNC_VERSION = 2;
+
+/** Whose name the change history shows for an edit made in Google Calendar (2026-12-22). */
+const GOOGLE_ACTOR = { userId: null, name: 'Google Calendar' };
+
+const BREAK = String.raw`(?:\s|&nbsp;|<br\s*/?>){0,20}`;
+const DETAILS_BLOCK = new RegExp(
+  `${BREAK}--- Appointment Details ---${BREAK}Type: [\\w-]*${BREAK}Meeting Type: [\\w-]*(?:${BREAK}Join Meeting: (?:<a [^>]*>[^<]*</a>|[^\\s<]+))?`,
+  'gi',
+);
+
+/** The description without the details added for Google, so they don't come back as the staff's own words (2026-12-22). */
+export const ownDescription = (description: string | null | undefined): string => (description || '').replace(DETAILS_BLOCK, '').trim();
 
 /** One-time cleanup of invitation bursts from the original calendar backfill. */
 async function clearLegacyCalendarInvitations(organizationId: string, roomIds: string[]) {
@@ -351,17 +364,23 @@ class GoogleCalendarService {
     const existingDocs = await Appointment.find({ 
       googleCalendarEventId: { $in: allIds },
       createdBy: userIdForAttribution // Important: Isolation
-    }).select('_id googleCalendarEventId').lean();
+    }).select('_id googleCalendarEventId organizationId leadId type customTypeDetails salesperson.name title description startTime endTime location meetingLink status').lean();
     
     const existingMap = new Map(existingDocs.map(d => [d.googleCalendarEventId, d]));
+    // What the change history says about this pull; the customer isn't messaged (2026-12-22).
+    const recorded: Array<{ appointment: any; action: 'updated' | 'cancelled'; changes: ReturnType<typeof diffAppointment> }> = [];
 
     // Bulk Cancel/Remove Deletions
     if (cancelledIds.length > 0) {
       // SENIOR: We perform a hard status update to 'cancelled' for deleted events
       await Appointment.updateMany(
-        { googleCalendarEventId: { $in: cancelledIds }, createdBy: userIdForAttribution },
-        { $set: { status: 'cancelled' } }
+        { googleCalendarEventId: { $in: cancelledIds }, createdBy: userIdForAttribution, status: { $ne: 'cancelled' } },
+        { $set: { status: 'cancelled' }, $push: { changeHistory: historyEntry(GOOGLE_ACTOR, 'cancelled') } }
       );
+      for (const id of cancelledIds) {
+        const doc = existingMap.get(id);
+        if (doc && doc.status !== 'cancelled') recorded.push({ appointment: doc, action: 'cancelled', changes: [] });
+      }
       if (target.type === 'crmUser') {
         await Meeting.deleteMany({ organizationId,
           calendarSourceId: { $in: cancelledIds.map(id => `google:${target.id}:${id}`) }, status: 'scheduled' });
@@ -386,21 +405,33 @@ class GoogleCalendarService {
 
       const meetingLink = event.hangoutLink ?? event.conferenceData?.entryPoints?.[0]?.uri ?? '';
 
-      if (existingMap.has(event.id!)) {
+      const saved = existingMap.get(event.id!);
+      if (saved) {
+        const incoming = {
+          title:       event.summary || saved.title,
+          description: event.description ? ownDescription(event.description) : saved.description,
+          startTime,
+          endTime,
+          location:    event.location || saved.location,
+          meetingLink: meetingLink || saved.meetingLink,
+        };
+        const changes = diffAppointment(
+          appointmentSnapshot({ ...saved, description: ownDescription(saved.description) }),
+          appointmentSnapshot({ ...saved, ...incoming, description: ownDescription(incoming.description) }),
+        );
+        const entry = historyEntry(GOOGLE_ACTOR, 'updated', changes);
+        // Only what's different is written, so a pull that started before a staff edit doesn't undo it.
+        const different = Object.fromEntries(Object.entries(incoming).filter(([field, value]) => {
+          const was = (saved as Record<string, unknown>)[field];
+          return value instanceof Date ? value.getTime() !== new Date(was as Date).getTime() : value !== was;
+        }));
+        if (entry) recorded.push({ appointment: { ...saved, ...incoming }, action: 'updated', changes });
         ops.push({
           updateOne: {
             filter: { googleCalendarEventId: event.id, createdBy: userIdForAttribution },
             update: {
-              $set: {
-                title:        event.summary || undefined,
-                description:  event.description || undefined,
-                startTime,
-                endTime,
-                location:     event.location || undefined,
-                meetingLink:  meetingLink || undefined,
-                transparency,
-                lastSyncedAt: new Date(),
-              },
+              $set: { ...different, transparency, lastSyncedAt: new Date() },
+              ...(entry ? { $push: { changeHistory: entry } } : {}),
             },
           },
         });
@@ -443,6 +474,11 @@ class GoogleCalendarService {
       }
     } else {
       console.log(`⚠️  No operations to write (ops.length=${ops.length})`);
+    }
+
+    // The lead's notes say it too, like any other edit.
+    for (const { appointment, action, changes } of recorded) {
+      if (appointment.leadId) await recordAppointmentHistory(appointment, GOOGLE_ACTOR, action, changes, { saved: true });
     }
 
     // Google imports previously stopped at Appointment documents, so the Meet
@@ -564,7 +600,12 @@ class GoogleCalendarService {
 
   // ─── Outbound Sync ──────────────────────────────────────────────────────────
   
-  async syncAppointmentToGoogleCalendar(appointment: IAppointment, target: { type: 'org' | 'crmUser'; id: string }): Promise<string | null> {
+  /** `reopened`: cancelling removed its event, so it's brought back, or added again when Google no longer has it (2026-12-22). */
+  async syncAppointmentToGoogleCalendar(
+    appointment: IAppointment,
+    target: { type: 'org' | 'crmUser'; id: string },
+    { reopened = false }: { reopened?: boolean } = {},
+  ): Promise<string | null> {
     try {
       const calendar = await this.getCalendarClient(target);
       const eventData: calendar_v3.Schema$Event = {
@@ -573,6 +614,7 @@ class GoogleCalendarService {
         start: { dateTime: appointment.startTime.toISOString() },
         end:   { dateTime: appointment.endTime.toISOString() },
         location: appointment.location || undefined,
+        ...(reopened ? { status: 'confirmed' } : {}),
       };
 
       let response;
@@ -581,8 +623,12 @@ class GoogleCalendarService {
           calendarId: 'primary',
           eventId: appointment.googleCalendarEventId,
           requestBody: eventData,
+        }).catch((error: any) => {
+          if (reopened && [404, 410].includes(Number(error?.code))) return null;
+          throw error;
         });
-      } else {
+      }
+      if (!response) {
         response = await calendar.events.insert({
           calendarId: 'primary',
           requestBody: eventData,
@@ -696,7 +742,7 @@ class GoogleCalendarService {
   }
 
   private buildEventDescription(appointment: IAppointment): string {
-    let d = appointment.description || '';
+    let d = ownDescription(appointment.description);
     d += `\n\n--- Appointment Details ---`;
     d += `\nType: ${appointment.entryType}`;
     d += `\nMeeting Type: ${appointment.type}`;
