@@ -7,8 +7,17 @@
  *   ANTHROPIC_API_KEY / OPENAI_API_KEY
  *   DEAL_AI_MODEL    (optional override)
  * Use a provider account with zero data retention for production.
+ *
+ * Credit applications and proof of income are read on this server. Only
+ * redacted text is sent to a provider. The raw file and original filename
+ * stay here.
  */
 import { getDealFileBuffer } from './storage';
+import { mergeLocalOverAi } from './creditDocParse';
+import { prepareSafeCreditDocument, safeCreditSkipNote, SAFE_CREDIT_KINDS, type SafeCreditSkip } from './safeCreditDocs';
+import { scrubStructuredSsn, scrubSsnLikeText, scrubSummaryText } from './ssnRedact';
+
+export { scrubSsnLikeText } from './ssnRedact';
 
 type Provider = 'anthropic' | 'openai' | 'none';
 
@@ -25,6 +34,7 @@ export function aiProvider(): Provider {
 const ANTHROPIC_MODEL = () => process.env.DEAL_AI_MODEL || 'claude-sonnet-5-5';
 const OPENAI_MODEL = () => process.env.DEAL_AI_MODEL || 'gpt-4.1-mini';
 const TIMEOUT_MS = 60_000;
+const SAFE_KIND_SET = new Set<string>(SAFE_CREDIT_KINDS);
 
 async function callAnthropic(system: string, content: any[], maxTokens = 1500): Promise<string> {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -81,115 +91,122 @@ Rules:
 - Omit any field you cannot read with confidence. Do not guess.
 Shape:
 {"customer":{"firstName":"","lastName":"","phone":"","email":"","address":{"street":"","city":"","state":"","zip":""}},
+ "coBuyer":{"present":false,"firstName":"","lastName":"","phone":"","email":"","employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0,"creditScore":0},
  "vehicle":{"vin":"","year":0,"make":"","model":"","trim":"","mileage":0,"price":0},
  "tradeIn":{"vin":"","year":0,"make":"","model":"","mileage":0,"allowance":0,"payoff":0,"lienholder":""},
  "fourSquare":{"salePrice":0,"downPayment":0,"desiredPayment":0,"desiredTerm":0,"docFee":0},
- "creditApp":{"employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0,"otherMonthlyIncome":0,"housingStatus":"own|rent|family|other","housingPayment":0,"residenceMonths":0},
+ "creditApp":{"employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0,"otherMonthlyIncome":0,"housingStatus":"own|rent|family|other","housingPayment":0,"residenceMonths":0,"monthlyDebt":0,"creditScore":0},
  "notes":["short observations, e.g. income on pay stub differs from application"]}`;
 
 const EXTRACTABLE = ['four_square', 'credit_app', 'drivers_license', 'proof_income', 'proof_residence', 'trade_title'];
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
-/**
- * Temporary hold. Credit applications and proof of income are not sent to
- * any AI provider. A follow-up redaction change should replace this list.
- * Driver licenses and the other extractable kinds continue.
- */
-export const DEAL_AI_HELD_DOCUMENT_KINDS = ['credit_app', 'proof_income'] as const;
-
-const HELD_DOCUMENT_LABELS: Record<string, string> = {
-  credit_app: 'Credit application',
-  proof_income: 'Proof of income',
-};
-
-export function heldDealAiDocumentKinds(documents: { kind?: string }[] = []): string[] {
-  const held = new Set<string>(DEAL_AI_HELD_DOCUMENT_KINDS);
-  return [...new Set(documents.map((doc) => String(doc.kind || '')).filter((kind) => held.has(kind)))];
-}
-
-export function dealAiHoldNote(kinds: string[]): string {
-  const labels = kinds.map((kind) => HELD_DOCUMENT_LABELS[kind] || kind);
-  const subject = labels.length === 2 ? `${labels[0]} and ${labels[1]}` : labels[0] || 'Those documents';
-  const verb = labels.length === 1 ? 'was' : 'were';
-  return `${subject} ${verb} not sent to AI. Enter those details by hand.`;
-}
-
-/** Remove SSN-like values from free text before it is stored or shown. */
-export function scrubSsnLikeText(text: string): string {
-  return String(text || '')
-    .replace(/\b\d{3}[-\s]\d{2}[-\s]\d{4}\b/g, '[redacted]')
-    .replace(/\b(?:ssn|social\s+security(?:\s+number)?)\b[^0-9]{0,24}\d{3}[-\s]?\d{2}[-\s]?\d{4}\b/gi, '[redacted]')
-    .replace(/\b(?:ssn|social\s+security(?:\s+number)?)\b[^0-9]{0,24}\d{9}\b/gi, '[redacted]')
-    .replace(/\b\d{9}\b/g, '[redacted]');
-}
-
-function scrubFreeText(value: any): any {
-  if (typeof value === 'string') return scrubSsnLikeText(value);
-  if (Array.isArray(value)) return value.map(scrubFreeText);
-  if (value && typeof value === 'object') {
-    for (const key of Object.keys(value)) value[key] = scrubFreeText(value[key]);
-  }
-  return value;
-}
-
 export interface ExtractionResult {
   data: any;
   provider: Provider;
   documentsRead: number;
-  skippedHeldDocuments: string[];
+  skippedDocuments: SafeCreditSkip[];
+  skipNote: string;
+  localSensitive?: { ssn?: string; dob?: string };
+}
+
+function kindLabel(kind: string, index: number): string {
+  return `${kind.replace(/_/g, ' ')} ${index}`;
 }
 
 export async function extractFromDocuments(documents: { kind: string; key: string; mime: string; name: string; size: number }[]): Promise<ExtractionResult | null> {
   const provider = aiProvider();
   if (provider === 'none') return null;
 
-  const skippedHeldDocuments = heldDealAiDocumentKinds(documents);
-  const held = new Set<string>(DEAL_AI_HELD_DOCUMENT_KINDS);
   const docs = documents
-    .filter((d) => EXTRACTABLE.includes(d.kind) && !held.has(d.kind))
-    .filter((d) => d.mime === 'application/pdf' ? provider === 'anthropic' : IMAGE_MIMES.includes(d.mime))
+    .filter((d) => EXTRACTABLE.includes(d.kind))
+    .filter((d) => {
+      if (SAFE_KIND_SET.has(d.kind)) return d.mime === 'application/pdf' || IMAGE_MIMES.includes(d.mime);
+      return d.mime === 'application/pdf' ? provider === 'anthropic' : IMAGE_MIMES.includes(d.mime);
+    })
     .filter((d) => d.size <= 10 * 1024 * 1024)
     .slice(0, 6);
-  if (!docs.length) {
-    return skippedHeldDocuments.length
-      ? { data: {}, provider, documentsRead: 0, skippedHeldDocuments }
-      : null;
-  }
 
+  const skippedDocuments: SafeCreditSkip[] = [];
   const blocks: any[] = [];
+  let localData: Record<string, any> = {};
+  const localSensitive: { ssn?: string; dob?: string } = {};
   let total = 0;
+  let safeIndex = 0;
+  let otherIndex = 0;
+
   for (const d of docs) {
     try {
       const buf = await getDealFileBuffer(d.key);
       total += buf.length;
       if (total > 24 * 1024 * 1024) break;
+
+      if (SAFE_KIND_SET.has(d.kind)) {
+        const prepared = await prepareSafeCreditDocument({ kind: d.kind, mime: d.mime, size: d.size, buffer: buf });
+        if (!prepared.ok) {
+          skippedDocuments.push(prepared.skip);
+          continue;
+        }
+        safeIndex += 1;
+        localData = mergeLocalOverAi(localData, prepared.value.local.data);
+        if (!localSensitive.ssn && prepared.value.local.sensitive.ssn) localSensitive.ssn = prepared.value.local.sensitive.ssn;
+        if (!localSensitive.dob && prepared.value.local.sensitive.dob) localSensitive.dob = prepared.value.local.sensitive.dob;
+        blocks.push({
+          type: 'text',
+          text: `Document type: ${kindLabel(d.kind, safeIndex)}\n${prepared.value.text}`,
+        });
+        continue;
+      }
+
+      otherIndex += 1;
       const b64 = buf.toString('base64');
       const safeName = scrubSsnLikeText(d.name);
+      blocks.push({ type: 'text', text: `Document type: ${kindLabel(d.kind, otherIndex)} (${safeName})` });
       if (provider === 'anthropic') {
-        blocks.push({ type: 'text', text: `Document type: ${d.kind.replace(/_/g, ' ')} (${safeName})` });
         blocks.push(
           d.mime === 'application/pdf'
             ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } }
             : { type: 'image', source: { type: 'base64', media_type: d.mime, data: b64 } },
         );
       } else {
-        blocks.push({ type: 'text', text: `Document type: ${d.kind.replace(/_/g, ' ')} (${safeName})` });
         blocks.push({ type: 'image_url', image_url: { url: `data:${d.mime};base64,${b64}` } });
       }
     } catch (err) {
-      console.error('[deal-desk] could not load document for AI', d.name, err);
+      if (SAFE_KIND_SET.has(d.kind)) skippedDocuments.push({ kind: d.kind, reason: 'could not load document' });
+      console.error('[deal-desk] could not load document for AI', d.kind, err);
     }
   }
-  const documentsRead = blocks.filter((b) => b.type !== 'text').length;
-  if (!documentsRead) return null;
-  blocks.push({ type: 'text', text: 'Extract the deal fields from these documents. Return only the JSON object.' });
 
-  const text = provider === 'anthropic' ? await callAnthropic(EXTRACT_SYSTEM, blocks, 2000) : await callOpenAI(EXTRACT_SYSTEM, blocks, 2000);
-  const data = parseJson(text);
-  if (!data) return null;
+  const documentsRead = blocks.filter((b) => b.type !== 'text' || /^Document type: (credit app|proof income)/.test(String(b.text || ''))).length;
+  const skipNote = safeCreditSkipNote(skippedDocuments);
+  if (!documentsRead && !Object.keys(localData).length) {
+    return skippedDocuments.length
+      ? { data: {}, provider, documentsRead: 0, skippedDocuments, skipNote, localSensitive }
+      : null;
+  }
+
+  let data: any = {};
+  if (documentsRead) {
+    blocks.push({ type: 'text', text: 'Extract the deal fields from these documents. Return only the JSON object.' });
+    try {
+      const text = provider === 'anthropic' ? await callAnthropic(EXTRACT_SYSTEM, blocks, 2000) : await callOpenAI(EXTRACT_SYSTEM, blocks, 2000);
+      data = parseJson(scrubSsnLikeText(text)) || {};
+    } catch (err) {
+      console.error('[deal-desk] AI extraction failed — using local document fields', err);
+      data = {};
+    }
+  }
+  data = mergeLocalOverAi(data, localData);
   stripSensitive(data);
-  scrubFreeText(data);
-  return { data, provider, documentsRead, skippedHeldDocuments };
+  data = scrubStructuredSsn(data);
+  return {
+    data,
+    provider,
+    documentsRead,
+    skippedDocuments,
+    skipNote,
+    localSensitive: localSensitive.ssn || localSensitive.dob ? localSensitive : undefined,
+  };
 }
 
 function stripSensitive(obj: any) {
@@ -208,7 +225,7 @@ export function mergeExtraction(deal: any, data: any): { set: Record<string, unk
   const set: Record<string, unknown> = {};
   const conflicts: string[] = [];
   const filled: string[] = [];
-  const sections = ['customer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'];
+  const sections = ['customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'];
   const numericTolerance: Record<string, number> = {
     'creditApp.grossMonthlyIncome': 0.1,
     'fourSquare.salePrice': 0.02,
@@ -239,6 +256,8 @@ export function mergeExtraction(deal: any, data: any): { set: Record<string, unk
   };
   for (const s of sections) walk(s, data?.[s], deal?.[s]);
   if (set['tradeIn.vin'] || set['tradeIn.allowance']) set['tradeIn.present'] = true;
+  if (set['coBuyer.firstName'] || set['coBuyer.grossMonthlyIncome'] || set['coBuyer.employer']) set['coBuyer.present'] = true;
+  if (set['creditApp.creditScore'] && !deal?.creditApp?.creditScoreSource) set['creditApp.creditScoreSource'] = data?.creditApp?.creditScoreSource || 'self_reported';
   return { set, conflicts, filled };
 }
 
@@ -323,10 +342,10 @@ export async function summarizeDeal(input: SummaryInput): Promise<{ text: string
   const provider = aiProvider();
   if (provider === 'none') return { text: templateSummary(input), provider };
   try {
-    const facts = scrubSsnLikeText(JSON.stringify(input, null, 1));
+    const facts = JSON.stringify(scrubStructuredSsn(input), null, 1);
     const content = [{ type: 'text', text: `Deal facts (JSON):\n${facts}\n\nWrite the summary.` }];
     const text = provider === 'anthropic' ? await callAnthropic(SUMMARY_SYSTEM, content, 400) : await callOpenAI(SUMMARY_SYSTEM, content, 400);
-    return { text: scrubSsnLikeText(text.trim()) || templateSummary(input), provider };
+    return { text: scrubSummaryText(text.trim()) || templateSummary(input), provider };
   } catch (err) {
     console.error('[deal-desk] AI summary failed, using template', err);
     return { text: templateSummary(input), provider: 'none' };
