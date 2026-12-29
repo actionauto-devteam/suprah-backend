@@ -1,4 +1,9 @@
+import mongoose from 'mongoose';
 import UserBlock from '../models/UserBlock.model';
+
+function blocksReady(): boolean {
+  return mongoose.connection.readyState === 1;
+}
 import {
   actorIdSet,
   resolveTargetPerson,
@@ -97,7 +102,7 @@ export async function blockedIdSetForViewer(input: {
   viewerIds: string[];
 }): Promise<Set<string>> {
   const viewerIds = input.viewerIds.filter(Boolean);
-  if (!viewerIds.length) return new Set();
+  if (!viewerIds.length || !blocksReady()) return new Set();
   const rows = await UserBlock.find({
     organizationId: input.organizationId,
     $or: [
@@ -123,7 +128,7 @@ export async function isBlockedBetween(input: {
 }): Promise<boolean> {
   const aIds = input.aIds.filter(Boolean);
   const bIds = input.bIds.filter(Boolean);
-  if (!aIds.length || !bIds.length) return false;
+  if (!aIds.length || !bIds.length || !blocksReady()) return false;
   const row = await UserBlock.findOne({
     organizationId: input.organizationId,
     $or: [

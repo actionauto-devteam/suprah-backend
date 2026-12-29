@@ -22,6 +22,7 @@ import SupraLeoChat from '../models/SupraLeoChat.model';
 import { safetyError, APP_SAFETY_ERROR } from '../utils/appSafetyErrors';
 import type { SafetyActor } from './appSafetyActor.service';
 import { actorIdSet } from './appSafetyActor.service';
+import { notifyReportCreated } from './contentReportNotify.service';
 
 export interface ReportInput {
   surface: string;
@@ -30,6 +31,7 @@ export interface ReportInput {
   reason: string;
   details?: string;
   targetKind?: string;
+  content?: string;
 }
 
 interface LoadedTarget {
@@ -40,6 +42,7 @@ interface LoadedTarget {
   senderName?: string | null;
   createdAt?: Date | null;
   isAi: boolean;
+  clientSupplied?: boolean;
   reportedUserId?: string | null;
   reportedCrmUserId?: string | null;
   reportedLabel?: string | null;
@@ -63,6 +66,33 @@ function idIn(list: unknown[], id: string): boolean {
   return (list || []).map(String).includes(id);
 }
 
+function definedIds(...ids: unknown[]): string[] {
+  return [...new Set(ids.filter((id) => id != null && String(id) !== '' && String(id) !== 'undefined').map(String))];
+}
+
+function isClientAiReply(surface: ReportSurface, input: ReportInput): boolean {
+  return (surface === 'supra_leo' || surface === 'shop_assistant')
+    && input.targetKind === 'ai_reply'
+    && String(input.messageId || '').startsWith('client-');
+}
+
+function clientAiTarget(actor: SafetyActor, surface: ReportSurface, input: ReportInput): LoadedTarget {
+  const content = String(input.content || '').trim();
+  if (!content) throw safetyError(400, 'content is required for an unsaved AI reply.', APP_SAFETY_ERROR.VALIDATION);
+  if (!/^client-[A-Za-z0-9._:-]{1,120}$/.test(String(input.messageId))) {
+    throw safetyError(400, 'Invalid client message id.', APP_SAFETY_ERROR.VALIDATION);
+  }
+  return {
+    organizationId: actor.organizationId,
+    conversationId: input.conversationId || null,
+    body: content.slice(0, 4000),
+    senderName: surface === 'supra_leo' ? 'SupraLeo' : 'Shop assistant',
+    isAi: true,
+    clientSupplied: true,
+    reportedLabel: surface === 'supra_leo' ? 'SupraLeo' : 'Shop assistant',
+  };
+}
+
 async function loadSupraSpaceTarget(actor: SafetyActor, input: ReportInput, supportOnly: boolean): Promise<LoadedTarget> {
   if (!mongoose.isValidObjectId(input.messageId)) {
     throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
@@ -79,8 +109,9 @@ async function loadSupraSpaceTarget(actor: SafetyActor, input: ReportInput, supp
 
   const viewerIds = actorIdSet(actor);
   const isMember = viewerIds.some((id) => idIn(conversation.members as any, id));
-  const isCustomer = actor.userId && String((conversation as any).metadata?.customerUserId || '') === actor.userId;
-  if (!isMember && !isCustomer) {
+  const customerUserId = String((conversation as any).metadata?.customerUserId || '');
+  const isCustomer = Boolean(actor.userId && customerUserId && customerUserId === actor.userId);
+  if (!isMember && !isCustomer && !actor.isAdmin) {
     throw safetyError(403, 'You cannot report a message you cannot see.', APP_SAFETY_ERROR.FORBIDDEN);
   }
 
@@ -101,17 +132,18 @@ async function loadSupraSpaceTarget(actor: SafetyActor, input: ReportInput, supp
 
 async function loadDispatchChatTarget(actor: SafetyActor, input: ReportInput): Promise<LoadedTarget> {
   if (!actor.userId) throw safetyError(403, 'Sign in with your main account to report this chat.', APP_SAFETY_ERROR.FORBIDDEN);
+  if (!mongoose.isValidObjectId(input.messageId)) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   const message = await DispatchChatMessage.findById(input.messageId).lean();
   if (!message || String(message.organizationId) !== actor.organizationId) {
     throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   }
   const thread = message.threadId ? await DispatchChatThread.findById(message.threadId).lean() : null;
-  const participantIds = [
-    String(message.driverId),
-    message.dispatcherId ? String(message.dispatcherId) : '',
-    thread ? String((thread as any).driverId) : '',
-    thread ? String((thread as any).dispatcherId) : '',
-  ];
+  const participantIds = definedIds(
+    message.driverId,
+    message.dispatcherId,
+    thread ? (thread as any).driverId : null,
+    thread ? (thread as any).dispatcherId : null,
+  );
   if (!participantIds.includes(actor.userId) && !actor.isAdmin) {
     throw safetyError(403, 'You cannot report a message you cannot see.', APP_SAFETY_ERROR.FORBIDDEN);
   }
@@ -128,6 +160,7 @@ async function loadDispatchChatTarget(actor: SafetyActor, input: ReportInput): P
 
 async function loadDispatchChannelTarget(actor: SafetyActor, input: ReportInput): Promise<LoadedTarget> {
   if (!actor.userId) throw safetyError(403, 'Sign in with your main account to report this chat.', APP_SAFETY_ERROR.FORBIDDEN);
+  if (!mongoose.isValidObjectId(input.messageId)) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   const message = await DispatchChannelMessage.findById(input.messageId).lean();
   if (!message) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   const channel = await DispatchChannel.findById(message.channelId).lean();
@@ -151,13 +184,14 @@ async function loadDispatchChannelTarget(actor: SafetyActor, input: ReportInput)
 
 async function loadShipmentChatTarget(actor: SafetyActor, input: ReportInput): Promise<LoadedTarget> {
   if (!actor.userId) throw safetyError(403, 'Sign in to report this chat.', APP_SAFETY_ERROR.FORBIDDEN);
+  if (!mongoose.isValidObjectId(input.messageId)) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   const message = await ShipmentChatMessage.findById(input.messageId).lean();
   if (!message || String(message.organizationId) !== actor.organizationId) {
     throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   }
   const thread = await ShipmentChatThread.findById(message.threadId).lean();
   if (!thread) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
-  const participants = [String((thread as any).customerId), String((thread as any).staffId)];
+  const participants = definedIds((thread as any).customerId, (thread as any).staffId);
   if (!participants.includes(actor.userId) && !actor.isAdmin) {
     throw safetyError(403, 'You cannot report a message you cannot see.', APP_SAFETY_ERROR.FORBIDDEN);
   }
@@ -173,6 +207,7 @@ async function loadShipmentChatTarget(actor: SafetyActor, input: ReportInput): P
 }
 
 async function loadWebchatTargetForActor(actor: SafetyActor, input: ReportInput): Promise<LoadedTarget> {
+  if (!mongoose.isValidObjectId(input.messageId)) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   const message = await WebChatMessage.findById(input.messageId).lean();
   if (!message || String(message.organizationId) !== actor.organizationId) {
     throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
@@ -195,10 +230,20 @@ async function loadWebchatTargetForActor(actor: SafetyActor, input: ReportInput)
 }
 
 async function loadShopAssistantTarget(actor: SafetyActor, input: ReportInput): Promise<LoadedTarget> {
-  const chat = await ShopAssistantChat.findOne({
-    $or: [{ userId: actor.userId }, { sessionId: input.conversationId }],
-  }).lean();
+  const clauses: Record<string, unknown>[] = [];
+  if (actor.userId) clauses.push({ userId: actor.userId });
+  if (input.conversationId) {
+    const owned: Record<string, unknown> = { sessionId: input.conversationId };
+    if (actor.userId) owned.$or = [{ userId: actor.userId }, { userId: null }];
+    else throw safetyError(403, 'You cannot report a message you cannot see.', APP_SAFETY_ERROR.FORBIDDEN);
+    clauses.push(owned);
+  }
+  if (!clauses.length) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
+  const chat = await ShopAssistantChat.findOne(clauses.length === 1 ? clauses[0] : { $or: clauses }).lean();
   if (!chat) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
+  if (actor.userId && (chat as any).userId && String((chat as any).userId) !== actor.userId) {
+    throw safetyError(403, 'You cannot report a message you cannot see.', APP_SAFETY_ERROR.FORBIDDEN);
+  }
   const messages = ((chat as any).messages || []) as any[];
   const match = messages.find((m, index) => String(m._id || index) === String(input.messageId) || String(index) === String(input.messageId));
   if (!match) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
@@ -214,10 +259,19 @@ async function loadShopAssistantTarget(actor: SafetyActor, input: ReportInput): 
 }
 
 async function loadSupraLeoTarget(actor: SafetyActor, input: ReportInput): Promise<LoadedTarget> {
-  const chat = await SupraLeoChat.findOne({
+  const ownerIds = definedIds(actor.crmUserId, actor.userId);
+  if (!ownerIds.length) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
+  const filter: Record<string, unknown> = {
     organizationId: actor.organizationId,
-    $or: [{ userId: actor.crmUserId }, { userId: actor.userId }],
-  }).lean();
+    userId: { $in: ownerIds },
+  };
+  if (input.conversationId) {
+    if (!mongoose.isValidObjectId(input.conversationId)) {
+      throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
+    }
+    filter._id = input.conversationId;
+  }
+  const chat = await SupraLeoChat.findOne(filter).lean();
   if (!chat) throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   const messages = ((chat as any).messages || []) as any[];
   const match = messages.find((m, index) => String(m._id || index) === String(input.messageId) || String(index) === String(input.messageId));
@@ -260,7 +314,9 @@ export async function createAuthenticatedReport(actor: SafetyActor, input: Repor
   const surface = assertSurface(input.surface);
   const reason = assertReason(input.reason);
   if (!input.messageId) throw safetyError(400, 'messageId is required.', APP_SAFETY_ERROR.VALIDATION);
-  const target = await loadTarget(actor, surface, input);
+  const target = isClientAiReply(surface, input)
+    ? clientAiTarget(actor, surface, input)
+    : await loadTarget(actor, surface, input);
   if (target.organizationId !== actor.organizationId) {
     throw safetyError(404, 'Message not found.', APP_SAFETY_ERROR.NOT_FOUND);
   }
@@ -288,9 +344,12 @@ export async function createAuthenticatedReport(actor: SafetyActor, input: Repor
         senderName: target.senderName || null,
         createdAt: target.createdAt || null,
         isAi: target.isAi,
+        clientSupplied: Boolean(target.clientSupplied),
       },
     });
-    return serializeReport(report.toObject());
+    const serialized = serializeReport(report.toObject());
+    void notifyReportCreated(serialized).catch(() => undefined);
+    return serialized;
   } catch (error: any) {
     if (error?.code === 11000) {
       throw safetyError(409, 'You already reported this message.', APP_SAFETY_ERROR.REPORT_DUPLICATE);
@@ -339,7 +398,9 @@ export async function createWebchatVisitorReport(input: {
         isAi,
       },
     });
-    return serializeReport(report.toObject());
+    const serialized = serializeReport(report.toObject());
+    void notifyReportCreated(serialized).catch(() => undefined);
+    return serialized;
   } catch (error: any) {
     if (error?.code === 11000) {
       throw safetyError(409, 'You already reported this message.', APP_SAFETY_ERROR.REPORT_DUPLICATE);

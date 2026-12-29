@@ -55,6 +55,7 @@ export interface IContentReport extends Document {
     senderName?: string | null;
     createdAt?: Date | null;
     isAi?: boolean;
+    clientSupplied?: boolean;
   };
   resolution?: string | null;
   resolvedByUserId?: string | null;
@@ -88,6 +89,7 @@ const ContentReportSchema = new Schema<IContentReport>(
       senderName: { type: String, default: null },
       createdAt: { type: Date, default: null },
       isAi: { type: Boolean, default: false },
+      clientSupplied: { type: Boolean, default: false },
     },
     resolution: { type: String, default: null },
     resolvedByUserId: { type: String, default: null },

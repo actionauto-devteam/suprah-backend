@@ -2,7 +2,9 @@ jest.mock('../../src/models/AiConsent.model', () => ({
   __esModule: true,
   default: {
     findOne: jest.fn(),
+    find: jest.fn(),
     findOneAndUpdate: jest.fn(),
+    updateMany: jest.fn().mockResolvedValue({}),
   },
 }));
 jest.mock('../../src/models/UserBlock.model', () => ({
@@ -35,6 +37,7 @@ jest.mock('../../src/models/ContentReport.model', () => ({
   },
 }));
 
+import mongoose from 'mongoose';
 import AiConsent from '../../src/models/AiConsent.model';
 import UserBlock from '../../src/models/UserBlock.model';
 import User from '../../src/models/User.model';
@@ -48,6 +51,11 @@ import { shouldSkipThirdPartyAiForMobileSender } from '../../src/services/aiCons
 import { APP_SAFETY_ERROR } from '../../src/utils/appSafetyErrors';
 
 const lean = (value: unknown) => ({ lean: jest.fn().mockResolvedValue(value), select: jest.fn().mockReturnThis() });
+const findRows = (value: unknown) => ({ sort: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(value) }) });
+
+beforeAll(() => {
+  Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, get: () => 1 });
+});
 
 describe('app safety providers', () => {
   it('names Gemini, OpenAI, Anthropic, and the Grok webhook, plus the other live providers', () => {
@@ -74,7 +82,7 @@ describe('AI consent', () => {
   });
 
   it('returns unknown consent and the provider list before a grant', async () => {
-    (AiConsent.findOne as jest.Mock).mockReturnValue(lean(null));
+    (AiConsent.find as jest.Mock).mockReturnValue(findRows([]));
     const data = await readConsent(subject);
     expect(data.granted).toBe(false);
     expect(data.status).toBe('unknown');
@@ -83,12 +91,12 @@ describe('AI consent', () => {
 
   it('grants and revokes consent for the signed-in actor', async () => {
     (AiConsent.findOneAndUpdate as jest.Mock).mockResolvedValue({});
-    (AiConsent.findOne as jest.Mock).mockReturnValue(lean({ granted: true, status: 'granted', textVersion: '2026-12-29' }));
+    (AiConsent.find as jest.Mock).mockReturnValue(findRows([{ granted: true, status: 'granted', textVersion: '2026-12-29' }]));
     const granted = await grantConsent(subject);
     expect(granted.granted).toBe(true);
     expect(AiConsent.findOneAndUpdate).toHaveBeenCalled();
 
-    (AiConsent.findOne as jest.Mock).mockReturnValue(lean({ granted: false, status: 'revoked' }));
+    (AiConsent.find as jest.Mock).mockReturnValue(findRows([{ granted: false, status: 'revoked' }]));
     const revoked = await revokeConsent(subject);
     expect(revoked.granted).toBe(false);
     expect(revoked.status).toBe('revoked');

@@ -22,12 +22,45 @@ function clientMeta(req?: Request) {
   };
 }
 
-export async function readConsent(subject: ConsentSubject) {
-  const row = await AiConsent.findOne({
+function identityIds(subject: ConsentSubject): string[] {
+  return [...new Set([subject.actorId, subject.userId, subject.crmUserId].filter(Boolean) as string[])];
+}
+
+function identityQuery(subject: ConsentSubject) {
+  const ids = identityIds(subject);
+  if (subject.actorKind === 'webchat' || subject.actorKind === 'shop') {
+    return {
+      organizationId: subject.organizationId,
+      actorKind: subject.actorKind,
+      actorId: subject.actorId,
+    };
+  }
+  return {
     organizationId: subject.organizationId,
-    actorKind: subject.actorKind,
-    actorId: subject.actorId,
-  }).lean();
+    $or: [
+      { actorId: { $in: ids } },
+      { userId: { $in: ids } },
+      { crmUserId: { $in: ids } },
+    ],
+  };
+}
+
+function canonicalKey(subject: ConsentSubject) {
+  if (subject.actorKind === 'webchat' || subject.actorKind === 'shop') {
+    return { actorKind: subject.actorKind, actorId: subject.actorId };
+  }
+  if (subject.userId) return { actorKind: 'user' as const, actorId: subject.userId };
+  if (subject.crmUserId) return { actorKind: 'crm' as const, actorId: subject.crmUserId };
+  return { actorKind: subject.actorKind, actorId: subject.actorId };
+}
+
+async function findConsentRow(subject: ConsentSubject) {
+  const rows = await AiConsent.find(identityQuery(subject)).sort({ updatedAt: -1 }).lean();
+  return rows.find((row) => row.granted && row.status === 'granted') || rows[0] || null;
+}
+
+export async function readConsent(subject: ConsentSubject) {
+  const row = await findConsentRow(subject);
 
   const granted = row?.granted === true && row?.status === 'granted';
   return {
@@ -47,11 +80,12 @@ export async function readConsent(subject: ConsentSubject) {
 export async function grantConsent(subject: ConsentSubject, req?: Request, textVersion?: string) {
   const now = new Date();
   const meta = clientMeta(req);
+  const key = canonicalKey(subject);
   await AiConsent.findOneAndUpdate(
     {
       organizationId: subject.organizationId,
-      actorKind: subject.actorKind,
-      actorId: subject.actorId,
+      actorKind: key.actorKind,
+      actorId: key.actorId,
     },
     {
       $set: {
@@ -69,17 +103,24 @@ export async function grantConsent(subject: ConsentSubject, req?: Request, textV
     },
     { upsert: true, new: true },
   );
+  if (subject.actorKind !== 'webchat' && subject.actorKind !== 'shop') {
+    await AiConsent.updateMany(
+      { ...identityQuery(subject), actorId: { $ne: key.actorId } },
+      { $set: { status: 'granted', granted: true, userId: subject.userId || null, crmUserId: subject.crmUserId || null, grantedAt: now, revokedAt: null } },
+    );
+  }
   return readConsent(subject);
 }
 
 export async function revokeConsent(subject: ConsentSubject, req?: Request) {
   const now = new Date();
   const meta = clientMeta(req);
+  const key = canonicalKey(subject);
   await AiConsent.findOneAndUpdate(
     {
       organizationId: subject.organizationId,
-      actorKind: subject.actorKind,
-      actorId: subject.actorId,
+      actorKind: key.actorKind,
+      actorId: key.actorId,
     },
     {
       $set: {
@@ -95,6 +136,12 @@ export async function revokeConsent(subject: ConsentSubject, req?: Request) {
     },
     { upsert: true, new: true },
   );
+  if (subject.actorKind !== 'webchat' && subject.actorKind !== 'shop') {
+    await AiConsent.updateMany(
+      identityQuery(subject),
+      { $set: { status: 'revoked', granted: false, userId: subject.userId || null, crmUserId: subject.crmUserId || null, revokedAt: now } },
+    );
+  }
   return readConsent(subject);
 }
 

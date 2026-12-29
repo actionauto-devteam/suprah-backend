@@ -149,11 +149,16 @@ A mobile 403 looks like:
   "messageId": "required",
   "reason": "harassment",
   "details": "optional, max 2000 chars",
-  "targetKind": "user_message"
+  "targetKind": "user_message",
+  "content": "required only for unsaved supra_leo or shop_assistant AI replies"
 }
 ```
 
 `targetKind` may be `user_message` or `ai_reply`. AI replies are also detected from the stored message.
+
+For `supra_leo` and `shop_assistant`, an unsaved AI reply can be reported with `targetKind: "ai_reply"`, a `messageId` starting with `client-`, and `content` (truncated to 4000). Those snapshots set `clientSupplied: true`.
+
+A successful report notifies organization admins in-app and notifies the Suprah platform team by super-admin notification and email to `support@suprahai.com`. The email does not include the message body. Notification failures do not fail the report.
 
 The reporter must be able to see the message. Staff reporting webchat must be staff in that organization.
 
@@ -208,6 +213,7 @@ Enforcement:
 - **Dispatch chat and shipment chat** still enforce block on send and hide. These threads are required to coordinate an active load. Blocking does not cancel or reassign the load. Dispatch can reassign the driver or dispatcher if coordination must continue.
 - **Dispatch system cards and operational notifications** that are not user-authored chat rows are not rewritten by the block filter.
 - **Live sockets** may still deliver a group message until the next history fetch; list endpoints hide blocked senders.
+- Shipment chat message payloads now include `senderId` so the app can offer block/report against the sender.
 - **Public webchat visitors** have no durable user identity, so block/list is authenticated-only.
 
 ## Rollout

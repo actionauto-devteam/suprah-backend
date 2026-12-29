@@ -379,6 +379,7 @@ export interface ShipmentChatMessageView {
   id: string;
   /** The viewer sent it. */
   mine: boolean;
+  senderId: string;
   senderRole: "customer" | "driver" | "dispatcher";
   senderName: string;
   content: string;
@@ -423,6 +424,7 @@ export async function serializeChatMessage(ctx: ShipmentChatContext, record: Mes
   return {
     id: toId(record._id),
     mine: senderId === viewerId,
+    senderId,
     senderRole: record.senderRole,
     senderName: senderNameFor(ctx, record, viewerId),
     content: String(record.content ?? ""),
