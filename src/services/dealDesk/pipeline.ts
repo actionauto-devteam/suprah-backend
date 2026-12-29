@@ -20,7 +20,6 @@ import { isCashDeal } from './constants';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
 import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
-import { encryptPii, ensurePiiKeysReady, normalizeSsn } from './pii';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage, postSystemMessageOnce } from './queue';
 import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
@@ -232,21 +231,6 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
         mergeSet = merged.set;
         conflicts = merged.conflicts;
         for (const [path, value] of Object.entries(merged.set)) setPath(working, path, value);
-        const ssn = normalizeSsn(res.localSensitive?.ssn);
-        if (ssn && !working.creditApp?.ssnLast4) {
-          try { await ensurePiiKeysReady(); } catch { /* last 4 still stored */ }
-          mergeSet['creditApp.ssnLast4'] = ssn.slice(-4);
-          const enc = encryptPii(ssn);
-          if (enc) mergeSet['creditApp.ssnEncrypted'] = enc;
-          setPath(working, 'creditApp.ssnLast4', ssn.slice(-4));
-        }
-        if (res.localSensitive?.dob && !working.customer?.dob) {
-          const dob = new Date(res.localSensitive.dob);
-          if (!Number.isNaN(dob.getTime())) {
-            mergeSet['customer.dob'] = dob;
-            setPath(working, 'customer.dob', dob);
-          }
-        }
         if (res.documentsRead) {
           await postSystemMessage(
             deal,
@@ -256,7 +240,7 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
         }
       }
     } catch (err) {
-      console.error('[deal-desk] extraction failed — continuing with entered data', err);
+      console.error('[deal-desk] extraction failed — continuing with entered data');
       await postSystemMessageOnce(deal, 'Could not read the documents automatically. Continuing with the entered data.', 'ai');
     }
     if (skipNote) {

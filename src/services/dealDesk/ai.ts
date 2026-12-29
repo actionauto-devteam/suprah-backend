@@ -91,11 +91,11 @@ Rules:
 - Omit any field you cannot read with confidence. Do not guess.
 Shape:
 {"customer":{"firstName":"","lastName":"","phone":"","email":"","address":{"street":"","city":"","state":"","zip":""}},
- "coBuyer":{"present":false,"firstName":"","lastName":"","phone":"","email":"","employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0,"creditScore":0},
+ "coBuyer":{"present":false,"firstName":"","lastName":"","phone":"","email":"","employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0},
  "vehicle":{"vin":"","year":0,"make":"","model":"","trim":"","mileage":0,"price":0},
  "tradeIn":{"vin":"","year":0,"make":"","model":"","mileage":0,"allowance":0,"payoff":0,"lienholder":""},
  "fourSquare":{"salePrice":0,"downPayment":0,"desiredPayment":0,"desiredTerm":0,"docFee":0},
- "creditApp":{"employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0,"otherMonthlyIncome":0,"housingStatus":"own|rent|family|other","housingPayment":0,"residenceMonths":0,"monthlyDebt":0,"creditScore":0},
+ "creditApp":{"employer":"","jobTitle":"","employmentMonths":0,"grossMonthlyIncome":0,"otherMonthlyIncome":0,"housingStatus":"own|rent|family|other","housingPayment":0,"residenceMonths":0},
  "notes":["short observations, e.g. income on pay stub differs from application"]}`;
 
 const EXTRACTABLE = ['four_square', 'credit_app', 'drivers_license', 'proof_income', 'proof_residence', 'trade_title'];
@@ -107,7 +107,6 @@ export interface ExtractionResult {
   documentsRead: number;
   skippedDocuments: SafeCreditSkip[];
   skipNote: string;
-  localSensitive?: { ssn?: string; dob?: string };
 }
 
 function kindLabel(kind: string, index: number): string {
@@ -130,7 +129,6 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
   const skippedDocuments: SafeCreditSkip[] = [];
   const blocks: any[] = [];
   let localData: Record<string, any> = {};
-  const localSensitive: { ssn?: string; dob?: string } = {};
   let total = 0;
   let safeIndex = 0;
   let otherIndex = 0;
@@ -148,12 +146,10 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
           continue;
         }
         safeIndex += 1;
-        localData = mergeLocalOverAi(localData, prepared.value.local.data);
-        if (!localSensitive.ssn && prepared.value.local.sensitive.ssn) localSensitive.ssn = prepared.value.local.sensitive.ssn;
-        if (!localSensitive.dob && prepared.value.local.sensitive.dob) localSensitive.dob = prepared.value.local.sensitive.dob;
+        localData = mergeLocalOverAi(localData, prepared.value.data);
         blocks.push({
           type: 'text',
-          text: `Document type: ${kindLabel(d.kind, safeIndex)}\n${prepared.value.text}`,
+          text: prepared.value.text,
         });
         continue;
       }
@@ -173,7 +169,7 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
       }
     } catch (err) {
       if (SAFE_KIND_SET.has(d.kind)) skippedDocuments.push({ kind: d.kind, reason: 'could not load document' });
-      console.error('[deal-desk] could not load document for AI', d.kind, err);
+      console.error('[deal-desk] could not load document for AI', d.kind);
     }
   }
 
@@ -181,7 +177,7 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
   const skipNote = safeCreditSkipNote(skippedDocuments);
   if (!documentsRead && !Object.keys(localData).length) {
     return skippedDocuments.length
-      ? { data: {}, provider, documentsRead: 0, skippedDocuments, skipNote, localSensitive }
+      ? { data: {}, provider, documentsRead: 0, skippedDocuments, skipNote }
       : null;
   }
 
@@ -192,20 +188,25 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
       const text = provider === 'anthropic' ? await callAnthropic(EXTRACT_SYSTEM, blocks, 2000) : await callOpenAI(EXTRACT_SYSTEM, blocks, 2000);
       data = parseJson(scrubSsnLikeText(text)) || {};
     } catch (err) {
-      console.error('[deal-desk] AI extraction failed — using local document fields', err);
+      console.error('[deal-desk] AI extraction failed — using local document fields');
       data = {};
     }
   }
   data = mergeLocalOverAi(data, localData);
   stripSensitive(data);
   data = scrubStructuredSsn(data);
+  if (data?.creditApp) {
+    delete data.creditApp.creditScore;
+    delete data.creditApp.creditScoreSource;
+    delete data.creditApp.monthlyDebt;
+  }
+  if (data?.coBuyer) delete data.coBuyer.creditScore;
   return {
     data,
     provider,
     documentsRead,
     skippedDocuments,
     skipNote,
-    localSensitive: localSensitive.ssn || localSensitive.dob ? localSensitive : undefined,
   };
 }
 
@@ -257,7 +258,12 @@ export function mergeExtraction(deal: any, data: any): { set: Record<string, unk
   for (const s of sections) walk(s, data?.[s], deal?.[s]);
   if (set['tradeIn.vin'] || set['tradeIn.allowance']) set['tradeIn.present'] = true;
   if (set['coBuyer.firstName'] || set['coBuyer.grossMonthlyIncome'] || set['coBuyer.employer']) set['coBuyer.present'] = true;
-  if (set['creditApp.creditScore'] && !deal?.creditApp?.creditScoreSource) set['creditApp.creditScoreSource'] = data?.creditApp?.creditScoreSource || 'self_reported';
+  delete set['creditApp.creditScore'];
+  delete set['creditApp.creditScoreSource'];
+  delete set['creditApp.monthlyDebt'];
+  delete set['customer.dob'];
+  delete set['creditApp.ssnLast4'];
+  delete set['creditApp.ssnEncrypted'];
   return { set, conflicts, filled };
 }
 

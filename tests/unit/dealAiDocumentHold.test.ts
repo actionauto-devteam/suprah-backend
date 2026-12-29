@@ -13,6 +13,7 @@ jest.mock('../../src/services/dealDesk/storage', () => ({
 
 import { extractFromDocuments, scrubSsnLikeText } from '../../src/services/dealDesk/ai';
 import { SAFE_CREDIT_KINDS } from '../../src/services/dealDesk/safeCreditDocs';
+import { shutdownDocParseWorker } from '../../src/services/dealDesk/docParseHost';
 
 async function digitalCreditPdf(): Promise<Buffer> {
   const doc = await PDFDocument.create();
@@ -51,6 +52,10 @@ describe('Deal AI sensitive document handling', () => {
     global.fetch = originalFetch;
     process.env.DEAL_AI_PROVIDER = originalProvider;
     process.env.OPENAI_API_KEY = originalKey;
+  });
+
+  afterAll(async () => {
+    await shutdownDocParseWorker();
   });
 
   it('treats credit applications and proof of income as on-server kinds', () => {

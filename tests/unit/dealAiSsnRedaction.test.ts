@@ -4,9 +4,9 @@
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 import { parseCreditDocumentText } from '../../src/services/dealDesk/creditDocParse';
-import { extractPdfSafeText } from '../../src/services/dealDesk/pdfSafeText';
+import { allowlistDealFields } from '../../src/services/dealDesk/fieldAllowlist';
 import { prepareSafeCreditDocument } from '../../src/services/dealDesk/safeCreditDocs';
-import { shutdownOcrWorker } from '../../src/services/dealDesk/ocrSafeText';
+import { shutdownDocParseWorker } from '../../src/services/dealDesk/docParseHost';
 import {
   findSsnMatches,
   redactSsnsFromUnknownText,
@@ -86,7 +86,7 @@ async function creditPng(): Promise<Buffer> {
 }
 
 afterAll(async () => {
-  await shutdownOcrWorker();
+  await shutdownDocParseWorker();
 });
 
 describe('SSN redaction', () => {
@@ -168,6 +168,7 @@ describe('local credit document parsing', () => {
         'Monthly Rent: 1400',
         'Time at residence: 3 years',
         'Credit Score: 712',
+        'Monthly Debt: 350',
         'Date of Birth: 04/02/1990',
         `SSN: ${APPLICANT_SSN}`,
         'Co-Applicant First Name: Rio',
@@ -182,12 +183,29 @@ describe('local credit document parsing', () => {
     expect(parsed.data.creditApp.employer).toBe('Acme Motors');
     expect(parsed.data.creditApp.grossMonthlyIncome).toBe(5400);
     expect(parsed.data.creditApp.housingStatus).toBe('rent');
-    expect(parsed.data.creditApp.creditScore).toBe(712);
+    expect(parsed.data.creditApp.creditScore).toBeUndefined();
+    expect(parsed.data.creditApp.monthlyDebt).toBeUndefined();
     expect(parsed.data.coBuyer.employer).toBe('Night Shift LLC');
-    expect(parsed.sensitive.ssn).toBe('123456789');
-    expect(parsed.sensitive.dob).toBeTruthy();
     expect(JSON.stringify(parsed.data)).not.toContain('123456789');
     expect(JSON.stringify(parsed.data)).not.toContain('987654321');
+    expect(JSON.stringify(parsed.data)).not.toContain('712');
+  });
+
+  it('drops garbled or numeric values from the allowlist', () => {
+    const cleaned = allowlistDealFields({
+      creditApp: {
+        employer: 'Acme 123456789',
+        jobTitle: 'T3chn1c1an 99999',
+        grossMonthlyIncome: 5400,
+        housingStatus: 'rent',
+        creditScore: 712,
+        monthlyDebt: 350,
+      },
+    });
+    expect(cleaned.creditApp.employer).toBeUndefined();
+    expect(cleaned.creditApp.grossMonthlyIncome).toBe(5400);
+    expect(cleaned.creditApp.creditScore).toBeUndefined();
+    expect(cleaned.creditApp.monthlyDebt).toBeUndefined();
   });
 });
 
@@ -206,17 +224,30 @@ describe('PDF text extraction', () => {
       ],
       { ApplicantSSN: APPLICANT_SSN, CoApplicantSSN: CO_SSN },
     );
-    const extracted = await extractPdfSafeText(bytes);
-    expect(extracted.reliable).toBe(true);
-    expect(extracted.text).toContain('Acme Motors');
-    expect(extracted.formText).toContain(APPLICANT_SSN);
+    const prepared = await prepareSafeCreditDocument({
+      kind: 'credit_app',
+      mime: 'application/pdf',
+      size: bytes.length,
+      buffer: bytes,
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.value.text).toContain('Acme Motors');
+    expect(prepared.value.text).not.toContain(APPLICANT_SSN);
+    expect(prepared.value.text).not.toContain(CO_SSN);
   });
 
   it('fails closed on an empty PDF with no text layer', async () => {
     const doc = await PDFDocument.create();
     doc.addPage([612, 792]);
-    const extracted = await extractPdfSafeText(Buffer.from(await doc.save()));
-    expect(extracted.reliable).toBe(false);
+    const empty = Buffer.from(await doc.save());
+    const prepared = await prepareSafeCreditDocument({
+      kind: 'credit_app',
+      mime: 'application/pdf',
+      size: empty.length,
+      buffer: empty,
+    });
+    expect(prepared.ok).toBe(false);
   });
 });
 
@@ -233,7 +264,7 @@ describe('safe credit document preparation', () => {
     expect(prepared.value.text).toContain('Acme Motors');
     expect(prepared.value.text).toContain('5400');
     expect(prepared.value.text).not.toMatch(/123|6789/);
-    expect(prepared.value.local.data.creditApp.employer).toBe('Acme Motors');
+    expect(prepared.value.data.creditApp.employer).toBe('Acme Motors');
   });
 
   it('reads a synthetic photo with on-server OCR and strips the SSN', async () => {
@@ -249,6 +280,28 @@ describe('safe credit document preparation', () => {
     expect(prepared.value.text.toLowerCase()).toContain('acme');
     expect(prepared.value.text).not.toContain('123-45-6789');
     expect(prepared.value.text).not.toContain('123456789');
+  }, 20000);
+
+  it('reads a mixed PDF with a text page and a scanned page', async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const textPage = doc.addPage([612, 792]);
+    textPage.drawText('Credit Application Employer: Acme Motors Job Title: Technician Gross Monthly Income: 5400 Housing Status: Rent SSN: 123-45-6789', { x: 36, y: 720, size: 11, font });
+    const scanPage = doc.addPage([612, 792]);
+    const png = await creditPng();
+    const image = await doc.embedPng(png);
+    scanPage.drawImage(image, { x: 36, y: 420, width: 540, height: 300 });
+    const pdf = Buffer.from(await doc.save());
+    const prepared = await prepareSafeCreditDocument({
+      kind: 'credit_app',
+      mime: 'application/pdf',
+      size: pdf.length,
+      buffer: pdf,
+    });
+    expect(prepared.ok).toBe(true);
+    if (!prepared.ok) return;
+    expect(prepared.value.text).toContain('Acme Motors');
+    expect(prepared.value.text).not.toContain('123-45-6789');
   }, 20000);
 
   it('OCRs a scanned image-only PDF when the text layer is empty', async () => {
@@ -322,8 +375,9 @@ describe('Deal AI extraction path', () => {
     expect(prompt).not.toContain(APPLICANT_SSN);
     expect(result2?.documentsRead).toBeGreaterThan(0);
     expect(JSON.stringify(result2?.data)).not.toContain('123-45-6789');
-    expect(result2?.data.customer.address.zip).toBe('84043-1234');
-    expect(result2?.localSensitive?.ssn).toBe('123456789');
+    expect(result2?.data.customer?.address?.zip).toBe('84043-1234');
+    expect(result2?.data.creditApp?.creditScore).toBeUndefined();
+    expect((result2 as any)?.localSensitive).toBeUndefined();
     expect(result?.data || result2?.data).toBeTruthy();
   });
 
@@ -337,18 +391,18 @@ describe('Deal AI extraction path', () => {
     ]);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(result?.documentsRead).toBe(0);
-    expect(result?.skipNote).toMatch(/could not extract reliable text/i);
+    expect(result?.skipNote).toMatch(/could not extract reliable allowlisted fields/i);
   });
 
-  it('fills empty co-buyer and credit score fields from extraction', () => {
+  it('does not auto-fill credit score or monthly debt from extraction', () => {
     const merged = mergeExtraction(
       { customer: {}, creditApp: {}, coBuyer: {} },
-      { creditApp: { creditScore: 712, monthlyDebt: 350 }, coBuyer: { firstName: 'Rio', grossMonthlyIncome: 2100 } },
+      { creditApp: { creditScore: 712, monthlyDebt: 350, employer: 'Acme Motors' }, coBuyer: { firstName: 'Rio', grossMonthlyIncome: 2100 } },
     );
-    expect(merged.set['creditApp.creditScore']).toBe(712);
-    expect(merged.set['creditApp.creditScoreSource']).toBe('self_reported');
+    expect(merged.set['creditApp.creditScore']).toBeUndefined();
+    expect(merged.set['creditApp.monthlyDebt']).toBeUndefined();
+    expect(merged.set['creditApp.employer']).toBe('Acme Motors');
     expect(merged.set['coBuyer.present']).toBe(true);
-    expect(merged.set['creditApp.monthlyDebt']).toBe(350);
   });
 
   it('still scrubs SSN-like prompt text', () => {

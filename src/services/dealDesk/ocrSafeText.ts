@@ -1,13 +1,11 @@
 /**
  * Conservative on-server OCR for Deal AI scans and photos.
  * Uses vendored Tesseract data only. No external OCR service.
- * Fail closed on low confidence, leftover SSN risk, or timeouts.
  */
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
-import { residualSsnRisk } from './ssnRedact';
 import { pdfTextLooksReliable } from './pdfSafeText';
 
 export const OCR_SAFE_LIMITS = {
@@ -36,22 +34,6 @@ function trainedDataDir(): string {
     if (fs.existsSync(path.join(dir, 'eng.traineddata.gz'))) return dir;
   }
   throw new Error('OCR language data is not installed');
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(label)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
 }
 
 async function preprocessImage(bytes: Buffer): Promise<Buffer> {
@@ -85,21 +67,23 @@ async function rawToPng(bytes: Buffer): Promise<Buffer> {
 
 let workerPromise: Promise<any> | null = null;
 
+async function createOcrWorker(): Promise<any> {
+  const { createWorker } = await import('tesseract.js');
+  const langPath = trainedDataDir();
+  const cachePath = path.join(os.tmpdir(), 'suprah-deal-ocr');
+  fs.mkdirSync(cachePath, { recursive: true });
+  return createWorker('eng', 1, {
+    langPath,
+    cachePath,
+    gzip: true,
+    logger: () => undefined,
+    errorHandler: () => undefined,
+  });
+}
+
 async function getWorker(): Promise<any> {
   if (!workerPromise) {
-    workerPromise = (async () => {
-      const { createWorker } = await import('tesseract.js');
-      const langPath = trainedDataDir();
-      const cachePath = path.join(os.tmpdir(), 'suprah-deal-ocr');
-      fs.mkdirSync(cachePath, { recursive: true });
-      return createWorker('eng', 1, {
-        langPath,
-        cachePath,
-        gzip: true,
-        logger: () => undefined,
-        errorHandler: () => undefined,
-      });
-    })().catch((err) => {
+    workerPromise = createOcrWorker().catch((err) => {
       workerPromise = null;
       throw err;
     });
@@ -107,62 +91,48 @@ async function getWorker(): Promise<any> {
   return workerPromise;
 }
 
+export async function shutdownOcrWorker(): Promise<void> {
+  if (!workerPromise) return;
+  const pending = workerPromise;
+  workerPromise = null;
+  try {
+    const worker = await pending;
+    await worker.terminate();
+  } catch {
+    // Worker may already be gone.
+  }
+}
+
 export async function ocrSafeText(bytes: Buffer, opts?: { rawPdfImage?: boolean }): Promise<OcrSafeTextResult> {
   if (!bytes?.length) return { text: '', confidence: 0, reliable: false, reason: 'empty file' };
   if (bytes.length > OCR_SAFE_LIMITS.maxBytes) {
     return { text: '', confidence: 0, reliable: false, reason: 'file too large' };
   }
+  let timer: NodeJS.Timeout | undefined;
   try {
     const prepared = opts?.rawPdfImage ? await rawToPng(bytes) : await preprocessImage(bytes);
     const worker = await getWorker();
-    const result = await withTimeout<{ data?: { text?: string; confidence?: number } }>(
-      worker.recognize(prepared),
-      OCR_SAFE_LIMITS.timeoutMs,
-      'OCR timed out',
-    );
+    const result = await Promise.race([
+      worker.recognize(prepared) as Promise<{ data?: { text?: string; confidence?: number } }>,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('OCR timed out')), OCR_SAFE_LIMITS.timeoutMs);
+      }),
+    ]);
     const text = String(result?.data?.text || '').trim();
     const confidence = Number(result?.data?.confidence || 0);
     if (confidence < OCR_SAFE_LIMITS.minConfidence) {
-      return { text, confidence, reliable: false, reason: 'OCR confidence too low' };
+      return { text: '', confidence, reliable: false, reason: 'OCR confidence too low' };
     }
     if (!pdfTextLooksReliable(text)) {
-      return { text, confidence, reliable: false, reason: 'OCR text was not reliable' };
-    }
-    if (residualSsnRisk(text) && !/\bssn|social security|itin\b/i.test(text)) {
-      // Residual check runs on raw OCR; labeled SSNs are expected and stripped later.
+      return { text: '', confidence, reliable: false, reason: 'OCR text was not reliable' };
     }
     return { text, confidence, reliable: true };
   } catch (err: any) {
-    return { text: '', confidence: 0, reliable: false, reason: err?.message || 'OCR failed' };
-  }
-}
-
-export async function shutdownOcrWorker(): Promise<void> {
-  if (!workerPromise) return;
-  try {
-    const worker = await workerPromise;
-    await worker.terminate();
-  } catch {
-    // Worker may already be gone.
+    if (String(err?.message || '') === 'OCR timed out') {
+      await shutdownOcrWorker();
+    }
+    return { text: '', confidence: 0, reliable: false, reason: err?.message === 'OCR timed out' ? 'OCR timed out' : 'OCR failed' };
   } finally {
-    workerPromise = null;
+    if (timer) clearTimeout(timer);
   }
-}
-
-export async function ocrPdfImages(images: Buffer[]): Promise<OcrSafeTextResult> {
-  const parts: string[] = [];
-  let minConfidence = 100;
-  for (const image of images.slice(0, 3)) {
-    const result = await ocrSafeText(image, { rawPdfImage: true });
-    if (!result.reliable) return result;
-    parts.push(result.text);
-    minConfidence = Math.min(minConfidence, result.confidence);
-  }
-  const text = parts.join('\n');
-  return {
-    text,
-    confidence: images.length ? minConfidence : 0,
-    reliable: pdfTextLooksReliable(text),
-    reason: pdfTextLooksReliable(text) ? undefined : 'OCR text was not reliable',
-  };
 }

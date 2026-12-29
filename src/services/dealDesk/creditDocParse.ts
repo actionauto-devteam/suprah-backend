@@ -1,13 +1,11 @@
 /**
- * Local structured parsing of redacted credit applications and pay stubs.
- * Sensitive values (SSN, DOB) are returned separately and never placed on
- * the AI extraction object.
+ * Local structured parsing of credit applications and pay stubs.
+ * SSN, DOB, credit score, and monthly debt are not returned for auto-fill.
  */
-import { findSsnMatches } from './ssnRedact';
+import { allowlistDealFields } from './fieldAllowlist';
 
 export interface LocalCreditParse {
   data: Record<string, any>;
-  sensitive: { ssn?: string; dob?: string };
 }
 
 const MONEY = String.raw`\$?\s*([0-9]+(?:,[0-9]{3})*(?:\.[0-9]{1,2})?)`;
@@ -50,15 +48,12 @@ function monthsFrom(text: string, labels: string): number | undefined {
 }
 
 function housingStatus(text: string): 'own' | 'rent' | 'family' | 'other' | undefined {
-  if (/\b(own(?:er|s)?|mortgage|homeowner)\b/i.test(text) && !/\brent/i.test(text.slice(0, 40))) {
-    if (/\bhousing\b|\bresidenc|\brent or own|\bown or rent/i.test(text) || /\bown\b/i.test(text)) return 'own';
-  }
-  const labeled = first(text, /\b(?:housing(?:\s*status)?|residence(?:\s*type)?|own\s*or\s*rent)\s*[:#-]?\s*(own|rent|family|other|lives with family)\b/i);
-  if (!labeled) {
+  const labeledValue = first(text, /\b(?:housing(?:\s*status)?|residence(?:\s*type)?|own\s*or\s*rent)\s*[:#-]?\s*(own|rent|family|other|lives with family)\b/i);
+  if (!labeledValue) {
     if (/\brent(?:er|ing)?\b/i.test(text) && /\bhousing|monthly rent|residence\b/i.test(text)) return 'rent';
     return undefined;
   }
-  const value = labeled.toLowerCase();
+  const value = labeledValue.toLowerCase();
   if (value.startsWith('own')) return 'own';
   if (value.startsWith('rent')) return 'rent';
   if (value.includes('family')) return 'family';
@@ -80,8 +75,6 @@ function parsePerson(section: string): Record<string, any> {
   const income = monthlyFrom(num(incomeHint?.[2]), incomeHint?.[0] || '');
   const otherHint = section.match(new RegExp(`\\b(other\\s+(?:monthly\\s+)?income)\\b[^\\n\\d]{0,24}${MONEY}`, 'i'));
   const housingPay = num(first(section, new RegExp(`\\b(?:housing\\s*payment|monthly\\s*rent|rent|mortgage(?:\\s*payment)?)\\b[^\\n\\d]{0,20}${MONEY}`, 'i')));
-  const monthlyDebt = num(first(section, new RegExp(`\\b(?:monthly\\s*debt|total\\s*monthly\\s*(?:debt|payments))\\b[^\\n\\d]{0,20}${MONEY}`, 'i')));
-  const score = num(first(section, /\b(?:credit\s*score|fico)\s*[:#-]?\s*(\d{3})\b/i));
   const employmentMonths = monthsFrom(section, 'time\\s*(?:at|on)\\s*(?:job|work)|years?\\s*at\\s*(?:job|employer)|employment');
   const residenceMonths = monthsFrom(section, 'time\\s*at\\s*(?:address|residence)|years?\\s*at\\s*(?:address|residence)|residence');
 
@@ -106,33 +99,12 @@ function parsePerson(section: string): Record<string, any> {
   if (housing) person.housingStatus = housing;
   if (housingPay != null) person.housingPayment = housingPay;
   if (residenceMonths != null) person.residenceMonths = residenceMonths;
-  if (monthlyDebt != null) person.monthlyDebt = monthlyDebt;
-  if (score != null && score >= 300 && score <= 850) person.creditScore = score;
   return person;
 }
 
 function splitApplicantSections(text: string): { applicant: string; coApplicant: string } {
   const match = text.split(/\b(?:co[-\s]?(?:applicant|buyer|borrower|signer)|joint\s+applicant)\b/i);
   return { applicant: match[0] || text, coApplicant: match.slice(1).join('\n') };
-}
-
-function parseDob(text: string): string | undefined {
-  const raw = first(
-    text,
-    /\b(?:date\s*of\s*birth|birth\s*date|dob|d\.o\.b\.)\s*[:#-]?\s*(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}-\d{2}-\d{2})/i,
-  );
-  if (!raw) return undefined;
-  const date = new Date(raw);
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-}
-
-function pickApplicantSsn(rawText: string): string | undefined {
-  const matches = findSsnMatches(rawText);
-  const applicant = matches.filter((row) => !row.coApplicant);
-  const labeled = applicant.filter((row) => row.labeled);
-  const pool = labeled.length ? labeled : applicant;
-  const unique = [...new Set(pool.map((row) => row.digits))];
-  return unique.length === 1 ? unique[0] : undefined;
 }
 
 export function parseCreditDocumentText(rawText: string, kind: string): LocalCreditParse {
@@ -161,18 +133,15 @@ export function parseCreditDocumentText(rawText: string, kind: string): LocalCre
     'housingStatus',
     'housingPayment',
     'residenceMonths',
-    'monthlyDebt',
-    'creditScore',
   ]) {
     if (person[key] != null && person[key] !== '') creditApp[key] = person[key];
   }
-  if (creditApp.creditScore != null) creditApp.creditScoreSource = 'self_reported';
   if (Object.keys(creditApp).length) data.creditApp = creditApp;
 
   if (coApplicant.trim()) {
     const co = parsePerson(coApplicant);
     const coBuyer: Record<string, any> = { present: true };
-    for (const key of ['firstName', 'lastName', 'phone', 'email', 'address', 'employer', 'jobTitle', 'employmentMonths', 'grossMonthlyIncome', 'otherMonthlyIncome', 'creditScore']) {
+    for (const key of ['firstName', 'lastName', 'phone', 'email', 'address', 'employer', 'jobTitle', 'employmentMonths', 'grossMonthlyIncome', 'otherMonthlyIncome']) {
       if (co[key] != null && co[key] !== '') coBuyer[key] = co[key];
     }
     if (Object.keys(coBuyer).length > 1) data.coBuyer = coBuyer;
@@ -189,13 +158,7 @@ export function parseCreditDocumentText(rawText: string, kind: string): LocalCre
     }
   }
 
-  return {
-    data,
-    sensitive: {
-      ssn: pickApplicantSsn(text),
-      dob: parseDob(applicant),
-    },
-  };
+  return { data: allowlistDealFields(data) };
 }
 
 export function mergeLocalOverAi(ai: any, local: Record<string, any>): any {
@@ -210,5 +173,5 @@ export function mergeLocalOverAi(ai: any, local: Record<string, any>): any {
     }
     return target;
   };
-  return walk(out, local);
+  return walk(out, allowlistDealFields(local));
 }

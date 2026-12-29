@@ -84,7 +84,7 @@
     "passport-google-oauth20": "^2.0.0",
     "passport-jwt": "^4.0.1",
     "pdf-lib": "^1.17.1",
-    "pdfjs-dist": "3.11.174",
+    "pdfjs-dist": "4.10.38",
     "pdfkit": "^0.21.0",
     "pidusage": "^4.0.1",
     "pino": "^10.3.1",
