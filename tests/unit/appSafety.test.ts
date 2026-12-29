@@ -140,6 +140,32 @@ describe('blocking', () => {
     expect(User.findOne).toHaveBeenCalledWith(expect.objectContaining({ organizationId: 'org-a' }));
   });
 
+  it('can block the fictional teammate by CRM id inside the same dealership', async () => {
+    (User.findOne as jest.Mock)
+      .mockReturnValueOnce(lean(null))
+      .mockReturnValueOnce(lean({ _id: '64b0f0f0f0f0f0f0f0f0f0ac', name: 'Demo Teammate' }));
+    (CrmUser.findOne as jest.Mock).mockReturnValue(lean({
+      _id: '64b0f0f0f0f0f0f0f0f0f0aa',
+      fullName: 'Demo Teammate',
+      email: 'teammate@example.com',
+    }));
+    (UserBlock.findOneAndUpdate as jest.Mock).mockResolvedValue({ _id: 'block-1' });
+    const blocked = await blockUser({
+      organizationId: 'org-a',
+      actorKind: 'user',
+      actorId: 'staff-1',
+      userId: 'staff-1',
+      crmUserId: '64b0f0f0f0f0f0f0f0f0f0ab',
+      role: 'staff',
+      isAdmin: true,
+    }, '64b0f0f0f0f0f0f0f0f0f0aa');
+    expect(blocked.blockedCrmUserId).toBe('64b0f0f0f0f0f0f0f0f0f0aa');
+    expect(CrmUser.findOne).toHaveBeenCalledWith(expect.objectContaining({
+      _id: '64b0f0f0f0f0f0f0f0f0f0aa',
+      organizationId: 'org-a',
+    }));
+  });
+
   it('refuses a self-block', async () => {
     (User.findOne as jest.Mock).mockReturnValue(lean({ _id: 'user-1', name: 'Me', email: 'me@example.test' }));
     (CrmUser.findOne as jest.Mock).mockReturnValue(lean(null));

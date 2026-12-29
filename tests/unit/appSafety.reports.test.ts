@@ -161,4 +161,30 @@ describe('app safety report lookup', () => {
     });
     expect(support.surface).toBe('support_chat');
   });
+
+  it('lets the reviewer report a seeded SupraSpace message by CRM membership and still succeeds if notice fails', async () => {
+    (SupraSpaceMessage.findById as jest.Mock).mockReturnValue(lean({
+      _id: '64b0f0f0f0f0f0f0f0f0f0f4',
+      conversationId: 'conv-demo',
+      sender: '64b0f0f0f0f0f0f0f0f0f0aa',
+      content: 'Hi, this is a fictional teammate. You can try reporting or blocking this chat.',
+      isDeleted: false,
+    }));
+    (SupraSpaceConversation.findById as jest.Mock).mockReturnValue(lean({
+      _id: 'conv-demo',
+      members: ['64b0f0f0f0f0f0f0f0f0f0ab', '64b0f0f0f0f0f0f0f0f0f0aa'],
+    }));
+    const report = await createAuthenticatedReport({
+      ...staff,
+      crmUserId: '64b0f0f0f0f0f0f0f0f0f0ab',
+      isAdmin: true,
+    }, {
+      surface: 'supraspace',
+      conversationId: 'conv-demo',
+      messageId: '64b0f0f0f0f0f0f0f0f0f0f4',
+      reason: 'spam',
+    });
+    expect(report.surface).toBe('supraspace');
+    expect(report.reportedCrmUserId).toBe('64b0f0f0f0f0f0f0f0f0f0aa');
+  });
 });

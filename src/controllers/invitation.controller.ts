@@ -32,6 +32,11 @@ export const createInvitation = asyncHandler(async (req: Request, res: Response)
         throw new ApiError(400, 'You must belong to an organization to invite members');
     }
 
+    const { isDemoWorkspaceOrg } = await import('../services/demoWorkspace.service');
+    if (await isDemoWorkspaceOrg(organizationId)) {
+        throw new ApiError(403, 'This demo dealership cannot invite or email real addresses.');
+    }
+
     const isAdmin = req.orgRole === 'admin' || req.user?.role === 'admin' || req.user?.role === 'super_admin';
     if (!isAdmin) {
         throw new ApiError(403, 'Only admins can invite members');
@@ -350,6 +355,11 @@ export const bulkCreateInvitations = asyncHandler(async (req: Request, res: Resp
 
     if (!organizationId) {
         throw new ApiError(400, 'You must belong to an organization to invite members');
+    }
+
+    const { isDemoWorkspaceOrg } = await import('../services/demoWorkspace.service');
+    if (await isDemoWorkspaceOrg(organizationId)) {
+        throw new ApiError(403, 'This demo dealership cannot invite or email real addresses.');
     }
 
     const isAdmin = req.orgRole === 'admin' || req.user?.role === 'admin' || req.user?.role === 'super_admin';

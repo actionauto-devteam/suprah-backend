@@ -12,6 +12,7 @@ import { addCrmOnlineUser, removeCrmOnlineUser, emitToShiftBoard, emitPresenceUp
 import { activeCrmSession } from './middleware/crmAuth.middleware';
 import { crmStaffRoom } from './utils/crmStaffRoom';
 import { connectionMetrics, countBy } from './utils/metrics';
+import { isDemoWorkspaceOrg } from './services/demoWorkspace.service';
 
 interface AuthSocket extends Socket {
   userId?: string;
@@ -175,9 +176,10 @@ export const setupSocket = (io: Server) => {
     if (socket.role === 'crm' && socket.userId) {
       addCrmOnlineUser(socket.userId);
       CrmUser.findById(socket.userId).select('role fullName organizationId').lean()
-        .then((crmUser: any) => {
+        .then(async (crmUser: any) => {
           if (!crmUser) return;
           const orgId = crmUser.organizationId?.toString();
+          if (await isDemoWorkspaceOrg(crmUser.organizationId)) return;
           if (orgId && ['admin', 'manager'].includes(crmUser.role)) {
             socket.join(shiftBoardRoom(orgId));
           }
@@ -191,7 +193,9 @@ export const setupSocket = (io: Server) => {
       const orgId = socket.organizationId;
       const crmRole = String((socket as any).crmRole || '');
       if (socket.role !== 'crm' || !orgId || !['admin', 'manager'].includes(crmRole)) return;
-      socket.join(shiftBoardRoom(orgId));
+      void isDemoWorkspaceOrg(orgId).then((demo) => {
+        if (!demo) socket.join(shiftBoardRoom(orgId));
+      }).catch(() => {});
     });
     socket.on('leave_shift_board', () => {
       if (socket.organizationId) socket.leave(shiftBoardRoom(socket.organizationId));
@@ -221,7 +225,9 @@ export const setupSocket = (io: Server) => {
     // the Driver Tracker open hear when any driver's status changes.
     socket.on('join_driver_pool', () => {
       if (['employee', 'admin', 'super_admin'].includes(String(socket.role))) {
-        socket.join(DRIVER_POOL_ROOM);
+        void isDemoWorkspaceOrg(socket.organizationId).then((demo) => {
+          if (!demo) socket.join(DRIVER_POOL_ROOM);
+        }).catch(() => {});
       }
     });
 
@@ -314,7 +320,9 @@ export const setupSocket = (io: Server) => {
       logger.info({ userId: socket.userId }, 'Socket disconnected');
       if (socket.role === 'crm' && socket.userId) {
         removeCrmOnlineUser(socket.userId);
-        emitToShiftBoard(socket.organizationId, 'crm:presence', { userId: socket.userId, online: false });
+        if (!(await isDemoWorkspaceOrg(socket.organizationId))) {
+          emitToShiftBoard(socket.organizationId, 'crm:presence', { userId: socket.userId, online: false });
+        }
       }
       if (socket.userId) {
         try {

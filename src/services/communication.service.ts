@@ -1397,7 +1397,12 @@ export async function sendSmsFromUser(opts: {
     await assertContactAllowed(restrictionTarget, restrictionContext);
     dispatched = true;
     await opts.beforeDispatch?.();
-    const sent = mediaUrls.length ? await telnyx.sendSms(to, body, fromNumber, mediaUrls) : await telnyx.sendSms(to, body, fromNumber);
+    const { suppressExternalSideEffects } = await import("./demoWorkspace.service");
+    const sent = (await suppressExternalSideEffects(opts.orgId))
+      ? { id: `demo-org-${Date.now()}`, to: [{ phone_number: to }] }
+      : mediaUrls.length
+        ? await telnyx.sendSms(to, body, fromNumber, mediaUrls)
+        : await telnyx.sendSms(to, body, fromNumber);
     try {
       message.providerMessageId = sent.id;
       message.status = "sent";
@@ -3477,6 +3482,11 @@ export function initTabCredentialCleanup(): void {
 }
 
 export async function getRtcToken(user: IActorRef, rawTabKey?: unknown) {
+  const account = user.userId ? await User.findById(user.userId).select('organizationId').lean() : null;
+  const { suppressExternalSideEffects, DEMO_SIDE_EFFECT_MESSAGE } = await import('./demoWorkspace.service');
+  if (account && (await suppressExternalSideEffects((account as any).organizationId))) {
+    throw new ApiError(403, DEMO_SIDE_EFFECT_MESSAGE);
+  }
   const startedAt = Date.now();
   const logToken = (line: string, created: boolean) => console.info(
     `[rtc-token] user=${String(user.userId).slice(-6)} line=${line} created=${created ? "yes" : "no"} ms=${Date.now() - startedAt}`

@@ -267,6 +267,8 @@ async function safeNotify(message: any, conversation?: any): Promise<void> {
 
     const senderId = idOf(message.sender);
     if (!senderId) return;
+    const { isDemoWorkspaceUserId } = await import('./demoWorkspace.service');
+    if (await isDemoWorkspaceUserId(senderId)) return;
     if (message.sender && typeof message.sender === 'object' && message.sender.isBot) return;
     const sender = await CrmUser.findById(senderId).select('organizationId').lean();
     if (sender?.organizationId && await shouldSkipThirdPartyAiForMobileSender({

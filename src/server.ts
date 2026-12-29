@@ -253,6 +253,11 @@ if (require.main === module) {
       } catch (err) {
         logger.error({ reason: err instanceof Error ? err.message : "error" }, "Partner lender sheet sync failed");
       }
+      void import("./services/demoReviewerProvision.service")
+        .then(({ provisionDemoReviewerWorkspaceOnStartup }) => provisionDemoReviewerWorkspaceOnStartup())
+        .catch((err) => {
+          logger.error({ reason: err instanceof Error ? err.message : "error" }, "Demo reviewer workspace provisioning failed");
+        });
     } catch (err) {
       logger.fatal({ err }, "Failed to establish DB connection on startup");
       process.exit(1);

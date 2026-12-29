@@ -423,6 +423,10 @@ export async function confirmPayoutAccount(orgId: string, bankIdSeen: unknown, c
  * refuses too. The amount the super admin reviewed must still be right.
  */
 export async function sendDealershipPayout(orgId: string, expectedAmount: unknown, approvedBy: string) {
+  const { suppressExternalSideEffects } = await import('./demoWorkspace.service');
+  if (await suppressExternalSideEffects(orgId)) {
+    throw new ApiError(403, 'This demo dealership cannot send real payouts.');
+  }
   if (!mongoose.isValidObjectId(orgId)) throw new ApiError(400, "That dealership couldn't be found.");
   const expected = typeof expectedAmount === 'number' ? expectedAmount : Number(expectedAmount);
   if (!Number.isFinite(expected) || expected <= 0) throw new ApiError(400, 'Send the amount you reviewed.');

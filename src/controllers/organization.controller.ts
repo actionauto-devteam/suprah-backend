@@ -23,7 +23,7 @@ import { staffTeamQuery } from '../utils/crmStaff';
 import { manualOneRoomAccess, ONE_ROOM_FEATURES, ONE_ROOM_FEATURE_NAMES, oneRoomPeople, OneRoomFeature } from '../utils/oneRoomAccess';
 
 export const listPublicOrganizations = asyncHandler(async (_req: Request, res: Response) => {
-    const organizations = await Organization.find({ status: { $ne: 'suspended' } })
+    const organizations = await Organization.find({ status: { $ne: 'suspended' }, isDemoWorkspace: { $ne: true } })
         .select('name slug logoUrl')
         .sort({ name: 1 });
 
@@ -39,6 +39,11 @@ export const createOrganization = asyncHandler(async (req: Request, res: Respons
 
     if (!user) {
         throw new ApiError(401, 'Unauthorized');
+    }
+
+    const { isDemoWorkspaceOrg } = await import('../services/demoWorkspace.service');
+    if (await isDemoWorkspaceOrg(user.organizationId)) {
+        throw new ApiError(403, 'This demo dealership cannot create another organization.');
     }
 
     const existingOrg = await Organization.findOne({ slug });

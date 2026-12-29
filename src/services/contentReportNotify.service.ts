@@ -31,6 +31,11 @@ export async function notifyReportCreated(report: {
     logger.warn({ err: error instanceof Error ? error.message : 'error' }, '[AppSafety] Org admin report notice failed');
   }
 
+  const { isDemoWorkspaceOrg } = await import('./demoWorkspace.service');
+  if (await isDemoWorkspaceOrg(report.organizationId)) {
+    return;
+  }
+
   try {
     const superAdmins = await User.find({ role: 'super_admin', isActive: true }).select('_id organizationId').lean();
     await Promise.all(
@@ -52,6 +57,7 @@ export async function notifyReportCreated(report: {
   try {
     await emailService.sendEmail({
       to: SUPPORT_EMAIL,
+      organizationId: report.organizationId,
       subject: `Suprah content report ${report.id}`,
       text: [
         'A content report was submitted.',
