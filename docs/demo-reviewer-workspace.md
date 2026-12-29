@@ -13,19 +13,25 @@ This backend can provision one isolated fictional dealership on boot.
 
 ## Activate
 
-Set these on the backend environment, then restart the API (no SSH session is required if the host already restarts on env changes):
+Do not edit `/opt/actionauto/.env`. That file is immutable. Set these GitHub Actions secrets on `actionauto-devteam/suprah-backend`, then deploy `main`:
+
+- `DEMO_REVIEWER_PROVISION` = `true`
+- `DEMO_REVIEWER_STAFF_EMAIL` = `store-reviewer@example.com` (optional; this is the default)
+- `DEMO_REVIEWER_STAFF_PASSWORD_HASH` = bcrypt hash of the reviewer password
+- optional `DEMO_REVIEWER_DRIVER_PASSWORD_HASH` to also create the driver login
+- optional `DEMO_REVIEWER_DRIVER_EMAIL` = `driver-reviewer@example.com`
+
+Produce a hash without putting the password in shell history files you commit:
 
 ```
-DEMO_REVIEWER_PROVISION=true
-DEMO_REVIEWER_STAFF_EMAIL=store-reviewer@example.com
-DEMO_REVIEWER_STAFF_PASSWORD=<choose a password of at least 12 characters>
-DEMO_REVIEWER_DRIVER_EMAIL=driver-reviewer@example.com
-DEMO_REVIEWER_DRIVER_PASSWORD=<optional; leave empty to skip the driver login>
+node -e "console.log(require('bcryptjs').hashSync(process.argv[1], 12))" 'choose-a-password'
 ```
 
-The staff password is never stored in git. After the first successful boot, leave `DEMO_REVIEWER_PROVISION=true` so later restarts stay idempotent. Set `DEMO_REVIEWER_RESET_PASSWORDS=true` only when rotating the reviewer passwords.
+The deploy workflow writes those secrets into `deploy/reviewer-demo.env` and mounts that file into `actionauto-api`. If the secrets are absent, the file is empty and provisioning stays off. A normal deploy is unchanged.
 
-Staff can sign in on the main app with the staff email, and on CRM / TimeProof with username `REVIEWERDEMO` and the same password.
+Staff sign in on the main app with `store-reviewer@example.com` and the password that matches the hash. That same login opens CRM, including TimeProof, because the CRM account is linked by email. `REVIEWERDEMO` is the CRM employee id if a screen asks for one; it uses the same password.
+
+The reviewer is a dealership admin, not the owner, so Request account deletion works. The shared login is kept for the next reviewer.
 
 ## What reviewers get
 

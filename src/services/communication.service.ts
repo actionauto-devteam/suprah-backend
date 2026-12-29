@@ -1397,9 +1397,12 @@ export async function sendSmsFromUser(opts: {
     await assertContactAllowed(restrictionTarget, restrictionContext);
     dispatched = true;
     await opts.beforeDispatch?.();
-    const sent = mediaUrls.length
-      ? await telnyx.sendSms(to, body, fromNumber, mediaUrls, String(opts.orgId))
-      : await telnyx.sendSms(to, body, fromNumber, [], String(opts.orgId));
+    const { suppressExternalSideEffects } = await import("./demoWorkspace.service");
+    const sent = (await suppressExternalSideEffects(opts.orgId))
+      ? { id: `demo-org-${Date.now()}`, to: [{ phone_number: to }] }
+      : mediaUrls.length
+        ? await telnyx.sendSms(to, body, fromNumber, mediaUrls)
+        : await telnyx.sendSms(to, body, fromNumber);
     try {
       message.providerMessageId = sent.id;
       message.status = "sent";

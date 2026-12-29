@@ -7,6 +7,8 @@ import Vehicle from '../models/Vehicle.model';
 import Lead from '../models/lead.model';
 import Load from '../models/Load.model';
 import Feed from '../models/Feed.model';
+import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
+import SupraSpaceMessage from '../models/SupraSpaceMessage.model';
 import DriverProfile from '../models/DriverProfile.model';
 import Department from '../models/Department.model';
 import { getOrgDepartments } from './department.service';
@@ -21,6 +23,7 @@ import { invalidateActiveOrganizations } from './activeOrganizations.service';
 const STAFF_EMAIL_DEFAULT = 'store-reviewer@example.com';
 const DRIVER_EMAIL_DEFAULT = 'driver-reviewer@example.com';
 const TEAMMATE_EMAIL = 'teammate@example.com';
+const OWNER_EMAIL = 'demo-owner@example.com';
 const CRM_STAFF_USERNAME = 'REVIEWERDEMO';
 const CRM_TEAMMATE_USERNAME = 'REVIEWTEAM';
 
@@ -44,6 +47,20 @@ function requiredPassword(name: string): string | null {
     throw new Error(`${name} must be at least 12 characters.`);
   }
   return value;
+}
+
+function passwordHash(name: string): string | null {
+  const value = String(process.env[name] ?? '').trim();
+  if (!value) return null;
+  if (!/^\$2[aby]\$\d{2}\$[./A-Za-z0-9]{53}$/.test(value)) {
+    throw new Error(`${name} must be a bcrypt hash.`);
+  }
+  return value;
+}
+
+async function applyStoredPassword(model: { updateOne: Function }, id: unknown, hash: string | null): Promise<void> {
+  if (!hash) return;
+  await model.updateOne({ _id: id }, { $set: { password: hash } });
 }
 
 function staffEmail(): string {
@@ -153,7 +170,7 @@ async function ensureCrmUser(opts: {
   return crm;
 }
 
-async function seedSampleData(org: any, staff: any, teammateCrm: any, driver: any | null): Promise<void> {
+async function seedSampleData(org: any, staff: any, staffCrm: any, teammateCrm: any, driver: any | null): Promise<void> {
   const orgId = String(org._id);
 
   const vehicles = [
@@ -204,6 +221,35 @@ async function seedSampleData(org: any, staff: any, teammateCrm: any, driver: an
       channel: 'web',
       comments: 'Fictional reviewer sample lead. No real texts or emails are sent.',
     });
+  }
+
+  if (staffCrm && teammateCrm) {
+    let conversation = await SupraSpaceConversation.findOne({
+      type: 'direct',
+      members: { $all: [staffCrm._id, teammateCrm._id], $size: 2 },
+    });
+    if (!conversation) {
+      conversation = await SupraSpaceConversation.create({
+        type: 'direct',
+        members: [staffCrm._id, teammateCrm._id],
+        admins: [staffCrm._id],
+        createdBy: staffCrm._id,
+        isActive: true,
+      });
+    }
+    const chatText = 'Hi, this is a fictional teammate. You can try reporting or blocking this chat.';
+    const existingChat = await SupraSpaceMessage.findOne({ conversationId: conversation._id, content: chatText });
+    if (!existingChat) {
+      const message = await SupraSpaceMessage.create({
+        conversationId: conversation._id,
+        sender: teammateCrm._id,
+        content: chatText,
+        type: 'text',
+      });
+      conversation.lastMessage = message._id;
+      conversation.lastMessageAt = new Date();
+      await conversation.save();
+    }
   }
 
   const feedExists = await Feed.findOne({ organizationId: org._id, content: 'Welcome to the Suprah reviewer demo. This workspace uses fictional sample data only.' });
@@ -283,14 +329,16 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
   }
 
   const staffPassword = requiredPassword('DEMO_REVIEWER_STAFF_PASSWORD');
-  if (!staffPassword) {
-    logger.error('[demo-reviewer] DEMO_REVIEWER_PROVISION=true but DEMO_REVIEWER_STAFF_PASSWORD is missing. Skipping.');
+  const staffPasswordHash = passwordHash('DEMO_REVIEWER_STAFF_PASSWORD_HASH');
+  if (!staffPassword && !staffPasswordHash) {
+    logger.error('[demo-reviewer] DEMO_REVIEWER_PROVISION=true but no staff password or hash is set. Skipping.');
     return { skipped: true, reason: 'missing staff password' };
   }
 
   const driverPassword = process.env.DEMO_REVIEWER_DRIVER_PASSWORD
     ? requiredPassword('DEMO_REVIEWER_DRIVER_PASSWORD')
     : null;
+  const driverPasswordHash = passwordHash('DEMO_REVIEWER_DRIVER_PASSWORD_HASH');
 
   let org = await Organization.findOne({ slug: DEMO_WORKSPACE_SLUG });
   let createdOrg = false;
@@ -332,31 +380,49 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
     { $set: { mobileMonitoringMode: 'always', isMobileMonitoringDept: true, locationRequiredForTimeproof: true } },
   );
 
+  const ownerPassword = crypto.randomBytes(24).toString('base64url');
+  const owner = await ensureUser({
+    email: OWNER_EMAIL,
+    password: ownerPassword,
+    name: 'Demo Dealership Owner',
+    role: 'admin',
+    organizationId: orgId,
+    organizationRole: 'owner',
+    phone: '+18015550112',
+  });
+
   const staff = await ensureUser({
     email: staffEmail(),
-    password: staffPassword,
+    password: staffPassword || crypto.randomBytes(24).toString('base64url'),
     name: 'Store Reviewer',
     role: 'admin',
     organizationId: orgId,
     organizationRole: 'admin',
     phone: '+18015550100',
   });
-
-  if (!org.ownerId) {
-    org.ownerId = staff._id;
-    org.members = [staff._id];
-    await org.save();
+  if (staffPasswordHash) {
+    await applyStoredPassword(User, staff._id, staffPasswordHash);
   }
+
+  org.ownerId = owner._id;
+  org.members = [owner._id, staff._id];
+  await org.save();
 
   const staffCrm = await ensureCrmUser({
     email: staffEmail(),
     username: CRM_STAFF_USERNAME,
-    password: staffPassword,
+    password: staffPassword || crypto.randomBytes(24).toString('base64url'),
     fullName: 'Store Reviewer',
     role: 'admin',
     organizationId: orgId,
-    department: 'LotTechTeam',
+    department: 'SalesAndFinance',
   });
+  staffCrm.monitoringModeOverride = 'always';
+  staffCrm.locationRequiredOverride = 'required';
+  await staffCrm.save();
+  if (staffPasswordHash) {
+    await applyStoredPassword(CrmUser, staffCrm._id, staffPasswordHash);
+  }
 
   const teammatePassword = crypto.randomBytes(24).toString('base64url');
   const teammateCrm = await ensureCrmUser({
@@ -379,19 +445,22 @@ export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProv
   });
 
   let driver: any = null;
-  if (driverPassword) {
+  if (driverPassword || driverPasswordHash) {
     driver = await ensureUser({
       email: driverEmail(),
-      password: driverPassword,
+      password: driverPassword || crypto.randomBytes(24).toString('base64url'),
       name: 'Demo Driver',
       role: 'driver',
       organizationId: orgId,
       organizationRole: 'driver',
       phone: '+18015550110',
     });
+    if (driverPasswordHash) {
+      await applyStoredPassword(User, driver._id, driverPasswordHash);
+    }
   }
 
-  await seedSampleData(org, staff, teammateCrm, driver);
+  await seedSampleData(org, staff, staffCrm, teammateCrm, driver);
   invalidateDemoWorkspaceCache();
   invalidateActiveOrganizations();
 

@@ -161,7 +161,8 @@ function hasAnyPreference(p: IShopPreferences): boolean {
 
 async function buildCandidateFilter(p: IShopPreferences, relaxBudget = false): Promise<any> {
   // The cars Shop lists: ready for sale, not archived (2026-11-29).
-  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false, ...(await marketplaceDemoOrgExclusion()) };
+  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };
+  Object.assign(filter, await marketplaceDemoOrgExclusion());
 
   if (p.brands.length) {
     filter.make = { $in: p.brands.map((b) => new RegExp(`^${escapeRegex(b)}`, "i")) };
@@ -203,10 +204,14 @@ async function fetchCandidates(p: IShopPreferences): Promise<any[]> {
     candidates = await Vehicle.find(await withPlanListings({
       ...MARKETPLACE_VEHICLE_FILTER,
       isDeleted: false,
-      ...(await marketplaceDemoOrgExclusion()),
     }))
       .limit(CANDIDATE_LIMIT)
       .lean();
+  }
+  const hideDemo = await marketplaceDemoOrgExclusion();
+  const excluded = (hideDemo.organizationId as any)?.$nin;
+  if (Array.isArray(excluded) && excluded.length) {
+    candidates = candidates.filter((car) => !excluded.includes(String(car.organizationId ?? '')));
   }
   return candidates;
 }

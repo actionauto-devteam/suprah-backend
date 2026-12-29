@@ -163,6 +163,23 @@ export async function suppressOutboundEmail(options: {
   return false;
 }
 
+export const PROTECTED_DEMO_LOGIN_EMAILS = [
+  'store-reviewer@example.com',
+  'driver-reviewer@example.com',
+  'teammate@example.com',
+  'demo-owner@example.com',
+] as const;
+
+export async function isProtectedDemoLogin(userId: unknown): Promise<boolean> {
+  const id = String(userId ?? '').trim();
+  if (!id || !mongoose.isValidObjectId(id) || mongoose.connection.readyState !== 1) return false;
+  const user = await User.findById(id).select('email organizationId').lean();
+  if (!user) return false;
+  const email = String((user as any).email ?? '').toLowerCase();
+  if (!(PROTECTED_DEMO_LOGIN_EMAILS as readonly string[]).includes(email)) return false;
+  return isDemoWorkspaceOrg((user as any).organizationId);
+}
+
 export function isFictionalDemoContact(phoneOrEmail: string): boolean {
   const value = String(phoneOrEmail ?? '').trim();
   if (!value) return false;

@@ -53,6 +53,16 @@ jest.mock('../../src/models/Feed.model', () => ({
   default: { findOne: jest.fn(), create: jest.fn() },
 }));
 
+jest.mock('../../src/models/SupraSpaceConversation.model', () => ({
+  __esModule: true,
+  default: { findOne: jest.fn(), create: jest.fn() },
+}));
+
+jest.mock('../../src/models/SupraSpaceMessage.model', () => ({
+  __esModule: true,
+  default: { findOne: jest.fn(), create: jest.fn() },
+}));
+
 jest.mock('../../src/models/DriverProfile.model', () => ({
   __esModule: true,
   default: { findOne: jest.fn(), create: jest.fn() },
@@ -101,6 +111,17 @@ describe('Demo reviewer provisioner', () => {
     process.env.DEMO_REVIEWER_PROVISION = 'true';
     process.env.DEMO_REVIEWER_STAFF_PASSWORD = 'short';
     await expect(provisionDemoReviewerWorkspace()).rejects.toThrow(/at least 12/);
+    expect(Organization.create).not.toHaveBeenCalled();
+  });
+
+  it('skips when provision is on but neither a password nor a hash is set', async () => {
+    process.env.DEMO_REVIEWER_PROVISION = 'true';
+    delete process.env.DEMO_REVIEWER_STAFF_PASSWORD;
+    delete process.env.DEMO_REVIEWER_STAFF_PASSWORD_HASH;
+    await expect(provisionDemoReviewerWorkspace()).resolves.toEqual({
+      skipped: true,
+      reason: 'missing staff password',
+    });
     expect(Organization.create).not.toHaveBeenCalled();
   });
 });
