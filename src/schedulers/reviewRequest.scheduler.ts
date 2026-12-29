@@ -6,6 +6,7 @@ import logger from '../utils/logger';
 import { isSmsDestinationError } from '../utils/smsDestination';
 import { isDoNotContactError } from '../services/contactRestriction.service';
 import { isWithinSendingHours } from '../utils/sendingWindow';
+import { recentVisitSince } from '../utils/oldVisit';
 
 const CRON_SCHEDULE = process.env.REVIEW_REQUEST_CRON || '*/15 * * * *';
 const DELAY_MINUTES = parseInt(process.env.REVIEW_REQUEST_DELAY_MINUTES || '60', 10);
@@ -78,6 +79,7 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
       'customerBooking.phone': { $exists: true, $ne: '' },
       customerMessagesOff: { $ne: true },
       updatedAt: ageWindow,
+      startTime: { $gte: recentVisitSince(now) },
     })
       .select('title organizationId customerBooking leadId vehicleId reviewRequestAttemptCount')
       .limit(BATCH_LIMIT)
@@ -258,6 +260,7 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
       'customerBooking.email': { $exists: true, $ne: '' },
       customerMessagesOff: { $ne: true },
       updatedAt: ageWindow,
+      startTime: { $gte: recentVisitSince(now) },
     })
       .select('title organizationId customerBooking leadId vehicleId reviewRequestEmailAttemptCount')
       .limit(BATCH_LIMIT)

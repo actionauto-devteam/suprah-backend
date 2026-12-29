@@ -27,6 +27,7 @@ export interface CrmAutomationTrigger {
   cancelFirstOnReply: boolean;
   aiContinuesOnReply: boolean;
   stopOnFailure: boolean;
+  includeStaffAdded?: boolean;
 }
 
 export interface CrmAutomationStep {
@@ -100,6 +101,7 @@ const TriggerSchema = new Schema<CrmAutomationTrigger>(
     cancelFirstOnReply: { type: Boolean, default: true },
     aiContinuesOnReply: { type: Boolean, default: false },
     stopOnFailure: { type: Boolean, default: false },
+    includeStaffAdded: { type: Boolean, default: false },
   },
   { _id: false },
 );
