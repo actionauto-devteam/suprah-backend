@@ -216,6 +216,8 @@ export interface ILead extends Document {
     changedBy?: mongoose.Types.ObjectId;
     reason?: string;
     automationId?: string;
+    /** Set when Deal Desk marked the lead Sold. These entries do not start CRM automations. */
+    dealDeskDealId?: string;
   }>;
 
   /** Internal notes added by CRM users */
@@ -847,6 +849,10 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
         },
 
         automationId: {
+          type: String,
+        },
+
+        dealDeskDealId: {
           type: String,
         },
       },
