@@ -127,6 +127,9 @@ import oneRoomRoute from "./oneRoom.routes";
 import onlineBookingRoute from "./onlineBooking.routes";
 import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 import repoUpdateRoute from "./repoUpdate.route";
+import customerShoppingRoute from "./customerShopping.route";
+import shoppingEstimateAdminRoute from "./shoppingEstimateAdmin.route";
+import shoppingValuationAssistantRoute from "./shoppingValuationAssistant.route";
 import employeeDocumentsRoute from "./employeeDocuments.routes";
 import employeeDocumentsPublicRoute from "./employeeDocumentsPublic.routes";
 import teamShiftsRoute from "./teamShifts.routes";
@@ -640,6 +643,18 @@ const defaultRoutes = [
   {
     path: "/customer/saved-vehicles",
     route: savedVehicleRoute,
+  },
+  {
+    path: "/customer/shopping",
+    route: customerShoppingRoute,
+  },
+  {
+    path: "/shopping-estimates",
+    route: shoppingEstimateAdminRoute,
+  },
+  {
+    path: "/shopping-valuation",
+    route: shoppingValuationAssistantRoute,
   },
   {
     path: "/customer/dealership-chat",
