@@ -118,7 +118,15 @@ describe('Demo workspace isolation', () => {
   it('keeps demo garage customer search inside the demo workspace', async () => {
     await expect(garageCustomerScope(DEMO_ORG)).resolves.toEqual({ organizationId: DEMO_ORG });
     await expect(garageCustomerScope(REAL_ORG)).resolves.toEqual({
-      $or: [{ organizationId: REAL_ORG }, { organizationId: null }],
+      organizationId: REAL_ORG,
+      role: 'customer',
+    });
+    await expect(garageCustomerScope(REAL_ORG, 'buyer@example.com')).resolves.toEqual({
+      $or: [
+        { organizationId: REAL_ORG },
+        { organizationId: null, role: 'customer', email: 'buyer@example.com' },
+        { organizationId: { $exists: false }, role: 'customer', email: 'buyer@example.com' },
+      ],
     });
   });
 

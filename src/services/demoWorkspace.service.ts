@@ -79,9 +79,19 @@ export async function marketplaceDemoOrgExclusion(viewerOrgId?: unknown): Promis
 }
 
 /** Garage customer picker: demo staff never see unassigned real accounts. */
-export async function garageCustomerScope(orgId: unknown): Promise<Record<string, unknown>> {
+export async function garageCustomerScope(orgId: unknown, search = ''): Promise<Record<string, unknown>> {
   if (await isDemoWorkspaceOrg(orgId)) return { organizationId: orgId };
-  return { $or: [{ organizationId: orgId }, { organizationId: null }] };
+  const exactEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(search) ? search.toLowerCase() : '';
+  if (exactEmail) {
+    return {
+      $or: [
+        { organizationId: orgId },
+        { organizationId: null, role: 'customer', email: exactEmail },
+        { organizationId: { $exists: false }, role: 'customer', email: exactEmail },
+      ],
+    };
+  }
+  return { organizationId: orgId, role: 'customer' };
 }
 
 /**

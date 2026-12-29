@@ -20,6 +20,7 @@
  * DEAL_DESK_TURN_CARS — other in-stock units when the selected car does not fit.
  * DEAL_DESK_TURN_CARS_CUSTOMER_LINK — staff can mint a customer pre-qualified cars link.
  * DEAL_DESK_LOCALITY_TAX — Utah dealer-location combined sales tax. On unless set false.
+ * DEAL_DESK_LEAD_SOLD_ON_SIGNED — mark the linked CRM lead Sold when a deal is Signed. On unless set to false.
  * DEAL_DESK_CASH_TRADE_CHECK — cash-deal trade confirm and cash-to-finance warnings.
  * DEAL_BUILDER_UNVERIFIED_LENDERS — rank Ridgeline, Alpine, and OE Federal below core Utah CUs.
  * DEAL_BUILDER_AFCU_DTI_FALLBACK — suggest Cyprus when America First cuts a deal back for DTI.
@@ -129,6 +130,11 @@ export function turnCarsCustomerLinkEnabled(): boolean {
 /** Utah dealer-location combined sales tax. On unless DEAL_DESK_LOCALITY_TAX is false, 0, off, or no. */
 export function localityTaxEnabled(): boolean {
   return envEnabled('DEAL_DESK_LOCALITY_TAX');
+}
+
+/** On unless DEAL_DESK_LEAD_SOLD_ON_SIGNED is exactly "false". */
+export function leadSoldOnSignedEnabled(): boolean {
+  return process.env.DEAL_DESK_LEAD_SOLD_ON_SIGNED !== 'false';
 }
 
 /** Cash trade confirm and cash-to-finance warnings. On unless set off. */

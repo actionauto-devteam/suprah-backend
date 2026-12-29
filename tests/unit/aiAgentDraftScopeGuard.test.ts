@@ -31,7 +31,7 @@ describe('staff AI draft scope guard', () => {
   it('is mounted behind CRM auth with its own limiter', () => {
     const routes = read('routes/lead.route.ts');
     const authAt = routes.indexOf('router.use(crmAuth())');
-    const draftAt = routes.indexOf('router.post("/:id/ai-draft", staffAiDraftLimiter, generateLeadAiDraftHandler)');
+    const draftAt = routes.indexOf('router.post("/:id/ai-draft", staffAiDraftLimiter, requireMobileAiConsent, generateLeadAiDraftHandler)');
     expect(authAt).toBeGreaterThan(-1);
     expect(draftAt).toBeGreaterThan(authAt);
   });

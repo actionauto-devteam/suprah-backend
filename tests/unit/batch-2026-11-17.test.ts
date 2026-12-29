@@ -52,7 +52,7 @@ describe('inventoryVersion.test.ts', () => {
   describe('inventory version route', () => {
     it('is registered before the car-by-id route, for staff only', () => {
       const routes = fs.readFileSync(path.join(__dirname, '../../src/routes/vehicle.route.ts'), 'utf8');
-      const version = routes.indexOf("router.get('/inventory-version', staffOnly, vehicleController.getInventoryVersion);");
+      const version = routes.indexOf("router.get('/inventory-version', staffOnly, requireStaffOrg, vehicleController.getInventoryVersion);");
       expect(version).toBeGreaterThan(-1);
       expect(version).toBeLessThan(routes.indexOf(".route('/:id')"));
     });

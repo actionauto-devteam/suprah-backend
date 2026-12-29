@@ -4,6 +4,7 @@ import paymentController from '../controllers/payment.controller';
 import * as planBilling from '../controllers/planBilling.controller';
 import { ApiError } from '../utils/ApiError';
 import auth from '../middleware/auth.middleware';
+import { requireOrg } from '../middleware/org.middleware';
 import authorize from '../middleware/role.middleware';
 import { getDealershipSettings, updateDealershipSettings } from '../controllers/suprahPaySettings.controller';
 import { requireFinanceAccess } from '../utils/financeAccess';
@@ -81,6 +82,8 @@ router.use(
     "Only your dealership's staff can view or manage payments.",
   ),
 );
+// Staff payment reads query by req.orgId. A missing org id drops that filter.
+router.use(requireOrg);
 
 router.get('/stats', paymentController.getPaymentStats);
 router.get('/balance', paymentController.getBillingBalance);

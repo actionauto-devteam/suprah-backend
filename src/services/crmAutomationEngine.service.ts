@@ -166,7 +166,7 @@ async function collectEvents(orgId: string, event: string, since: Date, now: Dat
       .limit(RECORD_LIMIT)
       .lean();
     return leads.flatMap((lead: any) => (lead[path] || [])
-      .filter((entry: any) => entry.changedAt && new Date(entry.changedAt) > since && new Date(entry.changedAt) <= now && (event === 'lead_status_changed' ? !entry.automationId : entry.to))
+      .filter((entry: any) => entry.changedAt && new Date(entry.changedAt) > since && new Date(entry.changedAt) <= now && (event === 'lead_status_changed' ? !entry.automationId && !entry.dealDeskDealId : entry.to))
       .map((entry: any) => leadEvent(lead, `${path}:${lead._id}:${new Date(entry.changedAt).getTime()}`, new Date(entry.changedAt))));
   }
   if (event === 'ai_handoff') {
