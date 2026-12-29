@@ -124,6 +124,8 @@ export async function runAiLeadFollowupSweep(): Promise<AiFollowUpStats> {
         const gate = await canSendAutomatedText(lead, { proactive: true, organizationId: lead.organizationId, phone: lead.phone });
         if (!gate.ok) { stats.skipped++; continue; }
       }
+      const { holdAiForActiveRep } = await import('../services/repActiveHold.service');
+      if (await holdAiForActiveRep({ organizationId: lead.organizationId, lead, channel: 'sms', customerWaiting: false })) { stats.skipped++; continue; }
       const { agentName, followUpIntervalHours } = await resolveAiAgentSettings(String(lead.organizationId));
       const delivery = await decideAiDelivery({
         organizationId: lead.organizationId,

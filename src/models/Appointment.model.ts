@@ -92,6 +92,8 @@ export interface IAppointment extends Document {
   noShowFollowUpNextRetryAt?: Date;
   noShowFollowUpFailureReason?: string;
   reviewRequestSentAt?: Date;
+  reviewRequestHeldAt?: Date;
+  reviewRequestEmailHeldAt?: Date;
   reviewRequestStatus?: 'processing' | 'sent' | 'failed' | 'skipped';
   reviewRequestAttemptCount?: number;
   reviewRequestLastAttemptAt?: Date;
@@ -295,6 +297,8 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     noShowFollowUpNextRetryAt: { type: Date },
     noShowFollowUpFailureReason: { type: String, trim: true, maxlength: 500 },
     reviewRequestSentAt: { type: Date },
+    reviewRequestHeldAt: { type: Date },
+    reviewRequestEmailHeldAt: { type: Date },
     reviewRequestStatus: {
       type: String,
       enum: ['processing', 'sent', 'failed', 'skipped']
