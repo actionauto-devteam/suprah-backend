@@ -23,9 +23,10 @@ export const sendToGoogleLimiter = rateLimit({
 
 /**
  * POST /api/crm/calendar/appointments/send-to-google (2026-12-28): sends the
- * signed-in staff member's own appointments from today on to their own Google
- * Calendar. Nothing is read from the request: whose appointments, and whose
- * calendar, both come from the sign-in.
+ * signed-in staff member's own appointments from 3 months back on (all but
+ * cancelled ones, 2026-12-29) to their own Google Calendar. Nothing is read
+ * from the request: whose appointments, and whose calendar, both come from
+ * the sign-in.
  */
 export const sendAppointmentsToGoogle = asyncHandler(async (req: Request, res: Response) => {
   const crmUserId = String((req.crmUser as any)?._id || '');

@@ -7,6 +7,9 @@
  * 2026-12-29: connecting sends them all by itself (paced, a round at a time),
  * a new Google account gets them, a same-moment edit and send leave one copy,
  * a sent appointment never becomes a second Meet room, and presses are limited.
+ *
+ * Later on 2026-12-29: earlier days go too, from 3 months back (the window the
+ * pull reads), everything but cancelled ones, the coming ones first.
  */
 import fs from 'fs';
 import path from 'path';
@@ -39,9 +42,10 @@ jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: {} 
 jest.mock('../../src/models/OrgLeadConfig.model', () => ({ __esModule: true, default: {} }));
 
 import {
-  AUTO_AT_ONCE, AUTO_BUSY_TRIES, AUTO_BUSY_WAIT_MS, AUTO_PAUSE_MS, AUTO_ROUNDS,
+  AUTO_AT_ONCE, AUTO_BUSY_TRIES, AUTO_BUSY_WAIT_MS, AUTO_PAUSE_MS, AUTO_ROUNDS, MONTHS_BACK,
   LOCAL_TEST_MESSAGE, NOT_CONNECTED_MESSAGE, SEND_LIMIT, SETTLE_MS, STOP_AFTER_FAILURES, SYNC_RUNNING_MESSAGE, TIME_BUDGET_MS,
-  forgetOtherAccountCopies, sendAppointmentsAfterConnect, sendMyAppointmentsToGoogle, switchedGoogleAccount, unsentFilter,
+  forgetOtherAccountCopies, monthsBefore, sendAppointmentsAfterConnect, sendFrom, sendMyAppointmentsToGoogle, switchedGoogleAccount,
+  unsentFilter,
 } from '../../src/services/appointmentGoogleSend.service';
 import {
   SEND_TO_GOOGLE_LIMIT_MESSAGE, sendAppointmentsToGoogle, sendToGoogleLimiter,
@@ -50,14 +54,21 @@ import {
 // 8:00 PM on December 28 in Utah: "today" started at 7:00 AM UTC.
 const NOW = new Date('2026-12-29T03:00:00.000Z');
 const UTAH_TODAY = new Date('2026-12-28T07:00:00.000Z');
+// Three months back: the start of September 28 in Utah (summer time, 6 hours behind UTC).
+const SEND_FROM = new Date('2026-09-28T06:00:00.000Z');
+const SENT_STATUSES = ['scheduled', 'confirmed', 'completed', 'no-show'];
 
 const apt = (n: number) => ({ _id: `64000000000000000000000${n}`, title: `Visit ${n}`, startTime: new Date(NOW.getTime() + n * 3600e3) });
+/** An earlier day's appointment, n days before today. */
+const past = (n: number) => ({ _id: `64000000000000000000010${n}`, title: `Earlier visit ${n}`, startTime: new Date(UTAH_TODAY.getTime() - n * 86400e3) });
 const eventOf = (row: { _id: string }) => `evt-${row._id}`;
 
 interface Setup {
   connected?: boolean;
   claimed?: boolean;
   picked?: ReturnType<typeof apt>[];
+  /** Earlier days' appointments the press finds once the coming ones are fewer than a round. */
+  earlier?: ReturnType<typeof past>[];
   /** What the appointments look like when the press checks them at the end. */
   after?: Array<{ _id: string; status: string; googleCalendarEventId?: string }>;
   /** Changed by someone just before their turn. */
@@ -66,17 +77,21 @@ interface Setup {
   waiting?: number;
 }
 
-/** How the press loaded its appointments: the fields, the order and how many. */
-const loaded: { fields?: string; order?: unknown; limit?: number } = {};
+/** How the press loaded its appointments, each time: what it asked for, the fields, the order and how many. */
+const loads: Array<{ filter: any; fields: string; order: unknown; limit: number }> = [];
 
-function database({ connected = true, claimed = true, picked = [], after, changed = [], left = 0, waiting = 0 }: Setup = {}) {
+function database({ connected = true, claimed = true, picked = [], earlier = [], after, changed = [], left = 0, waiting = 0 }: Setup = {}) {
+  loads.length = 0;
   mockCrm.findOne.mockReturnValue({ select: () => ({ lean: () => Promise.resolve({ googleCalendar: { calendarConnected: connected } }) }) });
   mockCrm.findOneAndUpdate.mockReturnValue({ select: () => ({ lean: () => Promise.resolve(claimed ? { _id: ME } : null) }) });
   mockCrm.updateOne.mockResolvedValue({ modifiedCount: 1 });
-  mockAppointment.find.mockImplementation(() => ({
+  mockAppointment.find.mockImplementation((filter: any) => ({
     select: (fields: string) => ({
-      sort: (order: unknown) => ({ limit: (limit: number) => { Object.assign(loaded, { fields, order, limit }); return Promise.resolve(picked); } }),
-      lean: () => Promise.resolve(after ?? picked.map((row) => ({ _id: row._id, status: 'scheduled', googleCalendarEventId: eventOf(row) }))),
+      sort: (order: unknown) => ({ limit: (limit: number) => {
+        loads.push({ filter, fields, order, limit });
+        return Promise.resolve(filter?.startTime?.$lt ? earlier : picked);
+      } }),
+      lean: () => Promise.resolve(after ?? [...picked, ...earlier].map((row) => ({ _id: row._id, status: 'scheduled', googleCalendarEventId: eventOf(row) }))),
     }),
   }));
   mockAppointment.exists.mockImplementation((filter: { _id: string }) => Promise.resolve(changed.includes(String(filter._id)) ? null : { _id: filter._id }));
@@ -94,29 +109,74 @@ beforeEach(() => {
 afterEach(() => jest.restoreAllMocks());
 
 describe('which appointments are sent', () => {
-  test('only my own open appointments from today on (Utah) that Google does not have yet', () => {
+  test('only my own appointments from 3 months back on (Utah), all but cancelled, that Google does not have yet', () => {
     expect(unsentFilter(ME, ORG, NOW)).toEqual({
       organizationId: ORG,
       createdBy: ME,
       entryType: { $in: ['appointment', null] },
-      status: { $in: ['scheduled', 'confirmed'] },
-      startTime: { $gte: UTAH_TODAY },
+      status: { $in: SENT_STATUSES },
+      startTime: { $gte: SEND_FROM },
       $or: [{ googleCalendarEventId: null }, { googleCalendarEventId: '' }],
     });
+    expect(MONTHS_BACK).toBe(3);
   });
 
-  test('earliest first, a few per press, and nothing booked or changed in the last 2 minutes', async () => {
+  test('3 months back is the same Utah day, or the last day of a shorter month', () => {
+    expect(monthsBefore('2026-12-28', 3)).toBe('2026-09-28');
+    expect(monthsBefore('2027-01-15', 3)).toBe('2026-10-15'); // into the year before
+    expect(monthsBefore('2026-05-31', 3)).toBe('2026-02-28');
+    expect(monthsBefore('2028-05-31', 3)).toBe('2028-02-29'); // a leap year
+    expect(monthsBefore('2026-03-31', 3)).toBe('2025-12-31');
+    expect(sendFrom(NOW)).toEqual(SEND_FROM);
+    // In winter Utah is 7 hours behind UTC: 8:00 PM on February 10 → the start of November 10.
+    expect(sendFrom(new Date('2027-02-11T03:00:00.000Z'))).toEqual(new Date('2026-11-10T07:00:00.000Z'));
+  });
+
+  test('the coming ones first, soonest first, a few per press, and nothing booked or changed in the last 2 minutes', async () => {
     database({ picked: [apt(1)] });
     await sendMyAppointmentsToGoogle(ME, ORG, NOW);
-    const filter = mockAppointment.find.mock.calls[0][0];
-    expect(filter).toMatchObject(unsentFilter(ME, ORG, NOW));
+    const [{ filter, order, limit, fields }] = loads;
+    const { startTime: _window, ...mine } = unsentFilter(ME, ORG, NOW);
+    expect(filter).toMatchObject(mine);
+    expect(filter.startTime).toEqual({ $gte: UTAH_TODAY });
     expect(filter.createdAt).toEqual({ $lte: new Date(NOW.getTime() - SETTLE_MS) });
     expect(filter.updatedAt).toEqual({ $lte: new Date(NOW.getTime() - SETTLE_MS) });
-    expect(loaded.order).toEqual({ startTime: 1, _id: 1 });
-    expect(loaded.limit).toBe(SEND_LIMIT);
+    expect(order).toEqual({ startTime: 1, _id: 1 });
+    expect(limit).toBe(SEND_LIMIT);
     expect(SEND_LIMIT).toBe(25);
     // What Google gets: the appointment's own details, never its guests or customer contacts.
-    expect(loaded.fields?.split(' ').sort()).toEqual(['description', 'endTime', 'entryType', 'googleCalendarEventId', 'location', 'meetingLink', 'startTime', 'title', 'type']);
+    expect(fields.split(' ').sort()).toEqual(['description', 'endTime', 'entryType', 'googleCalendarEventId', 'location', 'meetingLink', 'startTime', 'title', 'type']);
+  });
+
+  test('then earlier days, newest first, filling the rest of the round', async () => {
+    database({ picked: [apt(1), apt(2)], earlier: [past(1), past(5)] });
+    const result = await sendMyAppointmentsToGoogle(ME, ORG, NOW);
+    expect(loads).toHaveLength(2);
+    const { filter, order, limit, fields } = loads[1];
+    const { startTime: _window, ...mine } = unsentFilter(ME, ORG, NOW);
+    expect(filter).toMatchObject(mine);
+    expect(filter.startTime).toEqual({ $gte: SEND_FROM, $lt: UTAH_TODAY });
+    expect(filter.createdAt).toEqual({ $lte: new Date(NOW.getTime() - SETTLE_MS) });
+    expect(order).toEqual({ startTime: -1, _id: -1 });
+    expect(limit).toBe(SEND_LIMIT - 2);
+    expect(fields).toBe(loads[0].fields);
+    expect(mockGoogle.syncAppointmentToGoogleCalendar.mock.calls.map(([row]) => row._id))
+      .toEqual([apt(1)._id, apt(2)._id, past(1)._id, past(5)._id]);
+    expect(result).toMatchObject({ sent: 4, failed: 0 });
+  });
+
+  test('a full round of coming ones leaves earlier days for the next press', async () => {
+    database({ picked: Array.from({ length: SEND_LIMIT }, (_, n) => apt(n + 1)), earlier: [past(1)] });
+    await sendMyAppointmentsToGoogle(ME, ORG, NOW);
+    expect(loads).toHaveLength(1);
+    expect(mockGoogle.syncAppointmentToGoogleCalendar).toHaveBeenCalledTimes(SEND_LIMIT);
+  });
+
+  test('with no coming ones, a whole round of earlier days', async () => {
+    database({ earlier: [past(2), past(3)] });
+    const result = await sendMyAppointmentsToGoogle(ME, ORG, NOW);
+    expect(loads.map(({ limit }) => limit)).toEqual([SEND_LIMIT, SEND_LIMIT]);
+    expect(result).toMatchObject({ sent: 2 });
   });
 });
 
@@ -163,7 +223,7 @@ describe('sending', () => {
     expect(result.sent).toBe(1);
     expect(mockGoogle.syncAppointmentToGoogleCalendar).toHaveBeenCalledTimes(1);
     const check = mockAppointment.exists.mock.calls[1][0];
-    expect(check).toMatchObject({ _id: second._id, createdBy: ME, organizationId: ORG, status: { $in: ['scheduled', 'confirmed'] } });
+    expect(check).toMatchObject({ _id: second._id, createdBy: ME, organizationId: ORG, status: { $in: SENT_STATUSES } });
     expect(check.updatedAt.$lte.getTime()).toBeLessThanOrEqual(Date.now() - SETTLE_MS);
   });
 
@@ -224,7 +284,7 @@ describe('sending', () => {
       // rows[3] was deleted meanwhile
     ] });
     await sendMyAppointmentsToGoogle(ME, ORG, NOW);
-    expect(mockAppointment.find.mock.calls[1][0]).toEqual({ _id: { $in: rows.map((row) => row._id) } });
+    expect(mockAppointment.find.mock.calls.map(([filter]) => filter).find((filter) => filter._id)).toEqual({ _id: { $in: rows.map((row) => row._id) } });
     const removed = mockGoogle.deleteFromGoogleCalendar.mock.calls.map(([eventId, target]) => {
       expect(target).toEqual({ type: 'crmUser', id: ME });
       return eventId;
@@ -526,12 +586,12 @@ describe('connecting a different Google account', () => {
     expect(switchedGoogleAccount('old@example.test', '')).toBe(false);
   });
 
-  test('only my open appointments from today on let go of the old account, and they are not marked as just changed', async () => {
+  test('only my appointments from 3 months back on, all but cancelled, let go of the old account, and they are not marked as just changed', async () => {
     mockAppointment.updateMany.mockResolvedValue({ modifiedCount: 4 });
     expect(await forgetOtherAccountCopies(ME, ORG, NOW)).toBe(4);
     expect(mockAppointment.updateMany).toHaveBeenCalledWith({
       organizationId: ORG, createdBy: ME, entryType: { $in: ['appointment', null] },
-      status: { $in: ['scheduled', 'confirmed'] }, startTime: { $gte: UTAH_TODAY },
+      status: { $in: SENT_STATUSES }, startTime: { $gte: SEND_FROM },
       googleCalendarEventId: { $nin: [null, ''] },
     }, { $unset: { googleCalendarEventId: '' }, $set: { syncedWithGoogleCalendar: false } }, { timestamps: false });
   });

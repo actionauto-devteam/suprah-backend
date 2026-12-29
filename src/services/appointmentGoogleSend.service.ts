@@ -3,8 +3,10 @@
  *
  * Suprah adds an appointment to the booker's Google Calendar when it's booked
  * or edited, and only if they were connected at that moment. This sends the
- * rest: the signed-in person's own open appointments from today on (Utah
- * time) that aren't in Google yet, earliest first, a few at a time. Only
+ * rest: the signed-in person's own appointments from 3 months back on (Utah
+ * time), all but cancelled ones, that aren't in Google yet, a few at a time:
+ * the coming ones first, soonest first, then earlier days, newest first
+ * (2026-12-29: earlier days too, the same 3 months the pull reads back). Only
  * appointments they booked themselves: Google's pull matches its events to
  * Suprah by the booker, so anything else would come back as a copy.
  *
@@ -20,7 +22,7 @@ import { randomUUID } from 'crypto';
 import Appointment from '../models/Appointment.model';
 import CrmUser from '../models/CrmUser.model';
 import googleCalendarService from './googleCalendar.service';
-import { getCompanyToday } from '../utils/companyTimezone';
+import { getCompanyDayRange, getCompanyToday } from '../utils/companyTimezone';
 import { isLocalUiAcceptanceMode } from '../utils/aiOutboundSafety';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
@@ -36,7 +38,10 @@ export const LOCK_MS = 3 * 60_000;
 /** Google refusing this many in a row means the connection needs fixing. */
 export const STOP_AFTER_FAILURES = 3;
 
-const OPEN_STATUSES = ['scheduled', 'confirmed'];
+/** Every status but cancelled (2026-12-29): an earlier day's visit goes whether it was marked or not. */
+const SENT_STATUSES = ['scheduled', 'confirmed', 'completed', 'no-show'];
+/** How far back earlier days go: the same 3 months the pull from Google reads back. */
+export const MONTHS_BACK = 3;
 const SENT_FIELDS = 'title description startTime endTime location entryType type meetingLink googleCalendarEventId';
 
 export const NOT_CONNECTED_MESSAGE = 'Connect your Google Calendar first, then send your appointments.';
@@ -54,15 +59,36 @@ export interface SendToGoogleResult {
   waiting: number;
 }
 
-/** The person's own open appointments from today on that Google doesn't have yet. */
-export function unsentFilter(crmUserId: string, orgId: string, now: Date) {
+/** The same day `months` calendar months earlier, or that month's last day when it's shorter (May 31 → Feb 28). */
+export function monthsBefore(dateStr: string, months: number): string {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const first = new Date(Date.UTC(year, month - 1 - months, 1));
+  const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  first.setUTCDate(Math.min(day, lastDay));
+  return first.toISOString().slice(0, 10);
+}
+
+/** Where sending starts: the start of that Utah day, 3 months before today. */
+export function sendFrom(now: Date): Date {
+  return getCompanyDayRange(monthsBefore(getCompanyToday(now).todayStr, MONTHS_BACK)).start;
+}
+
+/** The person's own appointments from 3 months back on, all but cancelled ones, Google copy or not. */
+function myAppointmentsToSend(crmUserId: string, orgId: string, now: Date) {
   return {
     organizationId: orgId,
     createdBy: crmUserId,
     // An entry saved without a kind shows as an appointment on the page too.
     entryType: { $in: ['appointment', null] },
-    status: { $in: OPEN_STATUSES },
-    startTime: { $gte: getCompanyToday(now).start },
+    status: { $in: SENT_STATUSES },
+    startTime: { $gte: sendFrom(now) },
+  };
+}
+
+/** The person's own appointments from 3 months back on, all but cancelled ones, that Google doesn't have yet. */
+export function unsentFilter(crmUserId: string, orgId: string, now: Date) {
+  return {
+    ...myAppointmentsToSend(crmUserId, orgId, now),
     $or: [{ googleCalendarEventId: null }, { googleCalendarEventId: '' }],
   };
 }
@@ -119,7 +145,15 @@ export async function sendMyAppointmentsToGoogle(crmUserId: string, orgId: strin
   let failed = 0;
   let failedInARow = 0;
   try {
-    const picked = await Appointment.find(settled).select(SENT_FIELDS).sort({ startTime: 1, _id: 1 }).limit(SEND_LIMIT);
+    // The coming ones first, soonest first; then earlier days, newest first.
+    const today = getCompanyToday(now).start;
+    const coming = await Appointment.find({ ...settled, startTime: { $gte: today } })
+      .select(SENT_FIELDS).sort({ startTime: 1, _id: 1 }).limit(SEND_LIMIT);
+    const earlier = coming.length < SEND_LIMIT
+      ? await Appointment.find({ ...settled, startTime: { $gte: sendFrom(now), $lt: today } })
+        .select(SENT_FIELDS).sort({ startTime: -1, _id: -1 }).limit(SEND_LIMIT - coming.length)
+      : [];
+    const picked = [...coming, ...earlier];
     const startedAt = Date.now();
     for (const appointment of picked) {
       if (Date.now() - startedAt > TIME_BUDGET_MS || failedInARow >= STOP_AFTER_FAILURES) break;
@@ -173,18 +207,14 @@ export function switchedGoogleAccount(before?: string | null, now?: string | nul
 }
 
 /**
- * The person connected a different Google account: their open appointments
- * from today on no longer point at the old account's copies, so the new
+ * The person connected a different Google account: their appointments from
+ * 3 months back on (all but cancelled) no longer point at the old account's copies, so the new
  * account gets them. The copies in the old account stay there. Nothing about
  * the appointments themselves changes, so they don't count as just changed.
  */
 export async function forgetOtherAccountCopies(crmUserId: string, orgId: string, now: Date = new Date()): Promise<number> {
   const result = await Appointment.updateMany({
-    organizationId: orgId,
-    createdBy: crmUserId,
-    entryType: { $in: ['appointment', null] },
-    status: { $in: OPEN_STATUSES },
-    startTime: { $gte: getCompanyToday(now).start },
+    ...myAppointmentsToSend(crmUserId, orgId, now),
     googleCalendarEventId: { $nin: [null, ''] },
   }, { $unset: { googleCalendarEventId: '' }, $set: { syncedWithGoogleCalendar: false } }, { timestamps: false });
   return result.modifiedCount ?? 0;
@@ -209,8 +239,8 @@ const isBusy = (error: unknown) => error instanceof ApiError && error.message ==
 
 /**
  * Runs in the background after someone connects Google Calendar and the first
- * pull from Google has finished. Sends all their open appointments from today
- * on that Google doesn't have yet: one at a time, a round of SEND_LIMIT, a
+ * pull from Google has finished. Sends all their appointments from 3 months
+ * back on (all but cancelled) that Google doesn't have yet: one at a time, a round of SEND_LIMIT, a
  * rest, the next round, until none are left, Google refuses, or AUTO_ROUNDS.
  * It holds their calendar lock each round, never runs twice for one person,
  * and never throws.
