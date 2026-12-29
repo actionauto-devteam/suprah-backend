@@ -107,6 +107,17 @@ jest.mock('../../src/services/aiOperatingMode.service', () => ({
   assertAiDispatchAllowed: mockAssertAiDispatchAllowed,
   isAttentionScreeningMode: (mode: string) => mode !== 'off',
 }));
+// These cases describe AI-mode behavior when no human rep is active. The hold
+// service looks up SMS/chat history on unmocked models, which buffers forever
+// without a Mongo connection and would stall the background reply before Alex
+// or the acknowledgement can run. Rep-active behavior is covered in
+// crmBotRepActiveSwd71.test.ts.
+jest.mock('../../src/services/repActiveHold.service', () => ({
+  __esModule: true,
+  holdAiForActiveRep: jest.fn().mockResolvedValue(false),
+  captureNeedsReply: jest.fn().mockResolvedValue(null),
+  restoreNeedsReplyAfterAutomation: jest.fn().mockResolvedValue(false),
+}));
 
 import mongoose from 'mongoose';
 import { startSession, sendWebchatUnavailableAck, sendStaffMessage } from '../../src/controllers/webchat.controller';
