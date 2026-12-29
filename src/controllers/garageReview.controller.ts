@@ -83,7 +83,8 @@ const getCustomers = asyncHandler(async (req: Request, res: Response) => {
 
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-  const scope = { $or: [{ organizationId: orgId }, { organizationId: null }] };
+  const { garageCustomerScope } = await import('../services/demoWorkspace.service');
+  const scope = await garageCustomerScope(orgId);
   const notSuperAdmin = { role: { $ne: 'super_admin' } };
 
   const filter: Record<string, unknown> = search

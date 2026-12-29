@@ -6,6 +6,7 @@ import { ApiError } from "../utils/ApiError";
 import Vehicle from "../models/Vehicle.model";
 import { withPlanListings } from "../services/planListings.service";
 import { MARKETPLACE_VEHICLE_FILTER } from "../utils/marketplaceVehicle";
+import { marketplaceDemoOrgExclusion } from "../services/demoWorkspace.service";
 import CustomerShopAiSession, {
   IShopPreferences,
   CUSTOMER_SHOP_AI_DEFAULT_PREFERENCES,
@@ -158,9 +159,9 @@ function hasAnyPreference(p: IShopPreferences): boolean {
 }
 
 
-function buildCandidateFilter(p: IShopPreferences, relaxBudget = false): any {
+async function buildCandidateFilter(p: IShopPreferences, relaxBudget = false): Promise<any> {
   // The cars Shop lists: ready for sale, not archived (2026-11-29).
-  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false };
+  const filter: any = { ...MARKETPLACE_VEHICLE_FILTER, isDeleted: false, ...(await marketplaceDemoOrgExclusion()) };
 
   if (p.brands.length) {
     filter.make = { $in: p.brands.map((b) => new RegExp(`^${escapeRegex(b)}`, "i")) };
@@ -189,12 +190,12 @@ function escapeRegex(s: string): string {
 
 async function fetchCandidates(p: IShopPreferences): Promise<any[]> {
   // Only cars their dealership's plan shows in Shop (2026-11-28).
-  let candidates = await Vehicle.find(await withPlanListings(buildCandidateFilter(p)))
+  let candidates = await Vehicle.find(await withPlanListings(await buildCandidateFilter(p)))
     .limit(CANDIDATE_LIMIT)
     .lean();
 
   if (candidates.length < 3) {
-    candidates = await Vehicle.find(await withPlanListings(buildCandidateFilter(p, true)))
+    candidates = await Vehicle.find(await withPlanListings(await buildCandidateFilter(p, true)))
       .limit(CANDIDATE_LIMIT)
       .lean();
   }
@@ -202,6 +203,7 @@ async function fetchCandidates(p: IShopPreferences): Promise<any[]> {
     candidates = await Vehicle.find(await withPlanListings({
       ...MARKETPLACE_VEHICLE_FILTER,
       isDeleted: false,
+      ...(await marketplaceDemoOrgExclusion()),
     }))
       .limit(CANDIDATE_LIMIT)
       .lean();

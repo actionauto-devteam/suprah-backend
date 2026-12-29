@@ -249,6 +249,12 @@ class EmailService {
             throw new ApiError(500, '[LOCAL_UI_ACCEPTANCE_MODE] Blocked outbound email send.');
         }
 
+        const { suppressOutboundEmail } = await import('./demoWorkspace.service');
+        if (await suppressOutboundEmail({ organizationId: options.organizationId, to: options.to })) {
+            logger.info({ organizationId: options.organizationId, to: recipientsForLog(options.to) }, '[EmailService] Suppressed outbound email for demo workspace');
+            return;
+        }
+
         // Attempt Org-Level Gmail API first
         if (options.organizationId) {
             try {

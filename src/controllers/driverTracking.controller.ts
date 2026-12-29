@@ -3833,7 +3833,8 @@ const getAvailableLoads = asyncHandler(async (req: ExpressRequest, res: ExpressR
     $or: [{ assignedDriverId: null }, { assignedDriverId: { $exists: false } }],
   };
   // Only active organizations can approve and dispatch board loads.
-  const activeOrgIds = await activeOrganizationObjectIds();
+  const { boardOrganizationIdsForDriver } = await import("../services/demoWorkspace.service");
+  const activeOrgIds = await boardOrganizationIdsForDriver(user);
   filter.organizationId =
     requestedOrgId && mongoose.isValidObjectId(requestedOrgId)
       ? { $in: activeOrgIds.filter((orgId) => String(orgId) === requestedOrgId) }
@@ -4146,7 +4147,8 @@ const getLoadDetail = asyncHandler(async (req: ExpressRequest, res: ExpressRespo
     load.status === "Posted" &&
     !(load as any).assignedDriverId &&
     (load as any).additionalInfo?.visibility !== "private" &&
-    (await isOrganizationActive((load as any).organizationId));
+    (await isOrganizationActive((load as any).organizationId)) &&
+    (await (await import("../services/demoWorkspace.service")).driverMaySeeBoardLoad(user, (load as any).organizationId));
 
   // Object-level authorization: knowing a Load id is never enough. A driver
   // can read a load only when they are the assigned participant, have an
@@ -4374,6 +4376,11 @@ const requestLoad = asyncHandler(async (req: ExpressRequest, res: ExpressRespons
       409,
       `Load ${load.loadNumber} is no longer available because the organization that posted it isn't active on the load board.`,
     );
+  }
+
+  const { driverMaySeeBoardLoad } = await import("../services/demoWorkspace.service");
+  if (!(await driverMaySeeBoardLoad(user, load.organizationId))) {
+    throw new ApiError(404, "Load not found");
   }
 
   if (

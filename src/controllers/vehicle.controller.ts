@@ -8,6 +8,7 @@ import { csvRow } from "../utils/csvCell";
 import { ApiError } from "../utils/ApiError";
 import { SIGN_IN_AGAIN, VEHICLE_NOT_FOUND } from "../utils/userMessages";
 import { MARKETPLACE_VEHICLE_FILTER } from "../utils/marketplaceVehicle";
+import { marketplaceDemoOrgExclusion } from "../services/demoWorkspace.service";
 import { vehicleLookupScope } from "../utils/vehicleLookupScope";
 import { planListingCondition, planListingQuery, planListingVersion } from "../services/planListings.service";
 import {
@@ -756,7 +757,7 @@ const getVehicleById = asyncHandler(async (req: Request, res: Response) => {
   let isStaff = scope.staff;
 
   // Customers don't see a car waiting for a spot on its dealership's plan (2026-11-28).
-  const query: any = { _id: req.params.id, isDeleted: false, ...scope.filter, ...(scope.staff ? {} : await planListingQuery()) };
+  const query: any = { _id: req.params.id, isDeleted: false, ...scope.filter, ...(scope.staff ? {} : { ...(await marketplaceDemoOrgExclusion(req.orgId)), ...(await planListingQuery()) }) };
 
   let vehicle = await Vehicle.findOne(query)
     .select("-priceHistory")
@@ -765,7 +766,7 @@ const getVehicleById = asyncHandler(async (req: Request, res: Response) => {
   // Another dealership's car that's for sale opens for staff the way it does
   // for a customer (a shared car link), without its cost or notes.
   if (!vehicle && isStaff && scope.filter.organizationId) {
-    vehicle = await Vehicle.findOne({ _id: req.params.id, isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER, ...(await planListingQuery()) })
+    vehicle = await Vehicle.findOne({ _id: req.params.id, isDeleted: false, ...MARKETPLACE_VEHICLE_FILTER, ...(await marketplaceDemoOrgExclusion(req.orgId)), ...(await planListingQuery()) })
       .select("-priceHistory")
       .populate("assignedTo", "email name");
     isStaff = false;
@@ -807,6 +808,7 @@ const getPublicVehicleById = asyncHandler(
       _id: req.params.id,
       isDeleted: false,
       ...MARKETPLACE_VEHICLE_FILTER,
+      ...(await marketplaceDemoOrgExclusion()),
       // A car waiting for a spot on its dealership's plan (2026-11-28) isn't shown yet.
       ...(await planListingQuery()),
     }).select(
@@ -1983,6 +1985,8 @@ const getMarketplaceVehicles = asyncHandler(
     // Cars waiting for a spot on their dealership's plan (2026-11-28) don't show yet.
     const shownByPlan = await planListingCondition();
     if (shownByPlan) and.push(shownByPlan);
+    const hideDemo = await marketplaceDemoOrgExclusion(req.orgId);
+    if (Object.keys(hideDemo).length) and.push(hideDemo);
     if (and.length) filter.$and = and;
 
     const { key: sortKey, sort: sortObj } = marketplaceSort(sortBy, sortOrder);
@@ -2065,11 +2069,13 @@ const getMarketplaceFilters = asyncHandler(
     // Customers only see filters for Ready for Sale vehicles (and only cars
     // their dealership's plan shows, 2026-11-28)
     const shownByPlan = await planListingQuery();
+    const hideDemo = await marketplaceDemoOrgExclusion(req.orgId);
     const scopedQuery = buildScopedFilterQuery(req.query, {
       status: "Ready for Sale",
       isDeleted: false,
       isArchived: { $ne: true },
       ...shownByPlan,
+      ...hideDemo,
     });
 
     // Make is always unscoped — show all available makes regardless of other filter selections
@@ -2078,6 +2084,7 @@ const getMarketplaceFilters = asyncHandler(
       isDeleted: false,
       isArchived: { $ne: true },
       ...shownByPlan,
+      ...hideDemo,
     };
 
     const [makes, models, statuses, years, locations, bodyStyles, driveTrains] =

@@ -266,6 +266,8 @@ async function safeNotify(message: any, conversation?: any): Promise<void> {
 
     const senderId = idOf(message.sender);
     if (!senderId) return;
+    const { isDemoWorkspaceUserId } = await import('./demoWorkspace.service');
+    if (await isDemoWorkspaceUserId(senderId)) return;
     if (message.sender && typeof message.sender === 'object' && message.sender.isBot) return;
     try {
       if (await senderIsAgentBot(senderId)) return;

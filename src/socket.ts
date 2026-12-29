@@ -11,6 +11,7 @@ import { resolveCrmJwtSecret } from './utils/crmJwtSecret';
 import { addCrmOnlineUser, removeCrmOnlineUser, emitToShiftBoard, emitPresenceUpdate, DRIVER_POOL_ROOM } from './utils/socketEmitter';
 import { crmStaffRoom } from './utils/crmStaffRoom';
 import { connectionMetrics, countBy } from './utils/metrics';
+import { isDemoWorkspaceOrg } from './services/demoWorkspace.service';
 
 interface AuthSocket extends Socket {
   userId?: string;
@@ -172,8 +173,9 @@ export const setupSocket = (io: Server) => {
     if (socket.role === 'crm' && socket.userId) {
       addCrmOnlineUser(socket.userId);
       CrmUser.findById(socket.userId).select('role fullName organizationId').lean()
-        .then((crmUser: any) => {
+        .then(async (crmUser: any) => {
           if (!crmUser) return;
+          if (await isDemoWorkspaceOrg(crmUser.organizationId)) return;
           if (['admin', 'manager'].includes(crmUser.role)) {
             socket.join('crm:shift-board');
           }
@@ -184,7 +186,9 @@ export const setupSocket = (io: Server) => {
 
     // Allow any CRM user to manually join the shift-board room (Live Shift Board page)
     socket.on('join_shift_board', () => {
-      socket.join('crm:shift-board');
+      void isDemoWorkspaceOrg(socket.organizationId).then((demo) => {
+        if (!demo) socket.join('crm:shift-board');
+      }).catch(() => {});
     });
     socket.on('leave_shift_board', () => {
       socket.leave('crm:shift-board');
@@ -214,7 +218,9 @@ export const setupSocket = (io: Server) => {
     // the Driver Tracker open hear when any driver's status changes.
     socket.on('join_driver_pool', () => {
       if (['employee', 'admin', 'super_admin'].includes(String(socket.role))) {
-        socket.join(DRIVER_POOL_ROOM);
+        void isDemoWorkspaceOrg(socket.organizationId).then((demo) => {
+          if (!demo) socket.join(DRIVER_POOL_ROOM);
+        }).catch(() => {});
       }
     });
 
@@ -307,7 +313,9 @@ export const setupSocket = (io: Server) => {
       logger.info({ userId: socket.userId }, 'Socket disconnected');
       if (socket.role === 'crm' && socket.userId) {
         removeCrmOnlineUser(socket.userId);
-        emitToShiftBoard('crm:presence', { userId: socket.userId, online: false });
+        if (!(await isDemoWorkspaceOrg(socket.organizationId))) {
+          emitToShiftBoard('crm:presence', { userId: socket.userId, online: false });
+        }
       }
       if (socket.userId) {
         try {

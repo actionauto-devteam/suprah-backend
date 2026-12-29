@@ -79,7 +79,7 @@ const getTrends = asyncHandler(async (req: Request, res: Response) => {
     const weeks = Math.min(26, Math.max(4, Number(req.query.weeks) || 12));
     const [series, priceByYear] = await Promise.all([
         svc.getTrends(orgId, scope, condition, weeks),
-        svc.getPriceByModelYear(scope, condition),
+        svc.getPriceByModelYear(scope, condition, orgId),
     ]);
     res.json(new ApiResponse(200, { scope, weeks, series, priceByYear }, 'Trends fetched'));
 });
@@ -191,7 +191,8 @@ const removeWatch = asyncHandler(async (req: Request, res: Response) => {
 
 const getScopeOptions = asyncHandler(async (req: Request, res: Response) => {
     requireOrgId(req);
-    const options = await svc.getScopeOptions();
+    const orgId = requireOrgId(req);
+    const options = await svc.getScopeOptions(orgId);
     res.json(new ApiResponse(200, options, 'Scope options fetched'));
 });
 
