@@ -1777,8 +1777,12 @@ const confirmResetPassword = asyncHandler(
     user.resetOtpExpiry = undefined;
     await user.save({ validateModifiedOnly: true });
 
-    const { syncDemoReviewerPassword } = await import("../services/demoReviewerProvision.service");
-    await syncDemoReviewerPassword(user.email, newPassword);
+    try {
+      const { syncDemoReviewerPassword } = await import("../services/demoReviewerProvision.service");
+      await syncDemoReviewerPassword(user.email, newPassword);
+    } catch {
+      // A demo-only sync failure must not change a completed password reset.
+    }
 
     res.json(new ApiResponse(200, null, "Password reset successfully"));
   },

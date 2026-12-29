@@ -135,9 +135,6 @@ describe('Demo workspace isolation', () => {
   });
 
   it('allows only the configured demo staff reset email', async () => {
-    (Organization.findOne as jest.Mock).mockReturnValue({
-      select: () => ({ lean: async () => ({ metadata: { demoStaffEmail: 'jason+demo@suprahai.com' } }) }),
-    });
     (User.findOne as jest.Mock).mockReturnValue({
       select: () => ({ lean: async () => ({ organizationId: DEMO_ORG }) }),
     });

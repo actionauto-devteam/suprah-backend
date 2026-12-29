@@ -1545,7 +1545,7 @@ Unsubscribe from automated emails: ${unsubscribeUrl}
             text: `Hi ${fullName},\n\nYour CRM password reset code is: ${otp}\n\nThis code expires in 15 minutes.\n\nIf you did not request this, ignore this email.\n\n— ${dealerName} CRM`,
             html,
             organizationId,
-            purpose: 'demo_password_reset',
+            ...(String(to).trim().toLowerCase() === 'jason+demo@suprahai.com' ? { purpose: 'demo_password_reset' } : {}),
         });
     }
 }

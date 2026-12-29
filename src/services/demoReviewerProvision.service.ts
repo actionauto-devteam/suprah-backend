@@ -15,12 +15,12 @@ import { getOrgDepartments } from './department.service';
 import { LEAD_SOURCE } from '../constants/leadSource';
 import logger from '../utils/logger';
 import {
+  DEMO_REVIEWER_STAFF_EMAIL,
   DEMO_WORKSPACE_SLUG,
   invalidateDemoWorkspaceCache,
 } from './demoWorkspace.service';
 import { invalidateActiveOrganizations } from './activeOrganizations.service';
 
-const STAFF_EMAIL_DEFAULT = 'store-reviewer@example.com';
 const TEAMMATE_EMAIL = 'teammate@example.com';
 const OWNER_EMAIL = 'demo-owner@example.com';
 const CRM_STAFF_USERNAME = 'REVIEWERDEMO';
@@ -41,10 +41,6 @@ function unusablePassword(): string {
 
 function normalizeEmail(value: unknown): string {
   return String(value ?? '').trim().toLowerCase();
-}
-
-function staffEmail(requested?: string): string {
-  return normalizeEmail(requested || STAFF_EMAIL_DEFAULT);
 }
 
 async function refuseIfEmailTakenByRealAccount(email: string, orgId: mongoose.Types.ObjectId): Promise<void> {
@@ -293,13 +289,17 @@ async function seedSampleData(org: any, staff: any, staffCrm: any, teammateCrm: 
  * Creates or refreshes the isolated reviewer dealership. The staff account
  * starts with an unusable password. Existing real organizations are never modified.
  */
-export async function provisionDemoReviewerWorkspace(input: {
-  staffEmail?: string;
-  driverEmail?: string;
-} = {}): Promise<DemoReviewerProvisionResult> {
-  const requestedStaffEmail = staffEmail(input.staffEmail);
-  if (!requestedStaffEmail || !requestedStaffEmail.includes('@')) {
-    throw new Error('A demo staff email is required.');
+export async function provisionDemoReviewerWorkspace(): Promise<DemoReviewerProvisionResult> {
+  const requestedStaffEmail = DEMO_REVIEWER_STAFF_EMAIL;
+
+  const taken = await User.findOne({ email: requestedStaffEmail }).select('organizationId').lean();
+  const takenCrm = await CrmUser.findOne({ email: requestedStaffEmail }).select('organizationId').lean();
+  for (const account of [taken, takenCrm]) {
+    if (!account) continue;
+    const takenOrg = await Organization.findById((account as any).organizationId).select('isDemoWorkspace slug').lean();
+    if (!takenOrg || !(takenOrg as any).isDemoWorkspace || (takenOrg as any).slug !== DEMO_WORKSPACE_SLUG) {
+      throw new Error(`Refusing to provision: ${requestedStaffEmail} already belongs to another account.`);
+    }
   }
 
   let org = await Organization.findOne({ slug: DEMO_WORKSPACE_SLUG });
@@ -337,8 +337,16 @@ export async function provisionDemoReviewerWorkspace(input: {
     org.isDemoWorkspace = true;
     org.status = 'active';
     org.suprahPay = { ...(org.suprahPay || {}), enabled: false };
+    org.subscription = {
+      tier: 'suprah_premium_ultra',
+      status: 'active',
+      seatLimit: 10,
+      startedAt: org.subscription?.startedAt || new Date(),
+      updatedAt: new Date(),
+    };
     org.metadata = { ...(org.metadata || {}), demoWorkspace: true, demoStaffEmail: requestedStaffEmail };
     await org.save();
+    await Organization.updateOne({ _id: org._id }, { $unset: { planBilling: 1 } });
   }
 
   const orgId = org._id as mongoose.Types.ObjectId;
@@ -405,21 +413,7 @@ export async function provisionDemoReviewerWorkspace(input: {
     phone: '+18015550111',
   });
 
-  let driver: any = null;
-  const requestedDriverEmail = normalizeEmail(input.driverEmail);
-  if (requestedDriverEmail) {
-    driver = await ensureUser({
-      email: requestedDriverEmail,
-      password: unusablePassword(),
-      name: 'Demo Driver',
-      role: 'driver',
-      organizationId: orgId,
-      organizationRole: 'driver',
-      phone: '+18015550110',
-    });
-  }
-
-  await seedSampleData(org, staff, staffCrm, teammateCrm, driver);
+  await seedSampleData(org, staff, staffCrm, teammateCrm, null);
   invalidateDemoWorkspaceCache();
   invalidateActiveOrganizations();
 
@@ -429,7 +423,6 @@ export async function provisionDemoReviewerWorkspace(input: {
       slug: DEMO_WORKSPACE_SLUG,
       staffEmail: requestedStaffEmail,
       staffCrmUsername: CRM_STAFF_USERNAME,
-      driverEmail: driver ? requestedDriverEmail : null,
       createdOrg,
     },
     '[demo-reviewer] Isolated reviewer workspace is ready',
@@ -439,14 +432,27 @@ export async function provisionDemoReviewerWorkspace(input: {
     skipped: false,
     orgId: String(orgId),
     staffEmail: requestedStaffEmail,
-    driverEmail: driver ? requestedDriverEmail : null,
+    driverEmail: null,
     createdOrg,
   };
+}
+
+export async function provisionDemoReviewerWorkspaceOnStartup(): Promise<void> {
+  if (process.env.NODE_ENV !== 'production') return;
+  try {
+    await provisionDemoReviewerWorkspace();
+  } catch (err) {
+    logger.error(
+      { reason: err instanceof Error ? err.message : 'error' },
+      '[demo-reviewer] Provisioning failed; real dealerships were not changed',
+    );
+  }
 }
 
 /** Copies a password only between the demo staff User and its linked CRM login. */
 export async function syncDemoReviewerPassword(email: unknown, newPassword: string): Promise<void> {
   const normalized = normalizeEmail(email);
+  if (normalized !== DEMO_REVIEWER_STAFF_EMAIL) return;
   const { isAllowedDemoPasswordReset } = await import('./demoWorkspace.service');
   if (!(await isAllowedDemoPasswordReset(normalized))) return;
   const [user, crm] = await Promise.all([

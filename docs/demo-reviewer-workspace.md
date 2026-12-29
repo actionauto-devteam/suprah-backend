@@ -1,33 +1,21 @@
 # Isolated reviewer demo workspace
 
-Do not edit `/opt/actionauto/.env`. Activation does not use deploy secrets.
+Do not edit `/opt/actionauto/.env`. After this backend is deployed, production boot creates the reviewer dealership automatically. Tests and development do not.
 
-## Activate
+The staff login is pinned to `jason+demo@suprahai.com`. It starts locked with an unusable password. Whoever can read that mailbox can set the password.
+
+## Set the password
 
 1. Deploy this backend.
-2. Sign in at `https://www.suprah-app.com/sign-in` as the existing real dealership owner. A super admin can also do this. The demo account itself cannot.
-3. While still signed in, call:
+2. Open `https://www.suprah-app.com/forgot-password`.
+3. Enter `jason+demo@suprahai.com`.
+4. Stay on that same page, enter the emailed code, and set the password from the password manager.
+5. Sign in at `https://www.suprah-app.com/sign-in`.
 
-`POST https://api.suprah-app.com/api/demo-reviewer/provision`
+There is no separate `/reset-password` page. The reset form is the second step of `/forgot-password`.
 
-```json
-{ "staffEmail": "jason+demo@suprahai.com" }
-```
+Only that one address receives the reset email. Every other demo outbound message stays suppressed. The linked CRM password stays in sync, so `REVIEWERDEMO` uses the same password if a CRM screen asks for an employee id. A later restart does not overwrite a password that was already set. Reset cannot change a non-demo account. If the pinned email already belongs to a real account, provisioning refuses and leaves that account alone.
 
-The same path also works through the app origin: `POST https://www.suprah-app.com/api/demo-reviewer/provision`.
+## Reviewer access
 
-The call is idempotent and limited to 5 attempts per 15 minutes. It creates one fictional dealership and a locked staff account. It never changes a real dealership. If that email already belongs to another account, it refuses.
-
-4. Sign out.
-5. Open `https://www.suprah-app.com/forgot-password`.
-6. Enter the same demo email. Only that address receives the reset email. Every other demo outbound message stays suppressed.
-7. Open `https://www.suprah-app.com/reset-password`, enter the code, and set the password from the password manager.
-8. Sign in at `https://www.suprah-app.com/sign-in` with that email and password.
-
-The main login also opens CRM, including `/crm/supra-leo` and the seeded chat with the fictional teammate. If a CRM screen asks for an employee id, use `REVIEWERDEMO` and the same password.
-
-A later provision call does not overwrite a password that was already set.
-
-## Reviewer limits
-
-The demo staff account is a dealership admin, not a platform super admin. It cannot create another organization or invite real email addresses.
+The reviewer is a dealership admin, not the demo owner, and not a platform super admin. After the password is set, the account is already email-verified and onboarded. The demo dealership stays on an active Premium Ultra plan, so featured screens including `/crm/supra-leo` and the seeded SupraSpace chat stay open. The demo admin cannot create another organization or invite real email addresses.
