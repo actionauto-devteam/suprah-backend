@@ -600,21 +600,31 @@ export async function evaluateDealClock(deal: any, now = new Date()): Promise<an
   return (await DealDeskDeal.findById(deal._id)) || deal;
 }
 
+let sweeping = false;
+let lastSweepEndedAt = 0;
+
 export async function sweepFmClocks(now = new Date()): Promise<number> {
   if (!fmResponseClockEnabled()) return 0;
-  const deals = await DealDeskDeal.find({
-    stage: { $in: [...OPEN_STAGES, 'follow_up'] },
-    'dead.at': null,
-    'financeManager.id': { $ne: null },
-    'fmClock.jasonFlag': { $ne: true },
-  }).limit(200);
-  let changed = 0;
-  for (const deal of deals) {
-    const before = String((deal as any).financeManager?.id || '');
-    const next = await evaluateDealClock(deal, now);
-    if (String(next?.financeManager?.id || '') !== before || next?.fmClock?.jasonFlag) changed += 1;
+  if (sweeping || (lastSweepEndedAt > 0 && Date.now() - lastSweepEndedAt < 45_000)) return 0;
+  sweeping = true;
+  try {
+    const deals = await DealDeskDeal.find({
+      stage: { $in: [...OPEN_STAGES, 'follow_up'] },
+      'dead.at': null,
+      'financeManager.id': { $ne: null },
+      'fmClock.jasonFlag': { $ne: true },
+    }).select('-stageHistory -creditApp -analysis.extraction -analysis.aiSummary').limit(200);
+    let changed = 0;
+    for (const deal of deals) {
+      const before = String((deal as any).financeManager?.id || '');
+      const next = await evaluateDealClock(deal, now);
+      if (String(next?.financeManager?.id || '') !== before || next?.fmClock?.jasonFlag) changed += 1;
+    }
+    return changed;
+  } finally {
+    sweeping = false;
+    lastSweepEndedAt = Date.now();
   }
-  return changed;
 }
 
 export async function assertFmMayTakeDeal(deal: any, fmId: string, now = new Date()): Promise<void> {
