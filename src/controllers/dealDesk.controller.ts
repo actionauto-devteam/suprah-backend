@@ -70,6 +70,7 @@ import {
   fmClockScoreboard,
   noteFmAction,
   publicFmClock,
+  restoreFmClockMoves,
   startFmClock,
 } from '../services/dealDesk/fmResponseClock';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
@@ -1477,6 +1478,25 @@ export const createFmClockTestDealHandler = asyncHandler(async (req: Request, re
   ok(res, { deal: toDealDetail(fresh) }, 'TEST FM CLOCK deal created', 201);
 });
 
+export const restoreFmClockHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can restore FM clock reassignments.');
+  const body = z.object({
+    since: z.string().datetime(),
+    dryRun: z.boolean(),
+    keep: z.array(z.union([z.number(), z.string()])).default([]),
+  }).parse(req.body || {});
+  const deals = await restoreFmClockMoves({
+    orgId: actor.orgId,
+    since: new Date(body.since),
+    dryRun: body.dryRun,
+    keep: body.keep,
+    actor,
+  });
+  ok(res, { dryRun: body.dryRun, deals }, body.dryRun ? 'FM clock restore dry run' : 'FM clock reassignments restored');
+});
+
 export const deleteFmClockTestDealHandler = asyncHandler(async (req: Request, res: Response) => {
   const { actor, roles } = await contextFromRequest(req);
   const grok = await userCanToggleGrok((req as any).crmUser);
@@ -1784,6 +1804,7 @@ const settingsSchema = z
     fmClockGoLiveAt: z.string().datetime(),
     fmClockExistingGraceMinutes: z.number().int().min(1).max(240),
     fmClockIgnoredUserIds: idList,
+    fmClockAutoReassign: z.boolean(),
     lenderRuleApproverRoles: z.array(z.enum(['employee', 'manager', 'admin'])).max(3),
     lenderRuleApproverIds: idList,
     lenderRuleStaleDays: z.number().int().min(1).max(3650),
@@ -1812,6 +1833,7 @@ export const getSettingsHandler = asyncHandler(async (req: Request, res: Respons
     fmClockGoLiveAt: s.fmClockGoLiveAt || null,
     fmClockExistingGraceMinutes: s.fmClockExistingGraceMinutes || 15,
     fmClockIgnoredUserIds: (s.fmClockIgnoredUserIds || []).map(String),
+    fmClockAutoReassign: s.fmClockAutoReassign !== false,
     reviewerIds: (s.reviewerIds || []).map(String),
     financeManagerIds: (s.financeManagerIds || []).map(String),
     managerIds: (s.managerIds || []).map(String),

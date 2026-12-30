@@ -39,6 +39,10 @@ export interface IDealDeskSettings extends Document {
   fmClockExistingGraceMinutes?: number;
   /** User ids the FM clock ignores. Defaults to Jason Berry when unset. */
   fmClockIgnoredUserIds?: Types.ObjectId[];
+  /** When false, the FM clock never reassigns or escalates. Default true. */
+  fmClockAutoReassign?: boolean;
+  /** Last successful FM clock sweep. Used to ignore downtime. */
+  fmClockLastSweepAt?: Date | null;
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
   lenderRuleApproverRoles?: string[];
   /** Extra people who may approve lender rules, besides the roles above. */
@@ -90,6 +94,8 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     fmClockGoLiveAt: { type: Date, default: null },
     fmClockExistingGraceMinutes: { type: Number, default: 15, min: 1, max: 240 },
     fmClockIgnoredUserIds: { type: [Schema.Types.ObjectId], default: undefined },
+    fmClockAutoReassign: { type: Boolean, default: true },
+    fmClockLastSweepAt: { type: Date, default: null },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },
     lenderRuleStaleDays: { type: Number, default: 90, min: 1, max: 3650 },

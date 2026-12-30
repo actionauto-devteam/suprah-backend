@@ -2,18 +2,27 @@ import {
   addBusinessMinutes,
   blockedFmIds,
   businessMinutesBetween,
+  clockOverdueFromRealInactivity,
+  clockReassignCooldownActive,
+  currentFmActionAt,
   customerSuppressesChannel,
   existingDealDeadline,
+  fmClockAutoReassignOn,
   isBusinessOpen,
   isExistingFmDeal,
   fmEligibleForClock,
   isJasonBerryAccount,
   isUneditedNineAmDefault,
+  pushDeadlineByGap,
   shouldExtendExistingDeadline,
   pickLightestOnDutyFm,
   publicFmClock,
   shouldEscalate,
+  sweepGapIsDowntime,
+  sweepGapMs,
 } from '../../src/services/dealDesk/fmResponseClock';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 
 const hours = { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '10:00', end: '19:30' };
 
@@ -148,5 +157,81 @@ describe('FM response clock reassignment', () => {
       fmClock: { deadlineAt: new Date().toISOString(), hours },
     });
     expect(clock).toBeNull();
+  });
+});
+
+describe('FM clock kill switch, downtime, cooldown, and real inactivity', () => {
+  const overdueDeal = {
+    stage: 'working',
+    financeManager: { id: 'fm1', name: 'Ann' },
+    lastActivityAt: new Date('2026-12-30T18:20:00.000Z'),
+    fmClock: {
+      startedAt: '2026-12-30T18:00:00.000Z',
+      assignedAt: '2026-12-30T18:00:00.000Z',
+      deadlineAt: '2026-12-30T18:15:00.000Z',
+      hours,
+    },
+  };
+
+  test('auto-reassign defaults on and turns off only when the setting is false', () => {
+    expect(fmClockAutoReassignOn(undefined)).toBe(true);
+    expect(fmClockAutoReassignOn({})).toBe(true);
+    expect(fmClockAutoReassignOn({ fmClockAutoReassign: true })).toBe(true);
+    expect(fmClockAutoReassignOn({ fmClockAutoReassign: false })).toBe(false);
+    const model = readFileSync(join(__dirname, '../../src/models/DealDeskSupport.model.ts'), 'utf8');
+    const controller = readFileSync(join(__dirname, '../../src/controllers/dealDesk.controller.ts'), 'utf8');
+    expect(model).toContain('fmClockAutoReassign: { type: Boolean, default: true }');
+    expect(controller).toContain('fmClockAutoReassign: z.boolean()');
+    expect(controller).toContain('fmClockAutoReassign: s.fmClockAutoReassign !== false');
+  });
+
+  test('a sweep gap over 3 minutes is downtime and deadlines move forward by that gap', () => {
+    const now = new Date('2026-12-30T18:20:00.000Z');
+    expect(sweepGapMs('2026-12-30T18:18:00.000Z', now)).toBe(2 * 60 * 1000);
+    expect(sweepGapIsDowntime('2026-12-30T18:18:00.000Z', now)).toBe(false);
+    expect(sweepGapIsDowntime('2026-12-30T18:16:00.000Z', now)).toBe(true);
+    expect(sweepGapIsDowntime(null, now)).toBe(false);
+    expect(pushDeadlineByGap('2026-12-30T18:15:00.000Z', 10 * 60 * 1000).toISOString()).toBe('2026-12-30T18:25:00.000Z');
+  });
+
+  test('a clock cannot move again within 30 business minutes of the last clock reassignment', () => {
+    const moved = {
+      ...overdueDeal,
+      fmClock: { ...overdueDeal.fmClock, lastReassignedAt: '2026-12-30T18:00:00.000Z' },
+    };
+    expect(clockReassignCooldownActive(moved, new Date('2026-12-30T18:20:00.000Z'))).toBe(true);
+    expect(clockReassignCooldownActive(moved, new Date('2026-12-30T18:30:00.000Z'))).toBe(false);
+    expect(addBusinessMinutes(new Date('2026-12-30T18:00:00.000Z'), 15, hours).toISOString()).toBe('2026-12-30T18:15:00.000Z');
+  });
+
+  test('lastActivityAt and a missing noteFmAction do not count as FM action', () => {
+    const now = new Date('2026-12-30T18:20:00.000Z');
+    expect(currentFmActionAt(overdueDeal)).toBeNull();
+    expect(clockOverdueFromRealInactivity(overdueDeal, now)).toBe(true);
+    const acted = {
+      ...overdueDeal,
+      fmClock: {
+        ...overdueDeal.fmClock,
+        lastActionAt: '2026-12-30T18:05:00.000Z',
+        deadlineAt: '2026-12-30T18:35:00.000Z',
+        phase: 'step',
+      },
+    };
+    expect(currentFmActionAt(acted)?.toISOString()).toBe('2026-12-30T18:05:00.000Z');
+    expect(clockOverdueFromRealInactivity(acted, now)).toBe(false);
+  });
+});
+
+describe('FM clock restore tool wiring', () => {
+  test('restore is admin-guarded, listed on the clock routes, and reports every deal', () => {
+    const controller = readFileSync(join(__dirname, '../../src/controllers/dealDesk.controller.ts'), 'utf8');
+    const routes = readFileSync(join(__dirname, '../../src/routes/dealDesk.routes.ts'), 'utf8');
+    const clock = readFileSync(join(__dirname, '../../src/services/dealDesk/fmResponseClock.ts'), 'utf8');
+    expect(routes).toContain("router.post('/fm-clock/restore', c.restoreFmClockHandler)");
+    expect(controller).toContain('Only an admin can restore FM clock reassignments.');
+    expect(controller).toContain('userCanToggleGrok');
+    expect(clock).toContain("'fm_clock_restored'");
+    expect(clock).toContain('meta?.from');
+    expect(clock).not.toContain('postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: restored');
   });
 });
