@@ -98,15 +98,38 @@ jobs:
           timeout: 30s
           command_timeout: 2m
 
+      - name: Mask DealersCloud login secrets
+        env:
+          DEALERSCLOUD_BOT_USERNAME: ${{ secrets.DEALERSCLOUD_BOT_USERNAME }}
+          DEALERSCLOUD_BOT_PASSWORD: ${{ secrets.DEALERSCLOUD_BOT_PASSWORD }}
+        run: |
+          if [ -n "$DEALERSCLOUD_BOT_USERNAME" ]; then echo "::add-mask::$DEALERSCLOUD_BOT_USERNAME"; fi
+          if [ -n "$DEALERSCLOUD_BOT_PASSWORD" ]; then echo "::add-mask::$DEALERSCLOUD_BOT_PASSWORD"; fi
+
       - name: Execute deployment commands via SSH
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          # Base URL only. The bot opens "/" to log in, then "/sales/deal/index".
+          # A repo variable overrides the default when one is set.
+          DEALERSCLOUD_BOT_URL: ${{ vars.DEALERSCLOUD_BOT_URL || 'https://actionauto.autodealerscloud.com' }}
+          DEALERSCLOUD_BOT_USERNAME: ${{ secrets.DEALERSCLOUD_BOT_USERNAME }}
+          DEALERSCLOUD_BOT_PASSWORD: ${{ secrets.DEALERSCLOUD_BOT_PASSWORD }}
+          # Closed-deal sync reads DealersCloud and writes only Suprah.
+          # The upsert writes these flags only when DEALERSCLOUD_DEALS_SYNC_ORG_ID is already on the VPS.
+          DEALERSCLOUD_DEALS_SYNC_ENABLED: "true"
+          DEALERSCLOUD_DEALS_SYNC_APPLY_SUPRAH: "true"
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_SSH_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 10m
+          envs: DEALERSCLOUD_BOT_URL,DEALERSCLOUD_BOT_USERNAME,DEALERSCLOUD_BOT_PASSWORD,DEALERSCLOUD_DEALS_SYNC_ENABLED,DEALERSCLOUD_DEALS_SYNC_APPLY_SUPRAH
           script: |
             set -e
+
+            # Values arrive in the remote environment from the ssh-action envs list.
+            # The script quotes them into /opt/actionauto/.env and prints key names only.
+            python3 /opt/actionauto/deploy/upsert-dealerscloud-env.py
 
             cd /opt/actionauto/deploy
 
