@@ -522,6 +522,8 @@ export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<
     return 'escalated';
   }
   const blockedNext = [...(deal.fmClock?.blocked || []).filter((row: any) => row.day === day), { fmId: currentId, day }];
+  // Reassignment changes the Finance Manager and the clock only. Stage,
+  // stageEnteredAt, and stage history stay on the deal, including Structured.
   const updated = await DealDeskDeal.findOneAndUpdate(
     { _id: deal._id, stage: deal.stage, 'financeManager.id': deal.financeManager.id },
     {
