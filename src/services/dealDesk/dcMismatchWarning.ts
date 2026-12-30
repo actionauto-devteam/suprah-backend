@@ -95,7 +95,10 @@ export function dcDealNumberOf(deal: any): string | null {
   const direct = text(dcDealIdOf(deal));
   if (direct) return direct;
   const handoff = text(deal?.dcHandoff?.dcDealId);
-  return handoff || null;
+  if (handoff) return handoff;
+  const url = text(deal?.dcHandoff?.dcUrl) || text(deal?.externalRefs?.dealersCloud?.dealUrl);
+  const fromUrl = url.match(/(?:deal\/edit\/|DealID=|dealId=)(\d{4,})/i);
+  return fromUrl?.[1] || null;
 }
 
 function rowCustomerNames(row: DcMismatchRow): string[] {
@@ -443,6 +446,44 @@ export function dcMismatchLookupNeeded(deal: any): boolean {
   return !!orgObjectId(deal.organizationId);
 }
 
+let closedDealSync: Promise<void> | null = null;
+
+/** Populate the closed-deal collection from the last 120 days. Read-only toward DealersCloud. */
+export async function ensureClosedDealRows(organizationId: unknown): Promise<void> {
+  if (closedDealSync) return closedDealSync;
+  closedDealSync = (async () => {
+    const { dealersCloudBotCredentialsReady, last120DayRange } = await import('../dealersCloudClosedDeals/botConfig');
+    if (!dealersCloudBotCredentialsReady()) {
+      console.info('[deal-desk] closed-deal sync skipped; DEALERSCLOUD_BOT_URL, DEALERSCLOUD_BOT_USERNAME, or DEALERSCLOUD_BOT_PASSWORD is unset');
+      return;
+    }
+    const range = last120DayRange();
+    const org = String(organizationId || '');
+    const env = {
+      ...process.env,
+      DEALERSCLOUD_DEALS_SYNC_ORG_ID: org || process.env.DEALERSCLOUD_DEALS_SYNC_ORG_ID,
+      DEALERSCLOUD_DEALS_SYNC_DATE_FROM: range.from,
+      DEALERSCLOUD_DEALS_SYNC_DATE_TO: range.to,
+      DEALERSCLOUD_DEALS_SYNC_APPLY_SUPRAH: 'true',
+    };
+    const { parseCliArgs } = await import('../../workers/dealersCloudClosedDealsSync/cliArgs');
+    const { runClosedDealsSync } = await import('../../workers/dealersCloudClosedDealsSync/runner');
+    const report = await runClosedDealsSync(parseCliArgs(['--apply-suprah']), { env, persistRun: true });
+    console.info('[deal-desk] closed-deal sync on read finished', {
+      wroteDealersCloud: report.wroteDealersCloud,
+      wroteSuprah: report.wroteSuprah,
+      deals: report.counts?.deals ?? null,
+    });
+  })()
+    .catch((err) => {
+      console.error('[deal-desk] closed-deal sync on read failed', err);
+    })
+    .finally(() => {
+      closedDealSync = null;
+    });
+  return closedDealSync;
+}
+
 let buyerNameBackfill: Promise<void> | null = null;
 let buyerNameBackfillStarted = false;
 
@@ -492,6 +533,10 @@ export async function attachDcMismatchWarnings(organizationId: unknown, deals: a
   if (qualifying.length) {
     const org = organizationId ?? qualifying[0]?.organizationId;
     rows = await loadDcMismatchRows(org);
+    if (!rows.length) {
+      await ensureClosedDealRows(org);
+      rows = await loadDcMismatchRows(org);
+    }
     if (rows.length) siblings = await loadSiblingDeals(org);
     if (rows.some((row) => isDcContractedOrFunded(row) && !text(row.buyerName))) backfillClosedDealBuyerNames();
   }
@@ -543,10 +588,30 @@ function publicDcRow(row: DcMismatchRow | null | undefined) {
   };
 }
 
+async function lastClosedDealSync(organizationId: unknown): Promise<Record<string, unknown>> {
+  try {
+    const DealersCloudDealsSyncRun = (await import('../../models/DealersCloudDealsSyncRun.model')).default;
+    const row: any = await DealersCloudDealsSyncRun.findOne({ organizationId: String(organizationId || '') }).sort({ startedAt: -1 }).lean();
+    if (!row) return { lastRunAt: null, rowCount: 0, lastError: null, status: null };
+    return {
+      lastRunAt: row.finishedAt || row.startedAt || null,
+      rowCount: Number(row.counts?.deals || row.counts?.upserted || 0),
+      lastError: Array.isArray(row.runErrors) && row.runErrors.length ? String(row.runErrors[0]).slice(0, 180) : null,
+      status: row.status || null,
+    };
+  } catch (err) {
+    return { lastRunAt: null, rowCount: 0, lastError: err instanceof Error ? err.message : 'sync status unavailable', status: null };
+  }
+}
+
 /** Admin diagnostic. Omits buyer names and other customer PII. */
 export async function debugDcMatch(deal: any): Promise<Record<string, unknown>> {
   const dcId = dcDealNumberOf(deal);
-  const synced = await loadDcMismatchRows(deal.organizationId);
+  let synced = await loadDcMismatchRows(deal.organizationId);
+  if (!synced.length) {
+    await ensureClosedDealRows(deal.organizationId);
+    synced = await loadDcMismatchRows(deal.organizationId);
+  }
   const syncedHit = dcId ? synced.find((row) => text(row.dealId) === String(dcId)) || null : null;
   let fetched: DcMismatchRow | null = null;
   let fetchError: string | null = null;
@@ -574,6 +639,8 @@ export async function debugDcMatch(deal: any): Promise<Record<string, unknown>> 
     syncedRow: publicDcRow(syncedHit),
     fetchedRow: publicDcRow(fetched),
     fetchError,
+    env: (await import('../dealersCloudClosedDeals/botConfig')).dealersCloudBotEnvPresence(),
+    sync: await lastClosedDealSync(deal.organizationId),
     pathsTried: ['dcDealNumber', 'customerVin', 'customerName', 'customerDeal', 'vin', 'stock'],
     matchedBy: warning?.matchedBy || null,
     warning: warning ? { message: warning.message, differentCar: warning.differentCar, canReleaseHeldCar: warning.canReleaseHeldCar } : null,
