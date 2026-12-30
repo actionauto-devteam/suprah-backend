@@ -1,14 +1,17 @@
 import cron from 'node-cron';
 import Lead from '../models/lead.model';
-import NotificationService from '../services/notification.service';
-import { NURTURE_ELIGIBLE_STATUSES } from '../constants/leadStatus';
+import { notifyLeadPeople } from '../services/leadNoticeRouting.service';
+import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
+import { isWithinSendingHours } from '../utils/sendingWindow';
 import logger from '../utils/logger';
 
 const CRON_SCHEDULE = process.env.LEAD_REMINDER_CRON || '0 */2 * * *';
 const INACTIVITY_HOURS = parseInt(process.env.LEAD_INACTIVITY_HOURS || '4');
 const REMINDER_INTERVAL_HOURS = parseInt(process.env.LEAD_REMINDER_INTERVAL_HOURS || '6');
 const MAX_REMINDERS = parseInt(process.env.LEAD_MAX_REMINDERS || '3');
+const WAIT_LOOKBACK_HOURS = 48;
 const BATCH_LIMIT = 200;
+const HOUR_MS = 60 * 60 * 1000;
 
 interface ReminderStats {
   leadsScanned: number;
@@ -16,42 +19,45 @@ interface ReminderStats {
   errors: number;
 }
 
-async function runLeadInactivityCheck(): Promise<ReminderStats> {
-  const now = new Date();
-  const inactivityCutoff = new Date(now.getTime() - INACTIVITY_HOURS * 60 * 60 * 1000);
-  const reminderIntervalCutoff = new Date(now.getTime() - REMINDER_INTERVAL_HOURS * 60 * 60 * 1000);
-
-  const staleLeads = await Lead.find({
+function waitingLeadsQuery(now: Date) {
+  const waitedLongEnough = { $lte: new Date(now.getTime() - INACTIVITY_HOURS * HOUR_MS), $gte: new Date(now.getTime() - WAIT_LOOKBACK_HOURS * HOUR_MS) };
+  return {
     $and: [
-      { status: { $in: NURTURE_ELIGIBLE_STATUSES } },
+      { 'combinedInto.leadId': { $exists: false } },
       {
         $or: [
-          { 'followUp.lastCustomerActivityAt': { $lte: inactivityCutoff } },
-          { 'followUp.lastCustomerActivityAt': null, createdAt: { $lte: inactivityCutoff } },
-          { followUp: null, createdAt: { $lte: inactivityCutoff } },
-        ],
-      },
-      {
-        $or: [
-          { 'followUp.lastRepResponseAt': null },
-          { 'followUp.lastRepResponseAt': { $lte: inactivityCutoff } },
+          { status: { $nin: LIFECYCLE_TERMINAL_STATUSES }, 'followUp.awaitingReplySince': waitedLongEnough },
+          {
+            status: 'New',
+            'followUp.awaitingReplySince': null,
+            'followUp.lastRepResponseAt': null,
+            'followUp.lastAnsweredAt': null,
+            createdAt: waitedLongEnough,
+          },
         ],
       },
       {
         $or: [
           { 'followUp.lastReminderSentAt': null },
-          { 'followUp.lastReminderSentAt': { $lte: reminderIntervalCutoff } },
+          { 'followUp.lastReminderSentAt': { $lte: new Date(now.getTime() - REMINDER_INTERVAL_HOURS * HOUR_MS) } },
         ],
       },
       {
         $or: [
           { 'followUp.reminderCount': { $lt: MAX_REMINDERS } },
           { 'followUp.reminderCount': { $exists: false } },
+          { $expr: { $lt: ['$followUp.lastReminderSentAt', { $ifNull: ['$followUp.awaitingReplySince', '$createdAt'] }] } },
         ],
       },
     ],
-  })
-    .select('_id organizationId createdBy firstName lastName email followUp createdAt')
+  };
+}
+
+export async function runLeadInactivityCheck(now: Date = new Date()): Promise<ReminderStats> {
+  if (!isWithinSendingHours(now)) return { leadsScanned: 0, remindersSent: 0, errors: 0 };
+
+  const staleLeads = await Lead.find(waitingLeadsQuery(now))
+    .select('_id organizationId assignedTo firstName lastName email followUp createdAt')
     .limit(BATCH_LIMIT)
     .lean();
 
@@ -61,12 +67,14 @@ async function runLeadInactivityCheck(): Promise<ReminderStats> {
   for (const lead of staleLeads) {
     try {
       const customerName = [lead.firstName, lead.lastName].filter(Boolean).join(' ').trim() || 'Unknown Customer';
-      const lastActivity = lead.followUp?.lastCustomerActivityAt ?? lead.createdAt;
-      const hoursAgo = Math.floor((now.getTime() - new Date(lastActivity).getTime()) / (60 * 60 * 1000));
+      const waitingSince = new Date(lead.followUp?.awaitingReplySince ?? lead.createdAt);
+      const hoursAgo = Math.floor((now.getTime() - waitingSince.getTime()) / HOUR_MS);
+      const lastSent = lead.followUp?.lastReminderSentAt ? new Date(lead.followUp.lastReminderSentAt) : null;
+      const newWait = !lastSent || lastSent < waitingSince;
 
-      const notification = await NotificationService.createNotification({
-        userId: lead.createdBy.toString(),
-        organizationId: lead.organizationId.toString(),
+      const audience = await notifyLeadPeople({
+        organizationId: lead.organizationId,
+        leadId: lead._id,
         type: 'reminder',
         title: `Follow-up Needed: ${customerName}`,
         message: `${customerName}'s inquiry has been unanswered for ${hoursAgo}+ hour${hoursAgo !== 1 ? 's' : ''}. Follow up to keep them engaged.`,
@@ -76,32 +84,29 @@ async function runLeadInactivityCheck(): Promise<ReminderStats> {
           customerEmail: lead.email,
           route: `/crm/leads?leadId=${lead._id}`,
         },
+        assignedOwnerOnly: true,
       });
 
-      if (notification) {
-        await Lead.updateOne(
-          { _id: lead._id },
-          {
-            $set: { 'followUp.lastReminderSentAt': now },
-            $inc: { 'followUp.reminderCount': 1 },
-            $push: {
-              'followUp.reminderHistory': {
-                sentAt: now,
-                userId: lead.createdBy,
-                thresholdMinutes: INACTIVITY_HOURS * 60,
-                notificationId: notification._id,
-                note: `Auto-reminder: unanswered for ${hoursAgo}h`,
-              },
-            },
-          }
-        );
+      if (audience === 'nobody') continue;
 
-        remindersSent++;
-        logger.info(
-          { leadId: lead._id, assignedTo: lead.createdBy, hoursAgo },
-          '[LeadReminder] Reminder sent'
-        );
-      }
+      await Lead.updateOne(
+        { _id: lead._id },
+        {
+          $set: { 'followUp.lastReminderSentAt': now, ...(newWait ? { 'followUp.reminderCount': 1 } : {}) },
+          ...(newWait ? {} : { $inc: { 'followUp.reminderCount': 1 } }),
+          $push: {
+            'followUp.reminderHistory': {
+              sentAt: now,
+              ...(lead.assignedTo ? { userId: lead.assignedTo } : {}),
+              thresholdMinutes: INACTIVITY_HOURS * 60,
+              note: `Auto-reminder: unanswered for ${hoursAgo}h`,
+            },
+          },
+        }
+      );
+
+      remindersSent++;
+      logger.info({ leadId: lead._id, audience, hoursAgo }, '[LeadReminder] Reminder sent');
     } catch (err) {
       errors++;
       logger.error({ err, leadId: lead._id }, '[LeadReminder] Failed to send reminder for lead');

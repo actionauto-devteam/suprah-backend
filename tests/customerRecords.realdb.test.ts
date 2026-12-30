@@ -286,4 +286,20 @@ describe('Customer Records (real database)', () => {
         expect(res.body.data.customer.email).toBe('');
         expect(res.body.data.customer.hasValidPhone).toBe(true);
     });
+
+    it('counts leads as open or closed the same way the Leads list does', async () => {
+        const email = mail('closed.rules');
+        const created: any[] = [];
+        for (const status of ['Contacted', 'Missed Opportunity', 'Declined', 'No Longer Interested', 'Not a Lead']) {
+            created.push(await createLead({ firstName: 'Riley', lastName: 'Closed', email, status }));
+        }
+        const linked = await Lead.find({ _id: { $in: created.map((lead) => lead._id) } }).lean();
+        const customerId = String((linked[0] as any).customerId);
+        expect(linked.every((lead: any) => lead.customerLink?.status === 'linked' && String(lead.customerId) === customerId)).toBe(true);
+        const res = await profile(customerId).expect(200);
+        expect(res.body.data.summary.leads).toEqual({ total: 5, open: 1, closed: 4 });
+        expect(res.body.data.relatedLeads.filter((lead: any) => !lead.closed).map((lead: any) => lead.status)).toEqual(['Contacted']);
+        const row = (await list(`?search=${encodeURIComponent(email)}`).expect(200)).body.data.customers[0];
+        expect(row.leads).toEqual({ total: 5, open: 1, closed: 4 });
+    });
 });

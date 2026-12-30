@@ -14,6 +14,7 @@ module.exports = {
     '**/tests/leadStoreAndType.realdb.test.ts',
     '**/tests/leadComposer.realdb.test.ts',
     '**/tests/leadNoticeRouting.realdb.test.ts',
+    '**/tests/leadInactivityReminder.realdb.test.ts',
     '**/tests/leadMessageNotice.realdb.test.ts',
     '**/tests/leadIntake.realdb.test.ts',
     '**/tests/googleCalendarOwnership.realdb.test.ts',

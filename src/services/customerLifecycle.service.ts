@@ -5,7 +5,7 @@ import Appointment from '../models/Appointment.model';
 import LeadInquiry from '../models/LeadInquiry.model';
 import Vehicle from '../models/Vehicle.model';
 import User from '../models/User.model';
-import { LEAD_STATUS_CATEGORIES, TERMINAL_LEAD_STATUSES } from '../constants/leadStatus';
+import { LEAD_STATUS_CATEGORIES, NOT_OPEN_LEAD_STATUSES } from '../constants/leadStatus';
 import { normalizeLeadSourceForDisplay } from '../constants/leadSource';
 import { ApiError } from '../utils/ApiError';
 
@@ -45,7 +45,7 @@ const MAX_ASSIGNMENT_ENTRIES = 50;
 const MAX_APPOINTMENT_ENTRIES = 50;
 
 export const orgObjectId = (orgId: string) => new mongoose.Types.ObjectId(orgId);
-export const isTerminalStatus = (status: unknown) => TERMINAL_LEAD_STATUSES.includes(String(status || ''));
+export const isTerminalStatus = (status: unknown) => NOT_OPEN_LEAD_STATUSES.includes(String(status || ''));
 export const isSoldStatus = (status: unknown) => SOLD_STATUSES.includes(String(status || ''));
 
 const time = (value: unknown) => {

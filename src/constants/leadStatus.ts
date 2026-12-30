@@ -103,10 +103,12 @@ export const MY_LEADS_CLOSED_STATUSES: string[] = [
   'No Longer Interested',
 ];
 
+export const NOT_OPEN_LEAD_STATUSES: string[] = [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS];
+
 export type LeadStatusBucket = 'open' | 'closed';
 
 export function leadStatusBucketCondition(bucket: unknown): Record<string, unknown> | null {
-  if (bucket === 'open') return { $nin: [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS] };
+  if (bucket === 'open') return { $nin: [...NOT_OPEN_LEAD_STATUSES] };
   if (bucket === 'closed') return { $in: MY_LEADS_CLOSED_STATUSES };
   return null;
 }

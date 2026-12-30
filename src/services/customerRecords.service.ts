@@ -3,10 +3,10 @@ import Customer from '../models/Customer.model';
 import Lead from '../models/lead.model';
 import Appointment from '../models/Appointment.model';
 import { CallLog, CommunicationMessage } from '../models/communication.model';
-import { TERMINAL_LEAD_STATUSES } from '../constants/leadStatus';
+import { NOT_OPEN_LEAD_STATUSES } from '../constants/leadStatus';
 import { normalizeLeadSourceForDisplay } from '../constants/leadSource';
 import customerService from './customer.service';
-import { countAdditionalInquiries, findReturningVisits, inventoryStatusFor, inventoryStatusOf, isSoldStatus, soldStatusDate } from './customerLifecycle.service';
+import { countAdditionalInquiries, findReturningVisits, inventoryStatusFor, inventoryStatusOf, isSoldStatus, isTerminalStatus, soldStatusDate } from './customerLifecycle.service';
 import { ApiError } from '../utils/ApiError';
 import { cleanSearchText, phoneSearchDigits } from '../utils/searchText';
 
@@ -31,7 +31,6 @@ const LIMITS = { name: 80, contact: 120, notes: 2000, street: 160, city: 80, sta
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const orgObjectId = (orgId: string) => new mongoose.Types.ObjectId(orgId);
 const orgIdValues = (orgId: string) => [orgId, orgObjectId(orgId)];
-const isTerminal = (status: unknown) => TERMINAL_LEAD_STATUSES.includes(String(status || ''));
 
 const toInt = (value: unknown, fallback: number, min: number, max: number) => {
   const parsed = Number.parseInt(String(value ?? ''), 10);
@@ -101,7 +100,7 @@ async function linkedLeadSummaries(orgId: string, customerIds: mongoose.Types.Ob
       $group: {
         _id: '$customerId',
         total: { $sum: 1 },
-        closed: { $sum: { $cond: [{ $in: ['$status', TERMINAL_LEAD_STATUSES] }, 1, 0] } },
+        closed: { $sum: { $cond: [{ $in: ['$status', NOT_OPEN_LEAD_STATUSES] }, 1, 0] } },
         lastActivity: { $max: { $ifNull: ['$followUp.lastCustomerActivityAt', '$createdAt'] } },
         lastEngagementAt: { $max: { $ifNull: ['$followUp.lastEngagementAt', '$followUp.lastCustomerActivityAt'] } },
         vehicles: { $addToSet: { vin: '$vehicle.vin', year: '$vehicle.year', make: '$vehicle.make', model: '$vehicle.model' } },
@@ -260,7 +259,7 @@ export async function getCustomerProfile(orgId: string, id: string) {
       id: String(lead._id),
       name: [lead.firstName, lead.lastName].filter(Boolean).join(' '),
       status: lead.status || 'New',
-      closed: isTerminal(lead.status),
+      closed: isTerminalStatus(lead.status),
       source: source.source,
       sourceProvider: source.sourceProvider || '',
       channel: lead.channel || '',
