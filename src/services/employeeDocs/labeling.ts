@@ -117,10 +117,10 @@ function customUploadLabel(field: EmployeeDocumentField): string {
   if (/c1_1\[2\]/.test(haystack)) return 'W-4 filing status: Head of household';
   if (/c1_2/.test(haystack)) return 'W-4 multiple jobs or spouse works';
   if (/c1_3|exempt from withholding/.test(haystack)) return 'W-4 exempt from withholding';
-  if (field.name === 'CB_1' || field.pdfName === 'CB_1') return 'I-9: U.S. citizen';
-  if (field.name === 'CB_2' || field.pdfName === 'CB_2') return 'I-9: Noncitizen national';
-  if (field.name === 'CB_3' || field.pdfName === 'CB_3') return 'I-9: Lawful permanent resident';
-  if (field.name === 'CB_4' || field.pdfName === 'CB_4') return 'I-9: Alien authorized to work';
+  if (field.name === 'CB_1' || field.pdfName === 'CB_1' || /i-9 u\.s\. citizen/i.test(haystack)) return 'I-9: U.S. citizen';
+  if (field.name === 'CB_2' || field.pdfName === 'CB_2' || /i-9 noncitizen national/i.test(haystack)) return 'I-9: Noncitizen national';
+  if (field.name === 'CB_3' || field.pdfName === 'CB_3' || field.name === 'I-9 Lawful Permanent Resident' || field.pdfName === 'I-9 Lawful Permanent Resident') return 'I-9: Lawful permanent resident';
+  if (field.name === 'CB_4' || field.pdfName === 'CB_4' || /i-9 alien authorized to work/i.test(haystack)) return 'I-9: Alien authorized to work';
   return field.label;
 }
 

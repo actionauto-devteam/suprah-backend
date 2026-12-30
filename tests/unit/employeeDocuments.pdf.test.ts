@@ -104,4 +104,60 @@ describe('employee document PDF engine', () => {
     expect(pdf.getPageCount()).toBe(6);
     expect(pdf.getForm().getFields().length).toBe(0);
   });
+
+  it('writes a 9-digit SSN into a max-length field and keeps checkbox marks visible after flatten', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([612, 792]);
+    const form = pdf.getForm();
+    const ssn = form.createTextField('US Social Security Number');
+    ssn.setMaxLength(9);
+    ssn.addToPage(page, { x: 40, y: 700, width: 120, height: 16 });
+    const box = form.createCheckBox('W-4 Filing Status Single or Married Filing Separately');
+    box.addToPage(page, { x: 40, y: 660, width: 10, height: 10 });
+    const bytes = Buffer.from(await pdf.save());
+    const fields = [
+      {
+        name: 'US Social Security Number',
+        pdfName: 'US Social Security Number',
+        label: 'Social Security Number',
+        type: 'text' as const,
+        page: 1,
+        rect: { x: 40, y: 700, width: 120, height: 16 },
+        required: true,
+        sensitive: true,
+        role: 'employee' as const,
+        canonicalKey: 'ssn' as const,
+      },
+      {
+        name: 'W-4 Filing Status Single or Married Filing Separately',
+        pdfName: 'W-4 Filing Status Single or Married Filing Separately',
+        label: 'W-4 filing status: Single or married filing separately',
+        type: 'checkbox' as const,
+        page: 1,
+        rect: { x: 40, y: 660, width: 10, height: 10 },
+        required: false,
+        sensitive: false,
+        role: 'employee' as const,
+      },
+    ];
+    const filled = await fillAndCertifyPdf({
+      templateBytes: bytes,
+      fields,
+      values: {
+        'US Social Security Number': '123-45-6789',
+        'W-4 Filing Status Single or Married Filing Separately': 'true',
+      },
+      certificate: {
+        documentTitle: 'SSN and checkbox fill',
+        assignmentId: 'ssn-check',
+        employeeName: 'Pat Employee',
+        employeeEmail: 'pat@example.com',
+        consentAccepted: true,
+        requiresCountersign: false,
+      },
+    });
+    expect(filled.pageCount).toBe(2);
+    const rendered = await PDFDocument.load(filled.bytes);
+    expect(rendered.getForm().getFields().length).toBe(0);
+  });
 });

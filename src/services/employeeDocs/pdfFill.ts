@@ -23,6 +23,55 @@ function truthy(value: string | boolean | undefined): boolean {
   return ['true', 'yes', 'on', '1', 'checked', 'x'].includes(text);
 }
 
+function textForField(field: PDFTextField, value: string | boolean | undefined): string {
+  let text = asString(value).slice(0, 500);
+  const maxLength = field.getMaxLength();
+  if (maxLength && text.length > maxLength) {
+    const digits = text.replace(/\D/g, '');
+    text = digits && digits.length <= maxLength ? digits : text.slice(0, maxLength);
+  }
+  return text;
+}
+
+function fitFontSize(field: EmployeeDocumentField, text: string, font: PDFFont): number {
+  const maxSize = Math.max(6, Math.min(10, field.rect.height - 3));
+  let size = maxSize;
+  while (size > 6 && font.widthOfTextAtSize(text || ' ', size) > Math.max(8, field.rect.width - 4)) {
+    size -= 0.5;
+  }
+  return size;
+}
+
+function setFieldFontSize(field: PDFTextField, size: number) {
+  try {
+    field.setFontSize(size);
+  } catch {
+    field.acroField.setDefaultAppearance(`/Helv ${size} Tf 0 g`);
+  }
+}
+
+function drawCheckMark(pdf: PDFDocument, field: EmployeeDocumentField) {
+  const page = pdf.getPages()[field.page - 1];
+  if (!page) return;
+  const pad = Math.max(1.2, Math.min(field.rect.width, field.rect.height) * 0.18);
+  const x = field.rect.x + pad;
+  const y = field.rect.y + pad;
+  const w = Math.max(4, field.rect.width - pad * 2);
+  const h = Math.max(4, field.rect.height - pad * 2);
+  page.drawLine({
+    start: { x, y: y + h * 0.45 },
+    end: { x: x + w * 0.38, y },
+    thickness: Math.max(1, Math.min(1.6, h * 0.18)),
+    color: rgb(0.05, 0.05, 0.08),
+  });
+  page.drawLine({
+    start: { x: x + w * 0.38, y },
+    end: { x: x + w, y: y + h },
+    thickness: Math.max(1, Math.min(1.6, h * 0.18)),
+    color: rgb(0.05, 0.05, 0.08),
+  });
+}
+
 async function drawSignature(
   pdf: PDFDocument,
   png: Buffer,
@@ -154,6 +203,8 @@ async function appendCertificate(
 export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: Buffer; sha256: string; pageCount: number }> {
   const pdf = await PDFDocument.load(input.templateBytes, { ignoreEncryption: true });
   const form = pdf.getForm();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const checkedBoxes: EmployeeDocumentField[] = [];
 
   for (const field of input.fields) {
     const value = input.values[field.name];
@@ -161,10 +212,16 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
     try {
       const pdfField = form.getField(field.pdfName);
       if (pdfField instanceof PDFTextField) {
-        pdfField.setText(asString(value).slice(0, 500));
+        const text = textForField(pdfField, value);
+        setFieldFontSize(pdfField, fitFontSize(field, text, font));
+        pdfField.setText(text);
       } else if (pdfField instanceof PDFCheckBox) {
-        if (truthy(value)) pdfField.check();
-        else pdfField.uncheck();
+        if (truthy(value)) {
+          pdfField.check();
+          checkedBoxes.push(field);
+        } else {
+          pdfField.uncheck();
+        }
       } else if (pdfField instanceof PDFRadioGroup) {
         const selected = asString(value);
         if (selected) pdfField.select(selected);
@@ -178,9 +235,24 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
   }
 
   try {
+    form.updateFieldAppearances(font);
+  } catch {
+    // Some widgets have no default appearance; flatten still proceeds.
+  }
+
+  try {
     form.flatten();
   } catch {
     // Some DocHub widgets cannot flatten cleanly; signatures are drawn after this.
+  }
+
+  // W-4 checkbox widgets can flatten without a visible mark even after check().
+  // Draw those marks from the stored rectangle. Other boxes, such as I-9
+  // citizenship, already render from their own appearance streams.
+  for (const field of checkedBoxes) {
+    if (/w-4|filing status|multiple jobs|exempt from withholding/i.test(`${field.name} ${field.pdfName} ${field.label}`)) {
+      drawCheckMark(pdf, field);
+    }
   }
 
   if (input.employeeSignaturePng) {

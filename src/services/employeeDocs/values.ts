@@ -63,6 +63,9 @@ export function composedFieldValue(
   if (/f1_04|city,?\s*state,?\s*(and|&)?\s*zip/.test(haystack)) {
     return [composed.city, composed.state, composed.zip].filter(Boolean).join(', ').replace(/, ([A-Z]{2}), /, ', $1 ');
   }
+  if (/f1_03|w-4 street address|w-4 address/.test(haystack)) {
+    return [composed.streetAddress || composed.address, composed.apartment].filter(Boolean).join(', ');
+  }
   if (field.canonicalKey === 'streetAddress' && /(including city|full address)/i.test(field.label)) {
     return [composed.streetAddress, composed.apartment, composed.city, composed.state, composed.zip].filter(Boolean).join(', ');
   }
@@ -148,8 +151,9 @@ export function propagateCanonicalValues(
   for (const field of fields) {
     if (field.role !== 'employee') continue;
     const explicit = Object.prototype.hasOwnProperty.call(values, field.name);
-    const derived = !field.canonicalKey ? composedFieldValue(field, composedCanonical) : '';
-    if (!explicit && derived) {
+    const derived = composedFieldValue(field, composedCanonical);
+    const w4Address = /f1_03|w-4 street address|w-4 address/.test(`${field.name} ${field.pdfName} ${field.label}`.toLowerCase());
+    if (!explicit && derived && (!field.canonicalKey || w4Address)) {
       merged[field.name] = derived;
       continue;
     }

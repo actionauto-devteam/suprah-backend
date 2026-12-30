@@ -217,6 +217,24 @@ describe('employee onboarding fill-and-sign backend support', () => {
     expect(merged['topmostSubform[0].Page1[0].Step1a[0].f1_01[0]']).toBe('Jordan M');
     expect(merged['topmostSubform[0].Page1[0].Step1a[0].f1_04[0]']).toBe('Orem, UT 84057');
     expect(merged.hr_manager_name).toBeUndefined();
+
+    const w4Address = propagateCanonicalValues(
+      [{
+        name: 'W-4 Street Address',
+        pdfName: 'W-4 Street Address',
+        label: 'W-4 Street Address',
+        type: 'text',
+        page: 9,
+        rect: { x: 0, y: 0, width: 200, height: 14 },
+        required: false,
+        sensitive: false,
+        role: 'employee',
+        canonicalKey: 'streetAddress',
+      }],
+      {},
+      { streetAddress: '452 E Center St', apartment: '4B' },
+    );
+    expect(w4Address['W-4 Street Address']).toBe('452 E Center St, 4B');
   });
 
   it('serves the unsigned template PDF on a public signing link before submit', async () => {
