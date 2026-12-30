@@ -623,13 +623,18 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   }
 
   if (oldestFirst) deals.reverse(); // the board reads oldest-waiting first
-  await sweepFmClocks();
-  const clocked = await DealDeskDeal.find({ _id: { $in: deals.map((row: any) => row._id) } })
-    .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
-    .lean();
-  const byId = new Map(clocked.map((row: any) => [String(row._id), row]));
-  const refreshed = deals.map((row: any) => byId.get(String(row._id)) || row);
-  ok(res, { deals: await summarizeDeals(actor.orgId, refreshed), total, page, limit, counts });
+  let listed = deals;
+  try {
+    await sweepFmClocks();
+    const clocked = await DealDeskDeal.find({ _id: { $in: deals.map((row: any) => row._id) } })
+      .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
+      .lean();
+    const byId = new Map((clocked || []).map((row: any) => [String(row._id), row]));
+    listed = deals.map((row: any) => byId.get(String(row._id)) || row);
+  } catch (err) {
+    console.error('[deal-desk] FM clock sweep on list failed', err);
+  }
+  ok(res, { deals: await summarizeDeals(actor.orgId, listed), total, page, limit, counts });
 });
 
 /** While the form is typing a stock number. Same org as the signed-in user. Never blocks the save. */

@@ -21,9 +21,13 @@ import SupraSpaceConversation from '../../models/SupraSpaceConversation.model';
 import { envEnabled } from '../../utils/envFlag';
 import { ApiError } from '../../utils/ApiError';
 import { OPEN_STAGES } from './constants';
-import { logEvent, postSystemMessage } from './queue';
-import { emitDealChanged, emitToUser } from './realtime';
-import { createSupraSpaceMessageOnce } from '../supraspaceDelivery.service';
+async function clockQueue() {
+  return import('./queue');
+}
+
+async function clockRealtime() {
+  return import('./realtime');
+}
 
 export const FM_CLOCK_FIRST_MINUTES = 15;
 export const FM_CLOCK_STEP_MINUTES = 30;
@@ -346,6 +350,7 @@ export async function noteFmAction(deal: any, kind: string, now = new Date()): P
       },
     },
   );
+  const { logEvent } = await clockQueue();
   await logEvent(fresh, null, 'fm_clock_action', { kind });
 }
 
@@ -388,6 +393,7 @@ async function postDealDeskChannel(orgId: unknown, text: string, deal?: any): Pr
     const conversation = matches[0];
     const sender = conversation.createdBy || conversation.ownerId || conversation.members?.[0];
     if (!sender) return false;
+    const { createSupraSpaceMessageOnce } = await import('../supraspaceDelivery.service');
     await createSupraSpaceMessageOnce({
       conversationId: conversation._id,
       sender,
@@ -405,6 +411,7 @@ async function escalateToJason(deal: any, reason: string): Promise<void> {
   const settings: any = await DealDeskSettings.findOne({ organizationId: deal.organizationId }).select('managerIds').lean();
   const jason = await findJason(deal.organizationId, settings?.managerIds || []);
   await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'fmClock.escalatedAt': new Date(), 'fmClock.jasonFlag': true, 'fmClock.forceExpiredAt': null } });
+  const { logEvent, postSystemMessage } = await clockQueue();
   await logEvent(deal, null, 'fm_clock_escalated', { reason, jasonId: jason?.id || null });
   await postSystemMessage(deal, `FM response clock: ${reason}. Flagged for Jason. Reassignment stopped.`);
   if (jason) {
@@ -417,9 +424,13 @@ async function escalateToJason(deal: any, reason: string): Promise<void> {
       message: reason,
       metadata: { dealId: String(deal._id), route: `/crm/deal-desk/${deal._id}` },
     });
-    try { emitToUser(jason.id, 'notification:new', notification); } catch { /* optional */ }
+    try {
+      const { emitToUser } = await clockRealtime();
+      emitToUser(jason.id, 'notification:new', notification);
+    } catch { /* optional */ }
   }
   await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}. Flagged for Jason.`, deal);
+  const { emitDealChanged } = await clockRealtime();
   emitDealChanged(deal, 'fm_clock');
 }
 
@@ -477,6 +488,8 @@ export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<
   );
   if (!updated) return 'skipped';
   const reason = `FM response clock expired with no action. Moved from ${deal.financeManager?.name || 'the assigned FM'} to ${pick.name}.`;
+  const { logEvent, postSystemMessage } = await clockQueue();
+  const { emitDealChanged, emitToUser } = await clockRealtime();
   await logEvent(updated, null, 'fm_clock_reassigned', { from: currentId, to: pick.id, reason, reassignmentCount: count + 1 });
   await postSystemMessage(updated, reason);
   await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}`, deal);

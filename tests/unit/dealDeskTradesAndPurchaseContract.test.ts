@@ -51,7 +51,7 @@ describe('flags off leave the API unchanged', () => {
     const keys = summaryKeys(baseSummary());
     expect(keys).not.toEqual(expect.arrayContaining(['trades', 'tradeCount', 'tradeValue', 'tradePayoff', 'netTradeEquity', 'contract']));
     expect(keys).toEqual([
-      'id', 'dealNumber', 'source', 'creditAppReceived', 'missingItems', 'incomplete', 'missing', 'submitOverride', 'stage', 'stageLabel', 'closedAs', 'dead',
+      'id', 'dealNumber', 'source', 'creditAppReceived', 'missingItems', 'incomplete', 'missing', 'submitOverride', 'stage', 'stageLabel', 'fmClock', 'closedAs', 'dead',
       'stageEnteredAt', 'customerName', 'vehicleLabel', 'stockNumber', 'purchaseType', 'outOfState', 'salesperson',
       'createdBy', 'reviewer', 'financeManager', 'offer', 'rotations', 'escalated', 'amountFinanced', 'ltv', 'dti',
       'pti', 'readiness', 'estPayment', 'bestLender', 'selectedLender', 'blockingFlags', 'warningFlags', 'docCount',
