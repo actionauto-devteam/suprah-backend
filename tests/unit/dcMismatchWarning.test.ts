@@ -87,6 +87,21 @@ describe('DealersCloud mismatch warning', () => {
     expect(warning?.message).toBe('DealersCloud shows Palisade L22948 financed with MACU; desk shows cash on Pacifica L23567.');
   });
 
+  it('matches #343 by DealersCloud Deal ID 920784 even when stock and VIN differ', () => {
+    const warning = matchDcMismatchWarning(
+      deal343({ dcDealNumber: 920784, customer: { firstName: 'Miguel', lastName: 'Reales' } }),
+      [dc({ dealId: '920784', customerName: null, buyerName: null, stockNumber: 'L22948', vehicleModel: 'Palisade', lienHolderName: 'MACU' })],
+    );
+    expect(warning?.matchedBy).toBe('dcDealNumber');
+    expect(warning?.message).toContain('L22948');
+    expect(warning?.canReleaseHeldCar).toBe(true);
+  });
+
+  it('reads the DealersCloud deal # from the handoff when the signed field is empty', () => {
+    const { dcDealNumberOf } = require('../../src/services/dealDesk/dcMismatchWarning');
+    expect(dcDealNumberOf({ dcHandoff: { dcDealId: '920079' } })).toBe('920079');
+  });
+
   it('matches #343 by the DealersCloud deal # recorded when the deal was marked signed', () => {
     const warning = matchDcMismatchWarning(deal343({ dcDealNumber: 900343 }), [dc({ customerName: null, buyerName: null })]);
     expect(warning?.matchedBy).toBe('dcDealNumber');

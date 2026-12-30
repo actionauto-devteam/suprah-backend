@@ -62,7 +62,8 @@ import {
 } from '../services/dealDesk/signedConfirmation';
 import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDesk/cashDealChecksLookup';
 import { attachDcContractedAlert } from '../services/dealDesk/dcContractedAlert';
-import { attachDcMismatchWarning, releaseHeldCar } from '../services/dealDesk/dcMismatchWarning';
+import { attachDcMismatchWarning, debugDcMatch, releaseHeldCar } from '../services/dealDesk/dcMismatchWarning';
+import { userCanToggleGrok } from '../services/supraspaceAgentSettings.service';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -1388,6 +1389,13 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
     }
   }
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}), ...(warnings.length ? { warnings } : {}) }, 'Deal updated');
+});
+
+export const dcMatchDebugHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, roles } = await loadDeal(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can read the DealersCloud match diagnostic.');
+  ok(res, await debugDcMatch(deal));
 });
 
 export const releaseHeldCarHandler = asyncHandler(async (req: Request, res: Response) => {
