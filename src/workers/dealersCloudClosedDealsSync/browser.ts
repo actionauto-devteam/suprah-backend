@@ -111,6 +111,16 @@ export async function fetchStoreDealsHtml(
   return page.content();
 }
 
+export async function fetchDealEditHtml(page: DealsBrowserPage, baseUrl: string, dealId: string): Promise<string> {
+  const id = String(dealId || '').trim();
+  if (!/^[A-Za-z0-9._-]+$/.test(id)) throw new Error('DealersCloud deal id is not safe to open.');
+  const url = joinUrl(baseUrl, `/sales/deal/edit/${encodeURIComponent(id)}`);
+  assertReadOnlyDealersCloudUrl(url);
+  await page.goto(url);
+  await page.waitForTimeout(600);
+  return page.content();
+}
+
 export async function fetchEmployeesHtml(page: DealsBrowserPage, baseUrl: string): Promise<string> {
   await page.goto(joinUrl(baseUrl, DC_DEALS_PATHS.employeesIndex));
   await page.waitForTimeout(800);

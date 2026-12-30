@@ -47,8 +47,9 @@ export interface IDealersCloudClosedDeal extends Document {
   netPl?: number | null;
   commissionPaid?: number | null;
   amountFinanced?: number | null;
-  /** Explicit DealersCloud back-end profit, when the closed-deal row includes it. */
+  /** Back-end profit from deal detail: product price minus cost, plus finance reserve. */
   backendProfit?: number | null;
+  profitFetchedAt?: Date | null;
   backendGross?: number | null;
   productProfit?: number | null;
   financeReserve?: number | null;
@@ -147,6 +148,7 @@ const DealersCloudClosedDealSchema = new Schema<IDealersCloudClosedDeal>(
     commissionPaid: { type: Number, default: null },
     amountFinanced: { type: Number, default: null },
     backendProfit: { type: Number, default: null },
+    profitFetchedAt: { type: Date, default: null },
     backendGross: { type: Number, default: null },
     productProfit: { type: Number, default: null },
     financeReserve: { type: Number, default: null },

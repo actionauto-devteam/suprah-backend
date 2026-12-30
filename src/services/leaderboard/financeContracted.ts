@@ -77,15 +77,9 @@ export function dcBackendProfitAmount(row: DcProfitRow | null | undefined): numb
   const total = finiteNumber(row.backendProfit) ?? finiteNumber(row.backendGross);
   if (total != null) return total;
   const product = finiteNumber(row.productProfit);
-  const reserve = finiteNumber(row.financeReserve) ?? finiteNumber(row.reserve);
-  if (product != null || reserve != null) return (product || 0) + (reserve || 0);
-  // Deal list has no documented back-gross column. AMPrice is the aftermarket total on that list.
-  const aftermarket = finiteNumber(row.amPrice);
-  if (aftermarket != null) return aftermarket;
-  const vsc = finiteNumber(row.vscPrice);
-  const vtr = finiteNumber(row.vtrPrice);
-  if (vsc == null && vtr == null) return null;
-  return (vsc || 0) + (vtr || 0);
+  const reserve = finiteNumber(row.financeReserve);
+  if (product == null && reserve == null) return null;
+  return (product || 0) + (reserve || 0);
 }
 
 export function firstContractAt(deal: any): Date | null {

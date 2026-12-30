@@ -58,7 +58,8 @@ describe('F&I contracted deal rules', () => {
     expect(dcBackendProfitAmount({ backendGross: 1450, productProfit: 10, reserve: 5 })).toBe(1450);
     expect(dcBackendProfitAmount({ productProfit: 1050, financeReserve: 400 })).toBe(1450);
     expect(pickBackendProfit({ fourSquare: { backendProducts: 800 } }, { backendGross: 1450 })).toEqual({ amount: 1450, source: 'dc', missing: false });
-    expect(pickBackendProfit({ fourSquare: { backendProducts: 800 } }, { amPrice: 1800 })).toEqual({ amount: 1800, source: 'dc', missing: false });
+    expect(pickBackendProfit({ fourSquare: { backendProducts: 800 } }, { amPrice: 1800 })).toEqual({ amount: 800, source: 'desk', missing: false });
+    expect(pickBackendProfit({ signedConfirmation: { backendProfit: 900 }, fourSquare: { backendProducts: 800 } }, { amPrice: 1800, vscPrice: 1200 })).toEqual({ amount: 900, source: 'desk', missing: false });
     expect(pickBackendProfit({ fourSquare: { backendProducts: 800 } }, { vgp: 2200 })).toEqual({ amount: 800, source: 'desk', missing: false });
     expect(pickBackendProfit({ fourSquare: {} }, null)).toEqual({ amount: null, source: 'missing', missing: true });
   });

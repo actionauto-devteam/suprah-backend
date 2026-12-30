@@ -663,7 +663,8 @@ export const backendProfitPrefillHandler = asyncHandler(async (req: Request, res
     .select('dealId stockNumber vin buyerName dealStatusText backendProfit backendGross productProfit financeReserve reserve amPrice vscPrice vtrPrice')
     .lean();
   const picked = pickBackendProfit(deal, matchDcDeal(deal, dcDeals as any[]));
-  ok(res, { amount: picked.amount, source: picked.source });
+  const dcProfit = picked.source === 'dc' ? picked.amount : null;
+  ok(res, { amount: dcProfit, source: dcProfit == null ? null : 'dc' });
 });
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {

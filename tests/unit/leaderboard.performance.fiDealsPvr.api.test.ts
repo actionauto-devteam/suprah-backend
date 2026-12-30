@@ -393,4 +393,48 @@ describe('performance leaderboard F&I Deals & PVR ranking', () => {
     expect(dakotaRow.backendSource).toEqual({ dc: 1, desk: 2, missing: 1 });
     expect(res.body.data.totals.missingBackendCount).toBe(1);
   });
+
+  it('does not count DealersCloud retail prices as back-end profit', async () => {
+    const signedAt = new Date();
+    const retailFm = await makeCrm(orgId, 'employee', 'Retail Only FM');
+    await DealDeskDeal.create({
+      organizationId: orgId,
+      dealNumber: 9340,
+      source: 'supra',
+      stage: 'signed',
+      stageEnteredAt: signedAt,
+      stageHistory: [{ stage: 'signed', enteredAt: signedAt, actorName: 'Retail Only FM' }],
+      financeManager: { id: retailFm._id, name: 'Retail Only FM' },
+      salesperson: { id: retailFm._id, name: 'Retail Only FM' },
+      createdBy: { id: retailFm._id, name: 'Retail Only FM' },
+      customer: { firstName: 'Retail', lastName: 'Only' },
+      vehicle: { dealerCity: 'Lehi', stockNumber: 'L9340' },
+      fourSquare: { salePrice: 15000, purchaseType: 'finance' },
+      timestamps: { signedAt, firstSignedAt: signedAt },
+      dcDealNumber: 4402,
+      lastActivityAt: signedAt,
+    });
+    await DealersCloudClosedDeal.create({
+      organizationId: orgId,
+      dealId: '4402',
+      storeCode: 'lehi',
+      soldAtId: '1359428',
+      stockNumber: 'L9340',
+      buyerName: 'Retail Only',
+      dealStatusText: 'Contracted',
+      amPrice: 1800,
+      vscPrice: 1200,
+      vtrPrice: 300,
+      syncedAt: signedAt,
+    });
+
+    signIn(admin);
+    const res = await request(app()).get('/api/analytics/leaderboard/performance?lane=finance&period=today');
+    expect(res.status).toBe(200);
+    const retailRow = res.body.data.rows.find((row: any) => row.name === 'Retail Only FM');
+    expect(retailRow.backendProfit).toBe(0);
+    expect(retailRow.missingBackendCount).toBe(1);
+    expect(retailRow.backendSource).toEqual({ dc: 0, desk: 0, missing: 1 });
+    expect(retailRow.dcAftermarketRetail).toBe(1800);
+  });
 });

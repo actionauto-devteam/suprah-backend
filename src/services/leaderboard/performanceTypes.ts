@@ -119,6 +119,7 @@ export interface LeaderboardRepRow {
   pvr?: number | null;
   missingBackendCount?: number;
   backendSource?: { dc: number; desk: number; missing: number };
+  dcAftermarketRetail?: number | null;
   salesRank: number;
   performanceRank: number;
   score: number;

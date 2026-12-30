@@ -917,10 +917,10 @@ async function buildFinanceLane(
   }).select('salesperson').lean();
   const appointmentById = new Map((appointments as any[]).map((row) => [String(row._id), row]));
 
-  const financeInputs = new Map<string, { deals: FinanceDealScoreInput[]; touched: number; reviews: ReviewScoreInput[]; stores: Map<string, LeaderboardRepStore>; revenues: number[]; backends: number[]; missingBackend: number; source: { dc: number; desk: number; missing: number } }>();
+  const financeInputs = new Map<string, { deals: FinanceDealScoreInput[]; touched: number; reviews: ReviewScoreInput[]; stores: Map<string, LeaderboardRepStore>; revenues: number[]; backends: number[]; missingBackend: number; source: { dc: number; desk: number; missing: number }; retail: number }>();
   const ensure = (key: string) => {
     if (!financeInputs.has(key)) {
-      financeInputs.set(key, { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [], missingBackend: 0, source: { dc: 0, desk: 0, missing: 0 } });
+      financeInputs.set(key, { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [], missingBackend: 0, source: { dc: 0, desk: 0, missing: 0 }, retail: 0 });
     }
     return financeInputs.get(key)!;
   };
@@ -972,7 +972,8 @@ async function buildFinanceLane(
     const signedAt = firstContractAt(deal);
     const readyAt = readyForFiAt(deal);
     if (contractedNow && (!readyAt || !signedAt)) missingTurn += 1;
-    const profit = contractedNow ? pickBackendProfit(deal, matchDcDeal(deal, dcDeals as any[])) : { amount: null, source: 'missing' as const, missing: true };
+    const dcMatch = contractedNow ? matchDcDeal(deal, dcDeals as any[]) : null;
+    const profit = contractedNow ? pickBackendProfit(deal, dcMatch) : { amount: null, source: 'missing' as const, missing: true };
     const input = ensure(fmKey);
     input.touched += 1;
     input.deals.push({
@@ -994,6 +995,8 @@ async function buildFinanceLane(
       input.source[profit.source] += 1;
       laneSource[profit.source] += 1;
       if (profit.missing) laneMissingBackend += 1;
+      const retail = typeof dcMatch?.amPrice === 'number' && Number.isFinite(dcMatch.amPrice) ? dcMatch.amPrice : null;
+      if (retail != null) input.retail += retail;
       const label = storeLabelForCode(stores, storeCode);
       addStore(input.stores, storeCode, label, 1, revenue);
       bumpStoreBucket(storeBuckets, storeCode, revenue, backend);
@@ -1014,7 +1017,7 @@ async function buildFinanceLane(
   }
 
   if (missingTurn) dataNotes.push(`${missingTurn} contracted deal(s) were missing ready_for_fi or a first contract date, so fast-turnaround stayed unavailable for those deals.`);
-  dataNotes.push('F&I deals count once, on the first contract date. Dead, cancelled, and never-signed deals are excluded. Back-end uses DealersCloud first (profit fields, otherwise AMPrice), then the amount confirmed at signing, then Deal Desk Products.');
+  dataNotes.push('F&I deals count once, on the first contract date. Dead, cancelled, and never-signed deals are excluded. Back-end profit uses DealersCloud deal-detail product price minus cost plus finance reserve when that profit is stored, then the amount confirmed at signing, then Deal Desk Products. Deal-list retail prices are not profit.');
   dataNotes.push('Deal Desk Penalties are paused by default, matching the F&I playbook.');
   dataNotes.push('We Owe and hire/retain 60+ days are not stored as Deal Desk events, so those lines stay unavailable or manual.');
   dataNotes.push('Front-end discount is paused and also lacks a reliable sold-discount amount.');
@@ -1042,7 +1045,7 @@ async function buildFinanceLane(
   }
 
   const rows: LeaderboardRepRow[] = roster.map((person) => {
-    const input = financeInputs.get(person.key) || { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [], missingBackend: 0, source: { dc: 0, desk: 0, missing: 0 } };
+    const input = financeInputs.get(person.key) || { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [], missingBackend: 0, source: { dc: 0, desk: 0, missing: 0 }, retail: 0 };
     const scored = scoreFinanceRep({
       deals: input.deals,
       fiDealsTouched: input.touched,
@@ -1071,6 +1074,7 @@ async function buildFinanceLane(
       pvr: avgOrNull(backendTotal, closedCount),
       missingBackendCount: input.missingBackend,
       backendSource: input.source,
+      dcAftermarketRetail: input.retail || null,
       salesRank: 0,
       performanceRank: 0,
       score: scored.score,

@@ -53,6 +53,7 @@ export interface ParsedDealersCloudDeal {
   commissionPaid: number | null;
   amountFinanced: number | null;
   backendProfit: number | null;
+  profitFetchedAt?: Date | null;
   backendGross: number | null;
   productProfit: number | null;
   financeReserve: number | null;
