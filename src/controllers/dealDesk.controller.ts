@@ -87,7 +87,6 @@ import {
   claimDeal,
   announceReadyForFi,
   reattachFm,
-  decrementFm,
 } from '../services/dealDesk/assignment';
 import { rolesFor } from '../services/dealDesk/access';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
@@ -764,7 +763,7 @@ function basePermissions(deal: any, actor: any, roles: any) {
     edit:
       (isOwner && EDITABLE_BY_SALES.includes(stage)) ||
       (desk && EDITABLE_BY_REVIEWER.includes(stage)) ||
-      (isMyFi && (stage === 'working' || stage === 'in_fi')) ||
+      (isMyFi && (stage === 'working' || stage === 'in_fi' || stage === 'ready_for_fi' || stage === 'offered')) ||
       // desk, FMs and managers can edit anyone's deal
       (roles.isStaff && EDITABLE_BY_STAFF.includes(stage)),
     submit: !parked && (isOwner || desk || roles.isStaff) && ['draft', 'needs_info'].includes(stage),
@@ -776,8 +775,10 @@ function basePermissions(deal: any, actor: any, roles: any) {
     analyze: !parked && desk && ['picked_up', 'structured'].includes(stage),
     requestInfo: !parked && desk && ['submitted', 'picked_up', 'structured'].includes(stage),
     approve: !parked && desk && stage === 'structured',
-    // Working / Deposit → In F&I, once the deposit is in (the deal's FM, or a manager)
-    startFi: !parked && (isMyFi || roles.isManager) && stage === 'working',
+    // In F&I, once the deposit is in (the deal's FM, or a manager).
+    // Assigning an FM no longer moves the deal into Working, so Ready for F&I
+    // and Offered can start F&I once that FM is on the deal.
+    startFi: !parked && (isMyFi || roles.isManager) && (stage === 'working' || ((stage === 'ready_for_fi' || stage === 'offered') && !!deal.financeManager?.id)),
     approveOverride: roles.isManager,
     acceptOffer: isOfferedToMe,
     declineOffer: isOfferedToMe,
@@ -1540,8 +1541,6 @@ export const moveStageBack = asyncHandler(async (req: Request, res: Response) =>
   if (from === 'offered' && offerHolder) {
     push = { offerAttempts: { fmId: new Types.ObjectId(offerHolder), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } };
   }
-  if ((from === 'in_fi' || from === 'working') && !['in_fi', 'working'].includes(target)) unset.push('financeManager');
-
   const updated = await transition(deal, target, actor, {
     force: true,
     set,
@@ -1551,10 +1550,6 @@ export const moveStageBack = asyncHandler(async (req: Request, res: Response) =>
     meta: { reason, from, to: target },
     systemMessage: `${actor.name} moved the deal back to “${STAGE_LABELS[target]}”: ${reason}`,
   });
-  if ((from === 'in_fi' || from === 'working') && deal.financeManager?.id && !['in_fi', 'working'].includes(target)) {
-    await decrementFm(String(deal.organizationId), String(deal.financeManager.id));
-    if (String(deal.financeManager.id) !== actor.id) emitToUser(String(deal.financeManager.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'fm' });
-  }
   if (from === 'signed') await reattachFm(deal);
   if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   queueAutoAdvance(updated?._id);
@@ -2245,8 +2240,6 @@ export const backStepHandler = asyncHandler(async (req: Request, res: Response) 
   if (from === 'ready_for_fi' || from === 'offered' || from === 'working' || from === 'in_fi') Object.assign(set, { offer: { round: 1 }, escalatedAt: null });
   if (from === 'offered' && offerHolder)
     push = { offerAttempts: { fmId: new Types.ObjectId(offerHolder), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } };
-  if (from === 'in_fi' || from === 'working') unset.push('financeManager');
-
   const updated = await transition(deal, to, actor, {
     set: {
       ...set,
@@ -2258,10 +2251,6 @@ export const backStepHandler = asyncHandler(async (req: Request, res: Response) 
     meta: { reason, from, to },
     systemMessage: `${actor.name} moved the deal back to “${STAGE_LABELS[to]}”: ${reason}`,
   });
-  if ((from === 'in_fi' || from === 'working') && deal.financeManager?.id) {
-    await decrementFm(String(deal.organizationId), String(deal.financeManager.id));
-    if (String(deal.financeManager.id) !== actor.id) emitToUser(String(deal.financeManager.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'fm' });
-  }
   if (from === 'signed') await reattachFm(deal);
   if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   if (from === 'picked_up' && deal.reviewer?.id && String(deal.reviewer.id) !== actor.id) emitToUser(String(deal.reviewer.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'reviewer' });
