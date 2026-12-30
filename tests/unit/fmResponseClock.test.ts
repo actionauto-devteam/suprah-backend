@@ -2,36 +2,53 @@ import {
   addBusinessMinutes,
   blockedFmIds,
   businessMinutesBetween,
+  customerSuppressesChannel,
+  existingDealDeadline,
   isBusinessOpen,
+  isExistingFmDeal,
+  isUneditedNineAmDefault,
+  shouldExtendExistingDeadline,
   pickLightestOnDutyFm,
   publicFmClock,
   shouldEscalate,
 } from '../../src/services/dealDesk/fmResponseClock';
 
-const hours = { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '09:00', end: '19:30' };
+const hours = { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '10:00', end: '19:30' };
 
 describe('FM response clock business hours', () => {
-  test('Monday 9:00 Denver is open and Sunday is closed', () => {
-    expect(isBusinessOpen(new Date('2026-12-28T16:00:00Z'), hours)).toBe(true); // Mon 9:00 MST
+  test('Monday 10:00 Denver is open, 9:00 is still closed, and Sunday is closed', () => {
+    expect(isBusinessOpen(new Date('2026-12-28T16:00:00Z'), hours)).toBe(false); // Mon 9:00 MST
+    expect(isBusinessOpen(new Date('2026-12-28T17:00:00Z'), hours)).toBe(true); // Mon 10:00 MST
     expect(isBusinessOpen(new Date('2026-12-27T18:00:00Z'), hours)).toBe(false); // Sunday
     expect(isBusinessOpen(new Date('2026-12-29T02:40:00Z'), hours)).toBe(false); // Mon 19:40 MST
   });
 
   test('15 business minutes stay inside the same morning', () => {
-    const start = new Date('2026-12-28T16:00:00Z');
+    const start = new Date('2026-12-28T17:00:00Z');
     const deadline = addBusinessMinutes(start, 15, hours);
-    expect(deadline.toISOString()).toBe('2026-12-28T16:15:00.000Z');
+    expect(deadline.toISOString()).toBe('2026-12-28T17:15:00.000Z');
     expect(businessMinutesBetween(start, deadline, hours)).toBe(15);
   });
 
   test('the clock pauses overnight and resumes at the next open', () => {
     const start = new Date('2026-12-29T02:20:00Z'); // Mon 19:20 MST, 10 business minutes left in the day
     const deadline = addBusinessMinutes(start, 15, hours);
-    // 10 minutes Monday evening, then 5 minutes after Tuesday 9:00 MST (16:00 UTC)
-    expect(deadline.toISOString()).toBe('2026-12-29T16:05:00.000Z');
+    // 10 minutes Monday evening, then 5 minutes after Tuesday 10:00 MST (17:00 UTC)
+    expect(deadline.toISOString()).toBe('2026-12-29T17:05:00.000Z');
     const overnight = new Date('2026-12-29T08:00:00Z');
     expect(isBusinessOpen(overnight, hours)).toBe(false);
     expect(businessMinutesBetween(overnight, deadline, hours)).toBe(5);
+  });
+
+  test('a deal assigned before 10:00 gets its 15 minutes counted from 10:00', () => {
+    const assigned = new Date('2026-12-30T15:30:00.000Z'); // 8:30 AM Denver
+    expect(addBusinessMinutes(assigned, 15, hours).toISOString()).toBe('2026-12-30T17:15:00.000Z');
+  });
+
+  test('the shipped 9:00 default is migrated, and an edited start is left alone', () => {
+    expect(isUneditedNineAmDefault({ timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '09:00', end: '19:30' })).toBe(true);
+    expect(isUneditedNineAmDefault({ timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '09:30', end: '19:30' })).toBe(false);
+    expect(isUneditedNineAmDefault({ timezone: 'America/Denver', days: [1, 2, 3, 4, 5], start: '09:00', end: '19:30' })).toBe(false);
   });
 });
 
@@ -67,6 +84,38 @@ describe('FM response clock reassignment', () => {
   test('escalates after 2 reassignments and does not choose another FM', () => {
     expect(shouldEscalate(1)).toBe(false);
     expect(shouldEscalate(2)).toBe(true);
+  });
+
+  test('existing deals get 15 business minutes from go-live, and a pre-open go-live lands at 10:15', () => {
+    const goLive = new Date('2026-12-30T15:00:00.000Z'); // 8:00 AM Denver
+    expect(isExistingFmDeal('2026-12-29T18:00:00.000Z', goLive)).toBe(true);
+    expect(isExistingFmDeal('2026-12-30T15:00:01.000Z', goLive)).toBe(false);
+    expect(existingDealDeadline(goLive, 15, hours).toISOString()).toBe('2026-12-30T17:15:00.000Z');
+    expect(existingDealDeadline(new Date('2026-12-30T17:00:00.000Z'), 15, hours).toISOString()).toBe('2026-12-30T17:15:00.000Z');
+  });
+
+  test('an untouched existing deal with the live 15-minute deadline is extended to the grace deadline', () => {
+    const goLive = '2026-12-30T15:00:00.000Z';
+    const graceDeadline = new Date('2026-12-30T17:15:00.000Z');
+    expect(shouldExtendExistingDeadline({
+      assignedAt: '2026-12-29T18:00:00.000Z',
+      goLiveAt: goLive,
+      lastActionAt: null,
+      deadlineAt: '2026-12-30T16:15:00.000Z',
+      graceDeadline,
+    })).toBe(true);
+    expect(shouldExtendExistingDeadline({
+      assignedAt: '2026-12-29T18:00:00.000Z',
+      goLiveAt: goLive,
+      lastActionAt: '2026-12-30T16:05:00.000Z',
+      deadlineAt: '2026-12-30T16:15:00.000Z',
+      graceDeadline,
+    })).toBe(false);
+  });
+
+  test('customer names starting with TEST space suppress the channel post', () => {
+    expect(customerSuppressesChannel({ customer: { firstName: 'TEST', lastName: 'FM CLOCK' } })).toBe(true);
+    expect(customerSuppressesChannel({ customer: { firstName: 'Travis', lastName: 'Dyson' } })).toBe(false);
   });
 
   test('a signed deal has no clock chip', () => {

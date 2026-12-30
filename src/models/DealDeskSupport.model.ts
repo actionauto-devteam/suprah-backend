@@ -31,8 +31,12 @@ export interface IDealDeskSettings extends Document {
   showDeskOwner?: boolean;
   /** Home state for out-of-state lender rules. Defaults to Utah. */
   dealershipState?: string;
-  /** FM response clock hours. Defaults to Mon–Sat 9:00–19:30 America/Denver. */
+  /** FM response clock hours. Defaults to Mon–Sat 10:00–19:30 America/Denver. */
   fmClockHours?: { timezone?: string; days?: number[]; start?: string; end?: string };
+  /** First moment the FM clock applies. Deals assigned before this are existing deals. */
+  fmClockGoLiveAt?: Date | null;
+  /** Business minutes existing deals get from go-live before normal enforcement. Default 30. */
+  fmClockExistingGraceMinutes?: number;
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
   lenderRuleApproverRoles?: string[];
   /** Extra people who may approve lender rules, besides the roles above. */
@@ -74,13 +78,15 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
         {
           timezone: { type: String, default: 'America/Denver' },
           days: { type: [Number], default: [1, 2, 3, 4, 5, 6] },
-          start: { type: String, default: '09:00' },
+          start: { type: String, default: '10:00' },
           end: { type: String, default: '19:30' },
         },
         { _id: false },
       ),
       default: undefined,
     },
+    fmClockGoLiveAt: { type: Date, default: null },
+    fmClockExistingGraceMinutes: { type: Number, default: 15, min: 1, max: 240 },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },
     lenderRuleStaleDays: { type: Number, default: 90, min: 1, max: 3650 },

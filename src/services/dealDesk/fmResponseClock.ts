@@ -6,14 +6,14 @@
  *
  * First action: 15 business minutes. After that, 30 business minutes between
  * steps. The clock pauses outside business hours. Defaults: Mon–Sat
- * 9:00–19:30 America/Denver.
+ * 10:00–19:30 America/Denver.
  *
  * Never runs on signed, funded, cancelled, or dead deals. Only an open deal
  * with an assigned Finance Manager.
  */
 import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
-import { DealDeskFmPresence, DealDeskSettings } from '../../models/DealDeskSupport.model';
+import { DealDeskEvent, DealDeskFmPresence, DealDeskSettings } from '../../models/DealDeskSupport.model';
 import DealersCloudClosedDeal from '../../models/DealersCloudClosedDeal.model';
 import CrmUser from '../../models/CrmUser.model';
 import Notification from '../../models/Notification.model';
@@ -29,11 +29,12 @@ export const FM_CLOCK_FIRST_MINUTES = 15;
 export const FM_CLOCK_STEP_MINUTES = 30;
 export const FM_CLOCK_WARN_MINUTES = 10;
 export const FM_CLOCK_MAX_REASSIGNMENTS = 2;
+export const FM_CLOCK_EXISTING_GRACE_MINUTES = 15;
 
 export const DEFAULT_FM_CLOCK_HOURS = {
   timezone: 'America/Denver',
   days: [1, 2, 3, 4, 5, 6],
-  start: '09:00',
+  start: '10:00',
   end: '19:30',
 };
 
@@ -204,6 +205,76 @@ export function shouldEscalate(reassignmentCount: number): boolean {
   return reassignmentCount >= FM_CLOCK_MAX_REASSIGNMENTS;
 }
 
+/** Existing when the current FM was assigned before go-live. */
+export function isExistingFmDeal(assignedAt: Date | string | null | undefined, goLiveAt: Date | string | null | undefined): boolean {
+  if (!assignedAt || !goLiveAt) return false;
+  return new Date(assignedAt).getTime() < new Date(goLiveAt).getTime();
+}
+
+/** First deadline for a deal whose FM was assigned before go-live. */
+export function existingDealDeadline(goLiveAt: Date, graceMinutes: number, hours: FmClockHours = DEFAULT_FM_CLOCK_HOURS): Date {
+  return addBusinessMinutes(goLiveAt, graceMinutes, hours);
+}
+
+/** A live 15-minute deadline on an untouched existing deal must move out to the grace deadline. */
+export function shouldExtendExistingDeadline(input: {
+  assignedAt?: Date | string | null;
+  goLiveAt: Date | string;
+  lastActionAt?: Date | string | null;
+  deadlineAt?: Date | string | null;
+  graceDeadline: Date;
+}): boolean {
+  if (input.lastActionAt) return false;
+  if (!isExistingFmDeal(input.assignedAt, input.goLiveAt)) return false;
+  if (!input.deadlineAt) return true;
+  return new Date(input.deadlineAt).getTime() < input.graceDeadline.getTime();
+}
+
+export function customerSuppressesChannel(deal: { customer?: { firstName?: string | null; lastName?: string | null } | null }): boolean {
+  const name = `${deal?.customer?.firstName || ''} ${deal?.customer?.lastName || ''}`.trim();
+  return name.startsWith('TEST ');
+}
+
+/** The merged clock saved 9:00 as its default. Move that default to 10:00 unless an admin changed the hours. */
+export function isUneditedNineAmDefault(raw?: Partial<FmClockHours> | null): boolean {
+  if (!raw || raw.start !== '09:00') return false;
+  const end = raw.end || '19:30';
+  const timezone = raw.timezone || 'America/Denver';
+  const days = Array.isArray(raw.days) && raw.days.length ? raw.days.map(Number) : [1, 2, 3, 4, 5, 6];
+  return end === '19:30' && timezone === 'America/Denver' && days.join(',') === '1,2,3,4,5,6';
+}
+
+export async function ensureFmClockGoLive(orgId: unknown, now = new Date()): Promise<{ goLiveAt: Date; graceMinutes: number }> {
+  const existing: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockGoLiveAt fmClockExistingGraceMinutes fmClockHours').lean();
+  if (isUneditedNineAmDefault(existing?.fmClockHours)) {
+    await DealDeskSettings.updateOne({ organizationId: orgId }, { $set: { 'fmClockHours.start': '10:00' } });
+  }
+  const grace = Number(existing?.fmClockExistingGraceMinutes);
+  const graceMinutes = Number.isFinite(grace) && grace > 0 ? grace : FM_CLOCK_EXISTING_GRACE_MINUTES;
+  if (existing?.fmClockGoLiveAt) {
+    if (!existing.fmClockExistingGraceMinutes) {
+      await DealDeskSettings.updateOne({ organizationId: orgId }, { $set: { fmClockExistingGraceMinutes: graceMinutes } });
+    }
+    return { goLiveAt: new Date(existing.fmClockGoLiveAt), graceMinutes };
+  }
+  const saved: any = await DealDeskSettings.findOneAndUpdate(
+    { organizationId: orgId, $or: [{ fmClockGoLiveAt: null }, { fmClockGoLiveAt: { $exists: false } }] },
+    { $set: { fmClockGoLiveAt: now, fmClockExistingGraceMinutes: graceMinutes }, $setOnInsert: { organizationId: orgId } },
+    { upsert: true, new: true, setDefaultsOnInsert: true },
+  ).lean();
+  return { goLiveAt: new Date(saved?.fmClockGoLiveAt || now), graceMinutes };
+}
+
+const FM_ASSIGN_ACTIONS = ['assigned_fm', 'finance_manager_auto_assigned', 'offer_accepted', 'reassigned_fm', 'fm_clock_reassigned', 'claimed'];
+
+export async function fmAssignedAt(deal: any): Promise<Date | null> {
+  if (deal?.fmClock?.assignedAt) return new Date(deal.fmClock.assignedAt);
+  const event: any = await DealDeskEvent.findOne({ dealId: deal._id, action: { $in: FM_ASSIGN_ACTIONS } }).sort({ createdAt: -1 }).select('createdAt').lean();
+  if (event?.createdAt) return new Date(event.createdAt);
+  if (deal?.stageEnteredAt) return new Date(deal.stageEnteredAt);
+  return deal?.createdAt ? new Date(deal.createdAt) : null;
+}
+
 async function hoursFor(orgId: unknown): Promise<FmClockHours> {
   const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockHours').lean();
   return normalizeHours(settings?.fmClockHours);
@@ -212,9 +283,14 @@ async function hoursFor(orgId: unknown): Promise<FmClockHours> {
 export async function startFmClock(deal: any, now = new Date()): Promise<void> {
   if (!clockApplies(deal)) return;
   const hours = await hoursFor(deal.organizationId);
+  const live = await ensureFmClockGoLive(deal.organizationId, now);
   const fmId = String(deal.financeManager.id);
   const existing = deal.fmClock || {};
   if (existing.fmId === fmId && existing.deadlineAt && !existing.forceExpiredAt) return;
+  const assignedAt = (await fmAssignedAt(deal)) || now;
+  const existingDeal = isExistingFmDeal(assignedAt, live.goLiveAt);
+  const clockStart = existingDeal ? live.goLiveAt : now;
+  const firstMinutes = existingDeal ? live.graceMinutes : FM_CLOCK_FIRST_MINUTES;
   const day = localDayKey(now, hours.timezone);
   const blocked = [...(existing.blocked || [])];
   await DealDeskDeal.updateOne(
@@ -224,9 +300,12 @@ export async function startFmClock(deal: any, now = new Date()): Promise<void> {
         fmClock: {
           fmId,
           fmName: deal.financeManager.name || '',
-          startedAt: now,
+          assignedAt,
+          existingDeal,
+          startedAt: clockStart,
           lastActionAt: null,
-          deadlineAt: addBusinessMinutes(now, FM_CLOCK_FIRST_MINUTES, hours),
+          deadlineAt: addBusinessMinutes(clockStart, firstMinutes, hours),
+          existingGraceApplied: existingDeal,
           phase: 'first',
           reassignmentCount: Number(existing.reassignmentCount || 0),
           blocked,
@@ -301,7 +380,8 @@ async function findJason(orgId: unknown, managerIds: unknown[]): Promise<{ id: s
   return pick ? { id: String(pick._id), name: pick.fullName || 'Jason' } : null;
 }
 
-async function postDealDeskChannel(orgId: unknown, text: string): Promise<boolean> {
+async function postDealDeskChannel(orgId: unknown, text: string, deal?: any): Promise<boolean> {
+  if (deal && customerSuppressesChannel(deal)) return false;
   try {
     const matches: any[] = await SupraSpaceConversation.find({ name: /^deal desk$/i, type: 'group' }).limit(3).lean();
     if (matches.length !== 1) return false;
@@ -339,7 +419,7 @@ async function escalateToJason(deal: any, reason: string): Promise<void> {
     });
     try { emitToUser(jason.id, 'notification:new', notification); } catch { /* optional */ }
   }
-  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}. Flagged for Jason.`);
+  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}. Flagged for Jason.`, deal);
   emitDealChanged(deal, 'fm_clock');
 }
 
@@ -399,11 +479,31 @@ export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<
   const reason = `FM response clock expired with no action. Moved from ${deal.financeManager?.name || 'the assigned FM'} to ${pick.name}.`;
   await logEvent(updated, null, 'fm_clock_reassigned', { from: currentId, to: pick.id, reason, reassignmentCount: count + 1 });
   await postSystemMessage(updated, reason);
-  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}`);
+  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}`, deal);
   emitDealChanged(updated, 'fm_clock');
   emitToUser(pick.id, 'deal:assigned', { dealId: String(deal._id), role: 'fm', by: 'FM response clock' });
   if (currentId) emitToUser(currentId, 'deal:unassigned', { dealId: String(deal._id), role: 'fm' });
   return 'reassigned';
+}
+
+export async function extendExistingDealClock(deal: any, now = new Date()): Promise<any> {
+  if (!clockApplies(deal) || !deal.fmClock?.deadlineAt || deal.fmClock?.lastActionAt) return deal;
+  const live = await ensureFmClockGoLive(deal.organizationId, now);
+  const hours = await hoursFor(deal.organizationId);
+  const assignedAt = deal.fmClock.assignedAt || (await fmAssignedAt(deal));
+  const graceDeadline = existingDealDeadline(live.goLiveAt, live.graceMinutes, hours);
+  if (!shouldExtendExistingDeadline({
+    assignedAt,
+    goLiveAt: live.goLiveAt,
+    lastActionAt: deal.fmClock.lastActionAt,
+    deadlineAt: deal.fmClock.deadlineAt,
+    graceDeadline,
+  })) return deal;
+  await DealDeskDeal.updateOne(
+    { _id: deal._id, 'fmClock.lastActionAt': null },
+    { $set: { 'fmClock.deadlineAt': graceDeadline, 'fmClock.startedAt': live.goLiveAt, 'fmClock.existingDeal': true, 'fmClock.existingGraceApplied': true, 'fmClock.assignedAt': assignedAt, 'fmClock.hours': hours, 'fmClock.forceExpiredAt': null } },
+  );
+  return (await DealDeskDeal.findById(deal._id)) || deal;
 }
 
 export async function evaluateDealClock(deal: any, now = new Date()): Promise<any> {
@@ -411,7 +511,9 @@ export async function evaluateDealClock(deal: any, now = new Date()): Promise<an
   if (!clockApplies(deal)) return deal;
   if (!deal.fmClock?.deadlineAt) {
     await startFmClock(deal, now);
-    return (await DealDeskDeal.findById(deal._id)) || deal;
+    deal = (await DealDeskDeal.findById(deal._id)) || deal;
+  } else {
+    deal = await extendExistingDealClock(deal, now);
   }
   const since = new Date(deal.fmClock.lastActionAt || deal.fmClock.startedAt || now);
   if (await dcActivitySince(deal, since)) {
@@ -429,7 +531,6 @@ export async function sweepFmClocks(now = new Date()): Promise<number> {
     stage: { $in: [...OPEN_STAGES, 'follow_up'] },
     'dead.at': null,
     'financeManager.id': { $ne: null },
-    'fmClock.deadlineAt': { $ne: null },
     'fmClock.jasonFlag': { $ne: true },
   }).limit(200);
   let changed = 0;
