@@ -65,7 +65,12 @@ export interface FmClockState {
   firstResponseMs?: number | null;
   forceExpiredAt?: Date | string | null;
   hours?: FmClockHours;
+  lastReassignedAt?: Date | string | null;
+  assignedAt?: Date | string | null;
 }
+
+export const FM_CLOCK_SWEEP_GAP_MS = 3 * 60 * 1000;
+export const FM_CLOCK_REASSIGN_COOLDOWN_MINUTES = 30;
 
 export function fmResponseClockEnabled(): boolean {
   return envEnabled('DEAL_DESK_FM_RESPONSE_CLOCK');
@@ -362,6 +367,7 @@ export async function startFmClock(deal: any, now = new Date()): Promise<void> {
           forceExpiredAt: null,
           hours,
           day,
+          lastReassignedAt: existing.lastReassignedAt || null,
         },
       },
     },
@@ -477,6 +483,8 @@ async function escalateToJason(deal: any, reason: string): Promise<void> {
 
 export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<'reassigned' | 'escalated' | 'skipped'> {
   if (!clockApplies(deal) || deal.fmClock?.jasonFlag) return 'skipped';
+  if (!(await autoReassignEnabled(deal.organizationId))) return 'skipped';
+  if (clockReassignCooldownActive(deal, now)) return 'skipped';
   const hours = normalizeHours(deal.fmClock?.hours);
   const day = localDayKey(now, hours.timezone);
   const count = Number(deal.fmClock?.reassignmentCount || 0);
@@ -537,6 +545,8 @@ export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<
           forceExpiredAt: null,
           hours,
           day,
+          assignedAt: now,
+          lastReassignedAt: now,
         },
       },
     },
@@ -575,7 +585,84 @@ export async function extendExistingDealClock(deal: any, now = new Date()): Prom
   return (await DealDeskDeal.findById(deal._id)) || deal;
 }
 
-export async function evaluateDealClock(deal: any, now = new Date()): Promise<any> {
+export function fmClockAutoReassignOn(settings?: { fmClockAutoReassign?: boolean | null } | null): boolean {
+  return settings?.fmClockAutoReassign !== false;
+}
+
+export function sweepGapMs(lastSweepAt: Date | string | null | undefined, now = new Date()): number {
+  if (!lastSweepAt) return 0;
+  return Math.max(0, now.getTime() - new Date(lastSweepAt).getTime());
+}
+
+export function sweepGapIsDowntime(lastSweepAt: Date | string | null | undefined, now = new Date()): boolean {
+  return sweepGapMs(lastSweepAt, now) > FM_CLOCK_SWEEP_GAP_MS;
+}
+
+export function pushDeadlineByGap(deadlineAt: Date | string, gapMs: number): Date {
+  return new Date(new Date(deadlineAt).getTime() + Math.max(0, gapMs));
+}
+
+/** Real FM action is fmClock.lastActionAt from noteFmAction. lastActivityAt never counts. */
+export function currentFmActionAt(deal: any): Date | null {
+  const last = deal?.fmClock?.lastActionAt;
+  if (!last) return null;
+  const assigned = deal?.fmClock?.startedAt || deal?.fmClock?.assignedAt;
+  const at = new Date(last);
+  if (assigned && at.getTime() < new Date(assigned).getTime()) return null;
+  return at;
+}
+
+export function clockReassignCooldownActive(deal: any, now = new Date()): boolean {
+  const last = deal?.fmClock?.lastReassignedAt;
+  if (!last) return false;
+  const hours = normalizeHours(deal?.fmClock?.hours);
+  return businessMinutesBetween(new Date(last), now, hours) < FM_CLOCK_REASSIGN_COOLDOWN_MINUTES;
+}
+
+export function clockOverdueFromRealInactivity(deal: any, now = new Date()): boolean {
+  const view = publicFmClock(deal, now);
+  if (!view?.overdue) return false;
+  const acted = currentFmActionAt(deal);
+  if (!acted) return true;
+  return view.overdue;
+}
+
+async function autoReassignEnabled(orgId: unknown): Promise<boolean> {
+  const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockAutoReassign').lean();
+  return fmClockAutoReassignOn(settings);
+}
+
+async function readSweepHeartbeat(): Promise<Date | null> {
+  const rows: any[] = await DealDeskSettings.find({ fmClockLastSweepAt: { $ne: null } }).select('fmClockLastSweepAt').lean();
+  let latest = 0;
+  for (const row of rows) {
+    const at = row?.fmClockLastSweepAt ? new Date(row.fmClockLastSweepAt).getTime() : 0;
+    if (at > latest) latest = at;
+  }
+  return latest ? new Date(latest) : null;
+}
+
+async function writeSweepHeartbeat(now: Date): Promise<void> {
+  await DealDeskSettings.updateMany({}, { $set: { fmClockLastSweepAt: now } });
+}
+
+async function pushOpenClockDeadlines(gapMs: number): Promise<void> {
+  if (gapMs <= 0) return;
+  const deals: any[] = await DealDeskDeal.find({
+    stage: { $in: [...OPEN_STAGES, 'follow_up'] },
+    'dead.at': null,
+    'fmClock.deadlineAt': { $ne: null },
+  }).select('_id fmClock.deadlineAt');
+  for (const deal of deals) {
+    if (!deal?.fmClock?.deadlineAt) continue;
+    await DealDeskDeal.updateOne(
+      { _id: deal._id },
+      { $set: { 'fmClock.deadlineAt': pushDeadlineByGap(deal.fmClock.deadlineAt, gapMs) } },
+    );
+  }
+}
+
+export async function evaluateDealClock(deal: any, now = new Date(), opts?: { skipReassign?: boolean }): Promise<any> {
   if (!fmResponseClockEnabled() || !deal) return deal;
   if (deal.financeManager?.id && !(await fmClockEligibility(deal.organizationId, String(deal.financeManager.id)))) {
     if (deal.fmClock) await DealDeskDeal.updateOne({ _id: deal._id }, { $unset: { fmClock: 1 } });
@@ -595,36 +682,124 @@ export async function evaluateDealClock(deal: any, now = new Date()): Promise<an
     await noteFmAction(deal, 'dealerscloud', now);
     return (await DealDeskDeal.findById(deal._id)) || deal;
   }
-  const view = publicFmClock(deal, now);
-  if (view?.overdue) await reassignOverdueDeal(deal, now);
+  const canMove = !opts?.skipReassign
+    && (await autoReassignEnabled(deal.organizationId))
+    && !clockReassignCooldownActive(deal, now)
+    && clockOverdueFromRealInactivity(deal, now);
+  if (canMove) await reassignOverdueDeal(deal, now);
   return (await DealDeskDeal.findById(deal._id)) || deal;
 }
 
 let sweeping = false;
 let lastSweepEndedAt = 0;
 
+export function resetFmClockSweepStateForTests(): void {
+  sweeping = false;
+  lastSweepEndedAt = 0;
+}
+
 export async function sweepFmClocks(now = new Date()): Promise<number> {
   if (!fmResponseClockEnabled()) return 0;
   if (sweeping || (lastSweepEndedAt > 0 && Date.now() - lastSweepEndedAt < 45_000)) return 0;
   sweeping = true;
+  let succeeded = false;
   try {
+    const lastSweepAt = await readSweepHeartbeat();
+    const gapMs = sweepGapMs(lastSweepAt, now);
+    const downtime = sweepGapIsDowntime(lastSweepAt, now);
+    if (downtime) await pushOpenClockDeadlines(gapMs);
     const deals = await DealDeskDeal.find({
       stage: { $in: [...OPEN_STAGES, 'follow_up'] },
       'dead.at': null,
       'financeManager.id': { $ne: null },
       'fmClock.jasonFlag': { $ne: true },
-    }).select('-stageHistory -creditApp -analysis.extraction -analysis.aiSummary').limit(200);
+    }).select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary').limit(200);
     let changed = 0;
     for (const deal of deals) {
       const before = String((deal as any).financeManager?.id || '');
-      const next = await evaluateDealClock(deal, now);
+      const next = await evaluateDealClock(deal, now, { skipReassign: downtime });
       if (String(next?.financeManager?.id || '') !== before || next?.fmClock?.jasonFlag) changed += 1;
     }
+    succeeded = true;
     return changed;
   } finally {
     sweeping = false;
     lastSweepEndedAt = Date.now();
+    if (succeeded) await writeSweepHeartbeat(now).catch((err) => console.error('[deal-desk] FM clock heartbeat write failed', err));
   }
+}
+
+export interface FmClockRestoreRow {
+  dealNumber: number;
+  currentFm: { id: string | null; name: string | null };
+  restoreToFm: { id: string | null; name: string | null };
+  kept?: boolean;
+}
+
+export async function restoreFmClockMoves(input: {
+  orgId: string;
+  since: Date;
+  dryRun: boolean;
+  keep: Array<number | string>;
+  actor?: { id: string; name: string } | null;
+}): Promise<FmClockRestoreRow[]> {
+  const keep = new Set(input.keep.map((n) => Number(n)).filter((n) => Number.isFinite(n)));
+  const events: any[] = await DealDeskEvent.find({
+    organizationId: new Types.ObjectId(input.orgId),
+    action: 'fm_clock_reassigned',
+    createdAt: { $gte: input.since },
+  }).sort({ createdAt: 1 }).lean();
+  const firstByDeal = new Map<string, any>();
+  for (const event of events) {
+    const id = String(event.dealId);
+    if (!firstByDeal.has(id)) firstByDeal.set(id, event);
+  }
+  const rows: FmClockRestoreRow[] = [];
+  for (const event of firstByDeal.values()) {
+    const deal: any = await DealDeskDeal.findById(event.dealId);
+    if (!deal) continue;
+    const restoreId = String(event?.meta?.from || '');
+    const user: any = restoreId ? await CrmUser.findById(restoreId).select('fullName').lean() : null;
+    const row: FmClockRestoreRow = {
+      dealNumber: Number(deal.dealNumber),
+      currentFm: {
+        id: deal.financeManager?.id ? String(deal.financeManager.id) : null,
+        name: deal.financeManager?.name || null,
+      },
+      restoreToFm: {
+        id: restoreId || null,
+        name: user?.fullName || null,
+      },
+    };
+    if (keep.has(Number(deal.dealNumber))) {
+      rows.push({ ...row, kept: true });
+      continue;
+    }
+    rows.push(row);
+    if (input.dryRun || !restoreId || !user) continue;
+    const stage = deal.stage;
+    const stageEnteredAt = deal.stageEnteredAt;
+    await DealDeskDeal.updateOne(
+      { _id: deal._id },
+      {
+        $set: { financeManager: { id: user._id, name: user.fullName || 'Finance Manager' } },
+        $unset: { fmClock: 1 },
+      },
+    );
+    const restored: any = await DealDeskDeal.findById(deal._id);
+    if (restored) {
+      restored.stage = stage;
+      restored.stageEnteredAt = stageEnteredAt;
+      await startFmClock(restored);
+    }
+    const { logEvent } = await clockQueue();
+    await logEvent(deal, input.actor as any, 'fm_clock_restored', {
+      from: row.currentFm.id,
+      to: restoreId,
+      since: input.since.toISOString(),
+    });
+  }
+  return rows;
 }
 
 export async function assertFmMayTakeDeal(deal: any, fmId: string, now = new Date()): Promise<void> {

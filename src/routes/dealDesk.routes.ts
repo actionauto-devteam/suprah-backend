@@ -68,6 +68,7 @@ router.post('/deals/:id/fm-clock/test-expire', c.testExpireFmClockHandler);
 router.get('/fm-clock/scoreboard', c.fmClockScoreboardHandler);
 router.post('/fm-clock/test-deal', c.createFmClockTestDealHandler);
 router.delete('/fm-clock/test-deal/:id', c.deleteFmClockTestDealHandler);
+router.post('/fm-clock/restore', c.restoreFmClockHandler);
 router.get('/deals/:id/auto-advance', c.getAutoAdvance);
 router.post('/deals/:id/auto-advance/pause', c.pauseAutoAdvance);
 router.post('/deals/:id/auto-advance/resume', c.resumeAutoAdvance);
