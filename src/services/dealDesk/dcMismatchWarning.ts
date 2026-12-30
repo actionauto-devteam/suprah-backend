@@ -90,6 +90,14 @@ export function dealCustomerName(deal: { customer?: { firstName?: unknown; lastN
   return `${first} ${last}`;
 }
 
+/** DC deal # from the signed field, the stored DealersCloud ref, or the handoff id. */
+export function dcDealNumberOf(deal: any): string | null {
+  const direct = text(dcDealIdOf(deal));
+  if (direct) return direct;
+  const handoff = text(deal?.dcHandoff?.dcDealId);
+  return handoff || null;
+}
+
 function rowCustomerNames(row: DcMismatchRow): string[] {
   return [row.customerName, row.buyerName, row.coBuyerName].map(normName).filter(Boolean);
 }
@@ -345,7 +353,7 @@ export function matchDcMismatchWarning(deal: any, rows: DcMismatchRow[], sibling
     return toWarning(deal, hit, matchedBy);
   };
 
-  const dcId = text(dcDealIdOf(deal)).replace(/^0+/, '');
+  const dcId = text(dcDealNumberOf(deal)).replace(/^0+/, '');
   if (dcId) {
     const hit = pick(candidates.filter((row) => text(row.dealId).replace(/^0+/, '') === dcId));
     const warning = consider(hit, 'dcDealNumber');
@@ -493,10 +501,83 @@ export async function attachDcMismatchWarnings(organizationId: unknown, deals: a
   }
 }
 
+async function rowsForDeal(deal: any, rows: DcMismatchRow[]): Promise<DcMismatchRow[]> {
+  const dcId = text(dcDealNumberOf(deal));
+  if (!dcId) return rows;
+  if (rows.some((row) => text(row.dealId) === dcId)) return rows;
+  try {
+    const { cachedDcDeal, fetchDcDealReadOnly } = await import('./dcDealLookup');
+    const cached = cachedDcDeal(dcId);
+    const fetched = cached !== undefined ? cached : await fetchDcDealReadOnly(dcId);
+    return fetched ? [...rows, fetched] : rows;
+  } catch (err) {
+    console.error('[deal-desk] read-only DealersCloud deal lookup failed', err);
+    return rows;
+  }
+}
+
 export async function attachDcMismatchWarning(deal: any): Promise<any> {
   if (!deal) return deal;
   await attachDcMismatchWarnings(deal.organizationId, [deal]);
+  if (!dcMismatchWarnEnabled() || !dealQualifiesForDcMismatch(deal)) return deal;
+  const orgRows = await loadDcMismatchRows(deal.organizationId);
+  const rows = await rowsForDeal(deal, orgRows);
+  if (rows.length !== orgRows.length) {
+    const siblings = await loadSiblingDeals(deal.organizationId);
+    deal.dcMismatchWarning = matchDcMismatchWarning(deal, rows, siblings);
+  }
   return deal;
+}
+
+function publicDcRow(row: DcMismatchRow | null | undefined) {
+  if (!row) return null;
+  return {
+    dcDealNumber: text(row.dealId) || null,
+    stockNumber: text(row.stockNumber) || null,
+    vinPresent: !!text(row.vin),
+    dealType: text(row.effectiveTypeOfDeal || row.dealTypeText || row.typeOfDeal) || null,
+    lender: text(row.lienHolderName) || text(row.bankName) || null,
+    status: dcStatusOf(row) || null,
+    buyerNamePresent: !!text(row.buyerName) || !!text(row.customerName),
+    contractedOrFunded: isDcContractedOrFunded(row),
+  };
+}
+
+/** Admin diagnostic. Omits buyer names and other customer PII. */
+export async function debugDcMatch(deal: any): Promise<Record<string, unknown>> {
+  const dcId = dcDealNumberOf(deal);
+  const synced = await loadDcMismatchRows(deal.organizationId);
+  const syncedHit = dcId ? synced.find((row) => text(row.dealId) === String(dcId)) || null : null;
+  let fetched: DcMismatchRow | null = null;
+  let fetchError: string | null = null;
+  if (dcId && !syncedHit) {
+    try {
+      const { fetchDcDealReadOnly } = await import('./dcDealLookup');
+      fetched = await fetchDcDealReadOnly(String(dcId));
+    } catch (err) {
+      fetchError = err instanceof Error ? err.message : 'lookup failed';
+    }
+  }
+  const rows = fetched ? [...synced, fetched] : synced;
+  const siblings = await loadSiblingDeals(deal.organizationId);
+  const warning = dcMismatchWarnEnabled() ? matchDcMismatchWarning(deal, rows, siblings) : null;
+  return {
+    flag: process.env.DEAL_DESK_DC_MISMATCH_WARN ?? null,
+    flagOn: dcMismatchWarnEnabled(),
+    stage: deal?.stage || null,
+    qualifies: dealQualifiesForDcMismatch(deal),
+    deskStockNumber: text(deal?.vehicle?.stockNumber) || null,
+    deskDealType: isCashDeal(deal) ? 'cash' : 'finance',
+    dcDealNumber: dcId,
+    dcDealNumberSource: text(deal?.dcDealNumber) ? 'dcDealNumber' : text(deal?.externalRefs?.dealersCloud?.dealId) ? 'externalRefs' : text(deal?.dcHandoff?.dcDealId) ? 'dcHandoff' : null,
+    syncedRowCount: synced.length,
+    syncedRow: publicDcRow(syncedHit),
+    fetchedRow: publicDcRow(fetched),
+    fetchError,
+    pathsTried: ['dcDealNumber', 'customerVin', 'customerName', 'customerDeal', 'vin', 'stock'],
+    matchedBy: warning?.matchedBy || null,
+    warning: warning ? { message: warning.message, differentCar: warning.differentCar, canReleaseHeldCar: warning.canReleaseHeldCar } : null,
+  };
 }
 
 /**
