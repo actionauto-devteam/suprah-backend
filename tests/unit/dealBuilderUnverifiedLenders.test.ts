@@ -47,24 +47,26 @@ function partner(key: string) {
 }
 
 describe('unverified lender ranking', () => {
-  test('the default seed is Ridgeline', () => {
+  test('the default seed keeps Ridgeline, Alpine, and OE Federal', () => {
     const prev = process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
     delete process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
     try {
       expect(unverifiedLenderRankingEnabled()).toBe(true);
-      expect(unverifiedLenders.some((row) => row.partnerKey === 'ridgeline-fcu')).toBe(true);
+      expect(unverifiedLenders.map((row) => row.partnerKey)).toEqual(['ridgeline-fcu', 'alpine-fcu', 'oe-fcu']);
     } finally {
       if (prev === undefined) delete process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
       else process.env.DEAL_BUILDER_UNVERIFIED_LENDERS = prev;
     }
   });
 
-  test('Ridgeline ranks below eligible MACU, UCCU, and AFCU and carries the unverified label', () => {
+  test('Ridgeline, Alpine, and OE Federal rank below eligible MACU, UCCU, and AFCU and carry the unverified label', () => {
     const prev = process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
     delete process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
     try {
       const lenders = [
         partner('ridgeline-fcu'),
+        partner('alpine-fcu'),
+        partner('oe-fcu'),
         partner('uccu'),
         partner('mountain-america-cu'),
         partner('america-first-cu'),
@@ -74,14 +76,17 @@ describe('unverified lender ranking', () => {
       expect(qualifying[0]?.partnerKey).not.toBe('ridgeline-fcu');
       const names = qualifying.map((match) => match.partnerKey);
       const core = ['uccu', 'mountain-america-cu', 'america-first-cu'];
+      const unverified = ['ridgeline-fcu', 'alpine-fcu', 'oe-fcu'];
       const lastCore = Math.max(...core.map((key) => names.indexOf(key)).filter((index) => index >= 0));
-      const ridgelineAt = names.indexOf('ridgeline-fcu');
+      const firstUnverified = Math.min(...unverified.map((key) => names.indexOf(key)).filter((index) => index >= 0));
       expect(lastCore).toBeGreaterThanOrEqual(0);
-      if (ridgelineAt >= 0) expect(ridgelineAt).toBeGreaterThan(lastCore);
-      const ridgeline = result.lenderMatches.find((row) => row.partnerKey === 'ridgeline-fcu');
-      expect(ridgeline?.fit).not.toBe('fail');
-      expect(ridgeline?.ratesUnverified).toBe(true);
-      expect(ridgeline?.reasons).toContain(RATES_UNVERIFIED_LABEL);
+      expect(firstUnverified).toBeGreaterThan(lastCore);
+      for (const key of unverified) {
+        const match = result.lenderMatches.find((row) => row.partnerKey === key);
+        if (!match || match.fit === 'fail') continue;
+        expect(match.ratesUnverified).toBe(true);
+        expect(match.reasons).toContain(RATES_UNVERIFIED_LABEL);
+      }
       expect(RATES_UNVERIFIED_LABEL).toBe("Unverified: hasn't matched recent funded deals");
       for (const key of core) {
         const match = result.lenderMatches.find((row) => row.partnerKey === key);
@@ -124,13 +129,14 @@ describe('data-driven lender hit rate', () => {
     expect(lendersBelowHitRate(rates)).toEqual(['ridgeline']);
   });
 
-  test('a data-demoted lender ranks behind a verified lender and stays selectable', () => {
-    setDataDemotedLenders(['alpine']);
-    const lenders = [partner('alpine-fcu'), partner('uccu')];
+  test('a data-demoted lender ranks behind a core credit union and stays selectable', () => {
+    const canyon = partner('canyon-view-cu');
+    setDataDemotedLenders([canyon.name, 'canyon-view-cu']);
+    const lenders = [canyon, partner('uccu')];
     const result = analyzeDeal(deal() as any, lenders as any, { now, rankingV2: true, lenderRules: false });
     const qualifying = result.lenderMatches.filter((match) => match.fit !== 'fail').map((match) => match.partnerKey);
-    expect(qualifying.indexOf('alpine-fcu')).toBeGreaterThan(qualifying.indexOf('uccu'));
-    expect(result.lenderMatches.find((row) => row.partnerKey === 'alpine-fcu')?.ratesUnverified).toBe(true);
+    expect(qualifying.indexOf('canyon-view-cu')).toBeGreaterThan(qualifying.indexOf('uccu'));
+    expect(result.lenderMatches.find((row) => row.partnerKey === 'canyon-view-cu')?.ratesUnverified).toBe(true);
   });
 });
 

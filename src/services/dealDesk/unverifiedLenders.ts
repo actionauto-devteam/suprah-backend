@@ -1,8 +1,9 @@
 /**
  * Rank lenders that have not matched recent funded deals below lenders that have.
  *
- * DEAL_BUILDER_UNVERIFIED_LENDERS defaults to "Ridgeline". A comma list names
- * the seeded lenders. false, 0, off, or no turns the demotion off.
+ * DEAL_BUILDER_UNVERIFIED_LENDERS defaults to "Ridgeline,Alpine,OE Federal",
+ * the lenders the Dec 24 ranking already demoted. A comma list names the
+ * seeded lenders. false, 0, off, or no turns the demotion off.
  *
  * The lenders stay on the matrix and can still be chosen. They are labeled
  * "Unverified: hasn't matched recent funded deals" and are not the default
@@ -10,7 +11,8 @@
  *
  * A lender is also demoted when DealersCloud funded or contracted outcomes,
  * compared with Deal Builder predictions, show a hit rate below the floor
- * after enough samples. Ridgeline is the seeded case even before that data loads.
+ * after enough samples. Ridgeline, Alpine, and OE Federal stay seeded even
+ * before that data loads. OE Federal's Utah-residency rule is separate and unchanged.
  */
 import { envEnabled } from '../../utils/envFlag';
 
@@ -33,7 +35,10 @@ export const KNOWN_UNVERIFIED_LENDERS: UnverifiedLenderConfig[] = [
   { partnerKey: 'oe-fcu', names: ['oe federal', 'oe fcu', 'operating engineers'] },
 ];
 
-/** @deprecated Use seededUnverifiedLenders(). Kept so older imports still see the known list. */
+/** Default seed. Same lenders the Dec 24 unverified-lender ranking demoted. */
+export const DEFAULT_UNVERIFIED_LENDERS = 'Ridgeline,Alpine,OE Federal';
+
+/** Lenders demoted when the flag is unset. */
 export const unverifiedLenders: UnverifiedLenderConfig[] = KNOWN_UNVERIFIED_LENDERS;
 
 const OFF = new Set(['0', 'false', 'off', 'no']);
@@ -51,12 +56,12 @@ export function unverifiedLenderRankingEnabled(): boolean {
   return !OFF.has(String(raw).trim().toLowerCase());
 }
 
-/** Seeded lender names. Unset or blank means Ridgeline. */
+/** Seeded lender names. Unset or blank means Ridgeline, Alpine, and OE Federal. */
 export function unverifiedLenderSeedNames(env: NodeJS.ProcessEnv = process.env): string[] {
   if (!unverifiedLenderRankingEnabled()) return [];
   const raw = env.DEAL_BUILDER_UNVERIFIED_LENDERS;
   if (raw == null || String(raw).trim() === '' || ['1', 'true', 'on', 'yes'].includes(String(raw).trim().toLowerCase())) {
-    return ['ridgeline'];
+    return DEFAULT_UNVERIFIED_LENDERS.split(',').map((part) => norm(part));
   }
   return String(raw)
     .split(',')
@@ -129,26 +134,29 @@ export function stampUnverifiedLender<T extends { partnerKey?: string | null; na
 }
 
 /**
- * Keep verified qualifying lenders in their current order, then the unverified
- * ones. A lender can still be chosen. It is not left as the top pick while a
- * verified lender qualifies.
+ * Keep the existing order, then move qualifying unverified lenders to sit
+ * after the last qualifying core Utah credit union. Same placement as the
+ * Dec 24 ranking, so Alpine and OE Federal stay demoted the way they were.
  */
 export function rankUnverifiedLendersBelowCore<T extends { fit?: string; partnerKey?: string | null; name?: string | null }>(
   matches: T[],
 ): T[] {
   if (!unverifiedLenderRankingEnabled() || !matches.length) return matches;
-  const verifiedQualifies = matches.some((match) => match.fit !== 'fail' && !isUnverifiedLender(match));
-  if (!verifiedQualifies) return matches;
-  const verified: T[] = [];
+  const qualifyingCore = matches.some((match) => match.fit !== 'fail' && isCoreUtahCu(match));
+  if (!qualifyingCore) return matches;
+  const held: T[] = [];
   const deferred: T[] = [];
   for (const match of matches) {
     if (match.fit !== 'fail' && isUnverifiedLender(match)) deferred.push(match);
-    else verified.push(match);
+    else held.push(match);
   }
   if (!deferred.length) return matches;
-  const failAt = verified.findIndex((match) => match.fit === 'fail');
-  if (failAt < 0) return [...verified, ...deferred];
-  return [...verified.slice(0, failAt), ...deferred, ...verified.slice(failAt)];
+  let lastCore = -1;
+  held.forEach((match, index) => {
+    if (match.fit !== 'fail' && isCoreUtahCu(match)) lastCore = index;
+  });
+  if (lastCore < 0) return matches;
+  return [...held.slice(0, lastCore + 1), ...deferred, ...held.slice(lastCore + 1)];
 }
 
 export function applyUnverifiedLenderRanking<T extends { fit?: string; partnerKey?: string | null; name?: string | null; reasons?: string[]; notes?: string[] }>(
