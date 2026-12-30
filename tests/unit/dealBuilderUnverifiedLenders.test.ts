@@ -133,7 +133,12 @@ describe('stored analysis read path', () => {
     };
     const summary = toDealSummary(stored);
     expect(summary.bestLender?.name).not.toMatch(/Ridgeline/);
-    const detail = toDealDetail(stored);
+    const detail = toDealDetail({
+      ...stored,
+      analysis: { aiSummary: 'Travis is buying the car. Best fit: Ridgeline Federal Credit Union at ~4.99% for 72 mo ($423/mo). Needs attention: none.' },
+    });
+    expect(detail.analysis?.aiSummary).toMatch(/Best fit:/);
+    expect(detail.analysis?.aiSummary).not.toMatch(/Ridgeline/);
     expect(detail.lenderMatches[0].name).not.toMatch(/Ridgeline/);
     const ridgeline = detail.lenderMatches.find((match: { name: string }) => /Ridgeline/.test(match.name));
     expect(ridgeline?.ratesUnverified).toBe(true);

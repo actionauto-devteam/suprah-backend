@@ -60,6 +60,24 @@ describe('DealersCloud mismatch warning', () => {
     expect(warning).toBeNull();
   });
 
+  it('matches a Last, First buyer name on a Structured deal even when the contract date is old', () => {
+    const warning = matchDcMismatchWarning(
+      deal421({ stage: 'structured', createdAt: new Date('2026-08-01T00:00:00Z') }),
+      [dc({
+        dealId: '900421',
+        stockNumber: 'M23410',
+        vehicleModel: 'CX-30',
+        lienHolderName: 'UCCU',
+        customerName: null,
+        buyerName: 'Chipponeri, Andrew',
+        dealDate: new Date('2026-12-20T00:00:00Z'),
+      })],
+    );
+    expect(warning?.matchedBy).toBe('customerName');
+    expect(warning?.message).toContain('M23410');
+    expect(warning?.canReleaseHeldCar).toBe(false);
+  });
+
   it('matches a #343-shaped row once the closed-deal sync has stored the buyer name', () => {
     const warning = matchDcMismatchWarning(
       deal343({ dcDealNumber: null, timestamps: { signedAt: new Date('2026-12-20T00:00:00Z') } }),

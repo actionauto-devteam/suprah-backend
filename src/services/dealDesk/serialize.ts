@@ -20,6 +20,17 @@ import { applyUnverifiedLenderRanking } from './unverifiedLenders';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
+/** Stored F&I summaries keep the pre-rank best fit. Rewrite that sentence from the re-ranked list. */
+export function summaryWithRankedBestFit(summary: unknown, matches: Array<{ fit?: string; name?: string; rate?: number; term?: number; payment?: number; ratesUnverified?: boolean }>): string | null {
+  const text = typeof summary === 'string' ? summary : '';
+  if (!text) return text || null;
+  const best = (matches || []).filter((match) => match.fit !== 'fail' && match.ratesUnverified !== true).slice(0, 2);
+  if (!best.length || !/Best fit:/i.test(text)) return text;
+  const money = (value?: number) => (value != null ? `$${Math.round(value).toLocaleString()}` : '—');
+  const sentence = `Best fit: ${best.map((lender) => `${lender.name} at ~${lender.rate}% for ${lender.term} mo (${money(lender.payment)}/mo)`).join('; ')}.`;
+  return text.replace(/Best fit:\s*[\s\S]*?(?=(?:\sNeeds attention:)|$)/i, sentence);
+}
+
 export function personDTO(p: any) {
   if (!p || (!p.id && !p.name)) return null;
   return { id: idOf(p.id), name: p.name || '' };
@@ -406,7 +417,12 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
       hasExtraction: !!doc.extracted,
     })),
     analysis: plain.analysis
-      ? { ...plain.analysis, extraction: undefined, hasExtraction: !!plain.analysis.extraction }
+      ? {
+          ...plain.analysis,
+          extraction: undefined,
+          hasExtraction: !!plain.analysis.extraction,
+          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyUnverifiedLenderRanking(plain.lenderMatches || [])),
+        }
       : null,
     lenderMatches: applyUnverifiedLenderRanking(plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
     doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
