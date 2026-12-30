@@ -73,8 +73,8 @@ function soldAtMs(deal: { stage?: string; timestamps?: { fundedAt?: Date | strin
 }
 
 /** Funded beats signed. Otherwise the earliest sold timestamp, then the lowest deal number. */
-export function pickCanonicalSoldDeal<T extends { _id?: unknown; stage?: string; dealNumber?: number; dead?: { at?: unknown } | null }>(deals: T[]): T | null {
-  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at);
+export function pickCanonicalSoldDeal<T extends { _id?: unknown; stage?: string; dealNumber?: number; dead?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null }>(deals: T[]): T | null {
+  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at && !(deal as any).heldCarReleased?.at);
   if (!live.length) return null;
   return [...live].sort((a, b) => {
     const funded = (a.stage === 'funded' ? 0 : 1) - (b.stage === 'funded' ? 0 : 1);
@@ -459,13 +459,14 @@ async function findCanonicalSoldDeal(organizationId: unknown, keys: { stock: str
     organizationId,
     stage: { $in: [...SOLD_STAGES] },
     'dead.at': null,
+    'heldCarReleased.at': null,
     ...(excludeDealId ? { _id: { $ne: excludeDealId } } : {}),
     $or: [
       ...(keys.stock ? [{ 'vehicle.stockKey': keys.stock }, { 'vehicle.stockNumber': new RegExp(`^${keys.stock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }] : []),
       ...(keys.vin ? [{ 'vehicle.vin': keys.vin }] : []),
     ],
   })
-    .select('_id dealNumber stage vehicle timestamps stageEnteredAt dead createdAt updatedAt')
+    .select('_id dealNumber stage vehicle timestamps stageEnteredAt dead createdAt updatedAt heldCarReleased')
     .lean();
   return pickCanonicalSoldDeal(rows as any[]);
 }
@@ -524,7 +525,7 @@ export async function flagDealVehicleSold(deal: any, flag: Omit<VehicleSoldFlag,
 
 export async function propagateSoldFromDeal(soldDeal: any) {
   if (!vehicleSoldGuardEnabled()) return 0;
-  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at) return 0;
+  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at || soldDeal?.heldCarReleased?.at) return 0;
   const keys = keysOf(soldDeal);
   if (!keys.stock && !keys.vin) return 0;
   const canonical = (await findCanonicalSoldDeal(soldDeal.organizationId, keys)) || soldDeal;
@@ -559,8 +560,8 @@ export async function resolveVehicleSold(deal: any, actor?: Actor | null) {
 const UNRESOLVED_SOLD = [{ 'vehicleSold.resolvedAt': null }, { 'vehicleSold.resolvedAt': { $exists: false } }];
 
 /** A deal only makes its unit "sold" for other deals while it is Signed or Funded and not Dead. */
-export function dealCountsAsSold(deal: { stage?: string; dead?: { at?: unknown } | null } | null | undefined): boolean {
-  if (!deal || deal.dead?.at) return false;
+export function dealCountsAsSold(deal: { stage?: string; dead?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null } | null | undefined): boolean {
+  if (!deal || deal.dead?.at || deal.heldCarReleased?.at) return false;
   return SOLD_STAGES.includes(String(deal.stage || '') as (typeof SOLD_STAGES)[number]);
 }
 
@@ -617,7 +618,7 @@ export async function refreshStaleVehicleSold(deal: any): Promise<any> {
   const vehicleChanged = !!(flagKeys.stock || flagKeys.vin) && !!(keys.stock || keys.vin) && !sameKeys(keys, flagKeys);
 
   if (!vehicleChanged && flag.soldOnDealId) {
-    const soldOn: any = await DealDeskDeal.findById(flag.soldOnDealId).select('stage dead vehicle').lean();
+    const soldOn: any = await DealDeskDeal.findById(flag.soldOnDealId).select('stage dead vehicle heldCarReleased').lean();
     // Still Signed/Funded on the same unit: the flag stands.
     if (soldOn && dealCountsAsSold(soldOn) && sameKeys(keys, keysOf(soldOn))) return deal;
     // Sold-on deal deleted: fall through and look for any other sold deal.
@@ -762,9 +763,10 @@ async function runVehicleSoldSweep(organizationId?: unknown) {
     ...orgFilter,
     stage: { $in: [...SOLD_STAGES] },
     'dead.at': null,
+    'heldCarReleased.at': null,
     $or: [{ 'vehicle.stockNumber': { $type: 'string', $gt: '' } }, { 'vehicle.vin': { $type: 'string', $gt: '' } }],
   })
-    .select('_id organizationId dealNumber stage vehicle dead')
+    .select('_id organizationId dealNumber stage vehicle dead heldCarReleased')
     .limit(2000)
     .lean();
 
