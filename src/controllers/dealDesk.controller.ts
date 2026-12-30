@@ -91,6 +91,8 @@ import { submitProblems } from '../services/dealDesk/submit';
 import { submitMissing } from '../services/dealDesk/completeness';
 import { nudgeOwnerMissingInfo } from '../services/dealDesk/completenessNudge';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
+import { refreshLenderHitRates } from '../services/dealDesk/lenderHitRate';
+import { applyUnverifiedLenderRanking } from '../services/dealDesk/unverifiedLenders';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
 import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes, previewBuilderRun } from '../services/dealDesk/pipeline';
@@ -1940,7 +1942,8 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     blocked = applied.doesntQualify;
     warnings = applied.warnings;
   }
-  const ordered = await orderMatchesByTrackRecord(actor.orgId, kept, ltv);
+  await refreshLenderHitRates(actor.orgId);
+  const ordered = applyUnverifiedLenderRanking(await orderMatchesByTrackRecord(actor.orgId, kept, ltv));
   const orderedBlocked = await orderMatchesByTrackRecord(actor.orgId, blocked, ltv, false);
   const fits = ordered.filter((m) => m.fit !== 'fail');
   const topReasons = fits.length

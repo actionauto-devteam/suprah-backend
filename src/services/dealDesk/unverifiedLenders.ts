@@ -1,41 +1,83 @@
 /**
- * Rank Ridgeline, Alpine, and OE Federal below the core Utah credit unions
- * until their rate sheets and eligibility rules are verified.
+ * Rank lenders that have not matched recent funded deals below lenders that have.
  *
- * The lenders stay on the matrix. Each match is labeled "Rates unverified".
- * DEAL_BUILDER_UNVERIFIED_LENDERS turns the demotion off when set to false, 0, off, or no.
+ * DEAL_BUILDER_UNVERIFIED_LENDERS defaults to "Ridgeline". A comma list names
+ * the seeded lenders. false, 0, off, or no turns the demotion off.
  *
- * Evidence: finance predictions were 0 for 19 (Ridgeline 0/11, Alpine 0/5,
- * OE Federal 0/3). Dec 23 financed DealersCloud deals went to Cyprus, UCCU,
- * MACU, America First, and Wells Fargo.
+ * The lenders stay on the matrix and can still be chosen. They are labeled
+ * "Unverified: hasn't matched recent funded deals" and are not the default
+ * top pick while another qualifying lender remains.
+ *
+ * A lender is also demoted when DealersCloud funded or contracted outcomes,
+ * compared with Deal Builder predictions, show a hit rate below the floor
+ * after enough samples. Ridgeline is the seeded case even before that data loads.
  */
 import { envEnabled } from '../../utils/envFlag';
 
-export const RATES_UNVERIFIED_LABEL = 'Rates unverified';
+export const RATES_UNVERIFIED_LABEL = "Unverified: hasn't matched recent funded deals";
 
 export const CORE_UTAH_CU_KEYS = ['uccu', 'mountain-america-cu', 'america-first-cu', 'cyprus-cu'] as const;
+
+export const HIT_RATE_MIN_SAMPLES = 5;
+export const HIT_RATE_FLOOR = 0.25;
 
 export interface UnverifiedLenderConfig {
   partnerKey: string;
   names: string[];
 }
 
-/** Override by editing this list. An empty list ranks every lender as verified. */
-export const unverifiedLenders: UnverifiedLenderConfig[] = [
+/** Known aliases. The env list picks which of these are seeded. */
+export const KNOWN_UNVERIFIED_LENDERS: UnverifiedLenderConfig[] = [
   { partnerKey: 'ridgeline-fcu', names: ['ridgeline'] },
   { partnerKey: 'alpine-fcu', names: ['alpine'] },
   { partnerKey: 'oe-fcu', names: ['oe federal', 'oe fcu', 'operating engineers'] },
 ];
 
-export function unverifiedLenderRankingEnabled(): boolean {
-  return envEnabled('DEAL_BUILDER_UNVERIFIED_LENDERS');
-}
+/** @deprecated Use seededUnverifiedLenders(). Kept so older imports still see the known list. */
+export const unverifiedLenders: UnverifiedLenderConfig[] = KNOWN_UNVERIFIED_LENDERS;
+
+const OFF = new Set(['0', 'false', 'off', 'no']);
 
 function norm(value: unknown): string {
   return String(value || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
+}
+
+export function unverifiedLenderRankingEnabled(): boolean {
+  const raw = process.env.DEAL_BUILDER_UNVERIFIED_LENDERS;
+  if (raw == null || String(raw).trim() === '') return true;
+  return !OFF.has(String(raw).trim().toLowerCase());
+}
+
+/** Seeded lender names. Unset or blank means Ridgeline. */
+export function unverifiedLenderSeedNames(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (!unverifiedLenderRankingEnabled()) return [];
+  const raw = env.DEAL_BUILDER_UNVERIFIED_LENDERS;
+  if (raw == null || String(raw).trim() === '' || ['1', 'true', 'on', 'yes'].includes(String(raw).trim().toLowerCase())) {
+    return ['ridgeline'];
+  }
+  return String(raw)
+    .split(',')
+    .map((part) => norm(part))
+    .filter(Boolean);
+}
+
+export function seededUnverifiedLenders(): UnverifiedLenderConfig[] {
+  const seeds = unverifiedLenderSeedNames();
+  if (!seeds.length) return [];
+  return KNOWN_UNVERIFIED_LENDERS.filter((row) => seeds.some((seed) => row.names.some((alias) => alias === seed || alias.includes(seed) || seed.includes(alias))));
+}
+
+let dataDemotedKeys = new Set<string>();
+
+export function setDataDemotedLenders(keys: Iterable<string>): void {
+  dataDemotedKeys = new Set([...keys].map((key) => norm(key)).filter(Boolean));
+}
+
+export function dataDemotedLenderKeys(): string[] {
+  return [...dataDemotedKeys];
 }
 
 export function isCoreUtahCu(match: { partnerKey?: string | null; name?: string | null } | null | undefined): boolean {
@@ -50,12 +92,25 @@ export function isCoreUtahCu(match: { partnerKey?: string | null; name?: string 
   return false;
 }
 
+function matchesSeed(match: { partnerKey?: string | null; name?: string | null }, seeds: string[]): boolean {
+  const key = String(match.partnerKey || '').trim().toLowerCase();
+  const name = norm(match.name);
+  return seeds.some((seed) => {
+    if (key && (key === seed || key.includes(seed.replace(/\s+/g, '-')))) return true;
+    if (name && (name === seed || name.includes(seed))) return true;
+    const known = KNOWN_UNVERIFIED_LENDERS.find((row) => row.partnerKey === key || row.names.some((alias) => name.includes(alias)));
+    return !!known && known.names.some((alias) => alias === seed || alias.includes(seed) || seed.includes(alias));
+  });
+}
+
 export function isUnverifiedLender(match: { partnerKey?: string | null; name?: string | null } | null | undefined): boolean {
-  const key = String(match?.partnerKey || '').trim().toLowerCase();
-  if (unverifiedLenders.some((row) => row.partnerKey === key)) return true;
-  const name = norm(match?.name);
-  if (!name) return false;
-  return unverifiedLenders.some((row) => row.names.some((alias) => name === alias || name.includes(alias)));
+  if (!match || !unverifiedLenderRankingEnabled()) return false;
+  if (matchesSeed(match, unverifiedLenderSeedNames())) return true;
+  const key = norm(match.partnerKey);
+  const name = norm(match.name);
+  if (key && dataDemotedKeys.has(key)) return true;
+  if (name && [...dataDemotedKeys].some((demoted) => name === demoted || name.includes(demoted) || demoted.includes(name))) return true;
+  return false;
 }
 
 export function stampUnverifiedLender<T extends { partnerKey?: string | null; name?: string | null; reasons?: string[]; notes?: string[]; ratesUnverified?: boolean; rateSheetLabel?: string }>(
@@ -67,35 +122,33 @@ export function stampUnverifiedLender<T extends { partnerKey?: string | null; na
   return {
     ...match,
     ratesUnverified: true,
-    rateSheetLabel: match.rateSheetLabel || RATES_UNVERIFIED_LABEL,
+    rateSheetLabel: RATES_UNVERIFIED_LABEL,
     reasons: reasons.includes(RATES_UNVERIFIED_LABEL) ? reasons : [...reasons, RATES_UNVERIFIED_LABEL],
     notes: notes.includes(RATES_UNVERIFIED_LABEL) ? notes : [...notes, RATES_UNVERIFIED_LABEL],
   };
 }
 
 /**
- * Keep the existing order, then move qualifying unverified lenders to sit
- * after the last qualifying core Utah credit union.
+ * Keep verified qualifying lenders in their current order, then the unverified
+ * ones. A lender can still be chosen. It is not left as the top pick while a
+ * verified lender qualifies.
  */
 export function rankUnverifiedLendersBelowCore<T extends { fit?: string; partnerKey?: string | null; name?: string | null }>(
   matches: T[],
 ): T[] {
   if (!unverifiedLenderRankingEnabled() || !matches.length) return matches;
-  const qualifyingCore = matches.some((match) => match.fit !== 'fail' && isCoreUtahCu(match));
-  if (!qualifyingCore) return matches;
-  const held: T[] = [];
+  const verifiedQualifies = matches.some((match) => match.fit !== 'fail' && !isUnverifiedLender(match));
+  if (!verifiedQualifies) return matches;
+  const verified: T[] = [];
   const deferred: T[] = [];
   for (const match of matches) {
     if (match.fit !== 'fail' && isUnverifiedLender(match)) deferred.push(match);
-    else held.push(match);
+    else verified.push(match);
   }
   if (!deferred.length) return matches;
-  let lastCore = -1;
-  held.forEach((match, index) => {
-    if (match.fit !== 'fail' && isCoreUtahCu(match)) lastCore = index;
-  });
-  if (lastCore < 0) return matches;
-  return [...held.slice(0, lastCore + 1), ...deferred, ...held.slice(lastCore + 1)];
+  const failAt = verified.findIndex((match) => match.fit === 'fail');
+  if (failAt < 0) return [...verified, ...deferred];
+  return [...verified.slice(0, failAt), ...deferred, ...verified.slice(failAt)];
 }
 
 export function applyUnverifiedLenderRanking<T extends { fit?: string; partnerKey?: string | null; name?: string | null; reasons?: string[]; notes?: string[] }>(
@@ -103,4 +156,9 @@ export function applyUnverifiedLenderRanking<T extends { fit?: string; partnerKe
 ): T[] {
   if (!unverifiedLenderRankingEnabled()) return matches;
   return rankUnverifiedLendersBelowCore(matches.map((match) => stampUnverifiedLender(match)));
+}
+
+/** Used by envEnabled callers that still import the old helper name. */
+export function unverifiedFlagUsesEnvEnabled(): boolean {
+  return envEnabled('DEAL_BUILDER_UNVERIFIED_LENDERS');
 }

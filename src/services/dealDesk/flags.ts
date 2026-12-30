@@ -23,7 +23,7 @@
  * DEAL_DESK_LEAD_SOLD_ON_SIGNED — mark the linked CRM lead Sold when a deal is Signed. On unless set to false.
  * DEAL_DESK_DC_CONTRACTED_ALERT — amber alert when the read-only DealersCloud closed-deals sync shows the deal Contracted or Funded.
  * DEAL_DESK_CASH_TRADE_CHECK — cash-deal trade confirm and cash-to-finance warnings.
- * DEAL_BUILDER_UNVERIFIED_LENDERS — rank Ridgeline, Alpine, and OE Federal below core Utah CUs.
+ * DEAL_BUILDER_UNVERIFIED_LENDERS — seeded unverified lenders. Defaults to Ridgeline. false turns the demotion off.
  * DEAL_BUILDER_AFCU_DTI_FALLBACK — suggest Cyprus when America First cuts a deal back for DTI.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
@@ -148,7 +148,7 @@ export function cashTradeCheckEnabled(): boolean {
   return envEnabled('DEAL_DESK_CASH_TRADE_CHECK');
 }
 
-/** Rank unverified lenders below core Utah credit unions. On unless set off. */
+/** Rank seeded or low-hit-rate lenders below verified ones. On unless set off. */
 export function unverifiedLenderRankingEnabled(): boolean {
   return envEnabled('DEAL_BUILDER_UNVERIFIED_LENDERS');
 }
