@@ -37,6 +37,14 @@ export interface SmsDeliveryRecord {
   toPhone?: string;
 }
 
+export interface EmailDeliveryRecord {
+  status: SmsDeliveryStatus;
+  lastSentAt?: Date;
+  sendCount: number;
+  lastError?: string;
+  toEmail?: string;
+}
+
 export interface IEmployeeDocumentAssignment extends Document {
   organizationId: mongoose.Types.ObjectId;
   dealershipId?: mongoose.Types.ObjectId;
@@ -58,6 +66,7 @@ export interface IEmployeeDocumentAssignment extends Document {
   publicTokenExpiresAt?: Date;
   openedAt?: Date;
   smsDelivery: SmsDeliveryRecord;
+  emailDelivery?: EmailDeliveryRecord;
   assignedBy: mongoose.Types.ObjectId;
   authorizedReviewerIds: mongoose.Types.ObjectId[];
   dueDate?: Date;
@@ -108,6 +117,13 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
       lastError: { type: String },
       providerMessageId: { type: String },
       toPhone: { type: String },
+    },
+    emailDelivery: {
+      status: { type: String, enum: SMS_DELIVERY_STATUSES, default: 'not_sent' },
+      lastSentAt: { type: Date },
+      sendCount: { type: Number, default: 0 },
+      lastError: { type: String },
+      toEmail: { type: String },
     },
     assignedBy: { type: Schema.Types.ObjectId, ref: 'CrmUser', required: true },
     authorizedReviewerIds: [{ type: Schema.Types.ObjectId, ref: 'CrmUser' }],
