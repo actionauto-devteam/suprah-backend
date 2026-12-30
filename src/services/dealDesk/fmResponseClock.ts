@@ -152,7 +152,7 @@ export function businessMinutesBetween(from: Date, to: Date, hours: FmClockHours
   return sign * minutes;
 }
 
-export function clockApplies(deal: { stage?: string; dead?: { at?: unknown } | null; financeManager?: { id?: unknown } | null }): boolean {
+export function clockApplies(deal: { stage?: string; dead?: { at?: unknown } | null; financeManager?: { id?: unknown; name?: string | null; email?: string | null } | null }): boolean {
   if (!fmResponseClockEnabled()) return false;
   if (deal?.dead?.at) return false;
   const stage = String(deal?.stage || '');
