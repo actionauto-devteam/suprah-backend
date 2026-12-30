@@ -387,6 +387,8 @@ export async function claimDeal(dealId: string, actor: Actor, opts: { isManager?
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
   if (!['ready_for_fi', 'offered'].includes(deal.stage)) throw new ApiError(409, 'This deal isn’t waiting for a Finance Manager any more.');
+  const { assertFmMayTakeDeal } = await import('./fmResponseClock');
+  await assertFmMayTakeDeal(deal, actor.id);
   if (deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id) return acceptOffer(dealId, actor);
   // Claiming fills an empty FM. An existing FM is left in place unless this claim replaces them through assignDeal.
   if (financeManagerAssigned(deal) && String(deal.financeManager?.id) !== actor.id && !opts.isManager) {

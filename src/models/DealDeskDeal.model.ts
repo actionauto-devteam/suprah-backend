@@ -547,6 +547,8 @@ export interface IDealDeskDeal extends Document {
   } | null;
   customerPick?: { vehicleId?: string; at?: Date } | null;
   lastActivityAt: Date;
+  /** Finance Manager response clock. Absent when the clock is off or the deal is closed. */
+  fmClock?: Record<string, unknown> | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -1178,6 +1180,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       default: undefined,
     },
     lastActivityAt: { type: Date, default: Date.now },
+    fmClock: { type: Schema.Types.Mixed, default: undefined },
   },
   { timestamps: true, collection: 'dealdesk_deals' },
 );

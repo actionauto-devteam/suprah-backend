@@ -26,6 +26,7 @@
  * DEAL_DESK_CASH_TRADE_CHECK — cash-deal trade confirm and cash-to-finance warnings.
  * DEAL_BUILDER_UNVERIFIED_LENDERS — seeded unverified lenders. Defaults to Ridgeline,Alpine,OE Federal. false turns the demotion off.
  * DEAL_BUILDER_AFCU_DTI_FALLBACK — suggest Cyprus when America First cuts a deal back for DTI.
+ * DEAL_DESK_FM_RESPONSE_CLOCK — FM first-action and step clock. On unless set false.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
