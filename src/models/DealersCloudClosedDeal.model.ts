@@ -32,6 +32,8 @@ export interface IDealersCloudClosedDeal extends Document {
   sellerName?: string | null;
   secondSellerName?: string | null;
   signerName?: string | null;
+  buyerName?: string | null;
+  coBuyerName?: string | null;
   sellerMatch?: IDealersCloudStaffMatch | null;
   secondSellerMatch?: IDealersCloudStaffMatch | null;
   signerMatch?: IDealersCloudStaffMatch | null;
@@ -117,6 +119,8 @@ const DealersCloudClosedDealSchema = new Schema<IDealersCloudClosedDeal>(
     sellerName: { type: String, default: null },
     secondSellerName: { type: String, default: null },
     signerName: { type: String, default: null },
+    buyerName: { type: String, default: null },
+    coBuyerName: { type: String, default: null },
     sellerMatch: { type: StaffMatchSchema, default: null },
     secondSellerMatch: { type: StaffMatchSchema, default: null },
     signerMatch: { type: StaffMatchSchema, default: null },

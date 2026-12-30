@@ -25,7 +25,7 @@ import { logEvent, postSystemMessage } from './queue';
 import { dealCountsAsSold, releaseSoldFlagsFromDeal } from './vehicleSoldGuard';
 import type { Actor } from './access';
 
-export const DC_MISMATCH_STAGES: readonly string[] = ['draft', ...ACTIVE_STAGES, 'signed'];
+export const DC_MISMATCH_STAGES: readonly string[] = ['draft', ...ACTIVE_STAGES, 'signed', 'funded'];
 
 export type DcMismatchMatchedBy = 'dcDealNumber' | 'customerVin' | 'customerName' | 'customerDeal' | 'vin' | 'stock';
 
@@ -38,6 +38,7 @@ export interface DcMismatchRow extends DcClosedDealRow {
   amountFinanced?: number | null;
   customerName?: string | null;
   buyerName?: string | null;
+  coBuyerName?: string | null;
 }
 
 export interface DcMismatchWarning {
@@ -89,8 +90,49 @@ export function dealCustomerName(deal: { customer?: { firstName?: unknown; lastN
   return `${first} ${last}`;
 }
 
-function rowCustomerName(row: DcMismatchRow): string {
-  return normName(row.customerName) || normName(row.buyerName);
+function rowCustomerNames(row: DcMismatchRow): string[] {
+  return [row.customerName, row.buyerName, row.coBuyerName].map(normName).filter(Boolean);
+}
+
+function dealCustomerNames(deal: any): string[] {
+  const names = [dealCustomerName(deal)];
+  const co = deal?.coBuyer;
+  if (co?.present !== false) {
+    const coName = dealCustomerName({ customer: co });
+    if (coName) names.push(coName);
+  }
+  return names.filter(Boolean);
+}
+
+function rowMatchesDealName(deal: any, row: DcMismatchRow): boolean {
+  const desk = new Set(dealCustomerNames(deal));
+  if (!desk.size) return false;
+  return rowCustomerNames(row).some((name) => desk.has(name));
+}
+
+const NAME_DATE_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
+
+function deskDealTime(deal: any): number {
+  return timeOf(deal?.timestamps?.signedAt) || timeOf(deal?.stageEnteredAt) || timeOf(deal?.createdAt) || timeOf(deal?.updatedAt);
+}
+
+function dateClose(deal: any, row: DcMismatchRow): boolean {
+  const desk = deskDealTime(deal);
+  const dc = timeOf(row.dealDate) || timeOf(row.dealDateText);
+  if (!desk || !dc) return true;
+  return Math.abs(desk - dc) <= NAME_DATE_WINDOW_MS;
+}
+
+function pickClosest(deal: any, rows: DcMismatchRow[]): DcMismatchRow | null {
+  if (!rows.length) return null;
+  const desk = deskDealTime(deal);
+  if (!desk) return pick(rows);
+  return [...rows].sort((a, b) => {
+    const da = Math.abs((timeOf(a.dealDate) || 0) - desk);
+    const db = Math.abs((timeOf(b.dealDate) || 0) - desk);
+    if (da !== db) return da - db;
+    return (Number(b.dealId) || 0) - (Number(a.dealId) || 0);
+  })[0];
 }
 
 export function dealQualifiesForDcMismatch(deal: { stage?: unknown; dead?: { at?: unknown } | null } | null | undefined): boolean {
@@ -288,26 +330,25 @@ export function matchDcMismatchWarning(deal: any, rows: DcMismatchRow[], sibling
     return toWarning(deal, hit, matchedBy);
   };
 
-  const dcId = text(dcDealIdOf(deal));
+  const dcId = text(dcDealIdOf(deal)).replace(/^0+/, '');
   if (dcId) {
-    const hit = pick(candidates.filter((row) => text(row.dealId) === dcId));
+    const hit = pick(candidates.filter((row) => text(row.dealId).replace(/^0+/, '') === dcId));
     const warning = consider(hit, 'dcDealNumber');
     if (warning) return warning;
     if (hit) return null;
   }
 
-  const name = dealCustomerName(deal);
   const dealVin = normalizeVin(deal?.vehicle?.vin);
-  if (name && dealVin) {
-    const hit = pick(candidates.filter((row) => rowCustomerName(row) === name && normalizeVin(row.vin) === dealVin));
+  if (dealCustomerNames(deal).length && dealVin) {
+    const hit = pick(candidates.filter((row) => rowMatchesDealName(deal, row) && normalizeVin(row.vin) === dealVin));
     const warning = consider(hit, 'customerVin');
     if (warning) return warning;
     if (hit) return null;
   }
 
-  if (name) {
-    const named = candidates.filter((row) => rowCustomerName(row) === name);
-    const hit = pick(named);
+  if (dealCustomerNames(deal).length) {
+    const named = candidates.filter((row) => rowMatchesDealName(deal, row) && dateClose(deal, row));
+    const hit = pickClosest(deal, named);
     const warning = consider(hit, 'customerName');
     if (warning) return warning;
     if (hit) return null;
@@ -338,7 +379,7 @@ function orgObjectId(organizationId: unknown): Types.ObjectId | null {
 }
 
 const ROW_FIELDS =
-  'dealId vin stockNumber make vehicleModel dealStatusText effectiveDealStatus dealTypeText typeOfDeal effectiveTypeOfDeal paymentModeText amountFinanced dealDate dealDateText lienHolderName bankName';
+  'dealId vin stockNumber make vehicleModel dealStatusText effectiveDealStatus dealTypeText typeOfDeal effectiveTypeOfDeal paymentModeText amountFinanced dealDate dealDateText lienHolderName bankName buyerName coBuyerName';
 
 export async function loadDcMismatchRows(organizationId: unknown): Promise<DcMismatchRow[]> {
   const orgId = orgObjectId(organizationId);
@@ -377,6 +418,24 @@ export function dcMismatchLookupNeeded(deal: any): boolean {
   return !!orgObjectId(deal.organizationId);
 }
 
+let buyerNameBackfill: Promise<void> | null = null;
+let buyerNameBackfillStarted = false;
+
+/** Next closed-deal sync stores buyer names on existing rows. Runs once per process. */
+export function backfillClosedDealBuyerNames(): void {
+  if (buyerNameBackfillStarted || buyerNameBackfill) return;
+  buyerNameBackfillStarted = true;
+  buyerNameBackfill = import('../../schedulers/dealersCloudClosedDealsSync.scheduler')
+    .then(({ runDealersCloudClosedDealsSyncTick }) => runDealersCloudClosedDealsSyncTick())
+    .then(() => undefined)
+    .catch((err) => {
+      console.error('[deal-desk] closed-deal buyer-name backfill failed', err);
+    })
+    .finally(() => {
+      buyerNameBackfill = null;
+    });
+}
+
 export async function attachDcMismatchWarnings(organizationId: unknown, deals: any[]): Promise<void> {
   if (!deals?.length) return;
   if (!dcMismatchWarnEnabled()) {
@@ -390,6 +449,7 @@ export async function attachDcMismatchWarnings(organizationId: unknown, deals: a
     const org = organizationId ?? qualifying[0]?.organizationId;
     rows = await loadDcMismatchRows(org);
     if (rows.length) siblings = await loadSiblingDeals(org);
+    if (rows.some((row) => isDcContractedOrFunded(row) && !text(row.buyerName))) backfillClosedDealBuyerNames();
   }
   for (const deal of deals) {
     if (!deal) continue;

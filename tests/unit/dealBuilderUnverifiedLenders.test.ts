@@ -115,6 +115,32 @@ describe('unverified lender ranking', () => {
   });
 });
 
+describe('stored analysis read path', () => {
+  test('a stored Ridgeline-first list is demoted and labeled when the deal is serialized', () => {
+    const { toDealDetail, toDealSummary } = require('../../src/services/dealDesk/serialize');
+    const stored = {
+      _id: 'd419',
+      dealNumber: 419,
+      stage: 'structured',
+      fourSquare: { purchaseType: 'finance' },
+      customer: { firstName: 'Travis', lastName: 'Dyson' },
+      lenderMatches: [
+        { name: 'Ridgeline Federal Credit Union', partnerKey: 'ridgeline-fcu', fit: 'good', rate: 4.99, term: 72, payment: 423 },
+        { name: 'America First Credit Union', partnerKey: 'america-first-cu', fit: 'good', rate: 6.5 },
+        { name: 'UCCU', partnerKey: 'uccu', fit: 'good', rate: 6.1 },
+        { name: 'Mountain America Credit Union', partnerKey: 'mountain-america-cu', fit: 'good', rate: 6.2 },
+      ],
+    };
+    const summary = toDealSummary(stored);
+    expect(summary.bestLender?.name).not.toMatch(/Ridgeline/);
+    const detail = toDealDetail(stored);
+    expect(detail.lenderMatches[0].name).not.toMatch(/Ridgeline/);
+    const ridgeline = detail.lenderMatches.find((match: { name: string }) => /Ridgeline/.test(match.name));
+    expect(ridgeline?.ratesUnverified).toBe(true);
+    expect(ridgeline?.reasons).toContain(RATES_UNVERIFIED_LABEL);
+  });
+});
+
 describe('data-driven lender hit rate', () => {
   afterEach(() => setDataDemotedLenders([]));
 

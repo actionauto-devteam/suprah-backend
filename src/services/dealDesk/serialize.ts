@@ -16,6 +16,7 @@ import { signedConfirmationDTO } from './signedConfirmation';
 import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
+import { applyUnverifiedLenderRanking } from './unverifiedLenders';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -171,7 +172,8 @@ function exposedFourSquare(fourSquare: any) {
 }
 
 export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean }) {
-  const best = (d.lenderMatches || []).find((m: any) => m.fit !== 'fail');
+  const rankedMatches = applyUnverifiedLenderRanking<any>(d.lenderMatches || []);
+  const best = rankedMatches.find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
   return {
@@ -406,7 +408,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     analysis: plain.analysis
       ? { ...plain.analysis, extraction: undefined, hasExtraction: !!plain.analysis.extraction }
       : null,
-    lenderMatches: (plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    lenderMatches: applyUnverifiedLenderRanking(plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
     doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
     selectedLender: plain.selectedLender
       ? {
