@@ -100,6 +100,7 @@ describe('DealersCloud mismatch warning', () => {
   it('reads the DealersCloud deal # from the handoff when the signed field is empty', () => {
     const { dcDealNumberOf } = require('../../src/services/dealDesk/dcMismatchWarning');
     expect(dcDealNumberOf({ dcHandoff: { dcDealId: '920079' } })).toBe('920079');
+    expect(dcDealNumberOf({ dcHandoff: { dcUrl: 'https://actionauto.autodealerscloud.com/sales/deal/edit/920079' } })).toBe('920079');
   });
 
   it('matches #343 by the DealersCloud deal # recorded when the deal was marked signed', () => {
