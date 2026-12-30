@@ -37,6 +37,8 @@ export interface IDealDeskSettings extends Document {
   fmClockGoLiveAt?: Date | null;
   /** Business minutes existing deals get from go-live before normal enforcement. Default 30. */
   fmClockExistingGraceMinutes?: number;
+  /** User ids the FM clock ignores. Defaults to Jason Berry when unset. */
+  fmClockIgnoredUserIds?: Types.ObjectId[];
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
   lenderRuleApproverRoles?: string[];
   /** Extra people who may approve lender rules, besides the roles above. */
@@ -87,6 +89,7 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     },
     fmClockGoLiveAt: { type: Date, default: null },
     fmClockExistingGraceMinutes: { type: Number, default: 15, min: 1, max: 240 },
+    fmClockIgnoredUserIds: { type: [Schema.Types.ObjectId], default: undefined },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },
     lenderRuleStaleDays: { type: Number, default: 90, min: 1, max: 3650 },

@@ -6,6 +6,8 @@ import {
   existingDealDeadline,
   isBusinessOpen,
   isExistingFmDeal,
+  fmEligibleForClock,
+  isJasonBerryAccount,
   isUneditedNineAmDefault,
   shouldExtendExistingDeadline,
   pickLightestOnDutyFm,
@@ -116,6 +118,27 @@ describe('FM response clock reassignment', () => {
   test('customer names starting with TEST space suppress the channel post', () => {
     expect(customerSuppressesChannel({ customer: { firstName: 'TEST', lastName: 'FM CLOCK' } })).toBe(true);
     expect(customerSuppressesChannel({ customer: { firstName: 'Travis', lastName: 'Dyson' } })).toBe(false);
+  });
+
+  test('Jason Berry and non-FM accounts are not clock FMs or reassignment targets', () => {
+    expect(isJasonBerryAccount({ name: 'Jason Berry' })).toBe(true);
+    expect(fmEligibleForClock({ id: 'jason', active: true, isFinanceManager: true, ignoredIds: ['jason'] })).toBe(false);
+    expect(fmEligibleForClock({ id: 'owner', active: true, isFinanceManager: false, ignoredIds: [] })).toBe(false);
+    expect(fmEligibleForClock({ id: 'fm1', active: true, isFinanceManager: true, ignoredIds: ['jason'] })).toBe(true);
+    expect(publicFmClock({
+      stage: 'working',
+      financeManager: { id: 'jason', name: 'Jason Berry' },
+      fmClock: { deadlineAt: new Date().toISOString(), hours },
+    })).toBeNull();
+    const pick = pickLightestOnDutyFm(
+      [
+        { id: 'jason', name: 'Jason Berry', available: true, openDealCount: 0 },
+        { id: 'fm1', name: 'Ann', available: true, openDealCount: 2 },
+      ].filter((row) => fmEligibleForClock({ id: row.id, active: true, isFinanceManager: row.id !== 'jason', ignoredIds: ['jason'] })),
+      new Set(),
+      'other',
+    );
+    expect(pick?.id).toBe('fm1');
   });
 
   test('a signed deal has no clock chip', () => {

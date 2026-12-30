@@ -158,7 +158,23 @@ export function clockApplies(deal: { stage?: string; dead?: { at?: unknown } | n
   const stage = String(deal?.stage || '');
   if (stage === 'signed' || stage === 'funded' || stage === 'cancelled' || stage === 'draft') return false;
   if (!OPEN_STAGES.includes(stage as any) && stage !== 'follow_up') return false;
-  return !!deal?.financeManager?.id;
+  if (!deal?.financeManager?.id) return false;
+  if ((deal as { fmClockIgnored?: boolean }).fmClockIgnored) return false;
+  if (isJasonBerryAccount(deal.financeManager)) return false;
+  return true;
+}
+
+export function isJasonBerryAccount(person: { name?: string | null; email?: string | null } | null | undefined): boolean {
+  const name = String(person?.name || '').trim().toLowerCase();
+  const email = String(person?.email || '').trim().toLowerCase();
+  return name === 'jason berry' || email.includes('jason') && email.includes('berry');
+}
+
+/** A clock FM must be an active finance-manager and not on the ignored list. */
+export function fmEligibleForClock(input: { id?: string | null; active?: boolean; isFinanceManager?: boolean; ignoredIds?: Iterable<string> }): boolean {
+  const id = String(input.id || '');
+  if (!id || input.active === false || input.isFinanceManager !== true) return false;
+  return ![...(input.ignoredIds || [])].map(String).includes(id);
 }
 
 export function publicFmClock(deal: any, now = new Date()) {
@@ -279,6 +295,30 @@ export async function fmAssignedAt(deal: any): Promise<Date | null> {
   return deal?.createdAt ? new Date(deal.createdAt) : null;
 }
 
+async function ignoredFmIds(orgId: unknown): Promise<Set<string>> {
+  const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockIgnoredUserIds').lean();
+  const stored = (settings?.fmClockIgnoredUserIds || []).map((id: unknown) => String(id)).filter(Boolean);
+  if (stored.length) return new Set(stored);
+  const jason: any[] = await CrmUser.find({
+    organizationId: orgId,
+    $or: [{ fullName: /^jason berry$/i }, { email: /jason.*berry|berry.*jason/i }],
+  }).select('_id').lean();
+  return new Set(jason.map((user) => String(user._id)));
+}
+
+async function fmClockEligibility(orgId: unknown, fmId: string): Promise<boolean> {
+  const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('financeManagerIds').lean();
+  const user: any = await CrmUser.findById(fmId).select('isActive role fullName email').lean();
+  const ignored = await ignoredFmIds(orgId);
+  const fmIds = new Set((settings?.financeManagerIds || []).map((id: unknown) => String(id)));
+  return fmEligibleForClock({
+    id: fmId,
+    active: user?.isActive !== false,
+    isFinanceManager: fmIds.has(fmId),
+    ignoredIds: ignored,
+  }) && !isJasonBerryAccount({ name: user?.fullName, email: user?.email });
+}
+
 async function hoursFor(orgId: unknown): Promise<FmClockHours> {
   const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockHours').lean();
   return normalizeHours(settings?.fmClockHours);
@@ -286,6 +326,7 @@ async function hoursFor(orgId: unknown): Promise<FmClockHours> {
 
 export async function startFmClock(deal: any, now = new Date()): Promise<void> {
   if (!clockApplies(deal)) return;
+  if (!(await fmClockEligibility(deal.organizationId, String(deal.financeManager.id)))) return;
   const hours = await hoursFor(deal.organizationId);
   const live = await ensureFmClockGoLive(deal.organizationId, now);
   const fmId = String(deal.financeManager.id);
@@ -448,8 +489,23 @@ export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<
   if (currentId) blocked.add(currentId);
   const presence = await DealDeskFmPresence.find({ organizationId: deal.organizationId, available: true }).lean();
   const counts = await openDealCounts(deal.organizationId);
+  const settings: any = await DealDeskSettings.findOne({ organizationId: deal.organizationId }).select('financeManagerIds').lean();
+  const fmIds = new Set((settings?.financeManagerIds || []).map((id: unknown) => String(id)));
+  const ignored = await ignoredFmIds(deal.organizationId);
+  const users: any[] = await CrmUser.find({ _id: { $in: presence.map((row: any) => row.userId) } }).select('isActive fullName email').lean();
+  const userById = new Map(users.map((user) => [String(user._id), user]));
   const pick = pickLightestOnDutyFm(
-    presence.map((row: any) => ({ id: String(row.userId), name: row.name || 'Finance Manager', available: row.available === true, openDealCount: counts.get(String(row.userId)) || 0 })),
+    presence
+      .filter((row: any) => {
+        const user = userById.get(String(row.userId));
+        return fmEligibleForClock({
+          id: String(row.userId),
+          active: user?.isActive !== false,
+          isFinanceManager: fmIds.has(String(row.userId)),
+          ignoredIds: ignored,
+        }) && !isJasonBerryAccount({ name: user?.fullName || row.name, email: user?.email });
+      })
+      .map((row: any) => ({ id: String(row.userId), name: row.name || 'Finance Manager', available: row.available === true, openDealCount: counts.get(String(row.userId)) || 0 })),
     blocked,
     currentId,
   );
@@ -521,6 +577,12 @@ export async function extendExistingDealClock(deal: any, now = new Date()): Prom
 
 export async function evaluateDealClock(deal: any, now = new Date()): Promise<any> {
   if (!fmResponseClockEnabled() || !deal) return deal;
+  if (deal.financeManager?.id && !(await fmClockEligibility(deal.organizationId, String(deal.financeManager.id)))) {
+    if (deal.fmClock) await DealDeskDeal.updateOne({ _id: deal._id }, { $unset: { fmClock: 1 } });
+    deal.fmClock = undefined;
+    deal.fmClockIgnored = true;
+    return deal;
+  }
   if (!clockApplies(deal)) return deal;
   if (!deal.fmClock?.deadlineAt) {
     await startFmClock(deal, now);
@@ -582,6 +644,7 @@ export async function fmClockScoreboard(orgId: string, now = new Date()) {
     const clock = deal.fmClock || {};
     if (clock.startedAt && localDayKey(new Date(clock.startedAt), hours.timezone) !== day && !(clock.blocked || []).some((row: any) => row.day === day)) continue;
     const fmId = String(deal.financeManager?.id || clock.fmId || '');
+    if (fmId && !(await fmClockEligibility(orgId, fmId))) continue;
     if (fmId) {
       const row = rowFor(fmId, deal.financeManager?.name || clock.fmName || 'Finance Manager');
       row.dealsWorked += 1;
