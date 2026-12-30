@@ -8,6 +8,7 @@ import {
   StandardFonts,
   rgb,
 } from 'pdf-lib';
+import sharp from 'sharp';
 import { sha256Hex } from './storage';
 import { AuditCertificateInput, EmployeeDocumentField, FillPdfInput } from './types';
 
@@ -72,6 +73,48 @@ function drawCheckMark(pdf: PDFDocument, field: EmployeeDocumentField) {
   });
 }
 
+export async function trimSignaturePng(png: Buffer): Promise<Buffer> {
+  try {
+    const { data, info } = await sharp(png, { failOn: 'none' })
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const { width, height, channels } = info;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const index = (y * width + x) * channels;
+        const alpha = data[index + 3];
+        const red = data[index];
+        const green = data[index + 1];
+        const blue = data[index + 2];
+        const ink = alpha > 16 && !(red > 245 && green > 245 && blue > 245);
+        if (!ink) continue;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX < minX || maxY < minY) return png;
+    const pad = 6;
+    const left = Math.max(0, minX - pad);
+    const top = Math.max(0, minY - pad);
+    const cropWidth = Math.min(width - left, maxX - minX + 1 + pad * 2);
+    const cropHeight = Math.min(height - top, maxY - minY + 1 + pad * 2);
+    if (cropWidth >= width && cropHeight >= height) return png;
+    return await sharp(png)
+      .extract({ left, top, width: cropWidth, height: cropHeight })
+      .png()
+      .toBuffer();
+  } catch {
+    return png;
+  }
+}
+
 async function drawSignature(
   pdf: PDFDocument,
   png: Buffer,
@@ -80,9 +123,9 @@ async function drawSignature(
   const page = pdf.getPages()[field.page - 1];
   if (!page) return;
   const image = await pdf.embedPng(png);
-  const pad = 2;
+  const pad = 1.5;
   const maxW = Math.max(8, field.rect.width - pad * 2);
-  const maxH = Math.max(8, field.rect.height - pad * 2);
+  const maxH = Math.max(6, field.rect.height - pad * 2);
   const scale = Math.min(maxW / image.width, maxH / image.height);
   const width = image.width * scale;
   const height = image.height * scale;
@@ -255,18 +298,25 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
     }
   }
 
-  if (input.employeeSignaturePng) {
+  const employeeSignaturePng = input.employeeSignaturePng
+    ? await trimSignaturePng(input.employeeSignaturePng)
+    : undefined;
+  const managerSignaturePng = input.managerSignaturePng
+    ? await trimSignaturePng(input.managerSignaturePng)
+    : undefined;
+
+  if (employeeSignaturePng) {
     for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'employee')) {
-      await drawSignature(pdf, input.employeeSignaturePng, field);
+      await drawSignature(pdf, employeeSignaturePng, field);
     }
   }
-  if (input.managerSignaturePng) {
+  if (managerSignaturePng) {
     for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager')) {
-      await drawSignature(pdf, input.managerSignaturePng, field);
+      await drawSignature(pdf, managerSignaturePng, field);
     }
   }
 
-  await appendCertificate(pdf, input.certificate, input.employeeSignaturePng, input.managerSignaturePng);
+  await appendCertificate(pdf, input.certificate, employeeSignaturePng, managerSignaturePng);
   const bytes = Buffer.from(await pdf.save());
   return { bytes, sha256: sha256Hex(bytes), pageCount: pdf.getPageCount() };
 }

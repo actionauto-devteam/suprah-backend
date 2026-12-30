@@ -74,6 +74,44 @@ export function composedFieldValue(
   return '';
 }
 
+const FIELD_MAP_KEYS = ['fieldValues', 'values', 'canonicalValues'] as const;
+const BLOCKED_FIELD_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function scalarFieldMap(input: unknown): Record<string, string | boolean> | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const next: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
+    if (!key || key.startsWith('$') || BLOCKED_FIELD_KEYS.has(key)) continue;
+    if (typeof value === 'boolean') next[key] = value;
+    else if (typeof value === 'string' || typeof value === 'number') next[key] = String(value);
+  }
+  return next;
+}
+
+/**
+ * express-mongo-sanitize deletes JSON keys that contain ".".
+ * PDF field names such as "I-9 U.S. Citizen" or IRS widget paths use dots,
+ * so employee-document writes restore those scalar maps from the raw body.
+ */
+export function restoreSanitizedFieldMaps(
+  body: Record<string, any> = {},
+  rawBody?: string,
+): Record<string, any> {
+  const next = { ...(body || {}) };
+  if (typeof rawBody !== 'string' || !rawBody.trim()) return next;
+  try {
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return next;
+    for (const key of FIELD_MAP_KEYS) {
+      const restored = scalarFieldMap(parsed[key]);
+      if (restored) next[key] = restored;
+    }
+  } catch {
+    // Keep the already parsed body when the raw payload is not JSON.
+  }
+  return next;
+}
+
 export function resolveIncomingFieldValues(
   fields: EmployeeDocumentField[],
   values: Record<string, string | boolean> = {},

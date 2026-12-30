@@ -3,6 +3,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import config from '../config';
 import { PublicDocumentError } from '../services/employeeDocs/publicAccess';
 import * as publicDocs from '../services/employeeDocs/publicAccess';
+import { restoreSanitizedFieldMaps } from '../services/employeeDocs/values';
 
 function sendPublicError(error: unknown, res: Response, next: NextFunction) {
   if (error instanceof PublicDocumentError) {
@@ -27,7 +28,10 @@ export const getPublicDocument = asyncHandler(async (req: Request, res: Response
 
 export const savePublicDraft = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const data = await publicDocs.savePublicDraft(req.params.token, req.body || {});
+    const data = await publicDocs.savePublicDraft(
+      req.params.token,
+      restoreSanitizedFieldMaps(req.body || {}, (req as any).rawBody),
+    );
     res.json({ success: true, data, ...data });
   } catch (error) {
     sendPublicError(error, res, next);
@@ -36,7 +40,11 @@ export const savePublicDraft = asyncHandler(async (req: Request, res: Response, 
 
 export const submitPublicDocument = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const data = await publicDocs.submitPublicAssignment(req.params.token, req.body || {}, req);
+    const data = await publicDocs.submitPublicAssignment(
+      req.params.token,
+      restoreSanitizedFieldMaps(req.body || {}, (req as any).rawBody),
+      req,
+    );
     res.json({ success: true, data, ...data });
   } catch (error) {
     sendPublicError(error, res, next);
