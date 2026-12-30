@@ -623,13 +623,18 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   }
 
   if (oldestFirst) deals.reverse(); // the board reads oldest-waiting first
-  await sweepFmClocks();
-  const clocked = await DealDeskDeal.find({ _id: { $in: deals.map((row: any) => row._id) } })
-    .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
-    .lean();
-  const byId = new Map(clocked.map((row: any) => [String(row._id), row]));
-  const refreshed = deals.map((row: any) => byId.get(String(row._id)) || row);
-  ok(res, { deals: await summarizeDeals(actor.orgId, refreshed), total, page, limit, counts });
+  let listed = deals;
+  try {
+    await sweepFmClocks();
+    const clocked = await DealDeskDeal.find({ _id: { $in: deals.map((row: any) => row._id) } })
+      .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
+      .lean();
+    const byId = new Map((clocked || []).map((row: any) => [String(row._id), row]));
+    listed = deals.map((row: any) => byId.get(String(row._id)) || row);
+  } catch (err) {
+    console.error('[deal-desk] FM clock sweep on list failed', err);
+  }
+  ok(res, { deals: await summarizeDeals(actor.orgId, listed), total, page, limit, counts });
 });
 
 /** While the form is typing a stock number. Same org as the signed-in user. Never blocks the save. */
@@ -1457,6 +1462,45 @@ export const fmClockScoreboardHandler = asyncHandler(async (req: Request, res: R
   ok(res, await fmClockScoreboard(actor.orgId));
 });
 
+export const createFmClockTestDealHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can create the FM clock test deal.');
+  const fmId = z.object({ fmId: z.string().refine((v) => mongoose.isValidObjectId(v), 'Invalid FM') }).parse(req.body || {}).fmId;
+  const fm: any = await CrmUser.findOne({ _id: fmId, organizationId: { $in: orgIdVariants(actor.orgId) } }).select('fullName').lean();
+  if (!fm) throw new ApiError(400, 'That Finance Manager is not in this organization.');
+  const now = new Date();
+  const deal = await DealDeskDeal.create({
+    organizationId: new Types.ObjectId(actor.orgId),
+    dealNumber: await nextDealNumber(actor.orgId),
+    source: 'supra',
+    stage: 'working',
+    stageEnteredAt: now,
+    stageHistory: [{ stage: 'working', enteredAt: now, actorId: new Types.ObjectId(actor.id), actorName: actor.name }],
+    customer: { firstName: 'TEST', lastName: 'FM CLOCK' },
+    financeManager: { id: fm._id, name: fm.fullName || 'Finance Manager' },
+    createdBy: { id: new Types.ObjectId(actor.id), name: actor.name },
+    lastActivityAt: now,
+    fmClockTest: true,
+  });
+  await startFmClock(deal, now);
+  await logEvent(deal, actor, 'assigned_fm', { fmId, fmName: fm.fullName, reason: 'fm_clock_test' });
+  const fresh = await DealDeskDeal.findById(deal._id);
+  ok(res, { deal: toDealDetail(fresh) }, 'TEST FM CLOCK deal created', 201);
+});
+
+export const deleteFmClockTestDealHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can delete the FM clock test deal.');
+  const deal: any = await DealDeskDeal.findOne({ _id: req.params.id, organizationId: new Types.ObjectId(actor.orgId) });
+  if (!deal) throw new ApiError(404, 'Deal not found');
+  const testName = String(deal.customer?.firstName || '') === 'TEST' && String(deal.customer?.lastName || '') === 'FM CLOCK';
+  if (!deal.fmClockTest && !testName) throw new ApiError(400, 'Only a TEST FM CLOCK deal can be deleted here.');
+  await DealDeskDeal.deleteOne({ _id: deal._id });
+  ok(res, { deleted: true, id: String(deal._id) }, 'TEST FM CLOCK deal deleted');
+});
+
 export const releaseHeldCarHandler = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   if (!permissionsFor(deal, actor, roles).releaseHeldCar) throw new ApiError(403, 'You can’t release this car.');
@@ -1749,6 +1793,9 @@ const settingsSchema = z
       start: z.string().regex(/^\d{2}:\d{2}$/),
       end: z.string().regex(/^\d{2}:\d{2}$/),
     }),
+    fmClockGoLiveAt: z.string().datetime(),
+    fmClockExistingGraceMinutes: z.number().int().min(1).max(240),
+    fmClockIgnoredUserIds: idList,
     lenderRuleApproverRoles: z.array(z.enum(['employee', 'manager', 'admin'])).max(3),
     lenderRuleApproverIds: idList,
     lenderRuleStaleDays: z.number().int().min(1).max(3650),
@@ -1773,7 +1820,10 @@ export const getSettingsHandler = asyncHandler(async (req: Request, res: Respons
     ...s,
     orgKey: org?.slug || '',
     dealerName: org?.name || '',
-    fmClockHours: s.fmClockHours || { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '09:00', end: '19:30' },
+    fmClockHours: s.fmClockHours || { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '10:00', end: '19:30' },
+    fmClockGoLiveAt: s.fmClockGoLiveAt || null,
+    fmClockExistingGraceMinutes: s.fmClockExistingGraceMinutes || 15,
+    fmClockIgnoredUserIds: (s.fmClockIgnoredUserIds || []).map(String),
     reviewerIds: (s.reviewerIds || []).map(String),
     financeManagerIds: (s.financeManagerIds || []).map(String),
     managerIds: (s.managerIds || []).map(String),

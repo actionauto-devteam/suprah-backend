@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import logger from '../utils/logger';
-import { fmResponseClockEnabled, sweepFmClocks } from '../services/dealDesk/fmResponseClock';
+import { DealDeskSettings } from '../models/DealDeskSupport.model';
+import { ensureFmClockGoLive, fmResponseClockEnabled, sweepFmClocks } from '../services/dealDesk/fmResponseClock';
 
 let scheduled = false;
 
@@ -11,6 +12,7 @@ export function initFmResponseClockScheduler(): void {
   }
   if (scheduled) return;
   scheduled = true;
+  void DealDeskSettings.find({}).select('organizationId').lean().then((rows) => Promise.all(rows.map((row) => ensureFmClockGoLive(row.organizationId)))).catch((err) => logger.error({ err }, '[FmResponseClock] go-live stamp failed'));
   cron.schedule('* * * * *', () => {
     void sweepFmClocks().catch((err) => logger.error({ err }, '[FmResponseClock] sweep failed'));
   });
