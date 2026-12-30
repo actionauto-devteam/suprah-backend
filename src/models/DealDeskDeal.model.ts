@@ -375,6 +375,18 @@ export interface IDealDeskDeal extends Document {
   discountRequest?: { status?: string; amount?: number; note?: string } | null;
   /** Numeric DealersCloud deal number recorded when the deal is marked signed. */
   dcDealNumber?: number | null;
+  /**
+   * Staff released this deal's hold on its stock after DealersCloud showed a
+   * different car sold to the customer. The deal stage stays as it was.
+   */
+  heldCarReleased?: {
+    at: Date;
+    by?: { id?: Types.ObjectId | string; name?: string };
+    stockNumber?: string | null;
+    vin?: string | null;
+    dcDealNumber?: string | null;
+    dcStockNumber?: string | null;
+  } | null;
   /** FM confirmation recorded when the deal is marked Signed. */
   signedConfirmation?: {
     confirmedBy?: IDealPersonRef;
@@ -930,6 +942,20 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     pricingApproval: { status: String, amount: Number, note: String },
     discountRequest: { status: String, amount: Number, note: String },
     dcDealNumber: { type: Number, default: undefined },
+    heldCarReleased: {
+      type: new Schema(
+        {
+          at: Date,
+          by: PersonRef,
+          stockNumber: String,
+          vin: String,
+          dcDealNumber: String,
+          dcStockNumber: String,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     /** FM confirmation recorded when the deal is marked Signed from the Mark signed dialog. */
     signedConfirmation: {
       confirmedBy: PersonRef,

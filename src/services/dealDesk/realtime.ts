@@ -11,6 +11,7 @@ import { toDealSummary, toMessageDTO } from './serialize';
 import { duplicateStockWarningEnabled, normalizeStockNumber } from './duplicateStock';
 import { findOpenDuplicateStock } from './duplicateStockQuery';
 import { attachDcContractedAlert, dcContractedAlertLookupNeeded } from './dcContractedAlert';
+import { attachDcMismatchWarning, dcMismatchLookupNeeded } from './dcMismatchWarning';
 
 type Nsp = {
   to: (room: string | string[]) => { emit: (event: string, payload: unknown) => void };
@@ -68,13 +69,18 @@ export function emitDealChanged(deal: any, reason = 'updated') {
   };
   // Only wait on the DealersCloud lookup when it can actually change the card; otherwise
   // keep the original (synchronous) emit timing.
-  if (!dcContractedAlertLookupNeeded(deal)) {
+  if (!dcContractedAlertLookupNeeded(deal) && !dcMismatchLookupNeeded(deal)) {
     emitRest();
     return;
   }
-  void attachDcContractedAlert(deal)
-    .catch((err) => console.error('[deal-desk] DealersCloud contracted lookup failed', err))
-    .then(emitRest);
+  void Promise.all([
+    dcContractedAlertLookupNeeded(deal)
+      ? attachDcContractedAlert(deal).catch((err) => console.error('[deal-desk] DealersCloud contracted lookup failed', err))
+      : Promise.resolve(),
+    dcMismatchLookupNeeded(deal)
+      ? attachDcMismatchWarning(deal).catch((err) => console.error('[deal-desk] DealersCloud mismatch lookup failed', err))
+      : Promise.resolve(),
+  ]).then(emitRest);
 }
 
 export function emitDealMessage(message: any) {

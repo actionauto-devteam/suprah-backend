@@ -15,7 +15,7 @@ import { duplicateStockWarningEnabled } from './duplicateStock';
 import { signedConfirmationDTO } from './signedConfirmation';
 import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
-import { dcContractedAlertEnabled } from './flags';
+import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -247,6 +247,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : {}),
     ...cashDealWarningFields(d),
     ...dcContractedAlertFields(d),
+    ...dcMismatchWarningFields(d),
   };
 }
 
@@ -255,6 +256,13 @@ function dcContractedAlertFields(d: any): Record<string, unknown> {
   if (!dcContractedAlertEnabled()) return {};
   if (!d || !('dcContractedAlert' in d)) return {};
   return { dcContractedAlert: d.dcContractedAlert ?? null };
+}
+
+/** Amber DealersCloud mismatch warning, attached by attachDcMismatchWarnings. */
+function dcMismatchWarningFields(d: any): Record<string, unknown> {
+  if (!dcMismatchWarnEnabled()) return {};
+  if (!d || !('dcMismatchWarning' in d)) return {};
+  return { dcMismatchWarning: d.dcMismatchWarning ?? null };
 }
 
 function cashDealWarningFields(d: any): Record<string, unknown> {
@@ -352,10 +360,13 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
   const attachedClosedDeal = d?.dcClosedDeal;
   const hasDcAlert = !!d && 'dcContractedAlert' in d;
   const attachedDcAlert = d?.dcContractedAlert ?? null;
+  const hasDcMismatch = !!d && 'dcMismatchWarning' in d;
+  const attachedDcMismatch = d?.dcMismatchWarning ?? null;
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
   if (attachedWarnings) plain.cashDealWarnings = attachedWarnings;
   if (attachedClosedDeal) plain.dcClosedDeal = attachedClosedDeal;
   if (hasDcAlert) plain.dcContractedAlert = attachedDcAlert;
+  if (hasDcMismatch) plain.dcMismatchWarning = attachedDcMismatch;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {

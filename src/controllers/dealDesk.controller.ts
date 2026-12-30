@@ -62,6 +62,7 @@ import {
 } from '../services/dealDesk/signedConfirmation';
 import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDesk/cashDealChecksLookup';
 import { attachDcContractedAlert } from '../services/dealDesk/dcContractedAlert';
+import { attachDcMismatchWarning, releaseHeldCar } from '../services/dealDesk/dcMismatchWarning';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -663,6 +664,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
         await ensureDealLinkedToCrmLeadSafe(recomputed);
         await attachCashDealWarnings(recomputed);
         await attachDcContractedAlert(recomputed);
+        await attachDcMismatchWarning(recomputed);
         return ok(res, {
           deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
           messages: messages.reverse().map(toMessageDTO),
@@ -683,6 +685,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   await ensureDealLinkedToCrmLeadSafe(deal);
   await attachCashDealWarnings(deal);
   await attachDcContractedAlert(deal);
+  await attachDcMismatchWarning(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),
@@ -767,6 +770,7 @@ function basePermissions(deal: any, actor: any, roles: any) {
     declineOffer: isOfferedToMe,
     release: !parked && (isMyFi || roles.isManager) && (stage === 'working' || stage === 'in_fi'),
     markSigned: (isMyFi || roles.isManager || roles.isFm) && canMarkSignedFromStage(stage) && (!parked || canLeaveFollowUpTo(deal.followUpFromStatus, 'signed')),
+    releaseHeldCar: (roles.isStaff || roles.isManager || roles.isFm) && (stage === 'signed' || stage === 'funded') && !deal.heldCarReleased?.at,
     moveBack: !parked && (roles.isReviewer || roles.isManager || roles.isAdmin) && !!previousStageOf(deal),
     markFunded: (isMyFi || roles.isManager) && stage === 'signed' && (!parked || canLeaveFollowUpTo(deal.followUpFromStatus, 'funded')),
     // admins only: put a deal marked funded by mistake back to Signed
@@ -1374,8 +1378,21 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
     if (!warning && cashWarnings[0]) warning = cashWarnings[0].message;
     else if (warning && cashWarnings.length) warning = [warning, ...cashWarnings.map((row) => row.message)].join(' ');
     (updated as any).cashDealWarnings = cashWarnings;
+    await attachDcMismatchWarning(updated);
+    const mismatch = (updated as any).dcMismatchWarning;
+    if (mismatch?.message) {
+      warnings = [...warnings, { code: 'dc_mismatch', message: mismatch.message }];
+      warning = warning ? `${warning} ${mismatch.message}` : mismatch.message;
+    }
   }
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}), ...(warnings.length ? { warnings } : {}) }, 'Deal updated');
+});
+
+export const releaseHeldCarHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).releaseHeldCar) throw new ApiError(403, 'You can’t release this car.');
+  const fresh = await releaseHeldCar(deal, actor);
+  ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, 'Held car released');
 });
 
 /** Desk reviewers, managers, and admins can move a deal to an earlier stage. */
