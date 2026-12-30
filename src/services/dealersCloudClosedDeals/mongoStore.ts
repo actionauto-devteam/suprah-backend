@@ -112,6 +112,8 @@ export async function upsertClosedDeals(
         sellerName: deal.sellerName,
         secondSellerName: deal.secondSellerName,
         signerName: deal.signerName,
+        buyerName: deal.buyerName,
+        coBuyerName: deal.coBuyerName,
         sellerMatch: deal.sellerMatch,
         secondSellerMatch: deal.secondSellerMatch,
         signerMatch: deal.signerMatch,

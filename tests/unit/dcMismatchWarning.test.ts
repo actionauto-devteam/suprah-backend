@@ -55,6 +55,26 @@ describe('DealersCloud mismatch warning', () => {
     expect(dcMismatchWarnEnabled()).toBe(false);
   });
 
+  it('does not match a #343-shaped production row that has no buyer name, DC deal #, shared VIN, or shared stock', () => {
+    const warning = matchDcMismatchWarning(deal343({ dcDealNumber: null }), [dc({ customerName: null, buyerName: null })]);
+    expect(warning).toBeNull();
+  });
+
+  it('matches a #343-shaped row once the closed-deal sync has stored the buyer name', () => {
+    const warning = matchDcMismatchWarning(
+      deal343({ dcDealNumber: null, timestamps: { signedAt: new Date('2026-12-20T00:00:00Z') } }),
+      [dc({ customerName: null, buyerName: 'Miguel Reales' })],
+    );
+    expect(warning?.matchedBy).toBe('customerName');
+    expect(warning?.message).toBe('DealersCloud shows Palisade L22948 financed with MACU; desk shows cash on Pacifica L23567.');
+  });
+
+  it('matches #343 by the DealersCloud deal # recorded when the deal was marked signed', () => {
+    const warning = matchDcMismatchWarning(deal343({ dcDealNumber: 900343 }), [dc({ customerName: null, buyerName: null })]);
+    expect(warning?.matchedBy).toBe('dcDealNumber');
+    expect(warning?.canReleaseHeldCar).toBe(true);
+  });
+
   it('warns on #343 when DealersCloud sold a different car, financed, than the signed cash deal', () => {
     const warning = matchDcMismatchWarning(deal343(), [dc()]);
     expect(warning).toMatchObject({
@@ -147,9 +167,8 @@ describe('DealersCloud mismatch warning', () => {
     for (const stage of ['draft', 'structured', 'in_fi', 'follow_up', 'signed']) {
       expect(dealQualifiesForDcMismatch({ stage })).toBe(true);
     }
-    for (const stage of ['funded', 'cancelled']) {
-      expect(matchDcMismatchWarning(deal343({ stage }), [dc()])).toBeNull();
-    }
+    expect(dealQualifiesForDcMismatch({ stage: 'funded' })).toBe(true);
+    expect(matchDcMismatchWarning(deal343({ stage: 'cancelled' }), [dc()])).toBeNull();
     expect(matchDcMismatchWarning(deal343({ dead: { at: new Date() } }), [dc()])).toBeNull();
   });
 

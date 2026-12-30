@@ -39,6 +39,9 @@ export interface ParsedDealersCloudDeal {
   sellerName: string | null;
   secondSellerName: string | null;
   signerName: string | null;
+  /** Buyer name from the closed-deal feed. Used only to match a desk deal. */
+  buyerName: string | null;
+  coBuyerName: string | null;
   lienHolderName: string | null;
   leadSourceName: string | null;
   paymentModeText: string | null;
