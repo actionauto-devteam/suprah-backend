@@ -2,7 +2,6 @@ import { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
 import * as docs from '../services/employeeDocs/service';
-import { restoreSanitizedFieldMaps } from '../services/employeeDocs/values';
 
 function actor(req: Request) {
   if (!req.crmUser) throw new ApiError(401, 'CRM authentication required. Please log in.');
@@ -68,31 +67,17 @@ export const getAssignment = asyncHandler(async (req: Request, res: Response) =>
 });
 
 export const saveDraft = asyncHandler(async (req: Request, res: Response) => {
-  const assignment = await docs.saveDraft(
-    actor(req),
-    req.params.id,
-    restoreSanitizedFieldMaps(req.body || {}, (req as any).rawBody),
-  );
+  const assignment = await docs.saveDraft(actor(req), req.params.id, req.body || {});
   res.json({ success: true, data: { assignment } });
 });
 
 export const submitAssignment = asyncHandler(async (req: Request, res: Response) => {
-  const assignment = await docs.submitAssignment(
-    actor(req),
-    req.params.id,
-    restoreSanitizedFieldMaps(req.body || {}, (req as any).rawBody),
-    req,
-  );
+  const assignment = await docs.submitAssignment(actor(req), req.params.id, req.body || {}, req);
   res.json({ success: true, data: { assignment } });
 });
 
 export const countersignAssignment = asyncHandler(async (req: Request, res: Response) => {
-  const assignment = await docs.countersignAssignment(
-    actor(req),
-    req.params.id,
-    restoreSanitizedFieldMaps(req.body || {}, (req as any).rawBody),
-    req,
-  );
+  const assignment = await docs.countersignAssignment(actor(req), req.params.id, req.body || {}, req);
   res.json({ success: true, data: { assignment } });
 });
 

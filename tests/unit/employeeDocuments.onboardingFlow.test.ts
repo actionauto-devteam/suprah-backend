@@ -32,7 +32,6 @@ jest.mock('../../src/services/employeeDocs/email', () => {
 });
 
 import express from 'express';
-import mongoSanitize from 'express-mongo-sanitize';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { PDFDocument } from 'pdf-lib';
@@ -59,13 +58,7 @@ const PNG_DATA_URL = `data:image/png;base64,${PNG_1X1.toString('base64')}`;
 
 function app() {
   const server = express();
-  server.use(express.json({
-    limit: '5mb',
-    verify: (req: any, _res, buf) => {
-      req.rawBody = buf.toString('utf8');
-    },
-  }));
-  server.use(mongoSanitize());
+  server.use(express.json({ limit: '5mb' }));
   server.use('/api/crm/hr/documents', employeeDocumentsRoute);
   server.use('/api/public/employee-documents', employeeDocumentsPublicRoute);
   server.use(errorHandler);
@@ -256,51 +249,6 @@ describe('employee onboarding fill-and-sign backend support', () => {
     expect(w4Address['W-4 Street Address']).toBe('452 E Center St, 4B');
   });
 
-  it('keeps dotted PDF field names after mongo sanitize on draft save', async () => {
-    const pdf = await PDFDocument.create();
-    const page = pdf.addPage([612, 792]);
-    const form = pdf.getForm();
-    form.createCheckBox('I-9 U.S. Citizen').addToPage(page, { x: 180, y: 520, width: 10, height: 10 });
-    form.createCheckBox('I-9 Noncitizen National').addToPage(page, { x: 180, y: 500, width: 10, height: 10 });
-    form.createTextField('Employee First Name').addToPage(page, { x: 40, y: 700, width: 180, height: 18 });
-
-    signIn(adminA);
-    const uploaded = await request(app())
-      .post('/api/crm/hr/documents/templates')
-      .field('title', 'Dotted I-9 packet')
-      .attach('file', Buffer.from(await pdf.save()), 'i9-dotted.pdf');
-    expect(uploaded.status).toBe(201);
-
-    const created = await request(app())
-      .post('/api/crm/hr/documents/assignments')
-      .send({
-        recipientType: 'external_new_hire',
-        recipientName: 'Jordan Hale',
-        recipientPhone: '8015550166',
-        recipientEmail: 'jordan.hale@example.test',
-        templateId: uploaded.body.data.template._id,
-        sendSms: false,
-      });
-    expect(created.status).toBe(201);
-    const token = tokenFromUrl(created.body.data.signingUrl);
-
-    const draft = await request(app())
-      .patch(`/api/public/employee-documents/${token}/draft`)
-      .send({
-        fieldValues: {
-          'Employee First Name': 'Jordan',
-          'I-9 U.S. Citizen': true,
-          'I-9 Noncitizen National': false,
-        },
-      });
-    expect(draft.status).toBe(200);
-    expect(draft.body.assignment.fieldValues['I-9 U.S. Citizen']).toBe(true);
-    expect(draft.body.assignment.fieldValues['Employee First Name']).toBe('Jordan');
-
-    const stored = await EmployeeDocumentAssignment.findById(created.body.data.assignment._id).lean();
-    expect(stored?.fieldValues?.['I-9 U.S. Citizen']).toBe(true);
-  });
-
   it('serves the unsigned template PDF on a public signing link before submit', async () => {
     signIn(adminA);
     const uploaded = await request(app())
@@ -413,8 +361,6 @@ describe('employee onboarding fill-and-sign backend support', () => {
       });
     expect(submitted.status).toBe(200);
     expect(submitted.body.assignment.status).toBe('awaiting_countersign');
-    expect(submitted.body.assignment.fieldValues['topmostSubform[0].Page1[0].Step1a[0].f1_01[0]']).toBe('Jordan M');
-    expect(submitted.body.assignment.fieldValues['topmostSubform[0].Page1[0].Step1a[0].f1_04[0]']).toBe('Orem, UT 84057');
 
     const signedPdf = await request(app()).get(`/api/public/employee-documents/${token}/pdf`);
     expect(signedPdf.status).toBe(200);

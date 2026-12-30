@@ -73,20 +73,51 @@ function drawCheckMark(pdf: PDFDocument, field: EmployeeDocumentField) {
   });
 }
 
+const SIGNATURE_TRIM_MAX_PIXELS = 4_000_000;
+const SIGNATURE_TRIM_MAX_SIDE = 4096;
+const SIGNATURE_SHARP_OPTIONS = {
+  failOn: 'none' as const,
+  limitInputPixels: SIGNATURE_TRIM_MAX_PIXELS,
+};
+
 export async function trimSignaturePng(png: Buffer): Promise<Buffer> {
   try {
-    const { data, info } = await sharp(png, { failOn: 'none' })
+    const metadata = await sharp(png, SIGNATURE_SHARP_OPTIONS).metadata();
+    const width = metadata.width || 0;
+    const height = metadata.height || 0;
+    if (
+      !width
+      || !height
+      || width > SIGNATURE_TRIM_MAX_SIDE
+      || height > SIGNATURE_TRIM_MAX_SIDE
+      || width * height > SIGNATURE_TRIM_MAX_PIXELS
+    ) {
+      return png;
+    }
+
+    const { data, info } = await sharp(png, SIGNATURE_SHARP_OPTIONS)
       .ensureAlpha()
       .raw()
       .toBuffer({ resolveWithObject: true });
-    const { width, height, channels } = info;
-    let minX = width;
-    let minY = height;
+    const decodedWidth = info.width || 0;
+    const decodedHeight = info.height || 0;
+    const { channels } = info;
+    if (
+      !decodedWidth
+      || !decodedHeight
+      || decodedWidth > SIGNATURE_TRIM_MAX_SIDE
+      || decodedHeight > SIGNATURE_TRIM_MAX_SIDE
+      || decodedWidth * decodedHeight > SIGNATURE_TRIM_MAX_PIXELS
+    ) {
+      return png;
+    }
+    let minX = decodedWidth;
+    let minY = decodedHeight;
     let maxX = -1;
     let maxY = -1;
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const index = (y * width + x) * channels;
+    for (let y = 0; y < decodedHeight; y += 1) {
+      for (let x = 0; x < decodedWidth; x += 1) {
+        const index = (y * decodedWidth + x) * channels;
         const alpha = data[index + 3];
         const red = data[index];
         const green = data[index + 1];
@@ -103,10 +134,10 @@ export async function trimSignaturePng(png: Buffer): Promise<Buffer> {
     const pad = 6;
     const left = Math.max(0, minX - pad);
     const top = Math.max(0, minY - pad);
-    const cropWidth = Math.min(width - left, maxX - minX + 1 + pad * 2);
-    const cropHeight = Math.min(height - top, maxY - minY + 1 + pad * 2);
-    if (cropWidth >= width && cropHeight >= height) return png;
-    return await sharp(png)
+    const cropWidth = Math.min(decodedWidth - left, maxX - minX + 1 + pad * 2);
+    const cropHeight = Math.min(decodedHeight - top, maxY - minY + 1 + pad * 2);
+    if (cropWidth >= decodedWidth && cropHeight >= decodedHeight) return png;
+    return await sharp(png, SIGNATURE_SHARP_OPTIONS)
       .extract({ left, top, width: cropWidth, height: cropHeight })
       .png()
       .toBuffer();
