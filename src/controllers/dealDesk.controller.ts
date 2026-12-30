@@ -64,6 +64,15 @@ import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDe
 import { attachDcContractedAlert } from '../services/dealDesk/dcContractedAlert';
 import { attachDcMismatchWarning, debugDcMatch, releaseHeldCar } from '../services/dealDesk/dcMismatchWarning';
 import { userCanToggleGrok } from '../services/supraspaceAgentSettings.service';
+import {
+  assertFmMayTakeDeal,
+  evaluateDealClock,
+  fmClockScoreboard,
+  noteFmAction,
+  publicFmClock,
+  startFmClock,
+  sweepFmClocks,
+} from '../services/dealDesk/fmResponseClock';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -614,7 +623,13 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   }
 
   if (oldestFirst) deals.reverse(); // the board reads oldest-waiting first
-  ok(res, { deals: await summarizeDeals(actor.orgId, deals), total, page, limit, counts });
+  await sweepFmClocks();
+  const clocked = await DealDeskDeal.find({ _id: { $in: deals.map((row: any) => row._id) } })
+    .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
+    .lean();
+  const byId = new Map(clocked.map((row: any) => [String(row._id), row]));
+  const refreshed = deals.map((row: any) => byId.get(String(row._id)) || row);
+  ok(res, { deals: await summarizeDeals(actor.orgId, refreshed), total, page, limit, counts });
 });
 
 /** While the form is typing a stock number. Same org as the signed-in user. Never blocks the save. */
@@ -689,6 +704,7 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   await attachCashDealWarnings(deal);
   await attachDcContractedAlert(deal);
   await attachDcMismatchWarning(deal);
+  deal = await evaluateDealClock(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),
@@ -954,6 +970,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   } catch (err) {
     console.error('[deal-desk] turn cars after edit failed', err);
   }
+  if (fresh && String(deal.financeManager?.id || '') === actor.id) await noteFmAction(fresh, 'deal_builder_save');
   emitDealChanged(fresh, 'edited');
   const duplicateStock = stockChanged ? await warnDuplicateStock(fresh) : undefined;
   queueAutoAdvance(fresh?._id);
@@ -1166,6 +1183,7 @@ export const pickupDeal = asyncHandler(async (req: Request, res: Response) => {
   if (autoFm && updated) {
     await logEvent(updated, actor, 'finance_manager_auto_assigned', { fmId: actor.id, fmName: actor.name, reason: 'picked_up' });
     await postSystemMessage(updated, `${actor.name} was assigned as Finance Manager when the deal was picked up.`);
+    await startFmClock(updated);
   }
   ok(res, { deal: toDealDetail(updated) }, 'Deal picked up');
 });
@@ -1187,6 +1205,7 @@ export const analyzeDealHandler = asyncHandler(async (req: Request, res: Respons
   try {
     const preview = previewBuilderRun(deal);
     const updated = await startAnalysis(String(deal._id), actor);
+    if (updated) await noteFmAction(updated, 'deal_builder');
     ok(res, { deal: toDealDetail(updated), missing: preview.missing, assumptions: preview.assumptions }, 'Deal Builder started', 202);
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -1206,6 +1225,7 @@ export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
     systemMessage: `${actor.name} needs more info: ${note}`,
   });
   if (deal.salesperson?.id) emitToUser(String(deal.salesperson.id), 'deal:needs_info', { deal: toDealSummary(updated), note });
+  if (updated) await noteFmAction(updated, 'documents_request');
   ok(res, { deal: toDealDetail(updated) }, 'Sent back to salesperson');
 });
 
@@ -1260,6 +1280,7 @@ export const takeSalespersonHandler = asyncHandler(async (req: Request, res: Res
 export const acceptOfferHandler = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor } = await loadDeal(req);
   const updated = await acceptOffer(String(deal._id), actor);
+  if (updated) await startFmClock(updated);
   ok(res, { deal: toDealDetail(updated) }, 'Deal accepted');
 });
 
@@ -1396,6 +1417,44 @@ export const dcMatchDebugHandler = asyncHandler(async (req: Request, res: Respon
   const grok = await userCanToggleGrok((req as any).crmUser);
   if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can read the DealersCloud match diagnostic.');
   ok(res, await debugDcMatch(deal));
+});
+
+async function requireFmClockAdmin(req: Request) {
+  const loaded = await loadDeal(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!loaded.roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can use the FM clock test tools.');
+  return loaded;
+}
+
+export const getFmClockHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal } = await requireFmClockAdmin(req);
+  const fresh = await evaluateDealClock(deal);
+  ok(res, { clock: publicFmClock(fresh), stored: fresh?.fmClock || null });
+});
+
+export const testExpireFmClockHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal } = await requireFmClockAdmin(req);
+  const body = (req.body || {}) as { reset?: boolean; revert?: boolean };
+  if (body.revert && deal.fmClock?.previousFmId) {
+    await DealDeskDeal.updateOne(
+      { _id: deal._id },
+      { $set: { financeManager: { id: deal.fmClock.previousFmId, name: deal.fmClock.previousFmName || '' }, 'fmClock.forceExpiredAt': null } },
+    );
+  } else if (body.reset) {
+    await DealDeskDeal.updateOne({ _id: deal._id }, { $unset: { fmClock: 1 } });
+    const cleared = await DealDeskDeal.findById(deal._id);
+    if (cleared) await startFmClock(cleared);
+  } else {
+    if (!deal.fmClock?.deadlineAt) await startFmClock(deal);
+    await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'fmClock.deadlineAt': new Date(), 'fmClock.forceExpiredAt': new Date() } });
+  }
+  const fresh = await DealDeskDeal.findById(deal._id);
+  ok(res, { clock: publicFmClock(fresh), stored: fresh?.fmClock || null }, body.revert ? 'Assignment reverted' : body.reset ? 'Clock reset' : 'Clock expired for this deal');
+});
+
+export const fmClockScoreboardHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor } = await contextFromRequest(req);
+  ok(res, await fmClockScoreboard(actor.orgId));
 });
 
 export const releaseHeldCarHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -1613,6 +1672,10 @@ export const postMessage = asyncHandler(async (req: Request, res: Response) => {
     body,
   });
   await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { lastActivityAt: new Date() } });
+  if (String(deal.financeManager?.id || '') === actor.id) {
+    const call = /\b(called|call|voicemail|left a message)\b/i.test(body);
+    await noteFmAction(deal, call ? 'logged_call' : 'next_step');
+  }
   emitDealMessage(msg);
   queueAutoAdvance(deal._id);
   // ping the other people on the deal who may not have it open
@@ -1680,6 +1743,12 @@ const settingsSchema = z
     showLiveEstimate: z.boolean(),
     showDeskOwner: z.boolean(),
     dealershipState: z.string().trim().min(2).max(32),
+    fmClockHours: z.object({
+      timezone: z.string().trim().min(3).max(64),
+      days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+      start: z.string().regex(/^\d{2}:\d{2}$/),
+      end: z.string().regex(/^\d{2}:\d{2}$/),
+    }),
     lenderRuleApproverRoles: z.array(z.enum(['employee', 'manager', 'admin'])).max(3),
     lenderRuleApproverIds: idList,
     lenderRuleStaleDays: z.number().int().min(1).max(3650),
@@ -1704,6 +1773,7 @@ export const getSettingsHandler = asyncHandler(async (req: Request, res: Respons
     ...s,
     orgKey: org?.slug || '',
     dealerName: org?.name || '',
+    fmClockHours: s.fmClockHours || { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '09:00', end: '19:30' },
     reviewerIds: (s.reviewerIds || []).map(String),
     financeManagerIds: (s.financeManagerIds || []).map(String),
     managerIds: (s.managerIds || []).map(String),
@@ -2053,8 +2123,10 @@ export const assignDealHandler = asyncHandler(async (req: Request, res: Response
     }
   }
 
+  if (role === 'fm') await assertFmMayTakeDeal(deal, target.id);
   const updated = await assignDeal(String(deal._id), role, target, actor, { note, force: role === 'fm' && deal.stage === 'structured' });
   const fresh = (await DealDeskDeal.findById(deal._id)) || updated;
+  if (role === 'fm' && fresh) await startFmClock(fresh);
   ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, `Assigned to ${target.name}`);
 });
 
@@ -2092,6 +2164,7 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   const noted = updated ? (await refreshStoredFundingNotes(String(updated._id)).catch(() => null)) || updated : updated;
   emitDealChanged(noted, 'lender_selected');
   queueAutoAdvance(noted?._id);
+  if (noted) await noteFmAction(noted, 'lender_pick');
   ok(res, { deal: toDealDetail(noted) }, `${match.name} selected`);
 });
 

@@ -1,0 +1,502 @@
+/**
+ * Finance Manager response clock.
+ *
+ * DEAL_DESK_FM_RESPONSE_CLOCK defaults ON. Set it to false, 0, off, or no to
+ * turn the clock, the chips, reassignment, and the scoreboard off.
+ *
+ * First action: 15 business minutes. After that, 30 business minutes between
+ * steps. The clock pauses outside business hours. Defaults: Mon–Sat
+ * 9:00–19:30 America/Denver.
+ *
+ * Never runs on signed, funded, cancelled, or dead deals. Only an open deal
+ * with an assigned Finance Manager.
+ */
+import { Types } from 'mongoose';
+import DealDeskDeal from '../../models/DealDeskDeal.model';
+import { DealDeskFmPresence, DealDeskSettings } from '../../models/DealDeskSupport.model';
+import DealersCloudClosedDeal from '../../models/DealersCloudClosedDeal.model';
+import CrmUser from '../../models/CrmUser.model';
+import Notification from '../../models/Notification.model';
+import SupraSpaceConversation from '../../models/SupraSpaceConversation.model';
+import { envEnabled } from '../../utils/envFlag';
+import { ApiError } from '../../utils/ApiError';
+import { OPEN_STAGES } from './constants';
+import { logEvent, postSystemMessage } from './queue';
+import { emitDealChanged, emitToUser } from './realtime';
+import { createSupraSpaceMessageOnce } from '../supraspaceDelivery.service';
+
+export const FM_CLOCK_FIRST_MINUTES = 15;
+export const FM_CLOCK_STEP_MINUTES = 30;
+export const FM_CLOCK_WARN_MINUTES = 10;
+export const FM_CLOCK_MAX_REASSIGNMENTS = 2;
+
+export const DEFAULT_FM_CLOCK_HOURS = {
+  timezone: 'America/Denver',
+  days: [1, 2, 3, 4, 5, 6],
+  start: '09:00',
+  end: '19:30',
+};
+
+export interface FmClockHours {
+  timezone: string;
+  days: number[];
+  start: string;
+  end: string;
+}
+
+export interface FmClockState {
+  fmId?: string;
+  fmName?: string;
+  startedAt?: Date | string;
+  lastActionAt?: Date | string | null;
+  deadlineAt?: Date | string;
+  phase?: 'first' | 'step';
+  reassignmentCount?: number;
+  blocked?: Array<{ fmId: string; day: string }>;
+  previousFmId?: string;
+  previousFmName?: string;
+  escalatedAt?: Date | string | null;
+  jasonFlag?: boolean;
+  firstResponseMs?: number | null;
+  forceExpiredAt?: Date | string | null;
+  hours?: FmClockHours;
+}
+
+export function fmResponseClockEnabled(): boolean {
+  return envEnabled('DEAL_DESK_FM_RESPONSE_CLOCK');
+}
+
+export function normalizeHours(raw?: Partial<FmClockHours> | null): FmClockHours {
+  const days = Array.isArray(raw?.days) ? raw!.days.map(Number).filter((day) => day >= 0 && day <= 6) : DEFAULT_FM_CLOCK_HOURS.days;
+  return {
+    timezone: String(raw?.timezone || DEFAULT_FM_CLOCK_HOURS.timezone),
+    days: days.length ? days : DEFAULT_FM_CLOCK_HOURS.days,
+    start: /^\d{2}:\d{2}$/.test(String(raw?.start || '')) ? String(raw!.start) : DEFAULT_FM_CLOCK_HOURS.start,
+    end: /^\d{2}:\d{2}$/.test(String(raw?.end || '')) ? String(raw!.end) : DEFAULT_FM_CLOCK_HOURS.end,
+  };
+}
+
+function partsInZone(date: Date, timeZone: string) {
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    weekday: 'short',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const bag: Record<string, string> = {};
+  for (const part of fmt.formatToParts(date)) bag[part.type] = part.value;
+  const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(bag.weekday);
+  return {
+    weekday,
+    dayKey: `${bag.year}-${bag.month}-${bag.day}`,
+    minutes: Number(bag.hour) * 60 + Number(bag.minute),
+  };
+}
+
+function parseHm(value: string): number {
+  const [h, m] = value.split(':').map(Number);
+  return h * 60 + m;
+}
+
+export function localDayKey(date: Date, timeZone = DEFAULT_FM_CLOCK_HOURS.timezone): string {
+  return partsInZone(date, timeZone).dayKey;
+}
+
+export function isBusinessOpen(date: Date, hours: FmClockHours = DEFAULT_FM_CLOCK_HOURS): boolean {
+  const local = partsInZone(date, hours.timezone);
+  if (!hours.days.includes(local.weekday)) return false;
+  const start = parseHm(hours.start);
+  const end = parseHm(hours.end);
+  return local.minutes >= start && local.minutes < end;
+}
+
+/** Add business minutes, skipping nights, the closed day, and time before open. */
+export function addBusinessMinutes(from: Date, minutes: number, hours: FmClockHours = DEFAULT_FM_CLOCK_HOURS): Date {
+  let left = Math.max(0, minutes);
+  let cursor = new Date(from.getTime());
+  let guard = 0;
+  while (left > 0 && guard < 20000) {
+    guard += 1;
+    if (!isBusinessOpen(cursor, hours)) {
+      cursor = new Date(cursor.getTime() + 60_000);
+      continue;
+    }
+    cursor = new Date(cursor.getTime() + 60_000);
+    left -= 1;
+  }
+  return cursor;
+}
+
+/** Business minutes from `from` until `to`. Negative when `to` is already past. */
+export function businessMinutesBetween(from: Date, to: Date, hours: FmClockHours = DEFAULT_FM_CLOCK_HOURS): number {
+  if (to.getTime() === from.getTime()) return 0;
+  const sign = to.getTime() > from.getTime() ? 1 : -1;
+  let cursor = new Date(Math.min(from.getTime(), to.getTime()));
+  const end = Math.max(from.getTime(), to.getTime());
+  let minutes = 0;
+  let guard = 0;
+  while (cursor.getTime() < end && guard < 20000) {
+    guard += 1;
+    if (isBusinessOpen(cursor, hours)) minutes += 1;
+    cursor = new Date(cursor.getTime() + 60_000);
+  }
+  return sign * minutes;
+}
+
+export function clockApplies(deal: { stage?: string; dead?: { at?: unknown } | null; financeManager?: { id?: unknown } | null }): boolean {
+  if (!fmResponseClockEnabled()) return false;
+  if (deal?.dead?.at) return false;
+  const stage = String(deal?.stage || '');
+  if (stage === 'signed' || stage === 'funded' || stage === 'cancelled' || stage === 'draft') return false;
+  if (!OPEN_STAGES.includes(stage as any) && stage !== 'follow_up') return false;
+  return !!deal?.financeManager?.id;
+}
+
+export function publicFmClock(deal: any, now = new Date()) {
+  if (!clockApplies(deal) || !deal?.fmClock?.deadlineAt) return null;
+  const hours = normalizeHours(deal.fmClock.hours);
+  const deadline = new Date(deal.fmClock.deadlineAt);
+  const forced = !!deal.fmClock.forceExpiredAt;
+  const paused = !forced && !isBusinessOpen(now, hours);
+  const remaining = forced ? 0 : Math.max(0, businessMinutesBetween(now, deadline, hours));
+  const overdue = forced || remaining <= 0 || now.getTime() >= deadline.getTime() && !paused && remaining <= 0;
+  const tone = overdue || remaining <= 0 ? 'red' : remaining <= FM_CLOCK_WARN_MINUTES ? 'yellow' : 'green';
+  return {
+    phase: deal.fmClock.phase || 'first',
+    remainingMinutes: overdue ? 0 : remaining,
+    tone: overdue ? 'red' : tone,
+    paused,
+    overdue: overdue || remaining <= 0,
+    deadlineAt: deadline.toISOString(),
+    reassignmentCount: Number(deal.fmClock.reassignmentCount || 0),
+    jasonFlag: deal.fmClock.jasonFlag === true,
+    label: deal.fmClock.jasonFlag ? 'Needs Jason' : paused ? 'Clock paused' : `${overdue ? 0 : remaining} min`,
+  };
+}
+
+export function isHardDeal(deal: any): boolean {
+  const dti = Number(deal?.analysis?.dti);
+  const ltv = Number(deal?.analysis?.ltv);
+  const score = Number(deal?.creditApp?.creditScore);
+  return (Number.isFinite(dti) && dti > 50) || (Number.isFinite(ltv) && ltv > 125) || (Number.isFinite(score) && score > 0 && score < 600);
+}
+
+export function blockedFmIds(clock: FmClockState | null | undefined, day: string): Set<string> {
+  return new Set((clock?.blocked || []).filter((row) => row.day === day).map((row) => String(row.fmId)));
+}
+
+export function pickLightestOnDutyFm(
+  candidates: Array<{ id: string; name: string; available: boolean; openDealCount: number }>,
+  blocked: Set<string>,
+  currentFmId?: string | null,
+): { id: string; name: string } | null {
+  const eligible = candidates
+    .filter((row) => row.available && !blocked.has(row.id) && row.id !== currentFmId)
+    .sort((a, b) => a.openDealCount - b.openDealCount || a.name.localeCompare(b.name));
+  return eligible[0] ? { id: eligible[0].id, name: eligible[0].name } : null;
+}
+
+export function shouldEscalate(reassignmentCount: number): boolean {
+  return reassignmentCount >= FM_CLOCK_MAX_REASSIGNMENTS;
+}
+
+async function hoursFor(orgId: unknown): Promise<FmClockHours> {
+  const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockHours').lean();
+  return normalizeHours(settings?.fmClockHours);
+}
+
+export async function startFmClock(deal: any, now = new Date()): Promise<void> {
+  if (!clockApplies(deal)) return;
+  const hours = await hoursFor(deal.organizationId);
+  const fmId = String(deal.financeManager.id);
+  const existing = deal.fmClock || {};
+  if (existing.fmId === fmId && existing.deadlineAt && !existing.forceExpiredAt) return;
+  const day = localDayKey(now, hours.timezone);
+  const blocked = [...(existing.blocked || [])];
+  await DealDeskDeal.updateOne(
+    { _id: deal._id },
+    {
+      $set: {
+        fmClock: {
+          fmId,
+          fmName: deal.financeManager.name || '',
+          startedAt: now,
+          lastActionAt: null,
+          deadlineAt: addBusinessMinutes(now, FM_CLOCK_FIRST_MINUTES, hours),
+          phase: 'first',
+          reassignmentCount: Number(existing.reassignmentCount || 0),
+          blocked,
+          previousFmId: existing.previousFmId,
+          previousFmName: existing.previousFmName,
+          escalatedAt: existing.escalatedAt || null,
+          jasonFlag: existing.jasonFlag === true,
+          firstResponseMs: existing.firstResponseMs ?? null,
+          forceExpiredAt: null,
+          hours,
+          day,
+        },
+      },
+    },
+  );
+}
+
+export async function noteFmAction(deal: any, kind: string, now = new Date()): Promise<void> {
+  if (!clockApplies(deal)) return;
+  const fresh: any = await DealDeskDeal.findById(deal._id).lean();
+  if (!fresh || !clockApplies(fresh)) return;
+  if (!fresh.fmClock?.deadlineAt) {
+    await startFmClock(fresh, now);
+    return;
+  }
+  const hours = normalizeHours(fresh.fmClock.hours);
+  const first = !fresh.fmClock.lastActionAt;
+  const started = new Date(fresh.fmClock.startedAt || now);
+  await DealDeskDeal.updateOne(
+    { _id: fresh._id },
+    {
+      $set: {
+        'fmClock.lastActionAt': now,
+        'fmClock.phase': 'step',
+        'fmClock.deadlineAt': addBusinessMinutes(now, FM_CLOCK_STEP_MINUTES, hours),
+        'fmClock.forceExpiredAt': null,
+        ...(first ? { 'fmClock.firstResponseMs': Math.max(0, now.getTime() - started.getTime()) } : {}),
+      },
+    },
+  );
+  await logEvent(fresh, null, 'fm_clock_action', { kind });
+}
+
+async function dcActivitySince(deal: any, since: Date): Promise<boolean> {
+  try {
+    const dcId = String(deal?.dcDealNumber || deal?.externalRefs?.dealersCloud?.dealId || '').trim();
+    if (!dcId) return false;
+    const row: any = await DealersCloudClosedDeal.findOne({ organizationId: deal.organizationId, dealId: dcId }).select('syncedAt updatedAt').lean();
+    const at = row?.syncedAt || row?.updatedAt;
+    return !!at && new Date(at).getTime() > since.getTime();
+  } catch {
+    return false;
+  }
+}
+
+async function openDealCounts(orgId: unknown): Promise<Map<string, number>> {
+  const rows = await DealDeskDeal.aggregate([
+    { $match: { organizationId: orgId, stage: { $in: [...OPEN_STAGES, 'follow_up'] }, 'dead.at': null, 'financeManager.id': { $ne: null } } },
+    { $group: { _id: '$financeManager.id', n: { $sum: 1 } } },
+  ]);
+  return new Map(rows.map((row: any) => [String(row._id), Number(row.n) || 0]));
+}
+
+async function findJason(orgId: unknown, managerIds: unknown[]): Promise<{ id: string; name: string } | null> {
+  const users: any[] = await CrmUser.find({
+    organizationId: orgId,
+    isActive: { $ne: false },
+    $or: [{ fullName: /^jason\b/i }, { _id: { $in: managerIds || [] } }],
+  }).select('fullName').lean();
+  const named = users.find((user) => /^jason\b/i.test(String(user.fullName || '')));
+  const pick = named || users[0];
+  return pick ? { id: String(pick._id), name: pick.fullName || 'Jason' } : null;
+}
+
+async function postDealDeskChannel(orgId: unknown, text: string): Promise<boolean> {
+  try {
+    const matches: any[] = await SupraSpaceConversation.find({ name: /^deal desk$/i, type: 'group' }).limit(3).lean();
+    if (matches.length !== 1) return false;
+    const conversation = matches[0];
+    const sender = conversation.createdBy || conversation.ownerId || conversation.members?.[0];
+    if (!sender) return false;
+    await createSupraSpaceMessageOnce({
+      conversationId: conversation._id,
+      sender,
+      content: text,
+      type: 'text',
+    });
+    return true;
+  } catch (err) {
+    console.error('[deal-desk] FM clock channel post skipped', err);
+    return false;
+  }
+}
+
+async function escalateToJason(deal: any, reason: string): Promise<void> {
+  const settings: any = await DealDeskSettings.findOne({ organizationId: deal.organizationId }).select('managerIds').lean();
+  const jason = await findJason(deal.organizationId, settings?.managerIds || []);
+  await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'fmClock.escalatedAt': new Date(), 'fmClock.jasonFlag': true, 'fmClock.forceExpiredAt': null } });
+  await logEvent(deal, null, 'fm_clock_escalated', { reason, jasonId: jason?.id || null });
+  await postSystemMessage(deal, `FM response clock: ${reason}. Flagged for Jason. Reassignment stopped.`);
+  if (jason) {
+    const notification = await Notification.create({
+      userId: jason.id,
+      organizationId: String(deal.organizationId),
+      type: 'deal_desk_fm_clock',
+      category: 'crm',
+      title: `Deal #${deal.dealNumber}: FM clock escalated`,
+      message: reason,
+      metadata: { dealId: String(deal._id), route: `/crm/deal-desk/${deal._id}` },
+    });
+    try { emitToUser(jason.id, 'notification:new', notification); } catch { /* optional */ }
+  }
+  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}. Flagged for Jason.`);
+  emitDealChanged(deal, 'fm_clock');
+}
+
+export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<'reassigned' | 'escalated' | 'skipped'> {
+  if (!clockApplies(deal) || deal.fmClock?.jasonFlag) return 'skipped';
+  const hours = normalizeHours(deal.fmClock?.hours);
+  const day = localDayKey(now, hours.timezone);
+  const count = Number(deal.fmClock?.reassignmentCount || 0);
+  if (shouldEscalate(count)) {
+    await escalateToJason(deal, `No FM action after ${count} reassignments`);
+    return 'escalated';
+  }
+  const currentId = String(deal.financeManager?.id || '');
+  const blocked = blockedFmIds(deal.fmClock, day);
+  if (currentId) blocked.add(currentId);
+  const presence = await DealDeskFmPresence.find({ organizationId: deal.organizationId, available: true }).lean();
+  const counts = await openDealCounts(deal.organizationId);
+  const pick = pickLightestOnDutyFm(
+    presence.map((row: any) => ({ id: String(row.userId), name: row.name || 'Finance Manager', available: row.available === true, openDealCount: counts.get(String(row.userId)) || 0 })),
+    blocked,
+    currentId,
+  );
+  if (!pick) {
+    await escalateToJason(deal, 'No on-duty Finance Manager was available to take the overdue deal');
+    return 'escalated';
+  }
+  const blockedNext = [...(deal.fmClock?.blocked || []).filter((row: any) => row.day === day), { fmId: currentId, day }];
+  const updated = await DealDeskDeal.findOneAndUpdate(
+    { _id: deal._id, stage: deal.stage, 'financeManager.id': deal.financeManager.id },
+    {
+      $set: {
+        financeManager: { id: new Types.ObjectId(pick.id), name: pick.name },
+        lastActivityAt: now,
+        fmClock: {
+          fmId: pick.id,
+          fmName: pick.name,
+          startedAt: now,
+          lastActionAt: null,
+          deadlineAt: addBusinessMinutes(now, FM_CLOCK_FIRST_MINUTES, hours),
+          phase: 'first',
+          reassignmentCount: count + 1,
+          blocked: blockedNext,
+          previousFmId: currentId,
+          previousFmName: deal.financeManager?.name || '',
+          escalatedAt: null,
+          jasonFlag: false,
+          firstResponseMs: deal.fmClock?.firstResponseMs ?? null,
+          forceExpiredAt: null,
+          hours,
+          day,
+        },
+      },
+    },
+    { new: true },
+  );
+  if (!updated) return 'skipped';
+  const reason = `FM response clock expired with no action. Moved from ${deal.financeManager?.name || 'the assigned FM'} to ${pick.name}.`;
+  await logEvent(updated, null, 'fm_clock_reassigned', { from: currentId, to: pick.id, reason, reassignmentCount: count + 1 });
+  await postSystemMessage(updated, reason);
+  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}`);
+  emitDealChanged(updated, 'fm_clock');
+  emitToUser(pick.id, 'deal:assigned', { dealId: String(deal._id), role: 'fm', by: 'FM response clock' });
+  if (currentId) emitToUser(currentId, 'deal:unassigned', { dealId: String(deal._id), role: 'fm' });
+  return 'reassigned';
+}
+
+export async function evaluateDealClock(deal: any, now = new Date()): Promise<any> {
+  if (!fmResponseClockEnabled() || !deal) return deal;
+  if (!clockApplies(deal)) return deal;
+  if (!deal.fmClock?.deadlineAt) {
+    await startFmClock(deal, now);
+    return (await DealDeskDeal.findById(deal._id)) || deal;
+  }
+  const since = new Date(deal.fmClock.lastActionAt || deal.fmClock.startedAt || now);
+  if (await dcActivitySince(deal, since)) {
+    await noteFmAction(deal, 'dealerscloud', now);
+    return (await DealDeskDeal.findById(deal._id)) || deal;
+  }
+  const view = publicFmClock(deal, now);
+  if (view?.overdue) await reassignOverdueDeal(deal, now);
+  return (await DealDeskDeal.findById(deal._id)) || deal;
+}
+
+export async function sweepFmClocks(now = new Date()): Promise<number> {
+  if (!fmResponseClockEnabled()) return 0;
+  const deals = await DealDeskDeal.find({
+    stage: { $in: [...OPEN_STAGES, 'follow_up'] },
+    'dead.at': null,
+    'financeManager.id': { $ne: null },
+    'fmClock.deadlineAt': { $ne: null },
+    'fmClock.jasonFlag': { $ne: true },
+  }).limit(200);
+  let changed = 0;
+  for (const deal of deals) {
+    const before = String((deal as any).financeManager?.id || '');
+    const next = await evaluateDealClock(deal, now);
+    if (String(next?.financeManager?.id || '') !== before || next?.fmClock?.jasonFlag) changed += 1;
+  }
+  return changed;
+}
+
+export async function assertFmMayTakeDeal(deal: any, fmId: string, now = new Date()): Promise<void> {
+  if (!fmResponseClockEnabled() || !deal?.fmClock) return;
+  const hours = normalizeHours(deal.fmClock.hours);
+  const day = localDayKey(now, hours.timezone);
+  if (blockedFmIds(deal.fmClock, day).has(String(fmId))) {
+    throw new ApiError(409, 'You were moved off this deal today and can’t take it back until tomorrow.');
+  }
+}
+
+export async function fmClockScoreboard(orgId: string, now = new Date()) {
+  const hours = await hoursFor(orgId);
+  const day = localDayKey(now, hours.timezone);
+  const start = new Date(now.getTime() - 36 * 60 * 60 * 1000);
+  const deals: any[] = await DealDeskDeal.find({
+    organizationId: orgId,
+    $or: [{ 'fmClock.startedAt': { $gte: start } }, { updatedAt: { $gte: start } }],
+  }).select('financeManager fmClock analysis creditApp stage').lean();
+  const byFm = new Map<string, { fmId: string; name: string; firstResponses: number[]; dealsWorked: number; hardDeals: number; reassignedAway: number }>();
+  const rowFor = (id: string, name: string) => {
+    const hit = byFm.get(id) || { fmId: id, name, firstResponses: [], dealsWorked: 0, hardDeals: 0, reassignedAway: 0 };
+    byFm.set(id, hit);
+    return hit;
+  };
+  for (const deal of deals) {
+    const clock = deal.fmClock || {};
+    if (clock.startedAt && localDayKey(new Date(clock.startedAt), hours.timezone) !== day && !(clock.blocked || []).some((row: any) => row.day === day)) continue;
+    const fmId = String(deal.financeManager?.id || clock.fmId || '');
+    if (fmId) {
+      const row = rowFor(fmId, deal.financeManager?.name || clock.fmName || 'Finance Manager');
+      row.dealsWorked += 1;
+      if (isHardDeal(deal)) row.hardDeals += 1;
+      if (clock.firstResponseMs != null) row.firstResponses.push(Number(clock.firstResponseMs));
+    }
+    for (const block of clock.blocked || []) {
+      if (block.day !== day) continue;
+      const row = rowFor(String(block.fmId), clock.previousFmName || 'Finance Manager');
+      row.reassignedAway += 1;
+    }
+  }
+  const median = (values: number[]) => {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[mid] : Math.round((sorted[mid - 1] + sorted[mid]) / 2);
+  };
+  return {
+    day,
+    hardDealDefinition: 'Hard deal: DTI over 50%, LTV over 125%, or credit score under 600.',
+    rows: [...byFm.values()].map((row) => ({
+      fmId: row.fmId,
+      name: row.name,
+      dealsWorked: row.dealsWorked,
+      hardDeals: row.hardDeals,
+      reassignedAway: row.reassignedAway,
+      averageFirstResponseMs: row.firstResponses.length ? Math.round(row.firstResponses.reduce((sum, n) => sum + n, 0) / row.firstResponses.length) : null,
+      medianFirstResponseMs: median(row.firstResponses),
+    })),
+  };
+}

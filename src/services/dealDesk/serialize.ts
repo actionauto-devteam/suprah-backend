@@ -17,6 +17,7 @@ import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
 import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { publicFmClock } from './fmResponseClock';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -209,6 +210,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : null,
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
+    fmClock: publicFmClock(d),
     ...(d.stage === 'follow_up'
       ? {
           followUpFromStatus: d.followUpFromStatus || null,

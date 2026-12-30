@@ -31,6 +31,8 @@ export interface IDealDeskSettings extends Document {
   showDeskOwner?: boolean;
   /** Home state for out-of-state lender rules. Defaults to Utah. */
   dealershipState?: string;
+  /** FM response clock hours. Defaults to Mon–Sat 9:00–19:30 America/Denver. */
+  fmClockHours?: { timezone?: string; days?: number[]; start?: string; end?: string };
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
   lenderRuleApproverRoles?: string[];
   /** Extra people who may approve lender rules, besides the roles above. */
@@ -67,6 +69,18 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     showLiveEstimate: { type: Boolean, default: true },
     showDeskOwner: { type: Boolean, default: false },
     dealershipState: { type: String, default: 'UT', uppercase: true, trim: true },
+    fmClockHours: {
+      type: new Schema(
+        {
+          timezone: { type: String, default: 'America/Denver' },
+          days: { type: [Number], default: [1, 2, 3, 4, 5, 6] },
+          start: { type: String, default: '09:00' },
+          end: { type: String, default: '19:30' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },
     lenderRuleStaleDays: { type: Number, default: 90, min: 1, max: 3650 },
