@@ -105,10 +105,36 @@ function buyerNameOf(row: Record<string, unknown>, keys: string[]): string | nul
   const wanted = new Set(keys.map((key) => key.toLowerCase()));
   for (const [key, value] of Object.entries(row || {})) {
     if (!wanted.has(key.toLowerCase())) continue;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested = value as Record<string, unknown>;
+      const joined = [nested.FirstName || nested.firstName || nested.First, nested.LastName || nested.lastName || nested.Last]
+        .map((part) => asString(part))
+        .filter(Boolean)
+        .join(' ');
+      if (joined) return joined;
+      const named = asString(nested.Name || nested.name || nested.FullName || nested.CustomerName);
+      if (named && named !== '[object Object]') return named;
+      continue;
+    }
     const name = asString(value);
-    if (name) return name;
+    if (name && name !== '[object Object]') return name;
   }
   return null;
+}
+
+function joinedName(row: Record<string, unknown>, firstKeys: string[], lastKeys: string[]): string | null {
+  const read = (keys: string[]) => {
+    const wanted = new Set(keys.map((key) => key.toLowerCase()));
+    for (const [key, value] of Object.entries(row || {})) {
+      if (wanted.has(key.toLowerCase())) {
+        const text = asString(value);
+        if (text) return text;
+      }
+    }
+    return '';
+  };
+  const joined = [read(firstKeys), read(lastKeys)].filter(Boolean).join(' ');
+  return joined || null;
 }
 
 function asNumber(value: unknown): number | null {
@@ -126,8 +152,12 @@ export function parseDealRow(
     return { deal: null, strippedKeys: [], error: 'Deal row was not an object.' };
   }
   const rawRow = raw as Record<string, unknown>;
-  const buyerName = buyerNameOf(rawRow, ['Customer', 'CustomerName', 'BuyerName', 'Buyer', 'FullName']);
-  const coBuyerName = buyerNameOf(rawRow, ['CoBuyer', 'CoBuyerName', 'CobuyerName', 'CoBuyerFullName']);
+  const buyerName =
+    buyerNameOf(rawRow, ['Customer', 'CustomerName', 'BuyerName', 'Buyer', 'FullName']) ||
+    joinedName(rawRow, ['CustomerFirstName', 'BuyerFirstName', 'FirstName'], ['CustomerLastName', 'BuyerLastName', 'LastName']);
+  const coBuyerName =
+    buyerNameOf(rawRow, ['CoBuyer', 'CoBuyerName', 'CobuyerName', 'CoBuyerFullName']) ||
+    joinedName(rawRow, ['CoBuyerFirstName', 'CobuyerFirstName'], ['CoBuyerLastName', 'CobuyerLastName']);
   const { clean, strippedKeys } = stripDealPii(rawRow);
   const dealId = asString(clean.DealID);
   if (!dealId) return { deal: null, strippedKeys, error: 'Deal row missing DealID.' };

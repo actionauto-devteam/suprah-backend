@@ -104,10 +104,25 @@ function dealCustomerNames(deal: any): string[] {
   return names.filter(Boolean);
 }
 
+function nameTokens(value: string): string[] {
+  return normName(value).split(' ').filter(Boolean);
+}
+
+/** Match "Miguel Reales", "Reales, Miguel", and "Miguel A Reales". */
+export function customerNamesMatch(deskName: string, dcName: string): boolean {
+  const desk = nameTokens(deskName);
+  const dc = nameTokens(dcName);
+  if (desk.length < 2 || dc.length < 2) return false;
+  if (desk.join(' ') === dc.join(' ')) return true;
+  if ([...desk].reverse().join(' ') === dc.join(' ')) return true;
+  const dcSet = new Set(dc);
+  return dcSet.has(desk[0]) && dcSet.has(desk[desk.length - 1]);
+}
+
 function rowMatchesDealName(deal: any, row: DcMismatchRow): boolean {
-  const desk = new Set(dealCustomerNames(deal));
-  if (!desk.size) return false;
-  return rowCustomerNames(row).some((name) => desk.has(name));
+  const desk = dealCustomerNames(deal);
+  if (!desk.length) return false;
+  return rowCustomerNames(row).some((name) => desk.some((deskName) => customerNamesMatch(deskName, name)));
 }
 
 const NAME_DATE_WINDOW_MS = 60 * 24 * 60 * 60 * 1000;
@@ -347,7 +362,9 @@ export function matchDcMismatchWarning(deal: any, rows: DcMismatchRow[], sibling
   }
 
   if (dealCustomerNames(deal).length) {
-    const named = candidates.filter((row) => rowMatchesDealName(deal, row) && dateClose(deal, row));
+    // A different stock or deal type still warns when the same customer has a
+    // contracted or funded DealersCloud deal. Date only picks the closest row.
+    const named = candidates.filter((row) => rowMatchesDealName(deal, row));
     const hit = pickClosest(deal, named);
     const warning = consider(hit, 'customerName');
     if (warning) return warning;
@@ -425,9 +442,28 @@ let buyerNameBackfillStarted = false;
 export function backfillClosedDealBuyerNames(): void {
   if (buyerNameBackfillStarted || buyerNameBackfill) return;
   buyerNameBackfillStarted = true;
-  buyerNameBackfill = import('../../schedulers/dealersCloudClosedDealsSync.scheduler')
-    .then(({ runDealersCloudClosedDealsSyncTick }) => runDealersCloudClosedDealsSyncTick())
-    .then(() => undefined)
+  buyerNameBackfill = Promise.all([
+    import('../../schedulers/dealersCloudClosedDealsSync.scheduler'),
+    import('../../workers/dealersCloudClosedDealsSync/cliArgs'),
+    import('../../workers/dealersCloudClosedDealsSync/runner'),
+    import('../dealersCloudClosedDeals/gates'),
+  ])
+    .then(async ([scheduler, cli, runner, gates]) => {
+      const state = gates.readDealsSyncGates();
+      // The hourly tick returns immediately when the scheduler flag is off.
+      // Buyer-name backfill still applies when Suprah writes are already allowed.
+      if (state.applySuprahEnabled) {
+        const report = await runner.runClosedDealsSync(cli.parseCliArgs(['--apply-suprah']), { persistRun: true });
+        console.info('[deal-desk] closed-deal buyer-name backfill finished', {
+          wroteDealersCloud: report.wroteDealersCloud,
+          wroteSuprah: report.wroteSuprah,
+          deals: report.counts?.deals ?? null,
+        });
+        return;
+      }
+      const result = await scheduler.runDealersCloudClosedDealsSyncTick();
+      console.info('[deal-desk] closed-deal buyer-name backfill skipped apply', { result, applySuprahEnabled: state.applySuprahEnabled });
+    })
     .catch((err) => {
       console.error('[deal-desk] closed-deal buyer-name backfill failed', err);
     })

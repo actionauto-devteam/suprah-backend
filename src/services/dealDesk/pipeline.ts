@@ -297,13 +297,14 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     firstName: working.customer?.firstName,
     vehicle: vehicleLabel(working.vehicle),
     analysis: tracked,
-    lenders: tracked.lenderMatches.slice(0, 4).map((m) => ({
+    lenders: tracked.lenderMatches.filter((m) => m.fit !== 'fail' && !m.ratesUnverified).slice(0, 4).map((m) => ({
       name: m.name,
       fit: m.fit,
       rate: m.rate,
       term: m.term,
       payment: m.payment,
       reasons: m.eligibility?.status === 'unknown' ? [...m.reasons, ...m.eligibility.reasons] : m.reasons,
+      ratesUnverified: m.ratesUnverified,
     })),
     employmentMonths: working.creditApp?.employmentMonths,
     residenceMonths: working.creditApp?.residenceMonths,
