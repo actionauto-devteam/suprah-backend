@@ -127,6 +127,15 @@ export async function upsertClosedDeals(
         netPl: deal.netPl,
         commissionPaid: deal.commissionPaid,
         amountFinanced: deal.amountFinanced,
+        backendProfit: deal.backendProfit ?? null,
+        backendGross: deal.backendGross ?? null,
+        productProfit: deal.productProfit ?? null,
+        financeReserve: deal.financeReserve ?? null,
+        reserve: deal.reserve ?? null,
+        amPrice: deal.amPrice ?? null,
+        vscPrice: deal.vscPrice ?? null,
+        vtrPrice: deal.vtrPrice ?? null,
+        vgp2: deal.vgp2 ?? null,
         syncedAt,
       };
       assertNoCustomerPii(doc);

@@ -1,5 +1,6 @@
 import { stripDealPii } from './pii';
 import { soldAtIdForStore } from './storeMap';
+import { dcBackendProfitFromRow } from '../leaderboard/financeContracted';
 import type { DealersCloudDealParseResult, DealersCloudStoreCode, ParsedDealersCloudDeal } from './types';
 
 const DATE_MS = /\/Date\((-?\d+)(?:[+-]\d+)?\)\//;
@@ -198,6 +199,11 @@ export function parseDealRow(
       netPl: asNumber(clean.NetPL),
       commissionPaid: asNumber(clean.CommissionPaid),
       amountFinanced: asNumber(clean.AmountFinanced),
+      ...dcBackendProfitFromRow(clean),
+      amPrice: asNumber(clean.AMPrice),
+      vscPrice: asNumber(clean.VSCPrice),
+      vtrPrice: asNumber(clean.VTRPrice),
+      vgp2: asNumber(clean.VGP2),
     },
   };
 }

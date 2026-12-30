@@ -114,6 +114,11 @@ export interface LeaderboardRepRow {
   revenue: number | null;
   backendTotal: number | null;
   avgBackendPerDeal: number | null;
+  contractedDeals?: number;
+  backendProfit?: number | null;
+  pvr?: number | null;
+  missingBackendCount?: number;
+  backendSource?: { dc: number; desk: number; missing: number };
   salesRank: number;
   performanceRank: number;
   score: number;
@@ -155,6 +160,11 @@ export interface PerformanceLeaderboardResponse {
     revenue: number | null;
     backendTotal: number | null;
     avgBackendPerDeal: number | null;
+    contractedDeals?: number;
+    backendProfit?: number | null;
+    pvr?: number | null;
+    missingBackendCount?: number;
+    backendSource?: { dc: number; desk: number; missing: number };
     activeRepCount: number;
     dealDeskLinkedCount: number;
     dataNotes: string[];

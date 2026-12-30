@@ -47,6 +47,18 @@ export interface IDealersCloudClosedDeal extends Document {
   netPl?: number | null;
   commissionPaid?: number | null;
   amountFinanced?: number | null;
+  /** Explicit DealersCloud back-end profit, when the closed-deal row includes it. */
+  backendProfit?: number | null;
+  backendGross?: number | null;
+  productProfit?: number | null;
+  financeReserve?: number | null;
+  reserve?: number | null;
+  /** Aftermarket retail total from the DealersCloud deal list (`AMPrice`). */
+  amPrice?: number | null;
+  vscPrice?: number | null;
+  vtrPrice?: number | null;
+  /** Second gross figure on the deal list. Stored, not used as back-end profit. */
+  vgp2?: number | null;
   syncedAt: Date;
   manualOverride?: ManualOverrideFields | null;
   overrideHistory: OverrideHistoryEntry[];
@@ -134,6 +146,15 @@ const DealersCloudClosedDealSchema = new Schema<IDealersCloudClosedDeal>(
     netPl: { type: Number, default: null },
     commissionPaid: { type: Number, default: null },
     amountFinanced: { type: Number, default: null },
+    backendProfit: { type: Number, default: null },
+    backendGross: { type: Number, default: null },
+    productProfit: { type: Number, default: null },
+    financeReserve: { type: Number, default: null },
+    reserve: { type: Number, default: null },
+    amPrice: { type: Number, default: null },
+    vscPrice: { type: Number, default: null },
+    vtrPrice: { type: Number, default: null },
+    vgp2: { type: Number, default: null },
     syncedAt: { type: Date, required: true },
     manualOverride: { type: Schema.Types.Mixed, default: null },
     overrideHistory: { type: [OverrideHistorySchema], default: [] },

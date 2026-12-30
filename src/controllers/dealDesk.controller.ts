@@ -11,6 +11,8 @@ import { ApiError } from '../utils/ApiError';
 import CrmUser from '../models/CrmUser.model';
 import Organization from '../models/Organization.model';
 import DealDeskDeal from '../models/DealDeskDeal.model';
+import DealersCloudClosedDeal from '../models/DealersCloudClosedDeal.model';
+import { matchDcDeal, pickBackendProfit } from '../services/leaderboard/financeContracted';
 import {
   DealDeskEvent,
   DealDeskLender,
@@ -653,6 +655,15 @@ export const stockCheck = asyncHandler(async (req: Request, res: Response) => {
     console.error('[deal-desk] duplicate stock lookup failed', err);
   }
   ok(res, { enabled: true, stockNumber, duplicateStock });
+});
+
+export const backendProfitPrefillHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal } = await loadDeal(req);
+  const dcDeals = await DealersCloudClosedDeal.find({ organizationId: deal.organizationId })
+    .select('dealId stockNumber vin buyerName dealStatusText backendProfit backendGross productProfit financeReserve reserve amPrice vscPrice vtrPrice')
+    .lean();
+  const picked = pickBackendProfit(deal, matchDcDeal(deal, dcDeals as any[]));
+  ok(res, { amount: picked.amount, source: picked.source });
 });
 
 export const getDeal = asyncHandler(async (req: Request, res: Response) => {
@@ -1310,6 +1321,7 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       dcDealId: z.union([z.string(), z.number()]).optional(),
       fmConfirmed: z.union([z.boolean(), z.string()]).optional(),
       confirmedFmId: z.string().trim().max(40).optional(),
+      backendProfit: z.union([z.number(), z.string()]).optional(),
     })
     .parse(req.body || {});
   const to = body.to as DealStage;
@@ -1366,6 +1378,12 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       // No FM yet and none picked: Signed assigns the acting user when their role can be an FM.
       if (!confirmedFm && canBeFinanceManager(roles)) confirmedFm = { id: actor.id, name: actor.name };
       confirmation = buildSignedConfirmation({ actor, financeManager: confirmedFm });
+      const profitRaw = body.backendProfit;
+      const profit = profitRaw === undefined || profitRaw === '' ? null : Number(String(profitRaw).replace(/[$,\s]/g, ''));
+      if (profit != null && Number.isFinite(profit)) {
+        confirmation.backendProfit = profit;
+        signedSet['fourSquare.backendProducts'] = profit;
+      }
       signedSet.signedConfirmation = confirmation;
     } else if (deal.signedConfirmation) {
       // Signed again from an older page: don't keep a confirmation from an earlier signing.

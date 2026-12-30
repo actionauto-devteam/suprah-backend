@@ -166,6 +166,12 @@ export async function transition(
   if (to === FOLLOW_UP_STAGE) Object.assign($set, followUpEnterFields(from, actor, now));
   const milestone = MILESTONE[to];
   if (milestone && (!milestone.firstOnly || !getPath(deal, milestone.field))) $set[milestone.field] = now;
+  // First contract date and the FM at that signing stay put if the deal is signed again.
+  if (to === 'signed' && !getPath(deal, 'timestamps.firstSignedAt')) $set['timestamps.firstSignedAt'] = now;
+  if (to === 'signed' && !getPath(deal, 'signedFinanceManager.id')) {
+    const fm = (opts.set as any)?.financeManager || (deal as any).financeManager;
+    if (fm?.id) $set.signedFinanceManager = { id: fm.id, name: fm.name || '' };
+  }
   if (shouldClearManualMoveBack(from, to, actor?.id) && (deal as any).autoAdvance?.manualMoveBack?.at && !(deal as any).autoAdvance?.manualMoveBack?.clearedAt) {
     $set['autoAdvance.manualMoveBack.clearedAt'] = now;
   }
