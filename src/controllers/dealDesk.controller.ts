@@ -2202,7 +2202,7 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
       blocked,
       readMembershipFacts({
         customer: { address: { state: q.state, city: q.city, zip: q.zip } },
-        creditApp: { employer: q.employer, creditUnionMember: q.creditUnionMember },
+        creditApp: { employer: q.employer, creditUnionMember: q.creditUnionMember, creditScore: q.score, creditHistoryMonths: q.creditHistoryMonths },
         membership: {
           borrower: {
             workCounty: q.workCounty,

@@ -47,6 +47,15 @@ export interface CuMembershipRule {
   association?: MembershipAssociation;
   unconfirmedPath?: boolean;
   identityUnconfirmed?: boolean;
+  /** Indirect loans are for existing members. A listed join path stays confirm. */
+  existingMembersOnly?: boolean;
+  confirmJoin?: string;
+  /** Entire states that qualify, such as Wyoming for Trona Valley. */
+  wholeStates?: string[];
+  /** New-member score floor. Soft note only; never a hard block. */
+  newMemberMinScore?: number;
+  branchBelowScore?: number;
+  softNotes?: string[];
   sources?: string[];
 }
 
@@ -67,6 +76,8 @@ export interface MembershipPersonFacts {
 export interface MembershipDealFacts {
   borrower: MembershipPersonFacts;
   coBorrower?: MembershipPersonFacts | null;
+  score?: number;
+  creditHistoryMonths?: number;
 }
 
 export interface LenderMembership {
@@ -78,6 +89,7 @@ export interface LenderMembership {
   soft?: boolean;
   ruleId?: string;
   coverage?: CuMembershipRule['coverage'];
+  notes?: string[];
 }
 
 interface RulesFile {
@@ -192,7 +204,7 @@ export function readMembershipFacts(deal: {
     address?: { street?: string | null; city?: string | null; state?: string | null; zip?: string | null } | null;
     employer?: string | null;
   } | null;
-  creditApp?: { employer?: string | null; creditUnionMember?: boolean | null } | null;
+  creditApp?: { employer?: string | null; creditUnionMember?: boolean | null; creditScore?: number | null; creditHistoryMonths?: number | null } | null;
   membership?: {
     borrower?: MembershipPersonFacts extends never ? never : {
       workCounty?: string | null;
@@ -217,6 +229,8 @@ export function readMembershipFacts(deal: {
     creditUnionMember: deal?.creditApp?.creditUnionMember,
   });
   const coPresent = deal?.coBuyer?.present === true;
+  const score = typeof deal?.creditApp?.creditScore === 'number' ? deal.creditApp.creditScore : undefined;
+  const creditHistoryMonths = typeof deal?.creditApp?.creditHistoryMonths === 'number' ? deal.creditApp.creditHistoryMonths : undefined;
   return {
     borrower,
     coBorrower: coPresent
@@ -226,6 +240,8 @@ export function readMembershipFacts(deal: {
           membership: deal?.membership?.coBorrower,
         })
       : null,
+    score,
+    creditHistoryMonths,
   };
 }
 
@@ -294,6 +310,9 @@ function evaluatePerson(person: MembershipPersonFacts, rule: CuMembershipRule, l
 
   if (rule.family && listMatchesLender(person.familyCreditUnions, rule, lenderName)) return { kind: 'direct', path: 'Family member' };
 
+  if (rule.existingMembersOnly) return { kind: 'unknown', path: 'Membership: confirm' };
+
+  if (person.state && rule.wholeStates?.includes(person.state)) return { kind: 'direct', path: `Lives in ${person.state}` };
   if (person.county && countyIn(person.county, rule.liveCounties)) return { kind: 'direct', path: `Lives in ${person.county} County` };
   if (person.workCounty && countyIn(person.workCounty, rule.workCounties || rule.liveCounties) && !rule.liveOnly) {
     return { kind: 'direct', path: `Works in ${person.workCounty} County` };
@@ -322,9 +341,10 @@ function evaluatePerson(person: MembershipPersonFacts, rule: CuMembershipRule, l
     (person.currentCreditUnions == null && person.creditUnionMember === false);
   const familyRuledOut = !rule.family || (person.familyCreditUnions != null && !listMatchesLender(person.familyCreditUnions, rule, lenderName));
   const liveRuledOut =
-    !rule.liveCounties?.length ||
-    (!!person.county && !countyIn(person.county, rule.liveCounties) && !countyIn(person.county, rule.partialLiveCounties)) ||
-    (!!person.state && person.state !== 'UT' && !(rule.otherLiveStates || []).includes(person.state));
+    (!rule.liveCounties?.length && !rule.wholeStates?.length) ||
+    (!!person.state && !!rule.wholeStates?.length && !rule.wholeStates.includes(person.state) && person.state !== 'UT' && !(rule.otherLiveStates || []).includes(person.state)) ||
+    (!!person.county && !countyIn(person.county, rule.liveCounties) && !countyIn(person.county, rule.partialLiveCounties) && !(person.state && rule.wholeStates?.includes(person.state))) ||
+    (!!person.state && person.state !== 'UT' && !(rule.otherLiveStates || []).includes(person.state) && !(rule.wholeStates || []).includes(person.state) && !rule.liveCounties?.length);
   const workNeeded = !rule.liveOnly && !!(rule.workCounties?.length || rule.liveCounties?.length);
   const workRuledOut = !workNeeded || (!!person.workCounty && !countyIn(person.workCounty, rule.workCounties || rule.liveCounties) && !countyIn(person.workCounty, rule.partialWorkCounties));
   const employerNeeded = !!rule.employers?.length;
@@ -359,20 +379,40 @@ function better(a: PathHit, b: PathHit): PathHit {
   return score(b) > score(a) ? b : a;
 }
 
-function toResult(hit: PathHit, rule: CuMembershipRule | null, viaCoBorrower: boolean): LenderMembership {
+function softNotesFor(rule: CuMembershipRule | null, facts: MembershipDealFacts, path: string): string[] {
+  if (!rule) return [];
+  const notes = [...(rule.softNotes || [])];
+  if (rule.confirmJoin) notes.push(rule.confirmJoin);
+  const existing = /^Existing member/.test(path) || facts.borrower.creditUnionMember === true;
+  if (rule.newMemberMinScore != null && !existing) {
+    if (facts.score == null) notes.push(`New members need ${rule.newMemberMinScore}+ — confirm the score`);
+    else if (facts.score < rule.newMemberMinScore) notes.push(`New members need ${rule.newMemberMinScore}+ (this score is ${facts.score}) — soft note, confirm with the lender`);
+  }
+  if (rule.branchBelowScore != null && facts.score != null && facts.score < rule.branchBelowScore) {
+    notes.push(`Score under ${rule.branchBelowScore} must apply in branch — soft note`);
+  }
+  if (rule.branchBelowScore != null && facts.creditHistoryMonths != null && facts.creditHistoryMonths < 24) {
+    notes.push('Thin file must apply in branch — soft note');
+  }
+  return [...new Set(notes)];
+}
+
+function toResult(hit: PathHit, rule: CuMembershipRule | null, viaCoBorrower: boolean, facts: MembershipDealFacts): LenderMembership {
   const status: MembershipStatus = hit.kind === 'direct' ? 'qualifies' : hit.kind === 'association' ? 'association' : hit.kind === 'miss' ? 'not_eligible' : 'unknown';
   let path = hit.path;
   if (viaCoBorrower && status === 'qualifies') path = `${hit.path} · via co-borrower, confirm with lender`;
   else if (viaCoBorrower && status === 'association') path = `${hit.path} · via co-borrower, confirm with lender`;
+  const notes = softNotesFor(rule, facts, path);
   return {
     status,
     path: status === 'unknown' ? 'Membership: confirm' : path,
     associationName: hit.associationName,
     associationFee: hit.associationFee,
     viaCoBorrower: viaCoBorrower || undefined,
-    soft: status === 'not_eligible' ? true : undefined,
+    soft: status === 'not_eligible' || notes.length ? true : undefined,
     ruleId: rule?.id,
     coverage: rule?.coverage || 'unknown',
+    notes: notes.length ? notes : undefined,
   };
 }
 
@@ -391,10 +431,10 @@ export function evaluateLenderMembership(
   }
   const borrower = evaluatePerson(facts.borrower, rule, lenderName);
   const co = facts.coBorrower ? evaluatePerson(facts.coBorrower, rule, lenderName) : null;
-  if (!co) return toResult(borrower, rule, false);
+  if (!co) return toResult(borrower, rule, false, facts);
   const best = better(borrower, co);
-  const viaCo = rankOf(toResult(borrower, rule, false).status) < rankOf(toResult(co, rule, false).status);
-  return toResult(best, rule, viaCo && (best.kind === 'direct' || best.kind === 'association'));
+  const viaCo = rankOf(toResult(borrower, rule, false, facts).status) < rankOf(toResult(co, rule, false, facts).status);
+  return toResult(best, rule, viaCo && (best.kind === 'direct' || best.kind === 'association'), facts);
 }
 
 interface RankedMembershipMatch {
@@ -418,14 +458,15 @@ export function applyCuMembership<T extends RankedMembershipMatch>(
   for (const match of matches) {
     const membership = evaluateLenderMembership(match, facts);
     const next = { ...match, membership };
+    const notes = [...(next.notes || [])];
+    for (const note of membership.notes || []) if (!notes.includes(note)) notes.push(note);
     if (membership.status === 'unknown') {
-      const notes = [...(next.notes || [])];
       if (!notes.includes('Membership: confirm')) notes.unshift('Membership: confirm');
       kept.push({ ...next, notes });
     } else if (membership.status === 'not_eligible') {
-      blocked.push(next);
+      blocked.push({ ...next, notes });
     } else {
-      kept.push(next);
+      kept.push(notes.length ? { ...next, notes } : next);
     }
   }
   blocked.sort((a, b) => a.name.localeCompare(b.name));
