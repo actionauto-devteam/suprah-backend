@@ -250,6 +250,21 @@ describe('ranking and use anyway', () => {
     expect(split.doesntQualify?.[0]?.membership).toMatchObject({ status: 'not_eligible', soft: true });
     expect(membershipUseAnywayAllowed(split.doesntQualify?.[0])).toBe(true);
   });
+
+  test('an out-of-state buyer is still ruled out of a Utah county credit union when the county is blank', () => {
+    const miss = evaluateLenderMembership(
+      lender('Cyprus Credit Union', 'cyprus-cu'),
+      facts({
+        state: 'CO',
+        county: undefined,
+        workCounty: 'Denver',
+        currentCreditUnions: [],
+        familyCreditUnions: [],
+        willingToJoinAssociation: false,
+      }),
+    );
+    expect(miss.status).toBe('not_eligible');
+  });
 });
 
 describe('CUDL 12/30 membership updates', () => {

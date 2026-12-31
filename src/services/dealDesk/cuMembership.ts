@@ -340,11 +340,11 @@ function evaluatePerson(person: MembershipPersonFacts, rule: CuMembershipRule, l
     (person.currentCreditUnions != null && !listMatchesLender(person.currentCreditUnions, rule, lenderName)) ||
     (person.currentCreditUnions == null && person.creditUnionMember === false);
   const familyRuledOut = !rule.family || (person.familyCreditUnions != null && !listMatchesLender(person.familyCreditUnions, rule, lenderName));
+  const livesInWholeState = !!(person.state && rule.wholeStates?.includes(person.state));
   const liveRuledOut =
     (!rule.liveCounties?.length && !rule.wholeStates?.length) ||
-    (!!person.state && !!rule.wholeStates?.length && !rule.wholeStates.includes(person.state) && person.state !== 'UT' && !(rule.otherLiveStates || []).includes(person.state)) ||
-    (!!person.county && !countyIn(person.county, rule.liveCounties) && !countyIn(person.county, rule.partialLiveCounties) && !(person.state && rule.wholeStates?.includes(person.state))) ||
-    (!!person.state && person.state !== 'UT' && !(rule.otherLiveStates || []).includes(person.state) && !(rule.wholeStates || []).includes(person.state) && !rule.liveCounties?.length);
+    (!livesInWholeState && !!person.county && !countyIn(person.county, rule.liveCounties) && !countyIn(person.county, rule.partialLiveCounties)) ||
+    (!livesInWholeState && !!person.state && person.state !== 'UT' && !(rule.otherLiveStates || []).includes(person.state));
   const workNeeded = !rule.liveOnly && !!(rule.workCounties?.length || rule.liveCounties?.length);
   const workRuledOut = !workNeeded || (!!person.workCounty && !countyIn(person.workCounty, rule.workCounties || rule.liveCounties) && !countyIn(person.workCounty, rule.partialWorkCounties));
   const employerNeeded = !!rule.employers?.length;
@@ -506,8 +506,8 @@ export function applyStoredCuMembership<T extends RankedMembershipMatch>(deal: {
   creditApp?: unknown;
   membership?: unknown;
 } | null | undefined): { lenderMatches: T[]; doesntQualify: T[] | undefined } {
-  const matches = Array.isArray(deal?.lenderMatches) ? deal!.lenderMatches! : [];
-  const blocked = Array.isArray(deal?.doesntQualify) ? deal!.doesntQualify! : undefined;
+  const matches = (Array.isArray(deal?.lenderMatches) ? deal!.lenderMatches! : []).filter((match) => !!match && typeof match === 'object');
+  const blocked = Array.isArray(deal?.doesntQualify) ? deal!.doesntQualify!.filter((match) => !!match && typeof match === 'object') : undefined;
   if (!cuMembershipEnabled()) return { lenderMatches: matches, doesntQualify: blocked };
   const membershipBlocked = (blocked || []).filter((match) => match?.membership?.status === 'not_eligible' && match.membership.soft);
   const programBlocked = (blocked || []).filter((match) => !(match?.membership?.status === 'not_eligible' && match.membership.soft));
