@@ -1,10 +1,10 @@
 import mongoose from 'mongoose';
 import { DashboardService } from '../dashboard.service';
-import Shipment from '../../models/Shipment.model';
+import Load from '../../models/Load.model';
 import DriverProfile from '../../models/DriverProfile.model';
 import AnalyticsAggregate from '../../models/AnalyticsAggregate.model';
 
-jest.mock('../../models/Shipment.model');
+jest.mock('../../models/Load.model');
 jest.mock('../../models/DriverProfile.model');
 jest.mock('../../models/AnalyticsAggregate.model');
 jest.mock('../../models/Quote.model');
@@ -25,20 +25,7 @@ describe('DashboardService Intelligence Metrics', () => {
 
   describe('getLogisticsStatus', () => {
     it('should calculate net margin for delivered shipments', async () => {
-      const mockShipments = [
-        {
-          status: 'Delivered',
-          preservedQuoteData: { rate: 1500 },
-          carrierPayAmount: 1200
-        },
-        {
-          status: 'Delivered',
-          preservedQuoteData: { rate: 2000 },
-          carrierPayAmount: 1600
-        }
-      ];
-
-      (Shipment.find as jest.Mock).mockResolvedValue(mockShipments);
+      (Load.aggregate as jest.Mock).mockResolvedValue([{ totalMargin: 700 }]);
 
       const margin = await (DashboardService as any).getLogisticsMargin(orgId);
 
@@ -62,14 +49,26 @@ describe('DashboardService Intelligence Metrics', () => {
         { kpis: { avgResponseTimeMin: 20 } }
       ];
 
-      (AnalyticsAggregate.find as jest.Mock).mockResolvedValue(mockAggregates);
+      (AnalyticsAggregate.find as jest.Mock).mockReturnValue({
+        sort: () => ({
+          limit: () => ({
+            select: async () => mockAggregates,
+          }),
+        }),
+      });
 
       const avg = await (DashboardService as any).getSpeedToLead(orgId);
       expect(avg).toBe(15);
     });
 
     it('should return 0 if no aggregates found', async () => {
-      (AnalyticsAggregate.find as jest.Mock).mockResolvedValue([]);
+      (AnalyticsAggregate.find as jest.Mock).mockReturnValue({
+        sort: () => ({
+          limit: () => ({
+            select: async () => [],
+          }),
+        }),
+      });
 
       const avg = await (DashboardService as any).getSpeedToLead(orgId);
       expect(avg).toBe(0);

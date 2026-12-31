@@ -57,10 +57,10 @@ beforeAll(async () => {
 });
 beforeEach(() => jest.clearAllMocks());
 afterAll(async () => {
+  if (mongoose.connection.readyState === 0) return;
   for (const model of [CallRecording, CallRecordingGrant, CallRecordingMediaSession, CallRecordingShare, CallRecordingAudit]) await model.deleteMany({ organizationId: { $in: [org, otherOrg] } });
   await Session.deleteMany({ $or: [{ crmUserId: { $in: [a._id, b._id, foreign._id] } }, { userId: main._id }] });
   await CrmUser.deleteMany({ _id: { $in: [a._id, b._id, foreign._id] } }); await User.deleteOne({ _id: main._id }); await CallLog.deleteMany({ orgId: org });
-  await mongoose.disconnect();
 });
 describe('Recording media follows the originating authenticated login', () => {
   it('allows normal authenticated playback, ranges and download but rejects URL-only and media-cookie-only requests', async () => {
@@ -121,10 +121,11 @@ describe('Recording media follows the originating authenticated login', () => {
     await CallRecordingMediaSession.updateOne({ _id: m.path.split('/').pop() }, { $unset: { authSessionId: '' } }); expect((await read(m)).status).toBe(401);
     expect((await request(app).post(`/recordings/${record._id}/media-session`).set('Cookie', `crm_token=${generateCrmToken(String(a._id))}`).send({ mode: 'play', fileId: String(record.files[0]._id) })).status).toBe(401);
   });
-  it('CRM token renewal preserves login identity and rejects the old token', async () => {
+  it('CRM token renewal preserves login identity and keeps the previous token during the grace window', async () => {
     const auth = await login(); const m = await media(auth); const renewed = await renewCrmSessionToken(auth.token, String(a._id));
     expect((await read({ ...m, cookies: [`crm_token=${renewed}`, ...m.cookies.filter(c => c.startsWith('recording_media='))] })).status).toBe(200);
-    expect((await read(m)).status).toBe(401);
+    // AUTH_REFRESH_GRACE_SECONDS defaults to 60, so the previous CRM token still reads media.
+    expect((await read(m)).status).toBe(200);
   });
   it('revoked shares still block media within an otherwise authorized login', async () => {
     const share = await CallRecordingShare.create({ organizationId: org, recordingId: record._id, createdBy: String(a._id), expiresAt: new Date(Date.now() + 86400000) });
