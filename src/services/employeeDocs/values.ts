@@ -20,20 +20,145 @@ export function formatSignedDate(date = new Date()): string {
   return `${mm}/${dd}/${date.getFullYear()}`;
 }
 
+export function toUsDate(value: string): string {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return `${iso[2]}/${iso[3]}/${iso[1]}`;
+  const us = text.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/);
+  if (!us) return text;
+  const year = us[3].length === 2 ? `20${us[3]}` : us[3];
+  return `${us[1].padStart(2, '0')}/${us[2].padStart(2, '0')}/${year}`;
+}
+
+function fieldHaystack(field: EmployeeDocumentField): string {
+  return `${field.name} ${field.pdfName} ${field.label}`.toLowerCase();
+}
+
+export function composeDerivedCanonicalValues(
+  canonicalValues: Record<string, string> = {},
+): Record<string, string> {
+  const next = { ...canonicalValues };
+  const first = String(next.firstName || '').trim();
+  const last = String(next.lastName || '').trim();
+  const middle = String(next.middleInitial || '').trim();
+  if (first || last) next.fullName = [first, middle, last].filter(Boolean).join(' ');
+  if (next.streetAddress && !next.address) next.address = next.streetAddress;
+  if (next.address && !next.streetAddress) next.streetAddress = next.address;
+  if (next.dob) next.dob = toUsDate(next.dob) || next.dob;
+  if (next.startDate) next.startDate = toUsDate(next.startDate) || next.startDate;
+  if (next.signedDate) next.signedDate = toUsDate(next.signedDate) || next.signedDate;
+  return next;
+}
+
+export function composedFieldValue(
+  field: EmployeeDocumentField,
+  canonicalValues: Record<string, string>,
+): string {
+  const composed = composeDerivedCanonicalValues(canonicalValues);
+  const haystack = fieldHaystack(field);
+  if (/f1_01|first name and middle/.test(haystack)) {
+    return [composed.firstName, composed.middleInitial].filter(Boolean).join(' ').trim();
+  }
+  if (/f1_04|city,?\s*state,?\s*(and|&)?\s*zip/.test(haystack)) {
+    return [composed.city, composed.state, composed.zip].filter(Boolean).join(', ').replace(/, ([A-Z]{2}), /, ', $1 ');
+  }
+  if (/f1_03|w-4 street address|w-4 address/.test(haystack)) {
+    return [composed.streetAddress || composed.address, composed.apartment].filter(Boolean).join(', ');
+  }
+  if (field.canonicalKey === 'streetAddress' && /(including city|full address)/i.test(field.label)) {
+    return [composed.streetAddress, composed.apartment, composed.city, composed.state, composed.zip].filter(Boolean).join(', ');
+  }
+  if (/(middle initial|middle name initial)/.test(haystack) && composed.middleInitial) return composed.middleInitial;
+  if (/(apt number|apartment)/.test(haystack) && composed.apartment) return composed.apartment;
+  return '';
+}
+
+export function resolveIncomingFieldValues(
+  fields: EmployeeDocumentField[],
+  values: Record<string, string | boolean> = {},
+): Record<string, string | boolean> {
+  const byName = new Map(fields.map((field) => [field.name, field]));
+  const byPdfName = new Map(fields.map((field) => [field.pdfName, field]));
+  const next: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(values || {})) {
+    if (key === 'policiesAcknowledged' || key === 'step') {
+      next[key] = value;
+      continue;
+    }
+    const exact = byName.get(key) || byPdfName.get(key);
+    if (exact) {
+      next[exact.name] = value;
+      continue;
+    }
+    const suffixMatches = fields.filter((field) => (
+      field.name === key
+      || field.pdfName === key
+      || field.name.endsWith(`.${key}`)
+      || field.pdfName.endsWith(`.${key}`)
+      || field.label === key
+    ));
+    if (suffixMatches.length === 1) next[suffixMatches[0].name] = value;
+    else next[key] = value;
+  }
+  return next;
+}
+
+export function stripRoleFieldWrites(
+  fields: EmployeeDocumentField[],
+  values: Record<string, string | boolean>,
+  role: 'employee' | 'manager',
+): Record<string, string | boolean> {
+  const allowed = new Set(fields.filter((field) => field.role === role).map((field) => field.name));
+  const next: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(values || {})) {
+    if (allowed.has(key) || key === 'policiesAcknowledged' || key === 'step') next[key] = value;
+  }
+  return next;
+}
+
+function normalizeFieldDates(
+  fields: EmployeeDocumentField[],
+  values: Record<string, string | boolean>,
+): Record<string, string | boolean> {
+  const next = { ...values };
+  for (const field of fields) {
+    const current = next[field.name];
+    if (typeof current !== 'string' || !current.trim()) continue;
+    if (
+      field.type === 'date'
+      || field.canonicalKey === 'dob'
+      || field.canonicalKey === 'signedDate'
+      || field.canonicalKey === 'startDate'
+    ) {
+      next[field.name] = toUsDate(current) || current;
+    }
+  }
+  return next;
+}
+
 export function propagateCanonicalValues(
   fields: EmployeeDocumentField[],
   values: Record<string, string | boolean> = {},
   canonicalValues: Record<string, string> = {},
   options: { fillSignedDate?: boolean; signedDate?: string } = {},
 ): Record<string, string | boolean> {
+  const composedCanonical = composeDerivedCanonicalValues(canonicalValues);
+  Object.assign(canonicalValues, composedCanonical);
   const merged: Record<string, string | boolean> = { ...values };
   const signedDate = options.signedDate || formatSignedDate();
 
   for (const field of fields) {
     if (field.role !== 'employee') continue;
     const explicit = Object.prototype.hasOwnProperty.call(values, field.name);
-    if (!explicit && field.canonicalKey && canonicalValues[field.canonicalKey] != null && canonicalValues[field.canonicalKey] !== '') {
-      merged[field.name] = canonicalValues[field.canonicalKey];
+    const derived = composedFieldValue(field, composedCanonical);
+    const w4Address = /f1_03|w-4 street address|w-4 address/.test(`${field.name} ${field.pdfName} ${field.label}`.toLowerCase());
+    if (!explicit && derived && (!field.canonicalKey || w4Address)) {
+      merged[field.name] = derived;
+      continue;
+    }
+    if (!explicit && field.canonicalKey && composedCanonical[field.canonicalKey] != null && composedCanonical[field.canonicalKey] !== '') {
+      merged[field.name] = composedCanonical[field.canonicalKey];
     }
     if (options.fillSignedDate && field.canonicalKey === 'signedDate' && (merged[field.name] == null || merged[field.name] === '')) {
       merged[field.name] = signedDate;
@@ -68,13 +193,13 @@ export function propagateCanonicalValues(
   for (const field of fields) {
     if (field.role !== 'employee' || !field.canonicalKey) continue;
     if (Object.prototype.hasOwnProperty.call(values, field.name)) continue;
-    const canonical = canonicalValues[field.canonicalKey];
+    const canonical = composedCanonical[field.canonicalKey];
     if (canonical != null && canonical !== '' && (merged[field.name] == null || merged[field.name] === '')) {
       merged[field.name] = canonical;
     }
   }
 
-  return merged;
+  return normalizeFieldDates(fields, merged);
 }
 
 export function collectCanonicalValues(
@@ -82,7 +207,7 @@ export function collectCanonicalValues(
   values: Record<string, string | boolean>,
   incoming: Record<string, string> = {},
 ): Record<string, string> {
-  const canonical: Record<string, string> = { ...incoming };
+  const canonical: Record<string, string> = composeDerivedCanonicalValues(incoming);
   for (const field of fields) {
     if (!field.canonicalKey || field.role !== 'employee') continue;
     const value = values[field.name];
