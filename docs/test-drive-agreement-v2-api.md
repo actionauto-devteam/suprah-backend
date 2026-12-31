@@ -1,0 +1,180 @@
+# Test drive agreement v2 API
+
+Backend contract for `feature/test-drive-agreement-v2`. Frontend repo is separate; this file is the source of truth for new and changed fields.
+
+Staff responses keep the existing envelope: `{ success, statusCode, message, data }`.
+Public responses keep `{ success, data }` or `{ success: false, message, code }`.
+
+Existing v1 routes still work. Single-vehicle agreements keep `vehicle`. New clients should read `vehicles` (always an array). If `vehicles` is missing on an old record, the API fills it from `vehicle`.
+
+## Unchanged staff routes
+
+- `GET /api/leads/:id/test-drive-agreement`
+- `POST /api/leads/:id/test-drive-agreement/send`
+- `POST /api/leads/:id/test-drive-agreement/resend`
+- `GET /api/leads/:id/test-drive-agreement/:agreementId`
+- `GET /api/leads/:id/test-drive-agreement/:agreementId/pdf`
+
+## Changed: `GET /api/leads/:id/test-drive-agreement`
+
+Adds:
+
+```
+locations: [{
+  id, code, name,
+  streetAddress, city, state, zip, fullAddress,
+  addressSource: "inventory" | "organization" | "none"
+}]
+defaultLocation: { id, code, name, fullAddress, source } | null
+salesAgent: { name, locationStatus: "resolved" | "missing" | "ambiguous" | "unassigned" }
+latest.vehicles, latest.location, latest.lastPostSignSmsError
+agreements[].vehicles, agreements[].location
+```
+
+`GET /api/crm/locations` stays manager/admin only. Sales staff should use the locations on this payload, or:
+
+### `GET /api/leads/:id/test-drive-agreement/locations`
+
+Any CRM staff who can open the lead. Returns `{ locations, defaultLocation, salesAgent }`.
+
+## Changed: `POST /api/leads/:id/test-drive-agreement/send`
+
+Existing body still works: optional `vehicleId`, `vehicle`, `clientRequestId`.
+
+New optional fields:
+
+- `locationId` — CrmLocation id. Defaults to the agent's / lead's store.
+- `vehicleIds` — inventory ids, in order. Replaces the single vehicle when present.
+- `vehicles` — array of `{ vehicleId }` or `{ year, make, model, trim, vin, stock }`.
+
+If an unsigned agreement was already sent and the vehicle list or store changes, the old public token returns `404 INVALID`. Staff must send again (this endpoint reissues and texts the new link). Adding or removing vehicles through the dedicated endpoints below invalidates the link immediately and does **not** auto-resend, so staff can edit the list first.
+
+Success still `{ agreement, signingUrl, duplicate }`. `agreement.vehicle` is the first vehicle. `agreement.vehicles` is the full list. `agreement.location` is the stored store snapshot.
+
+## New staff routes
+
+All require CRM auth and lead org scoping. Send/addendum use `replyLimiter`.
+
+### `PATCH /api/leads/:id/test-drive-agreement/location`
+
+Body: `{ locationId }`. Unsigned latest agreement only. Stores the chosen store. If a link was already sent, invalidates it.
+
+### `POST /api/leads/:id/test-drive-agreement/vehicles`
+
+Body: `{ vehicleId }` or `{ vehicle }`. Unsigned only. Max 6 vehicles. Duplicate vehicle is `409`. If a link was already sent, invalidates it.
+
+### `POST /api/leads/:id/test-drive-agreement/vehicles/remove`
+
+Body: `{ vehicleId }` or `{ vin, stock }` or `{ index }`. Unsigned only. At least one vehicle must remain. If a link was already sent, invalidates it.
+
+### `POST /api/leads/:id/test-drive-agreement/addendum`
+
+Signed latest agreement only. Body: `{ vehicleId }` or `{ vehicle }`, optional `clientRequestId`. Adds the vehicle as a pending addendum and texts a 72-hour addendum signing link. Does not change the original signature.
+
+### `GET /api/leads/:id/test-drive-agreement/:agreementId/addendums/:addendumId/pdf`
+
+Staff PDF for one signed addendum.
+
+## Public, no login
+
+Mounted at `/api/public/test-drive-agreements`. Rate limit unchanged: 60 requests / 10 minutes / IP.
+
+Register more specific paths first:
+
+- `GET /copies/:token` — signed agreement PDF. Read-only. Token is unguessable, scoped to that document, **30 days**.
+- `GET /addendums/:token` — addendum page payload.
+- `POST /addendums/:token/submit` — sign the addendum.
+- `GET /addendum-copies/:token` — signed addendum PDF, 30 days.
+- `GET /:token` and `POST /:token/submit` — original signing flow.
+
+### Changed public GET `/:token`
+
+Unsigned and signed payloads include `vehicles` (array) and keep `vehicle` as the first item. Unsigned also includes `location: { name, fullAddress }` when stored. Still no license data.
+
+### Changed public POST `/:token/submit`
+
+Same required signer fields. Success still `{ status, dealershipName, vehicle, signedAt }` plus `vehicles`. Signing is saved even if the follow-up text fails.
+
+### Addendum GET `/addendums/:token`
+
+```
+{
+  status: "sent" | "signed",
+  dealershipName,
+  customerFirstName,
+  vehicle,
+  vehicles,          // original signed list
+  insuranceCarrier,  // from the original signed record, so the customer can confirm it
+  originalSignedAt,
+  expiresAt
+}
+```
+
+No license number, date of birth, or address.
+
+### Addendum POST `/addendums/:token/submit`
+
+```
+{
+  sameTermsAcknowledged: true,
+  sameInfoAcknowledged: true,
+  insuranceAcknowledged: true,
+  signatureDataUrl
+}
+```
+
+No re-entry of license or insurance fields. Same 72-hour token model as the original signing link. After signing, the customer is texted that vehicle's listing link and photo, plus the addendum copy link.
+
+## Frontend routes (for the frontend repo)
+
+- `/test-drive-agreement/:token` — existing signing page. Render `vehicles`.
+- `/test-drive-agreement-copy/:token` — signed copy view/download. Calls `GET /api/public/test-drive-agreements/copies/:token`.
+- `/test-drive-agreement-addendum/:token` — lightweight addendum page.
+- `/test-drive-agreement-addendum-copy/:token` — addendum copy.
+
+Public copy endpoints return `application/pdf`.
+
+## Customer texts
+
+Signing-link SMS is unchanged.
+
+After the original agreement is signed, one summary text, then one MMS per vehicle when a public photo can be sent:
+
+Summary:
+
+`Hi {firstName}, thanks for signing your test drive agreement. View or download your copy: {copyUrl}. You test drove with {agentName} at {storeName}, {fullAddress}. {listing lines}`
+
+Listing line when `vdpUrl` is a real http(s) URL:
+
+`{year make model} #{stock}: {vdpUrl}`
+
+If there is no stored listing URL, that vehicle is named without a link. The API does not invent a website path.
+
+Per vehicle when a photo can be sent as MMS:
+
+`Here is the {year make model} #{stock} from your test drive. {vdpUrl}`
+
+plus the main photo.
+
+If there is no photo, or MMS fails, the summary SMS still goes out with the links.
+
+After an addendum is signed:
+
+`Hi {firstName}, thanks for signing the addendum for the {year make model} #{stock}. View or download the addendum: {copyUrl}. {listing line}`
+
+plus that vehicle's photo when MMS works.
+
+These texts use the existing staff SMS path (`sendManualLeadSms`), so they appear in the lead conversation. AI is auto-paused the same way as the original agreement send. Failures are logged on `lastPostSignSmsError` and added as a lead note. They never roll back a signature. Each notice is sent once.
+
+## Listing URLs, photos, stores
+
+- Listing URL: `Vehicle.vdpUrl` from the DealersCloud feed (`vdp_vin_url`). Used only when it is already an http(s) URL.
+- Main photo: first entry of `Vehicle.images` (feed picture URLs). MMS needs a public https image. The backend fetches it and sends it through the existing staff MMS path. If the file is missing, not an image, or MMS fails, SMS fallback.
+- Multiple vehicles: **one MMS per vehicle**, not several photos on one MMS. Telnyx MMS is limited to 10 items and 1 MB total; inventory photos are often larger than that, and one photo per text keeps each car paired with its listing.
+- Stores: `CrmLocation` has name, code, aliases, and stock prefixes. It has **no street address**. The street address is taken from inventory `dealerAddress` / `dealerCity` / `dealerState` / `dealerZip` for cars that map to that store, when those rows agree. Organization `physicalMailingAddress` is a single dealership mailing address, used only when inventory has no store address.
+- Sales agent: `Lead.assignedTo` is a `User` id. `CrmUser` has no store field. `User.personalInfo.location` is free text. Default store order: lead `location`, assigned user's profile location, vehicle stock prefix / dealer city, then the only active store if the org has one.
+
+## Tokens
+
+- Signing and addendum links: 32-byte tokens, SHA-256 stored, 72 hours, same as v1.
+- Signed-copy and addendum-copy links: separate 32-byte tokens, read-only, 30 days. The PDF contains license data, so the link is unguessable and scoped to that one document. 30 days is long enough to save a copy after the drive and short enough that a forwarded text does not stay open indefinitely. Staff can still download the PDF while signed in.
