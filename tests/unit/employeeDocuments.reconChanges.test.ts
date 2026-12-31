@@ -301,6 +301,88 @@ describe('recon onboarding packet backend changes', () => {
     expect(checked.body.data.checklist.items[0].doneByName).toBe('Aloiza HR');
   });
 
+  it('stores a signed-in employee license and returns the employee file to HR only', async () => {
+    signIn(admin);
+    const created = await request(app())
+      .post('/api/crm/hr/documents/assignments')
+      .send({
+        templateId,
+        employeeIds: [String(employee._id)],
+        sendSms: false,
+        requiresCountersign: false,
+      });
+    expect(created.status).toBe(201);
+    const assignmentId = created.body.data.assignments[0]._id;
+
+    signIn(salesManager);
+    const denied = await request(app())
+      .post(`/api/crm/hr/documents/assignments/${assignmentId}/license`)
+      .send({
+        entryMethod: 'manual',
+        license: { firstName: 'New', lastName: 'Hire', licenseNumber: 'D1111111', licenseState: 'UT' },
+      });
+    expect(denied.status).toBe(403);
+
+    signIn(employee);
+    const saved = await request(app())
+      .post(`/api/crm/hr/documents/assignments/${assignmentId}/license`)
+      .send({
+        entryMethod: 'scan',
+        license: {
+          firstName: 'New',
+          lastName: 'Hire',
+          street: '100 Test Ave',
+          city: 'Orem',
+          state: 'UT',
+          postalCode: '84057',
+          dateOfBirth: '1994-04-12',
+          licenseNumber: 'D1111111',
+          licenseState: 'UT',
+          licenseExpiration: '2030-01-01',
+        },
+      });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.autofill.firstName).toBe('New');
+    expect(saved.body.data.assignment.license.licenseNumberLast4).toBe('1111');
+    expect(JSON.stringify(saved.body)).not.toMatch(/D1111111/);
+
+    const submitted = await request(app())
+      .post(`/api/crm/hr/documents/assignments/${assignmentId}/submit`)
+      .send({
+        fieldValues: { emp_first_name: 'New' },
+        canonicalValues: { firstName: 'New', lastName: 'Hire' },
+        signatureDataUrl: PNG_DATA_URL,
+        signerName: 'New Hire',
+        consentAccepted: true,
+      });
+    expect(submitted.status).toBe(200);
+    expect(submitted.body.data.assignment.status).toBe('completed');
+
+    signIn(employee);
+    expect((await request(app()).get(`/api/crm/hr/documents/employee-files/${employee._id}`)).status).toBe(403);
+    expect((await request(app()).get(`/api/crm/hr/onboarding-checklists?employeeId=${employee._id}`)).status).toBe(403);
+
+    signIn(hrManager);
+    expect((await request(app()).get('/api/crm/hr/onboarding-checklists?employeeId=not-an-id')).status).toBe(400);
+    const filtered = await request(app()).get(`/api/crm/hr/onboarding-checklists?employeeId=${employee._id}`);
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.data.checklists.length).toBeGreaterThan(0);
+    expect(filtered.body.data.checklists.every((item: any) => item.employeeId === String(employee._id))).toBe(true);
+
+    const other = await request(app()).get(`/api/crm/hr/onboarding-checklists?employeeId=${salesManager._id}`);
+    expect(other.status).toBe(200);
+    expect(other.body.data.checklists).toHaveLength(0);
+
+    const file = await request(app()).get(`/api/crm/hr/documents/employee-files/${employee._id}`);
+    expect(file.status).toBe(200);
+    expect(file.body.data.employeeId).toBe(String(employee._id));
+    expect(file.body.data.packets.some((packet: any) => packet.assignmentId === assignmentId)).toBe(true);
+    expect(file.body.data.license.licenseNumberLast4).toBe('1111');
+    expect(file.body.data.license.hasImage).toBe(false);
+    expect(file.body.data.checklists.length).toBeGreaterThan(0);
+    expect(JSON.stringify(file.body)).not.toMatch(/D1111111/);
+  });
+
   it('texts the assigned manager after the employee submits when approval is required', async () => {
     signIn(admin);
     const created = await request(app())

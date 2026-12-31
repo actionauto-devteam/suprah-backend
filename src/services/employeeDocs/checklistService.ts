@@ -93,7 +93,13 @@ export async function listOnboardingChecklists(user: ICrmUser, query: Record<str
   const scope = await resolveDealershipScope(String(actor.organizationId));
   const filter: Record<string, unknown> = { ...dealershipScopeFilter(scope) };
   if (query.status === 'open' || query.status === 'completed') filter.status = query.status;
-  if (query.employeeId && mongoose.isValidObjectId(query.employeeId)) filter.employeeId = query.employeeId;
+  const employeeId = Array.isArray(query.employeeId) ? query.employeeId[0] : query.employeeId;
+  if (employeeId != null && String(employeeId).trim()) {
+    if (!mongoose.isValidObjectId(String(employeeId))) {
+      throw new ApiError(400, 'employeeId must be a valid employee id.');
+    }
+    filter.employeeId = new mongoose.Types.ObjectId(String(employeeId));
+  }
   const checklists = await EmployeeOnboardingChecklist.find(filter).sort({ createdAt: -1 }).limit(200);
   return checklists.map(serializeChecklist);
 }

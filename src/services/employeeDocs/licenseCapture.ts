@@ -33,7 +33,15 @@ const clean = (value: unknown, max: number) =>
     .slice(0, max);
 
 export function readLicenseCapture(body: Record<string, any> = {}): LicenseCaptureInput {
-  const source = body.license && typeof body.license === 'object' ? body.license : body;
+  let licenseBody = body.license;
+  if (typeof licenseBody === 'string') {
+    try {
+      licenseBody = JSON.parse(licenseBody);
+    } catch {
+      licenseBody = undefined;
+    }
+  }
+  const source = licenseBody && typeof licenseBody === 'object' ? licenseBody : body;
   const entryMethod = source.entryMethod === 'scan' || body.entryMethod === 'scan' ? 'scan' : 'manual';
   const license: LicenseCaptureInput = {
     entryMethod,

@@ -143,6 +143,17 @@ export const streamEmployeeLicenseImage = asyncHandler(async (req: Request, res:
   file.stream.pipe(res);
 });
 
+export const saveAssignmentLicense = asyncHandler(async (req: Request, res: Response) => {
+  const image = req.file ? { buffer: req.file.buffer, mimetype: req.file.mimetype } : undefined;
+  const data = await docs.saveSignedInLicense(actor(req), req.params.id, req.body || {}, image);
+  res.json({ success: true, data });
+});
+
+export const getEmployeeFile = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.getEmployeeFile(actor(req), req.params.employeeId);
+  res.json({ success: true, data });
+});
+
 export const streamTemplatePagePdf = asyncHandler(async (req: Request, res: Response) => {
   const page = await docs.streamTemplatePagePdf(actor(req), req.params.id, Number(req.params.page));
   res.setHeader('Content-Type', 'application/pdf');

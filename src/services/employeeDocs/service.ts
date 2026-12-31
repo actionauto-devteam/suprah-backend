@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 import CrmUser, { ICrmUser } from '../../models/CrmUser.model';
 import EmployeeDocumentAssignment, { IEmployeeDocumentAssignment } from '../../models/EmployeeDocumentAssignment.model';
 import EmployeeDocumentTemplate, { IEmployeeDocumentTemplate } from '../../models/EmployeeDocumentTemplate.model';
+import EmployeeOnboardingChecklist from '../../models/EmployeeOnboardingChecklist.model';
+import EmployeePersonnelRecord from '../../models/EmployeePersonnelRecord.model';
 import { ApiError } from '../../utils/ApiError';
 import {
   canAccessAssignment,
@@ -1631,6 +1633,80 @@ export async function saveAssignmentLicense(
   return {
     assignment: await serializeAssignment(assignment, { includeSensitive: true, fields }),
     autofill: autofill.canonicalValues,
+  };
+}
+
+export async function saveSignedInLicense(
+  user: ICrmUser,
+  assignmentId: string,
+  body: Record<string, any>,
+  image?: { buffer: Buffer; mimetype: string },
+) {
+  const actor = requireCrmUser(user);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, assignmentId);
+  const isAssignee = assignment.employeeId && String(assignment.employeeId) === String(actor._id);
+  if (!isAssignee) await requireHrManagerOrAdmin(actor);
+  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
+  if (!template) throw new ApiError(404, 'Template not found');
+  return saveAssignmentLicense(assignment, template, body, image);
+}
+
+export async function getEmployeeFile(user: ICrmUser, employeeId: string) {
+  const actor = await requireHrManagerOrAdmin(user);
+  if (!mongoose.isValidObjectId(employeeId)) throw new ApiError(400, 'employeeId must be a valid employee id.');
+  const scope = await scopeFor(actor);
+  const employee = await CrmUser.findOne({ _id: employeeId, organizationId: actor.organizationId }).select('fullName department');
+  if (!employee) throw new ApiError(404, 'Employee not found');
+
+  const records = await EmployeePersonnelRecord.find({
+    ...dealershipScopeFilter(scope),
+    employeeId: employee._id,
+  }).sort({ filedAt: -1, createdAt: -1 });
+  const assignments = await EmployeeDocumentAssignment.find({
+    ...dealershipScopeFilter(scope),
+    employeeId: employee._id,
+    status: 'completed',
+  }).sort({ updatedAt: -1 });
+  const checklists = await EmployeeOnboardingChecklist.find({
+    ...dealershipScopeFilter(scope),
+    employeeId: employee._id,
+  }).sort({ createdAt: -1 });
+
+  const latestLicenseAssignment = assignments.find((assignment) => assignment.licenseEncrypted)
+    || (records[0]?.assignmentId
+      ? await EmployeeDocumentAssignment.findById(records[0].assignmentId)
+      : null);
+  const license = licenseSummary(decryptLicensePayload(latestLicenseAssignment?.licenseEncrypted || records[0]?.licenseEncrypted));
+
+  return {
+    employeeId: String(employee._id),
+    employeeName: employee.fullName,
+    department: employee.department || '',
+    packets: assignments.map((assignment) => ({
+      assignmentId: String(assignment._id),
+      templateTitle: assignment.templateTitle,
+      status: assignment.status,
+      filedAt: assignment.employeeFileFiledAt || assignment.updatedAt,
+      signedPdfAvailable: Boolean(assignment.signedPdfStorageKey),
+    })),
+    license: license
+      ? {
+        ...license,
+        assignmentId: latestLicenseAssignment ? String(latestLicenseAssignment._id) : String(records[0]?.assignmentId || ''),
+        hasImage: Boolean(latestLicenseAssignment?.licenseImageStorageKey || records[0]?.licenseImageStorageKey),
+      }
+      : null,
+    checklists: checklists.map((checklist) => ({
+      id: String(checklist._id),
+      assignmentId: String(checklist.assignmentId),
+      status: checklist.status,
+      department: checklist.department,
+      sections: checklist.sections || [],
+      reviewItemCount: (checklist.items || []).filter((item) => item.needsReview).length,
+      itemCount: (checklist.items || []).length,
+      doneCount: (checklist.items || []).filter((item) => item.done).length,
+    })),
   };
 }
 
