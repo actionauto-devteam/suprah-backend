@@ -191,7 +191,7 @@ beforeEach(() => {
 
 describe('Phase 91: text wording', () => {
   const facts = {
-    firstName: 'Pat', visit: 'Test drive', start: fromZonedTime('2026-12-10T14:00:00', tz), vehicleName: '2023 Ford F-150 XLT', vinTail: 'A12345', moreVehicles: 1,
+    firstName: 'Pat', visit: 'Test drive', kind: 'test-drive', start: fromZonedTime('2026-12-10T14:00:00', tz), vehicleName: '2023 Ford F-150 XLT', vinTail: 'A12345', moreVehicles: 1,
     storeName: 'Action Auto Orem', address: OREM_ADDRESS, directionsUrl: 'https://maps.example/orem', repFirstName: 'Beth',
   };
   const sameDay = fromZonedTime('2026-12-10T12:00:00', tz);
@@ -209,6 +209,7 @@ describe('Phase 91: text wording', () => {
     expect(all[0]).toBe([
       "You're booked, Pat!",
       'Test drive: Thu, Dec 10 at 2:00 PM',
+      'This is an in-person test drive at the dealership.',
       'Vehicle: 2023 Ford F-150 XLT, VIN ending A12345 (+1 more)',
       `Address: Action Auto Orem, ${OREM_ADDRESS}`,
       'Directions: https://maps.example/orem',
@@ -217,12 +218,12 @@ describe('Phase 91: text wording', () => {
     ].join('\n'));
     expect(all[1]).toContain(`Rep: Beth\n${BRING_LIST}\nReply RESCHEDULE or CANCEL`);
     expect(all[2]).toBe([
-      'Hi Pat, reminder of your test drive tomorrow at 2:00 PM with Beth for the 2023 Ford F-150 XLT (VIN ending A12345).',
+      'Hi Pat, reminder of your in-person test drive tomorrow at 2:00 PM with Beth for the 2023 Ford F-150 XLT (VIN ending A12345).',
       `Address: Action Auto Orem, ${OREM_ADDRESS}`,
       'Directions: https://maps.example/orem',
       'Reply YES to confirm or RESCHEDULE to change. Reply STOP to opt out.',
     ].join('\n'));
-    expect(all[3]).toMatch(/^See you soon, Pat! Your test drive is today at 2:00 PM\.\n/);
+    expect(all[3]).toMatch(/^See you soon, Pat! Your in-person test drive is today at 2:00 PM\.\n/);
     expect(all[3]).toContain(`\n${BRING_LIST}\nReply YES to confirm or RESCHEDULE to change.`);
     expect(all[4]).toBe([
       "Hi Pat, this is Beth from Action Auto. We noticed you couldn't make it to your test drive for the 2023 Ford F-150 XLT today.",
@@ -242,8 +243,8 @@ describe('Phase 91: text wording', () => {
   });
 
   test('a phone or video appointment never gets the address, directions or the bring list', () => {
-    const call = { ...facts, visit: visitLabel('phone'), remote: true };
-    expect(buildSoonText(call, sameDay)).toBe('See you soon, Pat! Your phone call is today at 2:00 PM.\nReply YES to confirm or RESCHEDULE to change. Reply STOP to opt out.');
+    const call = { ...facts, visit: visitLabel('phone'), kind: 'phone', remote: true };
+    expect(buildSoonText(call, sameDay)).toBe('Hi, Pat, Beth will call you today at 2:00 PM.\nReply YES to confirm or RESCHEDULE to change. Reply STOP to opt out.');
     const booked = buildBookedText(call, { bringList: true });
     expect(booked).toMatch(/^You're booked, Pat!\nPhone call: Thu, Dec 10 at 2:00 PM\n/);
     expect(booked).not.toMatch(/Address:|Directions:|driver's license/);
@@ -269,6 +270,7 @@ describe('Phase 91: texts for staff bookings', () => {
     expect(sms.body).toBe([
       "You're booked, Pat!",
       `Test drive: ${whenText(start)}`,
+      'This is an in-person test drive at the dealership.',
       'Vehicle: 2023 Ford F-150 XLT, VIN ending A12345',
       `Address: Action Auto Orem, ${OREM_ADDRESS}`,
       `Directions: ${mapsUrl(OREM_ADDRESS)}`,
@@ -369,13 +371,14 @@ describe('Phase 91: texts for staff bookings', () => {
     expect(booked.body).toBe([
       "You're booked, Pat!",
       `Phone call: ${whenText(start)}`,
+      'Beth will call you at that time.',
       'Vehicle: 2023 Ford F-150 XLT, VIN ending A12345',
       'Rep: Beth',
       'Reply RESCHEDULE or CANCEL to make changes. Reply STOP to opt out.',
     ].join('\n'));
     await sendReminderFor(appointment);
     const sms = mockSendSystemSms.mock.calls.map((call) => call[0]).find((call) => call.toPhone === phone);
-    expect(sms.body).toBe(`See you soon, Pat! Your phone call is on ${whenText(start)}.\nReply YES to confirm or RESCHEDULE to change. Reply STOP to opt out.`);
+    expect(sms.body).toBe(`Hi, Pat, Beth will call you on ${whenText(start)}.\nReply YES to confirm or RESCHEDULE to change. Reply STOP to opt out.`);
   });
 
   test('if the details cannot be loaded, the 2-hour reminder is not used up, and the reminder still goes out with the basics', async () => {

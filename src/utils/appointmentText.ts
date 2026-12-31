@@ -1,5 +1,14 @@
 import { formatInTimeZone } from 'date-fns-tz';
 import { CALENDAR_TZ } from '../constants/calendarTimezone';
+import {
+  appointmentKindNote,
+  appointmentTypeKey,
+  appointmentTypeLabel,
+  isPhoneAppointmentType,
+  isRemoteAppointmentType,
+  isTestDriveAppointmentType,
+  isVideoWalkaroundType,
+} from './appointmentType';
 
 export const BRING_LIST = "Please bring your driver's license and proof of insurance. Trading in? Bring the title and keys.";
 const STOP_LINE = 'Reply STOP to opt out.';
@@ -16,11 +25,11 @@ export interface AppointmentTextFacts {
   directionsUrl: string | null;
   repFirstName: string;
   remote?: boolean;
+  /** Stored appointment type, used for type-specific customer wording. */
+  kind?: string;
   /** The appointment's Suprah Meet room link, for video calls (2026-12-11). */
   meetingUrl?: string | null;
 }
-
-const REMOTE_VISIT_LABELS = new Map([['phone', 'Phone call'], ['video', 'Video call']]);
 
 export function cleanFirstName(value: unknown): string {
   const first = String(value || '').trim().split(/\s+/)[0] || '';
@@ -28,12 +37,15 @@ export function cleanFirstName(value: unknown): string {
 }
 
 export function isRemoteVisit(type: unknown): boolean {
-  return REMOTE_VISIT_LABELS.has(String(type || '').toLowerCase());
+  return isRemoteAppointmentType(type);
 }
 
 export function visitLabel(type: unknown): string {
-  const key = String(type || '').toLowerCase();
-  return key === 'test-drive' ? 'Test drive' : REMOTE_VISIT_LABELS.get(key) || 'Appointment';
+  const key = appointmentTypeKey(type);
+  if (key === 'test-drive' || key === 'phone' || key === 'video' || key === 'video-walkaround') {
+    return appointmentTypeLabel(type);
+  }
+  return 'Appointment';
 }
 
 export function vinTail(vin: unknown): string {
@@ -77,7 +89,21 @@ export function placeLines(facts: Pick<AppointmentTextFacts, 'remote' | 'storeNa
 
 /** A video call's Suprah Meet link (2026-12-11). */
 function joinLine(facts: AppointmentTextFacts): string {
-  return facts.remote && facts.meetingUrl ? `Video call link: ${facts.meetingUrl}` : '';
+  return facts.remote && facts.meetingUrl && !isVideoWalkaroundType(facts.kind) && !isPhoneAppointmentType(facts.kind)
+    ? `Video call link: ${facts.meetingUrl}`
+    : '';
+}
+
+function kindOf(facts: AppointmentTextFacts): string {
+  return facts.kind || facts.visit;
+}
+
+function kindNote(facts: AppointmentTextFacts): string {
+  return appointmentKindNote(kindOf(facts), facts.repFirstName);
+}
+
+function agentName(facts: AppointmentTextFacts): string {
+  return facts.repFirstName || 'Your sales agent';
 }
 
 function lines(parts: string[]): string {
@@ -96,6 +122,7 @@ export function buildBookedText(facts: AppointmentTextFacts, options: { bringLis
   return lines([
     facts.firstName ? `You're booked, ${facts.firstName}!` : "You're booked!",
     `${facts.visit}: ${whenText(facts.start)}`,
+    kindNote(facts),
     vehicleLine(facts),
     ...placeLines(facts),
     joinLine(facts),
@@ -106,9 +133,23 @@ export function buildBookedText(facts: AppointmentTextFacts, options: { bringLis
 }
 
 export function buildDayBeforeText(facts: AppointmentTextFacts): string {
+  const kind = kindOf(facts);
+  if (isPhoneAppointmentType(kind)) {
+    return lines([
+      `${hello(facts)}reminder: ${agentName(facts)} will call you tomorrow at ${clockText(facts.start)}${vehicleWords(facts)}.`,
+      `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
+    ]);
+  }
+  if (isVideoWalkaroundType(kind)) {
+    return lines([
+      `${hello(facts)}reminder: ${agentName(facts)} will send your video walkaround(s) tomorrow at ${clockText(facts.start)}${vehicleWords(facts)}.`,
+      `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
+    ]);
+  }
+  const visit = isTestDriveAppointmentType(kind) ? 'in-person test drive' : lower(facts.visit);
   const rep = facts.repFirstName ? ` with ${facts.repFirstName}` : '';
   return lines([
-    `${hello(facts)}reminder of your ${lower(facts.visit)} tomorrow at ${clockText(facts.start)}${rep}${vehicleWords(facts)}.`,
+    `${hello(facts)}reminder of your ${visit} tomorrow at ${clockText(facts.start)}${rep}${vehicleWords(facts)}.`,
     ...placeLines(facts),
     joinLine(facts),
     `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
@@ -117,8 +158,23 @@ export function buildDayBeforeText(facts: AppointmentTextFacts): string {
 
 export function buildSoonText(facts: AppointmentTextFacts, now = new Date()): string {
   const name = facts.firstName ? `, ${facts.firstName}` : '';
+  const kind = kindOf(facts);
+  if (isPhoneAppointmentType(kind)) {
+    return lines([
+      `Hi${name}, ${agentName(facts)} will call you ${dayWords(facts, now)}.`,
+      `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
+    ]);
+  }
+  if (isVideoWalkaroundType(kind)) {
+    return lines([
+      `Hi${name}, ${agentName(facts)} will send your video walkaround(s) ${dayWords(facts, now)}.`,
+      `Reply YES to confirm or RESCHEDULE to change. ${STOP_LINE}`,
+    ]);
+  }
+  const visit = isTestDriveAppointmentType(kind) ? 'in-person test drive' : lower(facts.visit);
   return lines([
-    `See you soon${name}! Your ${lower(facts.visit)} is ${dayWords(facts, now)}.`,
+    `See you soon${name}! Your ${visit} is ${dayWords(facts, now)}.`,
+    isTestDriveAppointmentType(kind) ? 'This is an in-person test drive at the dealership.' : '',
     ...placeLines(facts),
     joinLine(facts),
     facts.remote ? '' : BRING_LIST,
@@ -130,11 +186,20 @@ export function buildNoShowText(facts: AppointmentTextFacts, sender: string, boo
   const name = facts.firstName ? `Hi ${facts.firstName}, this is ${sender}.` : `Hi, this is ${sender}.`;
   const vehicle = facts.vehicleName ? ` for the ${facts.vehicleName}` : '';
   const when = sameDenverDay(facts.start, now) ? 'today' : `on ${formatInTimeZone(facts.start, CALENDAR_TZ, 'EEE, MMM d')}`;
-  return lines([
-    `${name} We noticed you couldn't make it to your ${lower(facts.visit)}${vehicle} ${when}.`,
-    bookingUrl
+  const remote = Boolean(facts.remote) || isPhoneAppointmentType(kindOf(facts)) || isVideoWalkaroundType(kindOf(facts));
+  const missed = isVideoWalkaroundType(kindOf(facts))
+    ? `${name} We noticed we missed sending your video walkaround${vehicle} ${when}.`
+    : `${name} We noticed you couldn't make it to your ${lower(facts.visit)}${vehicle} ${when}.`;
+  const follow = remote
+    ? (bookingUrl
+      ? 'Reply RESCHEDULE to pick a new time, or NOT INTERESTED if you no longer want to continue.'
+      : "Reply RESCHEDULE and we'll help you pick a new time, or NOT INTERESTED if you no longer want to continue.")
+    : (bookingUrl
       ? 'Reply RESCHEDULE to pick a new time, or NOT INTERESTED if you no longer want to come in.'
-      : "Reply RESCHEDULE and we'll help you pick a new time, or NOT INTERESTED if you no longer want to come in.",
+      : "Reply RESCHEDULE and we'll help you pick a new time, or NOT INTERESTED if you no longer want to come in.");
+  return lines([
+    missed,
+    follow,
     bookingUrl ? `Book a new time here: ${bookingUrl}` : '',
     STOP_LINE,
   ]);

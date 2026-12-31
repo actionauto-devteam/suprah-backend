@@ -93,7 +93,8 @@ const createAppointment = asyncHandler(async (req: Request, res: Response) => {
 
     let appointment: any;
     try {
-        appointment = await appointmentService.createAppointment(userId, orgId, req.body);
+        const staffRole = ['employee', 'admin', 'super_admin'].includes(String((req.user as IUser).role || ''));
+        appointment = await appointmentService.createAppointment(userId, orgId, req.body, staffRole ? { staffBooking: true } : {});
     } catch (err) {
         if (slotConsumed) {
             await ServiceSlot.findByIdAndUpdate(req.body.slotId, { $inc: { currentBookings: -1 } });
@@ -301,7 +302,8 @@ const updateAppointment = asyncHandler(async (req: Request, res: Response) => {
 
     const orgId = req.orgId as string;
     const prevAppointment = await Appointment.findById(id).lean();
-    const appointment = await appointmentService.updateAppointment(id, orgId, userId, req.body);
+    const staffRole = ['employee', 'admin', 'super_admin'].includes(String((req.user as IUser).role || ''));
+    const appointment = await appointmentService.updateAppointment(id, orgId, userId, req.body, staffRole ? { staffEditor: true } : {});
 
     if (prevAppointment?.status !== 'completed' && appointment.status === 'completed') {
       const isTestDrive = (appointment.type || '').toLowerCase().includes('test_drive') || (appointment.type || '').toLowerCase().includes('test drive');

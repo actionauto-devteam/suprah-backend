@@ -270,6 +270,7 @@ export const crmCalendarController = {
     const crmUserId = (req.crmUser as any)._id.toString();
     const orgId = (req.crmUser as any).organizationId.toString();
     const { textCustomer, ...body } = req.body || {};
+    const messagesOff = body.customerMessagesOff === true || body.notifyCustomer === false;
 
     const appointment = await appointmentService.createAppointment(
       crmUserId,
@@ -277,7 +278,7 @@ export const crmCalendarController = {
       body,
       { staffBooking: true }
     );
-    if (textCustomer !== false) {
+    if (textCustomer !== false && !messagesOff && !appointment.customerMessagesOff) {
       textInBackground('Booked text', () => sendBookedText(appointment._id));
     }
 

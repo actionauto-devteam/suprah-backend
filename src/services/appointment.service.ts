@@ -60,6 +60,7 @@ import {
   mergedParticipants,
   withoutServerWritten,
 } from './appointmentEdit.service';
+import { appointmentMessagesOff, customerMessagesOffFromBody, normalizeAppointmentType } from '../utils/appointmentType';
 import {
   appointmentSnapshot,
   assertSalespersonAvailable,
@@ -78,7 +79,7 @@ interface CreateAppointmentData {
   startTime: Date;
   endTime: Date;
   location?: string;
-  type: 'in-person' | 'phone' | 'video' | 'other';
+  type: 'in-person' | 'phone' | 'video' | 'video-walkaround' | 'test-drive' | 'meeting' | 'other' | string;
   entryType: 'event' | 'task' | 'reminder' | 'appointment';
   participants: string[];
   guestEmails?: string[];
@@ -103,6 +104,8 @@ interface CreateAppointmentData {
   carLocations?: unknown;
   /** Staff only (2026-12-19): no automatic texts or emails to the customer about this appointment. */
   customerMessagesOff?: boolean;
+  /** true = notify the customer (default). false = no confirmation, reminder, or follow-up. */
+  notifyCustomer?: boolean;
   /** Staff only (2026-12-19): how a visit that already happened went. Without one it waits in Follow up. */
   visitResult?: string;
 }
@@ -134,8 +137,33 @@ export interface AppointmentEditOptions {
 }
 
 /** The automatic messages about a visit: none when staff turned them off, or once its time has passed (2026-12-19). */
-const customerIsTold = (appointment: { customerMessagesOff?: boolean; startTime: Date | string }): boolean =>
-  !appointment.customerMessagesOff && new Date(appointment.startTime).getTime() > Date.now();
+const customerIsTold = (appointment: { customerMessagesOff?: boolean; notifyCustomer?: boolean; startTime: Date | string }): boolean =>
+  !appointmentMessagesOff(appointment) && new Date(appointment.startTime).getTime() > Date.now();
+
+/** Stop later reminder sweeps from treating this visit as still due. */
+function closeAppointmentReminders(appointment: IAppointment) {
+  appointment.reminderSent = true;
+  appointment.reminderSentAt = appointment.reminderSentAt || new Date();
+  appointment.dayBeforeReminderSentAt = appointment.dayBeforeReminderSentAt || new Date();
+}
+
+async function stopUpcomingAppointmentAutomations(appointmentId: unknown, organizationId: string) {
+  if (mongoose.connection.readyState !== 1) return;
+  try {
+    const CrmAutomationRun = (await import('../models/CrmAutomationRun.model')).default;
+    await CrmAutomationRun.updateMany(
+      {
+        organizationId,
+        appointmentId: String(appointmentId),
+        event: { $in: ['appointment_booked', 'appointment_rescheduled'] },
+        status: { $in: ['waiting', 'running'] },
+      },
+      { $set: { status: 'stopped', reason: 'The appointment was cancelled, completed, or is no longer upcoming', leaseUntil: null, nextRunAt: null } },
+    );
+  } catch (error: any) {
+    console.error('[AppointmentService] Could not stop appointment automations:', error?.message);
+  }
+}
 
 /** Who booked it. Their account may be gone, and then only their id is left. */
 const bookerId = (appointment: any): string =>
@@ -308,10 +336,12 @@ async function placeToldToCustomer(appointment: any): Promise<string> {
 
 const createAppointment = async (userId: string, orgId: string, data: CreateAppointmentData, options: AppointmentCreateOptions = {}) => {
   // A car's place is set when editing, where it's checked against the appointment's cars (2026-12-15).
+  const requestedMessagesOff = customerMessagesOffFromBody(data);
   const {
-    allowDoubleBooking, carLocations: _carLocations, customerMessagesOff, visitResult, ...withoutOverlapFlag
+    allowDoubleBooking, carLocations: _carLocations, customerMessagesOff: _customerMessagesOff, notifyCustomer: _notifyCustomer, visitResult, ...withoutOverlapFlag
   } = withoutServerWritten(withoutServerOwnedNoticeFields(data));
   data = withoutOverlapFlag;
+  if (data.type) data.type = normalizeAppointmentType(data.type, data.type);
   // Where it happens (2026-12-11): a store's address and the Suprah Meet room
   // are set here, never by the browser.
   const placeRequest = takePlaceRequest(data);
@@ -351,6 +381,9 @@ const createAppointment = async (userId: string, orgId: string, data: CreateAppo
   }
   const visitIsOver = startPassed && (Boolean(result) || zoneDateStr(start, CALENDAR_TZ) !== zoneDateStr(now, CALENDAR_TZ));
   // Nothing goes out about a visit that's over; one from earlier today may still be going on.
+  const customerMessagesOff = requestedMessagesOff;
+  // Default is notify. Only the team can turn messages off; a visit already over
+  // is also kept quiet when staff write it down after the fact.
   const messagesOff = Boolean(options.staffBooking) && isCustomerBooking && (visitIsOver || customerMessagesOff === true);
   // Two visits at the same time only matter for times still to come.
   // Keep this check first so a same-salesperson conflict still returns the
@@ -699,7 +732,9 @@ const saveEdit = async (
     throw new ApiError(403, 'Not authorized to update this appointment');
   }
 
+  const requestedMessagesOff = customerMessagesOffFromBody(updateData);
   updateData = editableFields(updateData);
+  if (updateData.type) updateData.type = normalizeAppointmentType(updateData.type, updateData.type);
   // Setting the status to Cancelled is a cancellation (2026-12-22): the same rule, and the customer hears the same.
   const cancelling = updateData.status === 'cancelled' && appointment.status !== 'cancelled';
   if (cancelling && !options.accessChecked && !isCreator && !staffMayEdit) {
@@ -744,8 +779,9 @@ const saveEdit = async (
     await assertTeamMembers(orgId, [...new Set(updateData.participants.map(String))].filter((id) => !current.includes(id)));
   }
 
-  const { customerMessagesOff, ...fields } = updateData;
+  const { customerMessagesOff: _customerMessagesOff, notifyCustomer: _notifyCustomer, ...fields } = updateData as typeof updateData & { notifyCustomer?: boolean };
   updateData = fields;
+  const customerMessagesOff = requestedMessagesOff;
   // Cars (2026-12-15): checked against this dealership's inventory before they're saved.
   const carRequest = takeCarRequest(updateData);
   updateData = carRequest.rest;
@@ -877,6 +913,10 @@ const saveEdit = async (
     if (shouldSilencePastClose(appointment.startTime, updateData.status)) {
       appointment.customerMessagesOff = true;
     }
+    if (['cancelled', 'completed', 'no-show'].includes(String(updateData.status))) {
+      closeAppointmentReminders(appointment);
+      await stopUpcomingAppointmentAutomations(appointment._id, orgId);
+    }
   }
 
   const startTimeChanged = Boolean(updateData.startTime) &&
@@ -899,6 +939,22 @@ const saveEdit = async (
     appointment.noShowFollowUpFailureReason = undefined;
   }
   if (startTimeChanged) {
+    try {
+      if (mongoose.connection.readyState === 1) {
+      const CrmAutomationRun = (await import('../models/CrmAutomationRun.model')).default;
+      await CrmAutomationRun.updateMany(
+        {
+          organizationId: orgId,
+          appointmentId: String(appointment._id),
+          event: { $in: ['appointment_booked', 'appointment_rescheduled'] },
+          status: { $in: ['waiting', 'running'] },
+        },
+        { $set: { targetAt: appointment.startTime } },
+      );
+      }
+    } catch (error: any) {
+      console.error('[AppointmentService] Could not move appointment automation times:', error?.message);
+    }
     appointment.reminderSent = false;
     appointment.reminderSentAt = undefined;
     appointment.dayBeforeReminderSentAt = undefined;
@@ -1111,6 +1167,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   if (shouldSilencePastClose(appointment.startTime, 'cancelled')) {
     appointment.customerMessagesOff = true;
   }
+  closeAppointmentReminders(appointment);
   const entry = historyEntry({ userId, name: actorName }, 'cancelled');
   if (entry) (appointment.changeHistory ??= []).push(entry);
   appointment.$where = { status: { $ne: 'cancelled' } };
@@ -1122,6 +1179,7 @@ const cancelAppointment = async (appointmentId: string, orgId: string, userId: s
   }
   appointment.$where = {};
   await recordAppointmentHistory(appointment, { userId, name: actorName }, 'cancelled', [], { saved: true });
+  await stopUpcomingAppointmentAutomations(appointment._id, orgId);
   return finishCancel(appointment, orgId, userId, options);
 };
 

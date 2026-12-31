@@ -25,6 +25,7 @@ import {
   visitLabel,
   whenText,
 } from '../utils/appointmentText';
+import { appointmentMessagesOff } from '../utils/appointmentType';
 import { bookingSettingsView, createAppointmentBookingLink, mapsUrl, storeCodeForLead } from './onlineBooking.service';
 import { sendAutomatedSms } from './communication.service';
 import { isContactRestrictedError } from './contactRestriction.service';
@@ -122,6 +123,7 @@ function basicFacts(appointment: any): AppointmentTextFacts {
   return {
     firstName: cleanFirstName(appointment.customerBooking?.firstName),
     visit: visitLabel(appointment.type),
+    kind: appointment.type,
     start: new Date(appointment.startTime),
     vehicleName: '',
     vinTail: '',
@@ -145,9 +147,22 @@ export async function appointmentTextFacts(appointment: any): Promise<Appointmen
   return { ...basic, ...vehicle, ...place };
 }
 
+async function messagesStillOn(appointment: any): Promise<boolean> {
+  if (appointmentMessagesOff(appointment)) return false;
+  const id = String(appointment?._id || '');
+  if (!mongoose.isValidObjectId(id) || typeof Appointment.findById !== 'function') return true;
+  try {
+    const current: any = await Appointment.findById(id).select('customerMessagesOff').lean();
+    return !appointmentMessagesOff(current || appointment);
+  } catch {
+    return !appointmentMessagesOff(appointment);
+  }
+}
+
 export async function deliverAppointmentText(appointment: any, body: string, senderName?: string): Promise<boolean> {
   const phone = phoneOf(appointment);
   if (!phone) return false;
+  if (!(await messagesStillOn(appointment))) return false;
   try {
     return await sendAutomatedSms({
       orgId: appointment.organizationId,
@@ -168,7 +183,7 @@ export async function deliverAppointmentText(appointment: any, body: string, sen
 
 export async function sendBookedText(input: any, options: { senderName?: string; now?: Date } = {}): Promise<boolean> {
   const appointment = await loadAppointment(input);
-  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status) || appointment.customerMessagesOff) return false;
+  if (!isCustomerVisit(appointment) || !OPEN_STATUSES.includes(appointment.status) || appointmentMessagesOff(appointment)) return false;
   const now = options.now || new Date();
   const startsIn = new Date(appointment.startTime).getTime() - now.getTime();
   if (startsIn <= 0) return false;
@@ -236,11 +251,13 @@ export async function runDayBeforeReminderSweep(now = new Date()) {
   for (const appointment of appointments) {
     try {
       const claimed = await Appointment.updateOne(
-        { _id: appointment._id, startTime: appointment.startTime, dayBeforeReminderSentAt: null },
+        { _id: appointment._id, startTime: appointment.startTime, dayBeforeReminderSentAt: null, status: { $in: OPEN_STATUSES } },
         { $set: { dayBeforeReminderSentAt: now } },
         { timestamps: false },
       );
       if (!claimed.modifiedCount) continue;
+      const fresh: any = await Appointment.findById(appointment._id).select('status customerMessagesOff startTime').lean();
+      if (!fresh || !OPEN_STATUSES.includes(fresh.status) || fresh.customerMessagesOff) continue;
       if (await deliverAppointmentText(appointment, buildDayBeforeText(await appointmentTextFacts(appointment)))) stats.sent++;
     } catch (err: any) {
       stats.errors++;

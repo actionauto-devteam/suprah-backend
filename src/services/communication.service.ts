@@ -31,6 +31,12 @@ import WebChatSession from "../models/WebChatSession.model";
 import { authorizeOutboundCall, grantCallbackPermission } from "./callbackPermission.service";
 import { notificationTemplates } from "../utils/notificationTemplates";
 import { CALENDAR_TZ } from "../constants/calendarTimezone";
+import {
+  appointmentKindNote,
+  appointmentTypeKey,
+  appointmentTypeLabel,
+  isRemoteAppointmentType,
+} from "../utils/appointmentType";
 import SmsOptOut from "../models/SmsOptOut.model";
 import IntakeClaim from "../models/IntakeClaim.model";
 import SmsCampaignRecipient from "../models/SmsCampaignRecipient.model";
@@ -503,18 +509,40 @@ export function formatApptTimeForSms(date: Date): string {
   });
 }
 
-export function buildConfirmReplyMessage(timeLabel: string): string {
+export function buildConfirmReplyMessage(timeLabel: string, type?: unknown, repFirstName?: string): string {
+  const key = type ? appointmentTypeKey(type) : '';
+  if (key === 'phone' || key === 'video-walkaround') {
+    return `You're confirmed for ${timeLabel}. ${appointmentKindNote(type, repFirstName)}`;
+  }
+  if (key === 'test-drive') {
+    return `You're confirmed for your in-person test drive at the dealership on ${timeLabel}! See you then.`;
+  }
   return `You're confirmed for ${timeLabel}! See you then.`;
 }
 
 export const RESCHEDULE_ASK_REPLY = "Got it! What day and time works best for you? We'll get you rebooked.";
 
 /** `newPlace`: the address and directions lines, when the address changed in the same edit (2026-12-15). */
-export function buildRescheduleNoticeMessage(sender: string, firstName: string, timeLabel: string, newPlace = ""): string {
-  const moved = `Hi ${firstName}, this is ${sender}. Your appointment has been moved to ${timeLabel}`;
-  return newPlace
-    ? `${moved} and has a new address.\n${newPlace}\nReply STOP to opt out.`
-    : `${moved}. Reply STOP to opt out.`;
+export function buildRescheduleNoticeMessage(
+  sender: string,
+  firstName: string,
+  timeLabel: string,
+  newPlace = "",
+  type?: unknown,
+  repFirstName?: string,
+): string {
+  const key = type ? appointmentTypeKey(type) : '';
+  const visit = key === 'test-drive' || key === 'phone' || key === 'video' || key === 'video-walkaround'
+    ? appointmentTypeLabel(type).toLowerCase()
+    : 'appointment';
+  const moved = `Hi ${firstName}, this is ${sender}. Your ${visit} has been moved to ${timeLabel}`;
+  const note = key === 'phone' || key === 'video-walkaround' || key === 'test-drive'
+    ? ` ${appointmentKindNote(type, repFirstName)}`
+    : '';
+  const place = newPlace && !(type && isRemoteAppointmentType(type)) ? newPlace : '';
+  return place
+    ? `${moved} and has a new address.\n${place}${note}\nReply STOP to opt out.`
+    : `${moved}.${note} Reply STOP to opt out.`;
 }
 
 function appointmentTextNoticeMeta(appointment: any) {
@@ -590,7 +618,7 @@ async function handleAppointmentSmsReply(orgId: any, from: string, body: string,
       const replied = await sendAutomatedReplySms({
         orgId,
         toPhone: from,
-        body: buildConfirmReplyMessage(timeLabel),
+        body: buildConfirmReplyMessage(timeLabel, appointment.type, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0]),
         leadId: appointment.leadId,
       }).catch((err) => {
         console.warn("[comm] appointment reply text not sent:", err?.message);
@@ -793,6 +821,15 @@ export async function sendSystemSms(opts: {
 }
 
 export async function notifyCustomerOfReschedule(appointment: any, options: { newPlace?: string } = {}): Promise<AppointmentTextResult> {
+  if (appointment?._id && typeof Appointment.findById === 'function') {
+    try {
+      const latest: any = await Appointment.findById(appointment._id).select('customerMessagesOff customerBooking type salesperson startTime organizationId leadId').lean();
+      if (latest) appointment = { ...appointment, ...latest };
+    } catch {
+      // Keep the appointment we were given if the re-read fails.
+    }
+  }
+  if (appointment.customerMessagesOff) return false;
   const phone = appointment.customerBooking?.phone;
   if (!phone) return false;
 
@@ -816,7 +853,7 @@ export async function notifyCustomerOfReschedule(appointment: any, options: { ne
       const result = await sendStaffAttributedSms({
         orgId: appointment.organizationId,
         toPhone: phone,
-        body: `Hi ${firstName}, it's ${agentName} from ${dealerName}. Quick update — your appointment has been moved to ${timeLabel}${newPlace ? ` and has a new address.\n${newPlace}\n` : ". "}See you then! Reply STOP to opt out.`,
+        body: buildRescheduleNoticeMessage(`${agentName} from ${dealerName}`, firstName, timeLabel, newPlace, appointment.type, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0]),
         leadId: appointment.leadId,
         actor: { userId: AI_AGENT_ACTOR_ID, name: agentName },
         aiWorkflow: "reschedule_notice",
@@ -830,7 +867,14 @@ export async function notifyCustomerOfReschedule(appointment: any, options: { ne
   return sendSystemSms({
     orgId: appointment.organizationId,
     toPhone: phone,
-    body: buildRescheduleNoticeMessage(senderIntro(dealerName, agentNameConfigured ? agentName : null), firstName, timeLabel, newPlace),
+    body: buildRescheduleNoticeMessage(
+      senderIntro(dealerName, agentNameConfigured ? agentName : null),
+      firstName,
+      timeLabel,
+      newPlace,
+      appointment.type,
+      String(appointment.salesperson?.name || '').trim().split(/\s+/)[0],
+    ),
     leadId: appointment.leadId,
   });
 }

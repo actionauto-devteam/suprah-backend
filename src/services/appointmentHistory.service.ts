@@ -31,6 +31,7 @@ const TYPE_LABELS: Record<string, string> = {
   meeting: 'Meeting',
   'in-person': 'In-Person',
   video: 'Video Call',
+  'video-walkaround': 'Video Walkaround',
   phone: 'Phone Call',
   other: 'Other',
 };

@@ -13,7 +13,7 @@ const EDITABLE_FIELDS = [
   'location', 'storeCode', 'locationTyped', 'generateMeetingRoom',
   'vehicleIds', 'carLocations',
   'participants', 'guestEmails', 'customerBooking', 'salespersonUserId',
-  'customerMessagesOff', 'allowDoubleBooking',
+  'customerMessagesOff', 'notifyCustomer', 'allowDoubleBooking',
 ] as const;
 
 /** The records a new appointment starts without, whatever was sent. */

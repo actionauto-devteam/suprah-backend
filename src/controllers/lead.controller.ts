@@ -3544,7 +3544,7 @@ export const getCentralSyncStatus = asyncHandler(async (req: Request, res: Respo
 
 export const setAppointmentForLead = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const { date, time, notes, locationOrVehicle } = req.body;
+  const { date, time, notes, locationOrVehicle, type, notifyCustomer, customerMessagesOff } = req.body;
   const user = req.user || req.crmUser;
   if (!user) throw new ApiError(401, 'Please authenticate');
 
@@ -3577,7 +3577,7 @@ export const setAppointmentForLead = asyncHandler(async (req: Request, res: Resp
     startTime,
     endTime,
     location: locationOrVehicle || '',
-    type: 'in-person' as const,
+    type: type || 'in-person',
     entryType: 'appointment' as const,
     participants: [userId.toString()],
     leadId: lead._id.toString(),
@@ -3588,12 +3588,15 @@ export const setAppointmentForLead = asyncHandler(async (req: Request, res: Resp
       email: lead.email || '',
       phone: lead.phone || '',
     },
+    ...(notifyCustomer === false || customerMessagesOff === true ? { notifyCustomer: false, customerMessagesOff: true } : {}),
+    ...(notifyCustomer === true ? { notifyCustomer: true } : {}),
   };
 
   const appointment = await appointmentService.createAppointment(
     userId.toString(),
     orgId as string,
-    appointmentData
+    appointmentData,
+    { staffBooking: true },
   );
 
   const appointmentInfo = {

@@ -31,9 +31,28 @@ interface ReminderStats {
 export async function sendReminderFor(appointment: any): Promise<void> {
   const sends: Array<Promise<unknown>> = [];
 
+  // Re-read at send time so turning notify off after the sweep started still holds.
+  let latest: any = null;
+  if (appointment?._id && typeof Appointment.findById === 'function') {
+    try {
+      latest = await Appointment.findById(appointment._id).select('customerMessagesOff customerBooking status startTime').lean();
+    } catch {
+      latest = null;
+    }
+  }
+  const current = latest || appointment;
+  if (latest) {
+    appointment.status = latest.status;
+    appointment.startTime = latest.startTime;
+    if (latest.customerBooking) appointment.customerBooking = latest.customerBooking;
+  }
+  const stillOpen = ['scheduled', 'confirmed'].includes(String(current.status || appointment.status || 'scheduled'));
+  if (!stillOpen) return;
+  const messagesOff = Boolean(current.customerMessagesOff);
+
   // Guests are still reminded when the customer's messages are off (2026-12-19).
-  const phone = appointment.customerMessagesOff ? '' : appointment.customerBooking?.phone;
-  const email = appointment.customerMessagesOff ? '' : appointment.customerBooking?.email;
+  const phone = messagesOff ? '' : appointment.customerBooking?.phone;
+  const email = messagesOff ? '' : appointment.customerBooking?.email;
   const customerName =
     [appointment.customerBooking?.firstName, appointment.customerBooking?.lastName]
       .filter(Boolean)
@@ -153,7 +172,7 @@ export async function runAppointmentReminderSweep(now = new Date()): Promise<Rem
     if (reminderMustWait(appointment.startTime, now)) continue;
     try {
       const claimed = await Appointment.updateOne(
-        { _id: appointment._id, reminderSent: false, startTime: appointment.startTime },
+        { _id: appointment._id, reminderSent: false, startTime: appointment.startTime, status: { $in: ['scheduled', 'confirmed'] } },
         { $set: { reminderSent: true, reminderSentAt: now } },
       );
       if (claimed.modifiedCount === 0) continue;
