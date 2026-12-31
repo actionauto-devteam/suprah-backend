@@ -18,6 +18,7 @@ deployment_architecture.md
 artifacts
 dc-dry-run-out
 dc-deals-sync-out
+dc-appt-sync-out
 
 CLAUDE.md
 .claude

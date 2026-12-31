@@ -58,6 +58,7 @@ import { initDriverCredentialReminderScheduler } from "./schedulers/driverCreden
 import { initCustomerRequestAvailabilityScheduler } from "./schedulers/customerRequestAvailability.scheduler";
 import { initCalendarShipmentSyncScheduler } from "./schedulers/calendarShipmentSync.scheduler";
 import { initDealersCloudClosedDealsSyncScheduler } from "./schedulers/dealersCloudClosedDealsSync.scheduler";
+import { initDealersCloudApptSyncScheduler } from "./schedulers/dealersCloudApptSync.scheduler";
 import { initFmResponseClockScheduler } from "./schedulers/fmResponseClock.scheduler";
 // Driver GPS silence is monitored by startDriverLocationMonitor in driverTracking.routes.
 import { startProjectDeadlineReminders } from "./services/projectDeadlineReminder.service";
@@ -310,6 +311,7 @@ if (require.main === module) {
       initCustomerRequestAvailabilityScheduler();
       initCalendarShipmentSyncScheduler();
       initDealersCloudClosedDealsSyncScheduler();
+      initDealersCloudApptSyncScheduler();
       initFmResponseClockScheduler();
       // SuprahPay payout day notice for super admins (2026-12-01).
       initPayoutDayScheduler();

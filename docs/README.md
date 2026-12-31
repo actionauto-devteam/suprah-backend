@@ -41,6 +41,7 @@ Comprehensive documentation for the ActionAuto automotive CRM and logistics plat
 - [Deal Desk Follow Up](./deal-desk-follow-up-api.md) - Park a deal in Follow Up and return it to the previous stage
 - [Deal Desk duplicate deals](./deal-desk-duplicate-deals-api.md) - Close a deal as a duplicate of another deal without marking it Dead
 - [DealersCloud dry-run worker](./deal-desk-dc-dry-run-worker.md) - Phase B browser dry-run; never saves a DealersCloud deal
+- [DealersCloud appointment sync](./dealerscloud-appt-sync.md) - Hourly two-way appointment sync; dry-run and DC writes gated by env
 
 #### Logistics & Transportation
 - [Shipment Management](./features/shipment-management.md) - Shipment lifecycle, tracking
