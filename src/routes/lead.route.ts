@@ -55,6 +55,13 @@ import {
 import { validateAdfSignature } from "../middleware/adfValidation.middleware";
 import { uploadLeadReplyAttachments } from "../middleware/lead-reply-upload.middleware";
 import { downloadLeadEmailAttachment } from "../controllers/leadEmailAttachment.controller";
+import {
+  downloadLeadTestDriveAgreementPdf,
+  getLeadTestDriveAgreement,
+  getLeadTestDriveAgreementDetail,
+  resendLeadTestDriveAgreement,
+  sendLeadTestDriveAgreement,
+} from "../controllers/testDriveAgreement.controller";
 import { readFromSecondaries } from "../utils/secondaryReads";
 
 const router = Router();
@@ -96,6 +103,12 @@ router.post(
   bulkReplyLimiter,
   bulkReplyToInquiries,
 );
+
+router.get("/:id/test-drive-agreement", getLeadTestDriveAgreement);
+router.post("/:id/test-drive-agreement/send", replyLimiter, sendLeadTestDriveAgreement);
+router.post("/:id/test-drive-agreement/resend", replyLimiter, resendLeadTestDriveAgreement);
+router.get("/:id/test-drive-agreement/:agreementId/pdf", downloadLeadTestDriveAgreementPdf);
+router.get("/:id/test-drive-agreement/:agreementId", getLeadTestDriveAgreementDetail);
 
 router.get("/:id", getLeadById);
 router.get("/:id/thread", getThreadMessages);
