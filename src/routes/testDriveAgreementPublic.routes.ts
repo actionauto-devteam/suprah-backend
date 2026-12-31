@@ -24,6 +24,10 @@ const publicAgreementLimiter = rateLimit({
 const router = express.Router();
 router.use(publicAgreementLimiter);
 
+router.get('/copies/:token', c.getPublicTestDriveCopy);
+router.get('/addendums/:token', c.getPublicTestDriveAddendum);
+router.post('/addendums/:token/submit', c.submitPublicTestDriveAddendum);
+router.get('/addendum-copies/:token', c.getPublicTestDriveAddendumCopy);
 router.get('/:token', c.getPublicTestDriveAgreement);
 router.post('/:token/submit', c.submitPublicTestDriveAgreement);
 

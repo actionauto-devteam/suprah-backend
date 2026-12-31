@@ -1,6 +1,7 @@
 import { PDFDocument, PDFFont, PDFPage, StandardFonts, rgb } from 'pdf-lib';
-import type { ITestDriveAgreement, TestDriveVehicleSnapshot } from '../../models/TestDriveAgreement.model';
+import type { ITestDriveAddendum, ITestDriveAgreement, TestDriveVehicleSnapshot } from '../../models/TestDriveAgreement.model';
 import type { SignerFields } from './fields';
+import { vehiclesOf } from './vehicles';
 
 const DEFAULT_TIME_ZONE = 'America/Denver';
 
@@ -156,11 +157,23 @@ export async function buildSignedAgreementPdf(params: {
   writer.line(params.agreement.dealershipName, 13, true);
   writer.spacer(6);
 
-  const vehicle = params.agreement.vehicle as TestDriveVehicleSnapshot;
-  writer.line('Vehicle', 12, true);
-  writer.line(vehicleLabel(vehicle) || 'Vehicle');
-  if (vehicle.vin) writer.line(`VIN: ${vehicle.vin}`);
-  if (vehicle.stock) writer.line(`Stock #: ${vehicle.stock}`);
+  const vehicles = vehiclesOf(params.agreement);
+  writer.line(vehicles.length > 1 ? 'Vehicles' : 'Vehicle', 12, true);
+  vehicles.forEach((vehicle, index) => {
+    const prefix = vehicles.length > 1 ? `${index + 1}. ` : '';
+    writer.line(`${prefix}${vehicleLabel(vehicle) || 'Vehicle'}`);
+    if (vehicle.vin) writer.line(`VIN: ${vehicle.vin}`);
+    if (vehicle.stock) writer.line(`Stock #: ${vehicle.stock}`);
+  });
+  if (params.agreement.location?.name) {
+    writer.spacer(4);
+    writer.line('Test drive location', 12, true);
+    writer.line(params.agreement.location.name);
+    if (params.agreement.location.fullAddress) writer.line(params.agreement.location.fullAddress);
+  }
+  if (params.agreement.salesAgent?.name) {
+    writer.line(`Sales agent: ${params.agreement.salesAgent.name}`);
+  }
   writer.spacer(8);
 
   const signer = params.signer;
@@ -201,5 +214,65 @@ export async function buildSignedAgreementPdf(params: {
   if (params.agreement.signerIp) writer.line(`Signed from IP: ${params.agreement.signerIp}`, 9);
   writer.line('This signed record is stored as submitted and is not edited afterward.', 9);
 
+  const addendums = (params.agreement.addendums || []).filter((item) => item.status === 'signed');
+  for (const addendum of addendums) {
+    writer.spacer(12);
+    writer.line('Addendum', 14, true);
+    writer.line('The driver confirmed that the same terms, information, and insurance carrier apply to this additional vehicle.');
+    writer.line(vehicleLabel(addendum.vehicle) || 'Vehicle');
+    if (addendum.vehicle?.vin) writer.line(`VIN: ${addendum.vehicle.vin}`);
+    if (addendum.vehicle?.stock) writer.line(`Stock #: ${addendum.vehicle.stock}`);
+    writer.line(`Insurance carrier: ${signer.insuranceCarrier}`);
+    writer.line(`Addendum signed at: ${formatSignedAt(addendum.signedAt, timeZone)}`);
+    if (addendum.signatureSha256) writer.line(`Addendum signature SHA-256: ${addendum.signatureSha256}`, 8);
+  }
+
+  return Buffer.from(await pdf.save());
+}
+
+export async function buildSignedAddendumPdf(params: {
+  agreement: ITestDriveAgreement;
+  addendum: ITestDriveAddendum;
+  signer: SignerFields;
+  signaturePng: Buffer;
+  timeZone?: string;
+}): Promise<Buffer> {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const writer = new PdfWriter(pdf, font, bold);
+  const timeZone = params.timeZone || DEFAULT_TIME_ZONE;
+  const signer = params.signer;
+  const printedName = [signer.firstName, signer.middleName, signer.lastName].filter(Boolean).join(' ');
+
+  writer.line('Test Drive Agreement Addendum', 18, true);
+  writer.line(params.agreement.dealershipName, 13, true);
+  writer.spacer(6);
+  writer.line('Additional vehicle', 12, true);
+  writer.line(vehicleLabel(params.addendum.vehicle) || 'Vehicle');
+  if (params.addendum.vehicle?.vin) writer.line(`VIN: ${params.addendum.vehicle.vin}`);
+  if (params.addendum.vehicle?.stock) writer.line(`Stock #: ${params.addendum.vehicle.stock}`);
+  writer.spacer(8);
+  writer.paragraph('The driver confirmed that the original test drive agreement terms apply to this additional vehicle, and that the same driver information, including insurance carrier, applies to it.');
+  writer.line(`Original agreement signed at: ${formatSignedAt(params.agreement.signedAt, timeZone)}`);
+  writer.line(`Insurance carrier: ${signer.insuranceCarrier}`);
+  writer.spacer(8);
+  writer.line('Signature', 12, true);
+  try {
+    const image = await pdf.embedPng(params.signaturePng);
+    const maxW = 240;
+    const maxH = 80;
+    const scale = Math.min(maxW / image.width, maxH / image.height, 1);
+    const drawW = Math.max(80, image.width * scale);
+    const drawH = Math.max(28, image.height * scale);
+    writer.ensure(drawH + 12);
+    writer.page.drawImage(image, { x: writer.margin, y: writer.y - drawH, width: drawW, height: drawH });
+    writer.y -= drawH + 12;
+  } catch {
+    writer.line('Signature image could not be rendered.');
+  }
+  if (printedName) writer.line(printedName, 11, true);
+  writer.line(`Signed at: ${formatSignedAt(params.addendum.signedAt, timeZone)}`);
+  if (params.addendum.signatureSha256) writer.line(`Signature SHA-256: ${params.addendum.signatureSha256}`, 8);
   return Buffer.from(await pdf.save());
 }

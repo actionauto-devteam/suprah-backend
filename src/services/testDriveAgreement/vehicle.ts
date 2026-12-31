@@ -23,6 +23,8 @@ export function snapshotFromInventory(vehicle: any): TestDriveVehicleSnapshot {
     trim: clean(vehicle?.trim),
     vin: clean(vehicle?.vin, 17).toUpperCase(),
     stock: clean(vehicle?.stockNumber || vehicle?.stock, 40),
+    listingUrl: clean(vehicle?.vdpUrl || vehicle?.listingUrl, 500),
+    photoUrl: clean(Array.isArray(vehicle?.images) ? vehicle.images[0] : vehicle?.photoUrl, 500),
   };
 }
 
@@ -35,6 +37,8 @@ export function snapshotFromFields(raw: any): TestDriveVehicleSnapshot {
     trim: clean(raw?.trim),
     vin: clean(raw?.vin, 17).toUpperCase(),
     stock: clean(raw?.stock, 40),
+    listingUrl: clean(raw?.listingUrl, 500),
+    photoUrl: clean(raw?.photoUrl, 500),
   };
 }
 
@@ -53,6 +57,8 @@ function snapshotFromPreviewEntry(entry: VehiclePreviewEntry | null): TestDriveV
       trim: clean(entry.vehicle.trim || entry.requested.trim),
       vin: clean(entry.vehicle.vin || entry.requested.vin, 17).toUpperCase(),
       stock: clean(entry.vehicle.stockNumber || entry.requested.stock, 40),
+      listingUrl: '',
+      photoUrl: '',
     };
   }
   const fallback = snapshotFromFields(entry.requested);
@@ -65,6 +71,34 @@ export async function suggestedVehicleForLead(organizationId: string, leadId: st
 }> {
   const preview = await getLeadVehiclePreview(organizationId, leadId);
   return { preview, suggested: snapshotFromPreviewEntry(preview.primary) };
+}
+
+export async function resolveSendVehicles(params: {
+  organizationId: string;
+  leadId: string;
+  vehicleId?: unknown;
+  vehicle?: unknown;
+  vehicleIds?: unknown;
+  vehicles?: unknown;
+}): Promise<TestDriveVehicleSnapshot[]> {
+  const ids = Array.isArray(params.vehicleIds) ? params.vehicleIds : [];
+  const listed = Array.isArray(params.vehicles) ? params.vehicles : [];
+  if (ids.length || listed.length) {
+    const resolved: TestDriveVehicleSnapshot[] = [];
+    for (const vehicleId of ids) {
+      resolved.push(await resolveSendVehicle({ ...params, vehicleId, vehicle: undefined }));
+    }
+    for (const item of listed) {
+      if (item && typeof item === 'object' && (item as any).vehicleId) {
+        resolved.push(await resolveSendVehicle({ ...params, vehicleId: (item as any).vehicleId, vehicle: undefined }));
+      } else {
+        resolved.push(await resolveSendVehicle({ ...params, vehicleId: undefined, vehicle: item }));
+      }
+    }
+    if (!resolved.length) throw new ApiError(400, 'Add a vehicle to this lead, or pick one before sending the test drive agreement.');
+    return resolved;
+  }
+  return [await resolveSendVehicle(params)];
 }
 
 export async function resolveSendVehicle(params: {

@@ -56,11 +56,17 @@ import { validateAdfSignature } from "../middleware/adfValidation.middleware";
 import { uploadLeadReplyAttachments } from "../middleware/lead-reply-upload.middleware";
 import { downloadLeadEmailAttachment } from "../controllers/leadEmailAttachment.controller";
 import {
+  addLeadTestDriveAgreementVehicle,
+  downloadLeadTestDriveAddendumPdf,
   downloadLeadTestDriveAgreementPdf,
   getLeadTestDriveAgreement,
   getLeadTestDriveAgreementDetail,
+  getLeadTestDriveAgreementLocations,
+  removeLeadTestDriveAgreementVehicle,
   resendLeadTestDriveAgreement,
+  sendLeadTestDriveAddendum,
   sendLeadTestDriveAgreement,
+  updateLeadTestDriveAgreementLocation,
 } from "../controllers/testDriveAgreement.controller";
 import { readFromSecondaries } from "../utils/secondaryReads";
 
@@ -105,9 +111,15 @@ router.post(
 );
 
 router.get("/:id/test-drive-agreement", getLeadTestDriveAgreement);
+router.get("/:id/test-drive-agreement/locations", getLeadTestDriveAgreementLocations);
 router.post("/:id/test-drive-agreement/send", replyLimiter, sendLeadTestDriveAgreement);
 router.post("/:id/test-drive-agreement/resend", replyLimiter, resendLeadTestDriveAgreement);
+router.patch("/:id/test-drive-agreement/location", updateLeadTestDriveAgreementLocation);
+router.post("/:id/test-drive-agreement/vehicles", addLeadTestDriveAgreementVehicle);
+router.post("/:id/test-drive-agreement/vehicles/remove", removeLeadTestDriveAgreementVehicle);
+router.post("/:id/test-drive-agreement/addendum", replyLimiter, sendLeadTestDriveAddendum);
 router.get("/:id/test-drive-agreement/:agreementId/pdf", downloadLeadTestDriveAgreementPdf);
+router.get("/:id/test-drive-agreement/:agreementId/addendums/:addendumId/pdf", downloadLeadTestDriveAddendumPdf);
 router.get("/:id/test-drive-agreement/:agreementId", getLeadTestDriveAgreementDetail);
 
 router.get("/:id", getLeadById);

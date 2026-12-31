@@ -192,6 +192,7 @@ describe('test drive agreement API', () => {
     const publicGet = await request(app()).get(`/api/public/test-drive-agreements/${token}`);
     expect(publicGet.status).toBe(200);
     expect(publicGet.body.data.customerFirstName).toBe('Jordan');
+    expect(publicGet.body.data.vehicles).toHaveLength(1);
     expect(publicGet.body.data.lastName).toBeUndefined();
     expect(publicGet.body.data.disclosure.text).toBe(renderTestDriveDisclosure('Wasatch Motors'));
     expect(publicGet.body.data.disclosure.version).toBe(TEST_DRIVE_DISCLOSURE_VERSION);

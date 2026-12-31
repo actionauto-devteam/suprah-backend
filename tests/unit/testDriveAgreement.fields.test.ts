@@ -46,6 +46,7 @@ describe('test drive agreement field rules', () => {
     expect(TEST_DRIVE_DISCLOSURE_TEMPLATE).toContain(TEST_DRIVE_DISCLOSURE_PLACEHOLDER);
     expect(disclosure.text).toBe(renderTestDriveDisclosure('Wasatch Motors'));
     expect(disclosure.text).toContain('In consideration of Wasatch Motors,');
+    expect(disclosure.text).toContain('each vehicle identified above');
     expect(disclosure.text).not.toContain(TEST_DRIVE_DISCLOSURE_PLACEHOLDER);
     expect(disclosure.text).toContain('1. Driver Qualifications.');
     expect(disclosure.text).toContain('11. Electronic Signature.');

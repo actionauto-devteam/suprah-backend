@@ -138,11 +138,15 @@ Public copy endpoints return `application/pdf`.
 
 Signing-link SMS is unchanged.
 
+Addendum signing SMS:
+
+`Hi {firstName}, {dealership} added the {year make model} #{stock} to your test drive. Please confirm the same terms apply and sign: {signingUrl}`
+
 After the original agreement is signed, one summary text, then one MMS per vehicle when a public photo can be sent:
 
 Summary:
 
-`Hi {firstName}, thanks for signing your test drive agreement. View or download your copy: {copyUrl}. You test drove with {agentName} at {storeName}, {fullAddress}. {listing lines}`
+`Hi {firstName}, thanks for signing your test drive agreement. You test drove with {agentName} at {storeName}, {fullAddress}. {listing lines} View or download your copy: {copyUrl}`
 
 Listing line when `vdpUrl` is a real http(s) URL:
 
@@ -160,7 +164,7 @@ If there is no photo, or MMS fails, the summary SMS still goes out with the link
 
 After an addendum is signed:
 
-`Hi {firstName}, thanks for signing the addendum for the {year make model} #{stock}. View or download the addendum: {copyUrl}. {listing line}`
+`Hi {firstName}, thanks for signing the addendum for the {year make model} #{stock}. {listing line} View or download the addendum: {copyUrl}`
 
 plus that vehicle's photo when MMS works.
 
