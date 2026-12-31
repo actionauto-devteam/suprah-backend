@@ -24,7 +24,7 @@ export const getSavedVehicles = asyncHandler(async (req: Request, res: Response)
 
     const [vehicles, member] = await Promise.all([
         Vehicle.find({ _id: { $in: savedIds } }).select('-priceHistory -notes').lean(),
-        membershipService.getMemberPricingForUser(userId.toString()).catch(() => undefined),
+        membershipService.getMemberPricingForUser(userId.toString(), req.orgId).catch(() => undefined),
     ]);
 
     const data = wishlistEntries(savedIds, vehicles as any[], (vehicle) => normalizeCustomerVehicle(vehicle, member), await planShowsCheck());

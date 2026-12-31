@@ -10,6 +10,8 @@ import linkedAccountService from '../services/linkedAccount.service';
 import logger from '../utils/logger';
 import { notifyOrgAdmins } from '../utils/safeNotification';
 import { withdrawalRequestFrom } from '../utils/walletWithdrawal';
+import { customerMayWithdrawExistingBalance, getLaunchSettings } from '../services/loyaltyLaunch.service';
+import { resolveCustomerDealership } from '../services/customerDealership.service';
 
 
 const getWalletDashboard = asyncHandler(async (req: Request, res: Response) => {
@@ -44,6 +46,15 @@ const getWalletDashboard = asyncHandler(async (req: Request, res: Response) => {
         .limit(20)
         .lean();
 
+    const dealership = await resolveCustomerDealership(user);
+    const settings = await getLaunchSettings(dealership.organizationId || user.organizationId?.toString());
+    const pendingWithdrawals = await Transaction.aggregate([
+        { $match: { userId: userId, type: 'withdrawal', status: 'pending' } },
+        { $group: { _id: null, total: { $sum: '$amount' } } }
+    ]);
+    const totalPending = pendingWithdrawals.length > 0 ? pendingWithdrawals[0].total : 0;
+    const availableBalance = Math.max(0, (userProfile.walletBalance ?? 0) - totalPending);
+
     res.json(new ApiResponse(200, {
         walletBalance: userProfile.walletBalance,
         totalEarned: userProfile.totalEarned,
@@ -51,6 +62,13 @@ const getWalletDashboard = asyncHandler(async (req: Request, res: Response) => {
         pendingLeads: pendingLeadsCount,
         recentTransactions: transactions,
         linkedAccount: linkedStatus,
+        launch: {
+            referralTrackingEnabled: true,
+            automaticCashReferralPayouts: settings.automaticCashReferralPayouts,
+            cashWithdrawalsEnabled: customerMayWithdrawExistingBalance(availableBalance, settings.cashWithdrawalsEnabled),
+            referralRewardEnabled: settings.referralRewardEnabled,
+            referralRewardAmount: settings.referralRewardAmount,
+        },
     }, 'Wallet dashboard fetched successfully'));
 });
 
@@ -76,7 +94,13 @@ const linkReferral = asyncHandler(async (req: Request, res: Response) => {
         return res.status(400).json(new ApiResponse(400, null, 'You have already been referred'));
     }
 
+    const referralOrgId = newUser.organizationId || referrer.organizationId;
+    if (!referralOrgId) {
+        return res.status(400).json(new ApiResponse(400, null, 'Referral tracking needs a dealership on the referrer or the new account.'));
+    }
+
     const newReferral = await Referral.create({
+        organizationId: referralOrgId,
         referrerId: referrer._id,
         referredUserId: newUserId,
         referralCodeUsed: referrer.referralCode
@@ -118,7 +142,8 @@ const requestWithdrawal = asyncHandler(async (req: Request, res: Response) => {
         return res.status(404).json(new ApiResponse(404, null, 'User not found'));
     }
 
-    const organizationId = dbUser.organizationId || req.orgId;
+    const dealership = await resolveCustomerDealership(dbUser);
+    const organizationId = dealership.organizationId || dbUser.organizationId || req.orgId;
     if (!organizationId) {
         return res.status(400).json(new ApiResponse(400, null, 'No organization context for this withdrawal'));
     }

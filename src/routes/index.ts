@@ -71,6 +71,9 @@ import vehicleReengagementRoute from "./vehicleReengagement.route";
 import priceDropEmailRoute from "./priceDropEmail.route";
 import referralLeadRoute from "./referralLead.routes";
 import membershipRoute from "./membership.route";
+import loyaltyAdminRoute from "./loyaltyAdmin.route";
+import publicMemberRoute from "./publicMember.route";
+import customerPortalRoute from "./customerPortal.route";
 import customerPhotoRoute from "./customerPhoto.route";
 import customerInviteRoute from "./customerInvite.routes";
 import shopAssistantRoute from "./shopAssistant.route";
@@ -671,6 +674,18 @@ const defaultRoutes = [
   {
     path: "/membership",
     route: membershipRoute,
+  },
+  {
+    path: "/crm/loyalty",
+    route: loyaltyAdminRoute,
+  },
+  {
+    path: "/public/members",
+    route: publicMemberRoute,
+  },
+  {
+    path: "/customer/portal",
+    route: customerPortalRoute,
   },
   {
     path: "/photos",

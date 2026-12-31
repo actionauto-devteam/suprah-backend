@@ -2068,7 +2068,7 @@ const getMarketplaceVehicles = asyncHandler(
 
     const userId = getUserId(req);
     const member = userId
-      ? await membershipService.getMemberPricingForUser(userId).catch(() => undefined)
+      ? await membershipService.getMemberPricingForUser(userId, req.orgId).catch(() => undefined)
       : undefined;
 
     // SECURE NORMALIZATION: Scrubs internal data; member price derived server-side

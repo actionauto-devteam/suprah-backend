@@ -122,8 +122,19 @@ describe('Withdrawal Security & Audit Integration Tests', () => {
             referralId: referral._id
         });
 
-        // Get the pending withdrawal we created earlier
-        const pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        // Already-submitted requests stay settleable even after new cash-outs are turned off.
+        let pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        if (!pendingWithdrawal) {
+            pendingWithdrawal = await Transaction.create({
+                organizationId: testOrg._id,
+                userId: customer?._id,
+                type: 'withdrawal',
+                status: 'pending',
+                amount: 50,
+                note: 'Withdrawal request to venmo',
+                withdrawalMethod: { type: 'venmo', details: '@user' },
+            });
+        }
 
         // Admin audit request
         const res = await request(app)
@@ -141,7 +152,18 @@ describe('Withdrawal Security & Audit Integration Tests', () => {
      */
     test('Admin should be able to reject a withdrawal', async () => {
         const customer = await User.findOne({ email: customerEmail });
-        const pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        let pendingWithdrawal = await Transaction.findOne({ userId: customer?._id, type: 'withdrawal', status: 'pending' });
+        if (!pendingWithdrawal) {
+            pendingWithdrawal = await Transaction.create({
+                organizationId: testOrg._id,
+                userId: customer?._id,
+                type: 'withdrawal',
+                status: 'pending',
+                amount: 50,
+                note: 'Withdrawal request to venmo',
+                withdrawalMethod: { type: 'venmo', details: '@user' },
+            });
+        }
 
         const res = await request(app)
             .post(`/api/admin/referrals/withdrawals/${pendingWithdrawal?._id}/reject`)

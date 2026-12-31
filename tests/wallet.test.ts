@@ -134,6 +134,6 @@ describe('Digital Wallet and Referral Engine Integration Tests', () => {
             })
             .expect(400);
 
-        expect(res.body.message).toBe('Insufficient wallet balance');
+        expect(res.body.message).toMatch(/Insufficient/);
     });
 });

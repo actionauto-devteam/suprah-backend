@@ -250,7 +250,7 @@ export const chat = asyncHandler(async (req: Request, res: Response) => {
     let memberDiscountPercent = 0;
     if (userId) {
       try {
-        const member = await membershipService.getMemberPricingForUser(userId);
+        const member = await membershipService.getMemberPricingForUser(userId, (req as any).orgId);
         memberDiscountPercent = member?.discountPercent ?? 0;
       } catch {
         // non-fatal

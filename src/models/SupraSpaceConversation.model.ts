@@ -15,6 +15,8 @@ export interface ISupraSpaceConversationMetadata {
   customerUserId?: string | null;
   customerName?: string | null;
   customerEmail?: string | null;
+  organizationId?: string | null;
+  kind?: string | null;
   resolved?: boolean;
   resolvedAt?: Date | null;
   caseNumber?: number | null;
@@ -92,6 +94,8 @@ const MetadataSchema = new Schema<ISupraSpaceConversationMetadata>(
     customerUserId: { type: String, default: null },
     customerName:   { type: String, default: null },
     customerEmail:  { type: String, default: null },
+    organizationId: { type: String, default: null },
+    kind:           { type: String, default: null },
     resolved:       { type: Boolean, default: false },
     resolvedAt:     { type: Date, default: null },
     caseNumber:     { type: Number, default: null },

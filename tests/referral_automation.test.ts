@@ -120,7 +120,7 @@ describe('Referral Automation Integration Tests', () => {
         );
     });
 
-    test('Phase 2: Automated $100 Payout on Manual Payment Success', async () => {
+    test('Phase 2: Automatic cash referral payout stays off until an admin configures it', async () => {
         const customer = await User.findOne({ email: customerEmail });
 
         // Create a pending payment for the customer linked to a quote
@@ -146,32 +146,21 @@ describe('Referral Automation Integration Tests', () => {
 
         expect(res.body.data.status).toBe('succeeded');
 
-        // Verify Referrer Wallet Balance Increase
+        // Launch default: tracking stays, automatic cash does not pay.
         const updatedReferrer = await User.findOne({ email: referrerEmail });
-        expect(updatedReferrer?.walletBalance).toBe(100);
-        expect(updatedReferrer?.totalEarned).toBe(100);
+        expect(updatedReferrer?.walletBalance).toBe(0);
+        expect(updatedReferrer?.totalEarned).toBe(0);
 
-        // Verify Transaction Record was created
         const transaction = await Transaction.findOne({
             userId: updatedReferrer?._id,
             type: 'deposit'
         });
-        expect(transaction).toBeDefined();
-        expect(transaction?.amount).toBe(100);
-        expect(transaction?.status).toBe('completed');
-
-        // Verify Reward Notification
-        expect(notificationService.createNotification).toHaveBeenCalledWith(
-            expect.objectContaining({
-                type: 'referral_rewarded',
-                title: expect.stringContaining('Reward')
-            })
-        );
+        expect(transaction).toBeNull();
     });
 
     test('Phase 3: Prevent Duplicate Rewards on Multiple Updates', async () => {
         const initialReferrer = await User.findOne({ email: referrerEmail });
-        expect(initialReferrer?.walletBalance).toBe(100);
+        expect(initialReferrer?.walletBalance).toBe(0);
 
         const payment = await Payment.findOne({ customerEmail: customerEmail });
 
@@ -184,13 +173,13 @@ describe('Referral Automation Integration Tests', () => {
 
         // Verify Referrer Wallet has NOT increased again
         const finalReferrer = await User.findOne({ email: referrerEmail });
-        expect(finalReferrer?.walletBalance).toBe(100);
+        expect(finalReferrer?.walletBalance).toBe(0);
 
         const depositCount = await Transaction.countDocuments({
             userId: finalReferrer?._id,
             type: 'deposit'
         });
-        expect(depositCount).toBe(1);
+        expect(depositCount).toBe(0);
     });
 
     test('Phase 4: Non-Vehicle Payments should NOT trigger rewards', async () => {
@@ -232,6 +221,6 @@ describe('Referral Automation Integration Tests', () => {
             .expect(200);
 
         const referrer = await User.findOne({ email: referrerEmail });
-        expect(referrer?.walletBalance).toBe(100);
+        expect(referrer?.walletBalance).toBe(0);
     });
 });
