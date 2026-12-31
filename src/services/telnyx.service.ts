@@ -188,6 +188,67 @@ export async function speak(callControlId: string, payload: string) {
   });
 }
 
+function encodeClientState(state: Record<string, unknown>): string {
+  return Buffer.from(JSON.stringify(state)).toString("base64");
+}
+
+/** Place one outbound Call Control call. Recording starts when the customer answers. */
+export async function dialCall(input: {
+  connectionId: string;
+  to: string;
+  from: string;
+  clientState: Record<string, unknown>;
+  commandId: string;
+}) {
+  return tx<{ data: { call_control_id: string; call_leg_id: string; call_session_id: string; recording_id?: string } }>(
+    "POST",
+    "/calls",
+    {
+      connection_id: input.connectionId,
+      to: input.to,
+      from: input.from,
+      client_state: encodeClientState(input.clientState),
+      command_id: input.commandId,
+      record: "record-from-answer",
+      record_channels: "dual",
+      record_format: "mp3",
+      record_track: "both",
+      timeout_secs: 30,
+    },
+    15000,
+  );
+}
+
+export async function speakCall(callControlId: string, payload: string, clientState: Record<string, unknown>, commandId: string) {
+  return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/speak`, {
+    payload,
+    voice: "female",
+    language: "en-US",
+    client_state: encodeClientState(clientState),
+    command_id: commandId,
+  });
+}
+
+export async function startConversationRelay(callControlId: string, input: {
+  url: string;
+  greeting: string;
+  commandId: string;
+  clientState: Record<string, unknown>;
+}) {
+  return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/conversation_relay_start`, {
+    url: input.url,
+    greeting: input.greeting,
+    voice: "Telnyx.Ultra.Callie",
+    tts_provider: "telnyx",
+    language: "en-US",
+    interruptible: "speech",
+    interruptible_greeting: "none",
+    transcription_engine: "Deepgram",
+    command_id: input.commandId,
+    client_state: encodeClientState(input.clientState),
+  }, 15000);
+}
+
 export async function hangupCall(callControlId: string) {
   return tx("POST", `/calls/${encodeURIComponent(callControlId)}/actions/hangup`, {});
 }
