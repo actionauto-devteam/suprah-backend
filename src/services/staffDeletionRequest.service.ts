@@ -310,6 +310,16 @@ export async function approveStaffDeletion(reviewer: Reviewer, requestId: unknow
     }
     if (sameId(organization?.ownerId, userId)) throw new ApiError(409, STAFF_DELETION_MESSAGES.ownerApprove);
 
+    const { isProtectedDemoLogin } = await import('./demoWorkspace.service');
+    if (await isProtectedDemoLogin(userId)) {
+        await AccountDeletionRequest.updateOne(
+            { _id: request._id },
+            { $set: { status: 'approved', decidedBy: reviewer._id, decidedAt: new Date() }, $unset: { note: '' } },
+        );
+        logger.info({ requestId: String(request._id), userId }, 'Demo reviewer deletion approved without removing the shared login');
+        return { transferredLoadNumbers: [] };
+    }
+
     // Refused (409, plain words) while a load they created is in progress.
     const { transferredLoads } = await removeMemberFromOrganization({ orgId, userId, actingUserId: reviewer._id });
 

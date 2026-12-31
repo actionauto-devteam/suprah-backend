@@ -17,6 +17,14 @@ import { leaderboardRole, leaderboardViewer } from '../services/leaderboardAcces
 import { bookedToday } from '../services/appointmentBookedToday.service';
 import { appointmentListFilter, assertMayChangeAppointment } from '../services/appointmentAccess.service';
 import { withCars } from '../services/appointmentCars.service';
+import { applyAppointmentPeriod } from '../services/appointmentPeriod';
+import {
+  APPOINTMENT_COUNT_FIELDS,
+  dedupeAppointments,
+  summarizeAppointmentCounts,
+} from '../services/appointmentDedup';
+import { shouldSilencePastClose } from '../services/appointmentSilentClose';
+import { sendAppointmentsAfterConnect } from '../services/appointmentGoogleSend.service';
 
 function crmActorName(req: Request): string {
   const actor: any = req.crmUser || {};
@@ -27,6 +35,13 @@ function textInBackground(label: string, work: () => Promise<unknown>) {
   work().catch((error: any) => console.error(`[CrmCalendar] ${label} not sent:`, error?.message));
 }
 
+const stateBefore = (orgId: string, id: string) =>
+  Appointment.findOne({ _id: id, organizationId: orgId }).select('status customerMessagesOff').lean();
+
+/** Only a visit that was still on is worth a cancel text. */
+function textAboutCancel(appointmentId: unknown, statusBefore: unknown) {
+  if (['scheduled', 'confirmed'].includes(String(statusBefore))) textInBackground('Cancel text', () => sendStaffCancelText(appointmentId));
+}
 
 const SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
@@ -90,6 +105,8 @@ export const crmCalendarController = {
     }
     const crmUserId = verifiedState.crmUserId;
     returnTo = verifiedState.returnTo;
+    // The Google account it had until now: when that changes, the appointments go to the new one (2026-12-29).
+    const before = await CrmUser.findById(crmUserId).select('googleCalendar.gmailAddress').lean().catch(() => null);
     try {
       res.clearCookie('crm_calendar_oauth_state', { path: '/api/crm/calendar' });
       const { tokens } = await oauth2Client.getToken(code as string);
@@ -122,7 +139,9 @@ export const crmCalendarController = {
     // Start initial sync in background
     googleCalendarService.syncCrmUserCalendar(crmUserId).catch(err => {
       console.error(`Initial sync failed for CrmUser ${crmUserId}:`, err);
-    });
+    })
+      // Then the appointments Google doesn't have yet go to it, a round at a time (2026-12-29).
+      .then(() => sendAppointmentsAfterConnect(crmUserId, before?.googleCalendar?.gmailAddress));
 
     // Redirect to frontend CRM settings
     backToAppointments('connected');
@@ -210,7 +229,7 @@ export const crmCalendarController = {
    */
   getAppointments: asyncHandler(async (req: Request, res: Response) => {
     const orgId = String((req.crmUser as any).organizationId || '');
-    const { skip = 0, limit = 2500, startDate, endDate, sort, staff, history } = req.query;
+    const { skip = 0, limit = 2500, sort, staff, history } = req.query;
     // Newest first when asked (2026-12-12): the Appointments page reads past
     // appointments this way so a long history never hides the recent ones.
     const order = sort === 'desc' ? -1 : 1;
@@ -220,12 +239,7 @@ export const crmCalendarController = {
     // "history" lists those people's finished and cancelled customer appointments.
     const showHistory = history === 'true';
     const filter: any = await appointmentListFilter(req.crmUser, orgId, { staff, history: showHistory });
-
-    if (startDate || endDate) {
-      filter.startTime = {};
-      if (startDate) filter.startTime.$gte = new Date(startDate as string);
-      if (endDate) filter.startTime.$lte = new Date(endDate as string);
-    }
+    const period = applyAppointmentPeriod(filter, req.query as any);
 
     const appointments = await Appointment
       .find(filter)
@@ -236,11 +250,14 @@ export const crmCalendarController = {
       .limit(Number(limit))
       .lean();
 
-    const total = await Appointment.countDocuments(filter);
+    const countedRows = await Appointment.find(filter).select(APPOINTMENT_COUNT_FIELDS).lean();
+    const counts = summarizeAppointmentCounts(countedRows as any[]);
 
     res.json({
-      data: await withCars(orgId, appointments),
-      total,
+      data: await withCars(orgId, dedupeAppointments(appointments as any[])),
+      total: counts.total,
+      counts,
+      period,
       skip: Number(skip),
       limit: Number(limit),
     });
@@ -278,23 +295,37 @@ export const crmCalendarController = {
     const crmUserId = (req.crmUser as any)._id.toString();
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
+    // Unticking "Tell the customer about this change" keeps this edit quiet. The
+    // "seen" fields say what the window was showing when it was opened (2026-12-22).
+    const { notifyCustomer, textCustomer, seenHistoryId, seenParticipants, seenGuests, ...changes } = req.body || {};
+    // Picking Cancelled in the Status list is a cancellation, with the Cancel button's rule and messages (2026-12-22).
+    const before = changes.status === 'cancelled' ? await stateBefore(orgId, id) : null;
+    const cancels = Boolean(before) && before?.status !== 'cancelled';
     // Any staff member, for a customer's appointment (2026-12-19).
-    await assertMayChangeAppointment(req.crmUser, orgId, id);
-    // Unticking "Tell the customer about this change" keeps this edit quiet.
-    const { notifyCustomer, ...changes } = req.body || {};
+    await assertMayChangeAppointment(req.crmUser, orgId, id, cancels ? 'cancel' : 'change');
+    const textsCancel = cancels && (textCustomer === undefined
+      ? notifyCustomer !== false && changes.customerMessagesOff !== true && !before?.customerMessagesOff
+      : textCustomer === true);
 
     const appointment = await appointmentService.updateAppointment(
       id,
       orgId,
       crmUserId,
       changes,
-      { staffEditor: true, actorName: crmActorName(req), accessChecked: true, notifyCustomer: notifyCustomer !== false }
+      {
+        staffEditor: true,
+        actorName: crmActorName(req),
+        accessChecked: true,
+        notifyCustomer: notifyCustomer === false ? false : (!cancels || textsCancel || undefined),
+        seen: { historyId: seenHistoryId, participants: seenParticipants, guestEmails: seenGuests },
+      }
     );
+    if (textsCancel) textAboutCancel(appointment._id, before?.status);
 
     res.json({
       success: true,
       data: appointment,
-      message: 'Appointment updated successfully',
+      message: cancels ? 'Appointment cancelled successfully' : 'Appointment updated successfully',
     });
   }),
 
@@ -306,7 +337,7 @@ export const crmCalendarController = {
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
     await assertMayChangeAppointment(req.crmUser, orgId, id, 'cancel');
-    const before: any = await Appointment.findOne({ _id: id, organizationId: orgId }).select('status').lean();
+    const before = await stateBefore(orgId, id);
 
     const appointment = await appointmentService.cancelAppointment(
       id,
@@ -314,9 +345,7 @@ export const crmCalendarController = {
       crmUserId,
       { staffEditor: true, actorName: crmActorName(req), accessChecked: true, notifyCustomer: req.body?.textCustomer === true ? true : undefined }
     );
-    if (req.body?.textCustomer === true && ['scheduled', 'confirmed'].includes(String(before?.status))) {
-      textInBackground('Cancel text', () => sendStaffCancelText(appointment._id));
-    }
+    if (req.body?.textCustomer === true) textAboutCancel(appointment._id, before?.status);
 
     res.json({
       success: true,
@@ -331,20 +360,53 @@ export const crmCalendarController = {
   updateStatus: asyncHandler(async (req: Request, res: Response) => {
     const orgId = (req.crmUser as any).organizationId.toString();
     const { id } = req.params;
-    const { status, outcomeNotes } = req.body;
+    const { status, outcomeNotes, customerMessagesOff, textCustomer } = req.body;
 
     if (!['scheduled', 'confirmed', 'cancelled', 'completed', 'no-show'].includes(status)) {
       throw new ApiError(400, 'Invalid status');
     }
+    // Cancelling here does all the Cancel button does, and putting it back on all the edit window does (2026-12-22).
+    const before: any = ['scheduled', 'confirmed', 'cancelled'].includes(status) ? await Appointment.findOne({ _id: id, organizationId: orgId }) : null;
+    if (status !== 'cancelled' && before?.status === 'cancelled') {
+      await assertMayChangeAppointment(req.crmUser, orgId, id);
+      const reopened = await appointmentService.updateAppointment(id, orgId, String((req.crmUser as any)._id), { status, outcomeNotes: outcomeNotes || undefined }, {
+        staffEditor: true, actorName: crmActorName(req), accessChecked: true,
+      });
+      emitToUser(String((reopened.createdBy as any)?._id ?? reopened.createdBy), 'appointment:status_updated', { _id: id, status });
+      return res.json({ success: true, data: reopened, message: `Appointment status updated to ${status}` });
+    }
+    // A visit from an earlier day is closed quietly below, like Completed and No-show (2026-12-28).
+    const earlierDay = shouldSilencePastClose(before?.startTime, 'cancelled');
+    if (status === 'cancelled' && before && before.status !== 'cancelled' && !earlierDay) {
+      await assertMayChangeAppointment(req.crmUser, orgId, id, 'cancel');
+      // Staff asked for a silent close: the customer isn't told.
+      const silent = customerMessagesOff === true;
+      const cancelled = await appointmentService.cancelAppointment(id, orgId, String((req.crmUser as any)._id), {
+        staffEditor: true, actorName: crmActorName(req), accessChecked: true,
+        notifyCustomer: silent ? false : textCustomer === true ? true : undefined,
+      });
+      if (textCustomer === true && !silent) textAboutCancel(cancelled._id, before.status);
+      emitToOrg(orgId, 'appointment:status_updated', { _id: id, status, orgId });
+      emitToUser(String((cancelled.createdBy as any)?._id ?? cancelled.createdBy), 'appointment:status_updated', { _id: id, status });
+      return res.json({ success: true, data: cancelled, message: `Appointment status updated to ${status}` });
+    }
+    // The cancel rule still decides who may cancel quietly.
+    if (status === 'cancelled') await assertMayChangeAppointment(req.crmUser, orgId, id, 'cancel');
     // Marking Completed or No-show is a change too (2026-12-15).
     await assertMayChangeAppointment(req.crmUser, orgId, id);
 
-    // Direct update — the check above decides who may mark it
+    // Direct update — the check above decides who may mark it.
+    // This path never texts or emails the customer.
     const current = await Appointment.findOne({ _id: id, organizationId: orgId });
     if (!current) throw new ApiError(404, 'Appointment not found');
 
     const updateFields: Record<string, any> = { status };
     if (outcomeNotes) updateFields.outcomeNotes = outcomeNotes;
+    // Closing a visit from a previous Denver day must not start review or
+    // no-show follow-up messages. Staff can also force a silent close.
+    if (customerMessagesOff === true || shouldSilencePastClose(current.startTime, status)) {
+      updateFields.customerMessagesOff = true;
+    }
 
     const appointment = await Appointment.findOneAndUpdate(
       { _id: id, organizationId: orgId, status: current.status },

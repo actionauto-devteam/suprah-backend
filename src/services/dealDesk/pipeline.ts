@@ -19,7 +19,7 @@ import { applyPendingSet, fiAdvanceProblems } from './completeness';
 import { isCashDeal } from './constants';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
-import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
+import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider, heldDealAiDocumentKinds, dealAiHoldNote } from './ai';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage, postSystemMessageOnce } from './queue';
 import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
@@ -27,6 +27,9 @@ import { vehicleLabel } from './serialize';
 import { tradeTotals } from './trades';
 import { emitToUser } from './realtime';
 import { decorateAnalysisWithTrackRecord } from './approvalAccuracy.service';
+import { refreshLenderHitRates } from './lenderHitRate';
+import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembershipRanking } from './cuMembership';
 import { applyFundingNotes, selectedLenderWithPoi } from './fundingNotes';
 import { syncDealLocalityTax } from './localityTax';
 import {
@@ -225,11 +228,14 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
   let extraction: any = null;
   let mergeSet: Record<string, unknown> = {};
   let conflicts: string[] = [];
+  const heldKinds = settings.aiEnabled && aiProvider() !== 'none'
+    ? heldDealAiDocumentKinds(deal.documents as any)
+    : [];
   if (settings.aiEnabled && aiProvider() !== 'none' && (deal.documents || []).length) {
     progress('extract');
     try {
       const res = await extractFromDocuments(deal.documents as any);
-      if (res) {
+      if (res?.documentsRead) {
         extraction = res.data;
         const merged = mergeExtraction(working, res.data);
         mergeSet = merged.set;
@@ -244,6 +250,9 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     } catch (err) {
       console.error('[deal-desk] extraction failed — continuing with entered data', err);
       await postSystemMessageOnce(deal, 'Could not read the documents automatically. Continuing with the entered data.', 'ai');
+    }
+    if (heldKinds.length) {
+      await postSystemMessageOnce(deal, dealAiHoldNote(heldKinds), 'ai');
     }
   }
 
@@ -264,6 +273,7 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
   }
   let result;
   try {
+    await refreshLenderHitRates(deal.organizationId);
     result = analyzeDeal(working, lenders as any, {
       defaultTaxRate: settings.defaultTaxRate,
       defaultDocFee: settings.defaultDocFee,
@@ -276,8 +286,13 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     throw new BuilderRunError('BUILDER_ANALYZE', 'Deal Builder could not price this deal from the numbers on the worksheet. Check the sale price and lender setup, then try again.');
   }
   for (const c of conflicts) result.flags.push({ level: 'warn', code: 'doc_conflict', message: c });
+  if (heldKinds.length) {
+    result.flags.push({ level: 'info', code: 'ai_documents_held', message: dealAiHoldNote(heldKinds) });
+  }
   if (conflicts.length) result.readiness = Math.max(0, result.readiness - conflicts.length * 8);
-  const tracked = applyFundingNotes(await decorateAnalysisWithTrackRecord(orgId, result), {
+  const decorated = await decorateAnalysisWithTrackRecord(orgId, result);
+  decorated.lenderMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking(decorated.lenderMatches || []));
+  const tracked = applyFundingNotes(decorated, {
     ...working,
     documents: working.documents,
     selectedLender: deal.selectedLender,
@@ -289,13 +304,14 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     firstName: working.customer?.firstName,
     vehicle: vehicleLabel(working.vehicle),
     analysis: tracked,
-    lenders: tracked.lenderMatches.slice(0, 4).map((m) => ({
+    lenders: tracked.lenderMatches.filter((m) => m.fit !== 'fail' && !m.ratesUnverified).slice(0, 4).map((m) => ({
       name: m.name,
       fit: m.fit,
       rate: m.rate,
       term: m.term,
       payment: m.payment,
       reasons: m.eligibility?.status === 'unknown' ? [...m.reasons, ...m.eligibility.reasons] : m.reasons,
+      ratesUnverified: m.ratesUnverified,
     })),
     employmentMonths: working.creditApp?.employmentMonths,
     residenceMonths: working.creditApp?.residenceMonths,
@@ -307,6 +323,9 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     ...(purchaseContractEnabled() && working.fourSquare?.purchaseType === 'purchase_contract' ? { purchaseContract: true } : {}),
     paymentMethod: working.fourSquare?.downPaymentMethod,
   });
+  if (heldKinds.length) {
+    summary.text = `${summary.text} ${dealAiHoldNote(heldKinds)}`.trim();
+  }
 
   const fresh = await DealDeskDeal.findById(dealId);
   if (!fresh || fresh.stage !== 'processing') return;
@@ -419,19 +438,19 @@ export async function recomputeNumbers(dealId: string) {
   );
   syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity });
   const plain = deal.toObject();
-  const result = applyFundingNotes(
-    await decorateAnalysisWithTrackRecord(
-      String(deal.organizationId),
-      analyzeDeal(plain, lenders as any, {
-        defaultTaxRate: settings.defaultTaxRate,
-        defaultDocFee: settings.defaultDocFee,
-        maxRateMarkup: settings.maxRateMarkup,
-        dealershipState: settings.dealershipState || 'UT',
-        staleDays: settings.lenderRuleStaleDays || 90,
-      }),
-    ),
-    plain,
+  await refreshLenderHitRates(deal.organizationId);
+  const ranked = await decorateAnalysisWithTrackRecord(
+    String(deal.organizationId),
+    analyzeDeal(plain, lenders as any, {
+      defaultTaxRate: settings.defaultTaxRate,
+      defaultDocFee: settings.defaultDocFee,
+      maxRateMarkup: settings.maxRateMarkup,
+      dealershipState: settings.dealershipState || 'UT',
+      staleDays: settings.lenderRuleStaleDays || 90,
+    }),
   );
+  ranked.lenderMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking(ranked.lenderMatches || []));
+  const result = applyFundingNotes(ranked, plain);
   const { lenderMatches, doesntQualify, ...analysis } = result;
   const rulesOn = lenderEligibilityEnabled();
   deal.set('analysis', { ...analysis, aiSummary: deal.analysis?.aiSummary, aiProvider: deal.analysis?.aiProvider, extraction: deal.analysis?.extraction });

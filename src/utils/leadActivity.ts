@@ -1,5 +1,26 @@
 import mongoose from 'mongoose';
 import { emitToOrg } from './socketEmitter';
+import { matchableIdentityPhone } from './contactIdentity';
+import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
+import { isAutomatedActor } from './conversationOwnership';
+
+/** AI, system, and automation senders must not clear a lead's needs-reply flag. */
+/** AI_NEEDS_REPLY_GUARD_ENABLED: default on; "false" restores the pre-guard sender check. */
+function needsReplyGuardOn(): boolean {
+  const raw = process.env.AI_NEEDS_REPLY_GUARD_ENABLED;
+  if (raw == null || String(raw).trim() === '') return true;
+  return !['false', '0', 'off', 'no'].includes(String(raw).trim().toLowerCase());
+}
+
+export function senderClearsNeedsReply(userId: unknown): boolean {
+  const id = String(userId || '').trim();
+  if (!id) return false;
+  if (isAutomatedActor(id)) return false;
+  if (!needsReplyGuardOn()) return true;
+  // Only a signed-in team member (a Mongo user id) counts as a human reply.
+  // Other non-human senders, such as the external-rep API, must not clear it.
+  return mongoose.isValidObjectId(id);
+}
 
 export const LEAD_CAMPAIGN_FIELDS = {
   price_drop: 'campaignSentAt.priceDrop',
@@ -149,6 +170,35 @@ export async function recordLeadAnswered(leadId: unknown, organizationId?: unkno
       { timestamps: false },
     );
     if (cleared.modifiedCount && organizationId) emitToOrg(String(organizationId), 'lead:update', { leadId: id });
+  } catch {
+    return;
+  }
+}
+
+export async function recordPhoneAnswered(phone: unknown, organizationId: unknown, at?: Date | string | null): Promise<void> {
+  const normalizedPhone = matchableIdentityPhone(phone);
+  const orgId = String(organizationId ?? '');
+  if (!normalizedPhone || !mongoose.isValidObjectId(orgId)) return;
+  const stamp = stampOf(at);
+  try {
+    const LeadModel = mongoose.model('Lead');
+    const waiting = {
+      organizationId: orgId,
+      normalizedPhone,
+      status: { $nin: LIFECYCLE_TERMINAL_STATUSES },
+      'combinedInto.leadId': { $exists: false },
+      'followUp.awaitingReplySince': { $lte: stamp },
+      $or: [{ 'followUp.lastCustomerActivityAt': { $lte: stamp } }, { 'followUp.lastCustomerActivityAt': null }],
+    };
+    const leads: any[] = await LeadModel.find(waiting).select('_id').limit(50).lean();
+    if (!leads.length) return;
+    const cleared = await LeadModel.updateMany(
+      { ...waiting, _id: { $in: leads.map((lead) => lead._id) } },
+      { $unset: { 'followUp.awaitingReplySince': 1 }, $max: { 'followUp.lastAnsweredAt': stamp } },
+      { timestamps: false },
+    );
+    if (!cleared.modifiedCount) return;
+    for (const lead of leads) emitToOrg(orgId, 'lead:update', { leadId: String(lead._id) });
   } catch {
     return;
   }

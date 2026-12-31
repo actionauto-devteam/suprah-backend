@@ -1,8 +1,5 @@
 import Notification from '../models/Notification.model';
-import type { LeadNoticeInput } from './leadNoticeRouting.service';
 import { notificationTemplates } from '../utils/notificationTemplates';
-
-const notifyLeadPeople = async (input: LeadNoticeInput) => (await import('./leadNoticeRouting.service')).notifyLeadPeople(input);
 
 const NEW_LEAD_WINDOW_MS = 60_000;
 const HANDOFF_NOTICE_WINDOW_MS = 2 * 60_000;
@@ -30,6 +27,15 @@ export async function notifyLeadMessageUnlessHandoff(orgId: unknown, lead: any, 
       createdAt: { $gte: new Date(Date.now() - HANDOFF_NOTICE_WINDOW_MS) },
     });
     if (handoff) return false;
+    const { default: DelayedRepAlert } = await import('../models/DelayedRepAlert.model');
+    const pendingHandoff = await DelayedRepAlert.exists({
+      organizationId: String(orgId),
+      leadId: String(lead._id),
+      kind: 'ai_handoff',
+      status: { $in: ['pending', 'sent'] },
+      createdAt: { $gte: new Date(Date.now() - HANDOFF_NOTICE_WINDOW_MS) },
+    }).catch(() => null);
+    if (pendingHandoff) return false;
   } catch (error) {
     console.error('[comm] Handoff notice check failed', error);
   }
@@ -50,18 +56,24 @@ export async function notifyLeadMessage(orgId: unknown, lead: any, channel: 'sms
       route: `/crm/leads?leadId=${lead._id}`,
       pushTag: `lead-message-${lead._id}`,
     };
-    const audience = await notifyLeadPeople({
-      organizationId: orgId,
-      leadId: lead._id,
-      ownerIds: [lead.assignedTo],
-      type: 'lead_message',
-      title,
-      message,
-      metadata,
-      topicText: preview,
-      tagText: title,
+    const { enqueueOrSendRepAlert } = await import('./delayedRepAlert.service');
+    const queued = await enqueueOrSendRepAlert({
+      organizationId: String(orgId),
+      leadId: String(lead._id),
+      kind: 'lead_message',
+      customerMessageAt: new Date(),
+      payload: {
+        notifyLeadPeople: true,
+        ownerIds: lead.assignedTo ? [String(lead.assignedTo)] : [],
+        type: 'lead_message',
+        title,
+        message,
+        metadata,
+        topicText: preview,
+        tagText: title,
+      },
     });
-    return audience !== 'nobody';
+    return queued !== 'skipped';
   } catch (error) {
     console.error('[comm] Customer message notification failed', error);
     return false;

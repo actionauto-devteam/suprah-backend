@@ -234,6 +234,10 @@ const createPayout = asyncHandler(async (req: Request, res: Response) => {
   if (!(await loadBillingOn(orgId))) {
     throw new ApiError(403, "SuprahPay isn't turned on for your dealership yet, so drivers can't be paid through it.");
   }
+  const { suppressExternalSideEffects } = await import('../services/demoWorkspace.service');
+  if (await suppressExternalSideEffects(orgId)) {
+    throw new ApiError(403, 'This demo dealership cannot send real payouts.');
+  }
 
   const load = await Load.findOne({ _id: loadId, organizationId: orgId, status: 'Delivered' });
   if (!load) throw new ApiError(404, 'This load can\'t be paid out yet. Payouts are only possible for loads that were delivered and confirmed in your organization.');

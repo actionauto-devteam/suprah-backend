@@ -23,6 +23,7 @@ jest.mock('../../src/models/DealDeskDeal.model', () => ({
     countDocuments: (...args: unknown[]) => mockCount(...args),
     findOne: (...args: unknown[]) => mockFindOne(...args),
     findById: jest.fn(),
+    aggregate: jest.fn().mockResolvedValue([]),
   },
 }));
 
@@ -136,6 +137,39 @@ describe('listDeals salesperson drafts', () => {
       { 'salesperson.id': { $exists: false } },
       { 'salesperson.id': null },
     ]));
+  });
+
+  it('keeps Follow Up off the All open list and still returns a follow_up count', async () => {
+    mockContext.mockResolvedValue({ actor, roles: salesRoles, settings: {} });
+    const DealDeskDeal = require('../../src/models/DealDeskDeal.model').default;
+    DealDeskDeal.aggregate.mockResolvedValue([{ _id: 'follow_up', count: 2 }, { _id: 'submitted', count: 1 }]);
+    const req: any = { query: { scope: 'open' }, crmUser: { _id: salesId }, orgId };
+    const { res, err } = await invoke(listDeals, req);
+    expect(err).toBeNull();
+    const filter = mockFind.mock.calls[0][0];
+    expect(filter.stage.$in).not.toContain('follow_up');
+    expect(DealDeskDeal.aggregate.mock.calls[0][0][0].$match.stage.$in).toContain('follow_up');
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        counts: expect.objectContaining({ follow_up: 2, submitted: 1 }),
+      }),
+    }));
+  });
+
+  it('filters the queue by follow_up and returns stage counts', async () => {
+    mockContext.mockResolvedValue({ actor, roles: salesRoles, settings: {} });
+    const DealDeskDeal = require('../../src/models/DealDeskDeal.model').default;
+    DealDeskDeal.aggregate.mockResolvedValue([{ _id: 'follow_up', count: 2 }]);
+    const req: any = { query: { scope: 'follow_up' }, crmUser: { _id: salesId }, orgId };
+    const { res, err } = await invoke(listDeals, req);
+    expect(err).toBeNull();
+    const filter = mockFind.mock.calls[0][0];
+    expect(filter.stage).toBe('follow_up');
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        counts: expect.objectContaining({ follow_up: 2 }),
+      }),
+    }));
   });
 });
 

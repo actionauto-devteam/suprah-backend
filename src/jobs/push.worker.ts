@@ -6,16 +6,24 @@ import CrmUser from '../models/CrmUser.model';
 import logger from '../utils/logger';
 import { bullConnection } from './push.queue';
 import { normalizePushPayload } from '../utils/pushPayload';
+import { buildWebPushSendOptions, isExpiredPushEndpoint, safeEndpointHost, sanitizeWebPushError } from '../utils/webPushSend';
+import { normalizeVapidSubject } from '../utils/vapidDiagnostics';
 import { sendApnsToDevices } from '../services/apns.service';
 import { collectNativeDevicesForUser } from '../services/nativePushRegistry.service';
 
 const LOG_PREFIX = '[PushWorker]';
 
-webpush.setVapidDetails(
-  config.push.vapidSubject,
-  config.push.vapidPublicKey,
-  config.push.vapidPrivateKey
-);
+if (config.push.vapidPublicKey && config.push.vapidPrivateKey) {
+  try {
+    webpush.setVapidDetails(
+      normalizeVapidSubject(config.push.vapidSubject),
+      config.push.vapidPublicKey,
+      config.push.vapidPrivateKey
+    );
+  } catch (error) {
+    logger.error(error, `${LOG_PREFIX} Failed to configure VAPID details`);
+  }
+}
 
 export let pushWorker: Worker | null = null;
 
@@ -61,21 +69,26 @@ if (config.redis.enabled) {
             await webpush.sendNotification(
               { endpoint: sub.endpoint, keys: sub.keys },
               stringifiedPayload,
-              { TTL: 86400, urgency: 'high', ...(topic ? { topic } : {}) }
+              buildWebPushSendOptions({ topic })
             );
             logger.info(`${LOG_PREFIX} Sent to user ${userId} on device ${sub.deviceHint || 'unknown'}`);
             return { endpoint: sub.endpoint, success: true };
           } catch (error: any) {
-            if (error.statusCode === 410 || error.statusCode === 404) {
-              logger.info(`${LOG_PREFIX} Pruning expired subscription for user ${userId}: ${sub.endpoint}`);
+            const sanitized = sanitizeWebPushError(error, sub.endpoint);
+            if (isExpiredPushEndpoint(sanitized.statusCode)) {
+              logger.info(
+                { userId, endpointHost: sanitized.endpointHost, statusCode: sanitized.statusCode },
+                `${LOG_PREFIX} Pruning expired subscription for user ${userId}`
+              );
               return { endpoint: sub.endpoint, success: false, prune: true };
             }
             logger.warn(
               {
                 userId,
-                statusCode: error.statusCode,
-                body: (error.body || '').toString().slice(0, 500),
-                message: error.message,
+                endpointHost: sanitized.endpointHost || safeEndpointHost(sub.endpoint),
+                statusCode: sanitized.statusCode,
+                body: sanitized.body,
+                message: sanitized.message,
               },
               `${LOG_PREFIX} Push failed for user ${userId}`
             );

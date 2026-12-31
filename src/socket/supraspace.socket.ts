@@ -149,10 +149,15 @@ export function initSupraSpaceSocket(server: HttpServer): IOServer {
       const decoded = jwt.verify(token, CRM_JWT_SECRET) as {
         id: string;
         type: string;
+        sid?: string;
       };
 
       if (decoded.type !== 'crm') {
         return next(new Error('Invalid CRM token type'));
+      }
+      if (decoded.sid) {
+        const { activeCrmSession } = await import('../middleware/crmAuth.middleware');
+        await activeCrmSession(token);
       }
 
       const user = await CrmUser.findById(decoded.id).select(

@@ -8,8 +8,9 @@ import Lead from '../../models/lead.model';
 import { ApiError } from '../../utils/ApiError';
 import { orgIdVariants, resolveCrmStaff } from '../../utils/crmStaff';
 import { Actor, salespersonIdOf, unassignedSalespersonQuery } from './access';
-import { logEvent } from './queue';
+import { logEvent, postSystemMessage } from './queue';
 import { emitDealChanged } from './realtime';
+import { financeManagerIfEmpty } from './signedFm';
 
 const CLOSED_STAGES = ['funded', 'cancelled'];
 
@@ -48,13 +49,14 @@ export async function takeDealSalesperson(actor: Actor, dealId: string) {
   if (currentId) throw new ApiError(409, TAKE_SALESPERSON_CLAIMED_MESSAGE);
 
   const person = { id: new Types.ObjectId(actor.id), name: actor.name };
+  const autoFm = financeManagerIfEmpty(existing, actor);
   const updated = await DealDeskDeal.findOneAndUpdate(
     {
       _id: existing._id,
       organizationId,
       $or: unassignedSalespersonQuery(),
     },
-    { $set: { salesperson: person, lastActivityAt: new Date() } },
+    { $set: { salesperson: person, lastActivityAt: new Date(), ...(autoFm ? { financeManager: autoFm } : {}) } },
     { new: true },
   );
 
@@ -67,6 +69,10 @@ export async function takeDealSalesperson(actor: Actor, dealId: string) {
 
   await syncUnassignedLead(actor, updated);
   await logEvent(updated, actor, 'reassigned_salesperson', { to: actor.id, toName: actor.name, claimed: true });
+  if (autoFm) {
+    await logEvent(updated, actor, 'finance_manager_auto_assigned', { fmId: actor.id, fmName: actor.name, reason: 'claimed_salesperson' });
+    await postSystemMessage(updated, `${actor.name} was assigned as Finance Manager when the deal was claimed.`);
+  }
   emitDealChanged(updated, 'reassigned');
   return updated;
 }

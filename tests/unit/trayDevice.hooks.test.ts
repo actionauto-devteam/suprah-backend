@@ -12,7 +12,22 @@ jest.mock('../../src/services/trayDevice.service', () => ({
   revokeUserTrayDevices: mockRevokeUser,
   revokeTrayDevicesForEmail: mockRevokeEmail,
 }));
-jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { findOne: mockCrmFindOne } }));
+jest.mock('../../src/models/CrmUser.model', () => ({
+  __esModule: true,
+  default: {
+    findOne: mockCrmFindOne,
+    find: jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue([]) }),
+    updateMany: jest.fn().mockResolvedValue({}),
+  },
+}));
+jest.mock('../../src/models/Session.model', () => ({
+  __esModule: true,
+  default: { deleteMany: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}) },
+}));
+jest.mock('../../src/services/offboardMainAccount.service', () => ({
+  suspendLinkedMainAccount: jest.fn().mockResolvedValue('none'),
+  restoreLinkedMainAccount: jest.fn().mockResolvedValue(false),
+}));
 jest.mock('../../src/models/User.model', () => ({
   __esModule: true,
   default: {

@@ -6,6 +6,7 @@ import { isSmsDestinationError } from '../utils/smsDestination';
 import { isDoNotContactError } from '../services/contactRestriction.service';
 import { isWithinSendingHours } from '../utils/sendingWindow';
 import { automationForNoShowText } from '../services/crmAutomationTexts.service';
+import { recentVisitSince } from '../utils/oldVisit';
 
 const CRON_SCHEDULE = process.env.NOSHOW_FOLLOWUP_CRON || '*/10 * * * *';
 const DELAY_MINUTES = parseInt(process.env.NOSHOW_FOLLOWUP_DELAY_MINUTES || '30', 10);
@@ -13,7 +14,6 @@ const MAX_AGE_HOURS = parseInt(process.env.NOSHOW_FOLLOWUP_MAX_AGE_HOURS || '24'
 const MAX_ATTEMPTS = parseInt(process.env.NOSHOW_FOLLOWUP_MAX_ATTEMPTS || '3', 10);
 const RETRY_MINUTES = parseInt(process.env.NOSHOW_FOLLOWUP_RETRY_MINUTES || '15', 10);
 const PROCESSING_TIMEOUT_MINUTES = 10;
-const MAX_APPOINTMENT_AGE_MS = 72 * 60 * 60 * 1000;
 const BATCH_LIMIT = 100;
 
 interface FollowUpStats {
@@ -90,7 +90,7 @@ export async function runNoShowFollowUpSweep(): Promise<FollowUpStats> {
       $gte: new Date(now.getTime() - MAX_AGE_HOURS * 60 * 60 * 1000),
       $lte: new Date(now.getTime() - DELAY_MINUTES * 60 * 1000),
     },
-    startTime: { $gte: new Date(now.getTime() - MAX_APPOINTMENT_AGE_MS) },
+    startTime: { $gte: recentVisitSince(now) },
   })
     .select('title startTime organizationId customerBooking leadId noShowFollowUpAttemptCount')
     .limit(BATCH_LIMIT)

@@ -20,6 +20,13 @@
  * DEAL_DESK_TURN_CARS — other in-stock units when the selected car does not fit.
  * DEAL_DESK_TURN_CARS_CUSTOMER_LINK — staff can mint a customer pre-qualified cars link.
  * DEAL_DESK_LOCALITY_TAX — Utah dealer-location combined sales tax. On unless set false.
+ * DEAL_DESK_LEAD_SOLD_ON_SIGNED — mark the linked CRM lead Sold when a deal is Signed. On unless set to false.
+ * DEAL_DESK_DC_CONTRACTED_ALERT — amber alert when the read-only DealersCloud closed-deals sync shows the deal Contracted or Funded.
+ * DEAL_DESK_DC_MISMATCH_WARN — amber warning when DealersCloud stock, cash/finance, or lender disagrees with the desk.
+ * DEAL_DESK_CASH_TRADE_CHECK — cash-deal trade confirm and cash-to-finance warnings.
+ * DEAL_BUILDER_UNVERIFIED_LENDERS — seeded unverified lenders. Defaults to Ridgeline,Alpine,OE Federal. false turns the demotion off.
+ * DEAL_BUILDER_AFCU_DTI_FALLBACK — suggest Cyprus when America First cuts a deal back for DTI.
+ * DEAL_DESK_FM_RESPONSE_CLOCK — FM first-action and step clock. On unless set false.
  *
  * DEAL_DESK_AUTO_SIGNING_TEXT defaults OFF. Customer "come in to sign" texts
  * are drafted either way and are sent only when this flag is explicitly on.
@@ -126,6 +133,41 @@ export function turnCarsCustomerLinkEnabled(): boolean {
 /** Utah dealer-location combined sales tax. On unless DEAL_DESK_LOCALITY_TAX is false, 0, off, or no. */
 export function localityTaxEnabled(): boolean {
   return envEnabled('DEAL_DESK_LOCALITY_TAX');
+}
+
+/** On unless DEAL_DESK_LEAD_SOLD_ON_SIGNED is exactly "false". */
+export function leadSoldOnSignedEnabled(): boolean {
+  return process.env.DEAL_DESK_LEAD_SOLD_ON_SIGNED !== 'false';
+}
+
+/** Amber "Contracted in DealersCloud" alert on open deals. On unless DEAL_DESK_DC_CONTRACTED_ALERT is false, 0, off, or no. */
+export function dcContractedAlertEnabled(): boolean {
+  return envEnabled('DEAL_DESK_DC_CONTRACTED_ALERT');
+}
+
+/** Amber DealersCloud mismatch warning. On unless DEAL_DESK_DC_MISMATCH_WARN is false, 0, off, or no. */
+export function dcMismatchWarnEnabled(): boolean {
+  return envEnabled('DEAL_DESK_DC_MISMATCH_WARN');
+}
+
+/** Cash trade confirm and cash-to-finance warnings. On unless set off. */
+export function cashTradeCheckEnabled(): boolean {
+  return envEnabled('DEAL_DESK_CASH_TRADE_CHECK');
+}
+
+/** Rank seeded or low-hit-rate lenders below verified ones. On unless set off. */
+export function unverifiedLenderRankingEnabled(): boolean {
+  return envEnabled('DEAL_BUILDER_UNVERIFIED_LENDERS');
+}
+
+/** Suggest Cyprus when America First cuts a deal back for DTI. On unless set off. */
+export function afcuDtiFallbackEnabled(): boolean {
+  return envEnabled('DEAL_BUILDER_AFCU_DTI_FALLBACK');
+}
+
+/** Credit-union membership check. On unless DEAL_BUILDER_CU_MEMBERSHIP is false, 0, off, or no. */
+export function cuMembershipEnabled(): boolean {
+  return envEnabled('DEAL_BUILDER_CU_MEMBERSHIP');
 }
 
 /** Price window for reassignment, as a percent either side of the current unit. Default 15. */

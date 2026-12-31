@@ -25,6 +25,8 @@ const POLITE_ADDRESS = new Set([
 const QUOTED_REACTION = /^(liked|loved|emphasized|laughed at)\s+["“”][\s\S]*["“”]$/i;
 const ATTACHMENT_REACTION = /^(liked|loved|emphasized|laughed at)\s+an?\s+(image|photo|picture|video|movie|attachment|message)$/i;
 const EMOJI_REACTION = /^reacted\s+(\S{1,8})\s+to\s+["“][\s\S]*["”]$/iu;
+const TAPBACK_TEXT = /^(liked|loved|emphasized|laughed at|disliked|questioned)\s+["“”][\s\S]*["“”]$/i;
+const REACTED_TEXT = /^reacted\s+\S{1,16}\s+to\s+(?:["“”][\s\S]*["“”]|your message)$/iu;
 const MAX_COURTESY_LENGTH = 60;
 const EMOJI = /\p{Extended_Pictographic}/gu;
 const EMOJI_PARTS = /[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u{FE0F}\u{200D}]/gu;
@@ -75,6 +77,11 @@ export function thanksAddressee(body: unknown): string | null {
   if (!words || COURTESY_PHRASES.has(words)) return null;
   const name = addresseeOf(words);
   return name && !POLITE_ADDRESS.has(name) ? name : null;
+}
+
+export function isReactionText(body: unknown): boolean {
+  const text = String(body ?? '').trim();
+  return TAPBACK_TEXT.test(text) || REACTED_TEXT.test(text);
 }
 
 export function isCourtesyReply(body: unknown, staffNames: Iterable<unknown> = []): boolean {

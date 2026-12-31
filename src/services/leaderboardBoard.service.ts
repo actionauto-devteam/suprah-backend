@@ -19,6 +19,8 @@ import { normalizeLocationKey } from '../utils/locationKey';
 import { storeForLabel } from '../utils/leadStore';
 import { creditOwnerId, leadSoldCreditShares } from '../utils/soldCredit';
 import { ApiError } from '../utils/ApiError';
+import { mergeStoredScoringWeights, normalizeScoringWeights } from './leaderboard/performanceWeights';
+import { ScoringWeights } from './leaderboard/performanceTypes';
 
 export type BoardTab = 'employees' | 'locations';
 export type MetricFormat = 'count' | 'duration' | 'rating' | 'money' | 'credit';
@@ -137,6 +139,7 @@ export interface BoardSettingsView {
   timezone: string;
   columns: Record<BoardTab, MetricKey[]>;
   catalog: BoardMetric[];
+  scoringWeights: ScoringWeights;
   updatedBy: { name?: string } | null;
   updatedAt: Date | null;
 }
@@ -169,6 +172,7 @@ export async function getBoardSettings(orgId: string): Promise<BoardSettingsView
       locations: cleanColumns(doc?.columns?.locations, 'locations') || DEFAULT_COLUMNS.locations,
     },
     catalog: READY_METRICS,
+    scoringWeights: mergeStoredScoringWeights(doc?.scoringWeights),
     updatedBy: doc?.updatedBy?.name ? { name: doc.updatedBy.name } : null,
     updatedAt: doc?.updatedAt || null,
   };
@@ -189,7 +193,7 @@ function validateTabColumns(list: unknown, tab: BoardTab): MetricKey[] {
 
 export async function saveBoardSettings(
   orgId: string,
-  input: { columns?: unknown; timezone?: unknown },
+  input: { columns?: unknown; timezone?: unknown; scoringWeights?: unknown },
   actor: { id: string; kind: 'crm' | 'main'; name: string },
 ): Promise<BoardSettingsView> {
   const set: Record<string, unknown> = {};
@@ -203,6 +207,9 @@ export async function saveBoardSettings(
   if (input.timezone !== undefined) {
     if (!isValidTimeZone(input.timezone)) throw new ApiError(400, 'Pick a time zone from the list');
     set.timezone = input.timezone;
+  }
+  if (input.scoringWeights !== undefined) {
+    set.scoringWeights = normalizeScoringWeights(input.scoringWeights);
   }
   if (!Object.keys(set).length) throw new ApiError(400, 'Nothing to save');
   await LeaderboardSettings.findOneAndUpdate(

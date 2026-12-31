@@ -35,6 +35,7 @@ jest.mock('../../src/utils/crmStaff', () => ({
 
 jest.mock('../../src/services/dealDesk/queue', () => ({
   logEvent: (...args: unknown[]) => mockLogEvent(...args),
+  postSystemMessage: jest.fn(),
 }));
 
 jest.mock('../../src/services/dealDesk/realtime', () => ({
@@ -130,7 +131,7 @@ describe('takeDealSalesperson', () => {
         _id: unassigned._id,
         $or: expect.arrayContaining([{ 'salesperson.id': { $exists: false } }, { salesperson: null }]),
       }),
-      { $set: { salesperson: { id: expect.anything(), name: sales.name }, lastActivityAt: expect.any(Date) } },
+      { $set: { salesperson: { id: expect.anything(), name: sales.name }, lastActivityAt: expect.any(Date), financeManager: { id: expect.anything(), name: sales.name } } },
       { new: true },
     );
     expect(mockLeadUpdate).toHaveBeenCalledWith(

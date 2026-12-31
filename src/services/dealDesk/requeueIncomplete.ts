@@ -19,7 +19,7 @@ export const REQUEUE_STAGES: DealStage[] = [
   'working',
 ];
 
-export const REQUEUE_EXCLUDED_STAGES: DealStage[] = ['in_fi', 'signed', 'funded', 'cancelled'];
+export const REQUEUE_EXCLUDED_STAGES: DealStage[] = ['in_fi', 'signed', 'funded', 'cancelled', 'follow_up'];
 
 const STAFF_TOUCH_MS = 24 * 60 * 60 * 1000;
 
@@ -100,6 +100,7 @@ export function requeueDecision(
 ): RequeueDecision {
   const missing = submitMissing(deal).map((item) => ({ code: item.code, label: item.label }));
   if (deal.dead?.at) return { include: false, reason: 'dead', missing };
+  if ((deal as { duplicateOf?: { at?: unknown } | null }).duplicateOf?.at) return { include: false, reason: 'duplicate', missing };
   const stage = String(deal.stage || '');
   if (REQUEUE_EXCLUDED_STAGES.includes(stage as DealStage)) return { include: false, reason: 'excluded_stage', missing };
   if (!REQUEUE_STAGES.includes(stage as DealStage)) return { include: false, reason: 'not_on_desk', missing };

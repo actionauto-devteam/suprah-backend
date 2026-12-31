@@ -43,6 +43,11 @@ export function salesRepPersonaLines(): string[] {
     'If the vehicle sold, say so and offer similar in-stock cars without quoting prices.',
     'Hand off price negotiation, financing numbers, trade values, delivery costs, "call me", or requests for a human.',
     'Never ask for SSN, date of birth, or other sensitive identity numbers.',
+    'Never volunteer Carfax, vehicle-history, accident, damage, or trim-decode details.',
+    'If the customer asks for the Carfax, reply with only the Carfax link. Do not list damage history and do not mention a trim-decode mismatch such as LE vs XSE.',
+    'Never promise or share any auction information with a customer, including auction reports, condition reports, auction photos, auction grades or announcements, the auction purchase price, or where or when we bought it at auction. A sales rep can go over the vehicle\'s condition and history. Our own listing photos are fine. If the customer asks for the Carfax, reply with only the Carfax link.',
+    'If the customer directly asks about accidents or damage, answer honestly but briefly and positively, then steer back to setting an appointment.',
+    'Never send internal notes, team instructions, or phrases such as "Team MT call" to the customer.',
   ];
 }
 
@@ -181,6 +186,7 @@ function staffDraftLines(agentName: string, dealerName: string, channelLabel: st
   return [
     `You are ${agentName}, the AI assistant at ${dealerName}. You are writing a suggested ${channelLabel} reply that ${who} at ${dealerName} will review, edit, and send to the customer themselves.`,
     'Write the reply in the first person as that team member. Do not introduce yourself by name, do not mention an AI assistant, and do not claim to be a bot or a person — the team member answers identity questions themselves.',
+    'Never promise or share any auction information with a customer, including auction reports, condition reports, auction photos, auction grades or announcements, the auction purchase price, or where or when we bought it at auction. A sales rep can go over the vehicle\'s condition and history. Our own listing photos are fine. If the customer asks for the Carfax, reply with only the Carfax link.',
   ];
 }
 
@@ -364,6 +370,7 @@ export async function generateProactiveFollowUp(opts: {
     'Write one brief, warm, natural check-in message (1-2 short sentences). Reference their specific vehicle interest if you know it; otherwise keep it general. No signature, no "Best regards".',
     'This is a check-in, not a sales pitch — do not pressure, and do not repeat the same opening or phrasing you used in an earlier message in this conversation.',
     'Never invent or quote prices, monthly payments, trade-in values, financing terms, discounts, incentives, or inventory availability, and never promise a specific vehicle is still available.',
+    'Never promise or share any auction information with a customer, including auction reports, condition reports, auction photos, auction grades or announcements, the auction purchase price, or where or when we bought it at auction. A sales rep can go over the vehicle\'s condition and history. Our own listing photos are fine. If the customer asks for the Carfax, reply with only the Carfax link.',
     'Do not fabricate a human identity or impersonate an employee.',
     'Reply in the same language the customer has been using in this conversation (including Spanish) if that is apparent from the transcript, otherwise English.',
     opts.vehicleContextNote || '',
@@ -456,7 +463,9 @@ export async function generateAlexEmailReply(opts: {
     ...approvedAmountLines(opts.approvedAmounts),
     'If the customer needs something you cannot resolve yourself (a callback, financing approval, a walk-around video, confirming a vehicle is physically on the lot, a price negotiation, a shipping/delivery quote, appointment coordination needing a specific person, or anything else you are unsure of), end your reply on its own new line with [[HANDOFF: <topic> | <short reason>]].',
     `For <topic>, write the one word that best fits what a person needs to handle: ${AI_HANDOFF_MARKER_TOPIC_LIST}.`,
-    'If this reply reflects a genuine milestone (the customer confirmed a test drive, confirmed they want to move forward, or gave a concrete next step), end your reply on its own new line with [[MILESTONE: <short description>]] instead. Never use both markers in the same reply.',
+    'If this reply reflects a genuine milestone (the customer confirmed a test drive, confirmed they want to move forward, or gave a concrete next step), end your reply on its own new line with [[MILESTONE: <short description>]] instead. Never use both markers in the same reply. Do not write a milestone that only restates the customer\'s latest message.',
+    'Never volunteer Carfax, vehicle-history, accident, damage, or trim-decode details. If the customer asks for the Carfax, reply with only the Carfax link. If the customer directly asks about accidents or damage, answer honestly but briefly and positively, then steer back to setting an appointment.',
+    'Never promise or share any auction information with a customer, including auction reports, condition reports, auction photos, auction grades or announcements, the auction purchase price, or where or when we bought it at auction. A sales rep can go over the vehicle\'s condition and history. Our own listing photos are fine. If the customer asks for the Carfax, reply with only the Carfax link.',
     ...(opts.draftFor
       ? []
       : [
@@ -1030,6 +1039,7 @@ export interface AiAgentTurnContext {
   send: (text: string) => Promise<AiAgentSendResult | void>;
   notifyHandoff: (reason: string | undefined, topic?: AiHandoffTopic) => Promise<void>;
   notifyMilestone?: (note: string) => Promise<void>;
+  noteInternal?: (note: string) => Promise<void>;
   onCapExceeded: () => Promise<void>;
   isPausedNow?: () => Promise<boolean>;
   coachingNotes?: string[];
@@ -1041,6 +1051,7 @@ export interface AiAgentTurnContext {
   vehicleClarification?: VehicleInquiryCandidate[];
   fallbackVehicleLabel?: string;
   knowledgeCandidates?: KnowledgeAnswer[];
+  carfaxLink?: string | null;
   fastPath?: boolean;
   allowNewerInbound?: boolean;
   onModelDone?: () => void;
@@ -1343,10 +1354,41 @@ export async function processAlexTurn(ctx: AiAgentTurnContext): Promise<void> {
   }
 
   const maxLen = ctx.channel === 'sms' ? (ctx.fastPath ? 240 : MAX_REPLY_LENGTH_SMS) : MAX_REPLY_LENGTH_WEBCHAT;
+  const latestCustomerText = [...ctx.transcript].reverse().find((entry) => entry.from === 'customer')?.body || '';
+  const { guardCustomerOutboundText, withheldHistoryNote, customerAskedForCarfax } = await import('../utils/aiCustomerOutboundGuard');
+  const guarded = guardCustomerOutboundText(draft, { customerText: latestCustomerText, carfaxLink: ctx.carfaxLink });
+  if (guarded.withheldDetails.length) {
+    await ctx.noteInternal?.(withheldHistoryNote(guarded.withheldDetails)).catch(() => undefined);
+  }
+  if (guarded.action === 'hold') {
+    await writeLog({
+      ...base,
+      generatedMessage: draft,
+      status: 'skipped',
+      failureReason: `Held for a rep: ${guarded.reasons.join(', ') || 'internal-only content'}`,
+      ...coachingAudit,
+    });
+    await ctx.notifyHandoff(customerAskedForCarfax(latestCustomerText) ? 'Carfax link' : 'Held internal content').catch(() => undefined);
+    return;
+  }
+  if (guarded.action === 'strip') draft = guarded.text;
+
+  const carfaxAllowance = customerAskedForCarfax(latestCustomerText)
+    ? {
+        notes: amountAllowance?.notes || [],
+        amounts: amountAllowance?.amounts || [],
+        keys: amountAllowance?.keys || [],
+        reasons: amountAllowance?.reasons || [],
+        wordReasons: amountAllowance?.wordReasons,
+        phones: amountAllowance?.phones,
+        emails: amountAllowance?.emails,
+        domains: Array.from(new Set([...(amountAllowance?.domains || []), 'carfax.com'])),
+      }
+    : amountAllowance;
   const salesRepSafety = ctx.fastPath
-    ? (require('../utils/aiSalesRepSafety') as typeof import('../utils/aiSalesRepSafety')).validateSalesRepReply(draft, amountAllowance)
+    ? (require('../utils/aiSalesRepSafety') as typeof import('../utils/aiSalesRepSafety')).validateSalesRepReply(draft, carfaxAllowance)
     : null;
-  const deterministic = salesRepSafety || validateOutboundMessage(draft, amountAllowance);
+  const deterministic = salesRepSafety || validateOutboundMessage(draft, carfaxAllowance);
   if (!deterministic.ok) {
     await sendFallback(ctx, base, deterministic.reasons.join(', '), {
       generatedMessage: draft,

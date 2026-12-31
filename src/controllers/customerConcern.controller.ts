@@ -11,6 +11,7 @@ import { storageService, BucketType } from '../services/storage.service';
 import { getIO } from '../socket/supraspace.socket';
 import { emitToUser } from '../utils/socketEmitter';
 import logger from '../utils/logger';
+import { filterBlockedMessages, viewerIdsForCrm, viewerIdsForUser } from '../services/userBlock.service';
 
 
 const idIn = (arr: any[], id: any) =>
@@ -269,11 +270,15 @@ export const customerGetMessages = asyncHandler(
     const filter: any = { conversationId: conversation._id, isDeleted: false };
     if (before) filter.createdAt = { $lt: new Date(before as string) };
 
-    const messages = await SupraSpaceMessage.find(filter)
-      .populate('sender', 'fullName username avatar')
-      .sort({ createdAt: -1 })
-      .limit(parseInt(limit as string))
-      .lean();
+    const messages = await filterBlockedMessages({
+      organizationId: orgId,
+      viewerIds: await viewerIdsForUser(customerId, orgId, user.email),
+      messages: await SupraSpaceMessage.find(filter)
+        .populate('sender', 'fullName username avatar')
+        .sort({ createdAt: -1 })
+        .limit(parseInt(limit as string))
+        .lean(),
+    });
 
     // Mark CRM replies as read by this customer
     const sentinelId = customerSentinelId(customerId);
@@ -534,11 +539,16 @@ export const crmGetConcernMessages = asyncHandler(
     const filter: any = { conversationId, isDeleted: false };
     if (before) filter.createdAt = { $lt: new Date(before as string) };
 
-    const messages = await SupraSpaceMessage.find(filter)
-      .populate('sender', 'fullName username avatar')
-      .sort({ createdAt: -1 })
-      .limit(parseInt(limit as string))
-      .lean();
+    const orgId = String((req as any).orgId || (req as any).crmUser?.organizationId || '');
+    const messages = await filterBlockedMessages({
+      organizationId: orgId,
+      viewerIds: await viewerIdsForCrm(String(crmUserId), orgId, (req as any).crmUser?.email),
+      messages: await SupraSpaceMessage.find(filter)
+        .populate('sender', 'fullName username avatar')
+        .sort({ createdAt: -1 })
+        .limit(parseInt(limit as string))
+        .lean(),
+    });
 
     await SupraSpaceMessage.updateMany(
       { conversationId, 'metadata.isCustomerMessage': true, readBy: { $ne: crmUserId } },

@@ -38,6 +38,10 @@ import {
   type RankingFactor,
 } from './rankingV2';
 import { enteredNumber } from './completeness';
+import { cashTradeConfirmWarning } from './cashDealChecks';
+import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembership, applyCuMembershipRanking, cuMembershipEnabled, readMembershipFacts } from './cuMembership';
+import { applyAfcuDtiFallback } from './afcuDtiFallback';
 import {
   collectBuilderAssumptions,
   collectBuilderMissing,
@@ -149,8 +153,13 @@ export interface LenderMatch {
     likelyRequired: boolean;
     message: string;
   } | null;
+  /** True when this lender is on the unverified-rates list. */
+  ratesUnverified?: boolean;
+  /** Set when Cyprus is suggested after America First cuts the deal back for DTI. */
+  fallbackFor?: string;
   /** Present only when DEAL_BUILDER_LENDER_RULES is on. */
   eligibility?: LenderEligibility;
+  membership?: import('./cuMembership').LenderMembership;
   /** The in-force rule used for this lender, including source and last verification. */
   appliedRules?: AppliedLenderRule[];
   /** Finance-manager notes. Present only when lender rules are on. */
@@ -293,6 +302,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   const rankingV2 = opts.rankingV2 ?? dealBuilderRankingV2Enabled();
   let rankingWarnings: DealWarning[] | undefined;
   let backendTarget: number | undefined;
+  let afcuFallbackWarning: { code: string; message: string } | null = null;
 
   /* ── lender matching ── */
   let matches: LenderMatch[];
@@ -458,6 +468,11 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     matches = matches.map(gate);
     if (doesntQualify) doesntQualify = doesntQualify.map(gate);
   }
+  if (cuMembershipEnabled()) {
+    const membership = applyCuMembership(matches, doesntQualify, readMembershipFacts(deal));
+    matches = membership.kept;
+    doesntQualify = membership.doesntQualify.length || doesntQualify ? membership.doesntQualify : undefined;
+  }
   if (rankingV2) {
     const applied = applyDealBuilderRanking({
       matches,
@@ -479,6 +494,17 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     backendTarget = applied.backendTarget;
   } else {
     sortLenderMatches(matches, useLenderRules);
+  }
+
+  matches = applyUnverifiedLenderRanking(matches);
+  matches = applyCuMembershipRanking(matches);
+  const previewPayment = matches.find((m) => m.fit !== 'fail')?.payment;
+  const previewDti = previewPayment != null && dtiInputsKnown ? calcDti(income, previewPayment) : dtiVal;
+  const afcuFallback = applyAfcuDtiFallback({ matches, doesntQualify, dealDti: previewDti ?? null });
+  matches = afcuFallback.matches;
+  afcuFallbackWarning = afcuFallback.warning;
+  if (afcuFallback.warning) {
+    rankingWarnings = [...(rankingWarnings || []), afcuFallback.warning];
   }
 
   best = matches.find((m) => m.fit !== 'fail');
@@ -546,6 +572,9 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   if (fs.downPaymentMethod === 'card' && has(fs.downPayment) && fs.downPayment > 0)
     flags.push({ level: 'info', code: 'card_fee', message: `Card down payment — 4% fee ≈ $${Math.round(fs.downPayment * 0.04).toLocaleString()}` });
   if (fs.purchaseType === 'cash') flags.push({ level: 'info', code: 'cash_deal', message: 'Marked as a cash deal — lender matches shown for reference' });
+  const cashTrade = cashTradeConfirmWarning(deal);
+  if (cashTrade) flags.push({ level: 'warn', code: cashTrade.code, message: cashTrade.message });
+  if (afcuFallbackWarning) flags.push({ level: 'warn', code: afcuFallbackWarning.code, message: afcuFallbackWarning.message });
   if ((deal as { worksheet?: { outOfState?: boolean } }).worksheet?.outOfState) flags.push({ level: 'info', code: 'out_of_state', message: 'Buyer is out of state' });
   if (has(fs.desiredPayment) && estPayment != null && estPayment > Number(fs.desiredPayment) * 1.1)
     flags.push({ level: 'info', code: 'over_target', message: `Estimated payment $${Math.round(estPayment)} is over the customer's $${fs.desiredPayment} target` });

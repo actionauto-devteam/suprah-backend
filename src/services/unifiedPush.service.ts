@@ -4,27 +4,27 @@ import User from '../models/User.model';
 import CrmUser from '../models/CrmUser.model';
 import logger from '../utils/logger';
 import { normalizePushPayload } from '../utils/pushPayload';
+import { buildWebPushSendOptions, isExpiredPushEndpoint, sanitizeWebPushError } from '../utils/webPushSend';
+import { normalizeVapidSubject } from '../utils/vapidDiagnostics';
 import { emitToUser, emitToCrmUser } from '../utils/socketEmitter';
 import { sendApnsToDevices } from './apns.service';
 import { selectNativeDevices } from './nativePushDevices';
 
 const LOG_PREFIX = '[UnifiedPushService]';
 
-function safeEndpointHost(endpoint: string): string {
-  try {
-    return new URL(endpoint).host;
-  } catch {
-    return 'invalid-endpoint';
-  }
-}
-
 export type PushRecipientModel = 'User' | 'CrmUser';
 
-webpush.setVapidDetails(
-  config.push.vapidSubject,
-  config.push.vapidPublicKey,
-  config.push.vapidPrivateKey
-);
+if (config.push.vapidPublicKey && config.push.vapidPrivateKey) {
+  try {
+    webpush.setVapidDetails(
+      normalizeVapidSubject(config.push.vapidSubject),
+      config.push.vapidPublicKey,
+      config.push.vapidPrivateKey
+    );
+  } catch (error) {
+    logger.error(error, `${LOG_PREFIX} Failed to configure VAPID details`);
+  }
+}
 
 async function pruneEndpoints(model: PushRecipientModel, userId: string, endpoints: string[]) {
   const update = { $pull: { pushSubscriptions: { endpoint: { $in: endpoints } } } };
@@ -136,7 +136,7 @@ async function sendToSubscriptions(
         await webpush.sendNotification(
           { endpoint: sub.endpoint, keys: sub.keys },
           stringifiedPayload,
-          { TTL: ttl ?? 86400, urgency: 'high', timeout: 15_000, ...(topic ? { topic } : {}) }
+          buildWebPushSendOptions({ ttlSeconds: ttl, topic })
         );
         sent += 1;
         delivered = true;
@@ -146,18 +146,30 @@ async function sendToSubscriptions(
         }
         recentDeliveries.set(key, { at: Date.now(), recipient });
       } catch (error: any) {
-        if (error.statusCode === 410 || error.statusCode === 404) {
+        const sanitized = sanitizeWebPushError(error, sub.endpoint);
+        if (isExpiredPushEndpoint(sanitized.statusCode)) {
           endpointsToPrune.push(sub.endpoint);
+          logger.warn(
+            {
+              userId,
+              model,
+              endpointHost: sanitized.endpointHost,
+              statusCode: sanitized.statusCode,
+              body: sanitized.body,
+              message: sanitized.message,
+            },
+            `${LOG_PREFIX} Push endpoint gone for ${model} ${userId}`
+          );
         } else {
           failed += 1;
           logger.warn(
             {
               userId,
               model,
-              endpointHost: safeEndpointHost(sub.endpoint),
-              statusCode: error.statusCode,
-              body: (error.body || '').toString().slice(0, 500),
-              message: error.message,
+              endpointHost: sanitized.endpointHost,
+              statusCode: sanitized.statusCode,
+              body: sanitized.body,
+              message: sanitized.message,
             },
             `${LOG_PREFIX} Push failed for ${model} ${userId}`
           );

@@ -54,6 +54,13 @@ export interface IOrganization extends Document {
     logoUrl?: string;
     metadata?: any;
     status: 'active' | 'suspended' | 'archived';
+    /**
+     * Isolated App Store / Play reviewer workspace. Fictional data only.
+     * Kept off marketplace, load boards, Radar, public org lists, and the
+     * shared driver pool. External SMS, email, calls, payments, and webhooks
+     * are suppressed for this dealership.
+     */
+    isDemoWorkspace?: boolean;
     subscription: IOrganizationSubscription;
     planBilling?: IOrganizationPlanBilling;
     /** SuprahPay for this dealership (2026-11-21); see services/suprahPaySettings. */
@@ -133,6 +140,11 @@ const OrganizationSchema = new Schema<IOrganization>(
             type: String,
             enum: ['active', 'suspended', 'archived'],
             default: 'active',
+        },
+        isDemoWorkspace: {
+            type: Boolean,
+            default: false,
+            index: true,
         },
         subscription: {
             tier: {

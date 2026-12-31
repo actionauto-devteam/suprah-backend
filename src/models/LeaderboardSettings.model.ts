@@ -4,6 +4,7 @@ export interface ILeaderboardSettings extends Document {
   organizationId: mongoose.Types.ObjectId;
   timezone: string;
   columns: { employees?: string[]; locations?: string[] };
+  scoringWeights?: Record<string, unknown>;
   updatedBy?: { id?: string; kind?: string; name?: string };
   createdAt: Date;
   updatedAt: Date;
@@ -17,6 +18,7 @@ const LeaderboardSettingsSchema = new Schema<ILeaderboardSettings>(
       employees: { type: [String], default: undefined },
       locations: { type: [String], default: undefined },
     },
+    scoringWeights: { type: Schema.Types.Mixed, default: undefined },
     updatedBy: {
       id: { type: String },
       kind: { type: String, enum: ['crm', 'main'] },

@@ -114,10 +114,15 @@ export function emitReviewQueueChange(data: any) {
   io.to('admin:review-queue').emit('review-queue:claim-changed', data);
 }
 
-// Emit an event to all admin/manager Live Shift Board watchers
-export function emitToShiftBoard(event: string, data: any) {
-  if (!io) return;
-  io.to('crm:shift-board').emit(event, data);
+export function shiftBoardRoom(organizationId: string) {
+  return `crm:shift-board:${organizationId}`;
+}
+
+// Emit an event to admin/manager Live Shift Board watchers in one dealership.
+export function emitToShiftBoard(organizationId: string | null | undefined, event: string, data: any) {
+  const orgId = String(organizationId ?? '').trim();
+  if (!io || !orgId) return;
+  io.to(shiftBoardRoom(orgId)).emit(event, data);
 }
 
 // Emit an event to every currently-connected tray-app instance, regardless of

@@ -27,6 +27,7 @@ import {
   DEAL_STAGES,
   DOCUMENT_KINDS,
   OPEN_STAGES,
+  ACTIVE_STAGES,
   REQUIRED_DOCUMENTS,
   REQUIRED_DOCUMENTS_CASH,
   BACK_STEP,
@@ -37,6 +38,7 @@ import {
 import { lookupSmsConsentBadge, SMS_CONSENT_TEXT, SMS_CONSENT_TEXT_VERSION } from '../services/smsConsent';
 import { ensureDealLinkedToCrmLeadSafe } from '../services/dealDesk/crmLeadLink';
 import { canMarkSignedFromStage, canMoveDealBack, manualMoveBackRecord, parseDcDealNumber, previousStageOf, resolveMoveBackTarget } from '../services/dealDesk/stageMoves';
+import { FOLLOW_UP_STAGE, canLeaveFollowUpTo, effectiveDealStage, followUpExitTargets, isFollowUpStage } from '../services/dealDesk/followUp';
 import {
   assertAdmin,
   assertCanView,
@@ -49,6 +51,28 @@ import {
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
+import { canBeFinanceManager, financeManagerIfEmpty } from '../services/dealDesk/signedFm';
+import {
+  SIGNED_CONFIRM_FM_MESSAGE,
+  assertSignedConfirmed,
+  buildSignedConfirmation,
+  signedConfirmationMeta,
+  signedConfirmationSentence,
+  type SignedConfirmationRecord,
+} from '../services/dealDesk/signedConfirmation';
+import { attachCashDealWarnings, loadCashDealWarnings } from '../services/dealDesk/cashDealChecksLookup';
+import { attachDcContractedAlert } from '../services/dealDesk/dcContractedAlert';
+import { attachDcMismatchWarning, debugDcMatch, releaseHeldCar } from '../services/dealDesk/dcMismatchWarning';
+import { userCanToggleGrok } from '../services/supraspaceAgentSettings.service';
+import {
+  assertFmMayTakeDeal,
+  evaluateDealClock,
+  fmClockScoreboard,
+  noteFmAction,
+  publicFmClock,
+  restoreFmClockMoves,
+  startFmClock,
+} from '../services/dealDesk/fmResponseClock';
 import { noteCustomerStatusChange } from '../services/dealDesk/customerStatusNotify';
 import {
   acceptOffer,
@@ -63,9 +87,17 @@ import {
   claimDeal,
   announceReadyForFi,
   reattachFm,
-  decrementFm,
 } from '../services/dealDesk/assignment';
 import { rolesFor } from '../services/dealDesk/access';
+import {
+  assertCanCloseDuplicate,
+  bulkCloseDuplicates,
+  canCloseDuplicate,
+  closeDealAsDuplicate,
+  findLikelyDuplicates,
+  lookupDealsForKeep,
+  reopenDuplicateDeal,
+} from '../services/dealDesk/duplicateDeals';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
 import { startDealForLead } from '../services/dealDesk/fromLead';
@@ -78,6 +110,9 @@ import { submitProblems } from '../services/dealDesk/submit';
 import { submitMissing } from '../services/dealDesk/completeness';
 import { nudgeOwnerMissingInfo } from '../services/dealDesk/completenessNudge';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
+import { refreshLenderHitRates } from '../services/dealDesk/lenderHitRate';
+import { applyUnverifiedLenderRanking } from '../services/dealDesk/unverifiedLenders';
+import { applyCuMembership, applyCuMembershipRanking, applyStoredCuMembership, cuMembershipEnabled, membershipUseAnywayAllowed, readMembershipFacts } from '../services/dealDesk/cuMembership';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
 import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes, previewBuilderRun } from '../services/dealDesk/pipeline';
@@ -267,6 +302,31 @@ function dealInputSchema() {
     })
     .partial()
     .optional(),
+  membership: z
+    .object({
+      borrower: z
+        .object({
+          workCounty: str(40),
+          unionOrSchool: str(120),
+          currentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          familyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          willingToJoinAssociation: z.boolean().nullable().optional(),
+        })
+        .partial()
+        .optional(),
+      coBorrower: z
+        .object({
+          workCounty: str(40),
+          unionOrSchool: str(120),
+          currentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          familyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          willingToJoinAssociation: z.boolean().nullable().optional(),
+        })
+        .partial()
+        .optional(),
+    })
+    .partial()
+    .optional(),
   deposit: z
     .object({
       amount: num,
@@ -291,6 +351,7 @@ type DealInput = {
   trades?: any[];
   fourSquare?: any;
   creditApp?: any;
+  membership?: any;
   deposit?: any;
   salespersonId?: string;
   source?: 'supra' | 'crm';
@@ -304,7 +365,7 @@ export function parseDealInput(body: unknown): DealInput {
 function buildDealSet(input: DealInput, req: Request, existing?: any): { set: Record<string, unknown>; unset: string[] } {
   const set: Record<string, unknown> = {};
   const unset: string[] = [];
-  const sections = ['worksheet', 'customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'] as const;
+  const sections = ['worksheet', 'customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp', 'membership'] as const;
   const DATE_FIELDS = new Set(['worksheet.dealDate', 'tradeIn.payoffGoodThrough']);
   for (const section of sections) {
     const obj: any = (input as any)[section];
@@ -453,6 +514,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
       requireDocsToSubmit: settings.requireDocsToSubmit,
       assignmentMode: settings.assignmentMode || 'manual',
       showLiveEstimate: settings.showLiveEstimate !== false,
+      showDeskOwner: settings.showDeskOwner === true,
       defaultTaxRate: settings.defaultTaxRate,
       defaultDocFee: settings.defaultDocFee,
       aiEnabled: settings.aiEnabled,
@@ -465,7 +527,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
     requiredDocuments: REQUIRED_DOCUMENTS,
     requiredDocumentsCash: REQUIRED_DOCUMENTS_CASH,
     documentKinds: DOCUMENT_KINDS,
-    ...(multiTradeEnabled() || purchaseContractEnabled()
+    ...(multiTradeEnabled() || purchaseContractEnabled() || cuMembershipEnabled()
       ? {
           features: {
             ...(multiTradeEnabled() ? { multiTrade: true } : {}),
@@ -476,6 +538,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
                   purchaseContractDocuments: REQUIRED_DOCUMENTS_CASH,
                 }
               : {}),
+            ...(cuMembershipEnabled() ? { cuMembership: true } : {}),
           },
         }
       : {}),
@@ -490,7 +553,10 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   const filter: Record<string, any> = { organizationId: new Types.ObjectId(actor.orgId) };
   const me = new Types.ObjectId(actor.id);
 
-  const involvesMe = [{ 'salesperson.id': me }, { 'createdBy.id': me }, { 'reviewer.id': me }, { 'financeManager.id': me }];
+  // Desk owner hidden (showDeskOwner off): filters key off the Finance Manager instead of the desk owner.
+  const deskOwnerShown = settings.showDeskOwner === true;
+  const deskKey = deskOwnerShown ? 'reviewer.id' : 'financeManager.id';
+  const involvesMe = [{ 'salesperson.id': me }, { 'createdBy.id': me }, ...(deskOwnerShown ? [{ 'reviewer.id': me }] : []), { 'financeManager.id': me }];
   // Everyone can see every deal now (all open, closed and dead deals). "My deals" is still
   // just yours. Salespeople can also see unassigned drafts, and drafts on leads they own or that are free.
   if (scope === 'mine') filter.$or = involvesMe;
@@ -499,8 +565,17 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   }
 
   // Dead deals live on their own tab and are left out of everything else.
-  if (scope === 'dead') filter['dead.at'] = { $ne: null };
-  else filter['dead.at'] = null;
+  // Closed duplicates are left out of every default list, including Dead.
+  if (scope === 'duplicates') {
+    if (!roles.isAdmin) throw new ApiError(403, 'Only an admin can list closed duplicate deals.');
+    filter['duplicateOf.at'] = { $ne: null };
+  } else if (scope === 'dead') {
+    filter['dead.at'] = { $ne: null };
+    filter['duplicateOf.at'] = null;
+  } else {
+    filter['dead.at'] = null;
+    filter['duplicateOf.at'] = null;
+  }
 
   const { vehicleSoldGuardEnabled } = await import('../services/dealDesk/flags');
   const { vehicleSoldListFilter, sweepVehicleSold } = await import('../services/dealDesk/vehicleSoldGuard');
@@ -510,24 +585,27 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     sweepVehicleSold(actor.orgId).catch((err) => console.error('[deal-desk] vehicle sold sweep failed', err));
   }
 
-  if (scope === 'dead') {
+  if (scope === 'dead' || scope === 'duplicates') {
     /* any stage */
   } else if (scope === 'open') filter.stage = { $in: OPEN_STAGES };
   else if (scope === 'closed') filter.stage = { $in: CLOSED_STAGES };
   else if (scope === 'drafts') filter.stage = 'draft';
-  else if (scope === 'mine') filter.stage = { $ne: 'cancelled' };
-  else if (scope === 'needs_me') {
+  else if (scope === 'mine') filter.stage = { $nin: ['cancelled', FOLLOW_UP_STAGE] };
+  else if (scope === 'follow_up') filter.stage = FOLLOW_UP_STAGE;
+  let needsMeOrs: any[] | null = null;
+  if (scope === 'needs_me') {
     // Keep in step with matchesScope() in frontend lib/deal-desk/hooks.ts
     const ors: any[] = [{ stage: 'needs_info', $or: [{ 'salesperson.id': me }, { 'createdBy.id': me }] }];
     // waiting for pickup: anyone who can pick it up (desk, FMs, managers)
     if (roles.isReviewer || roles.isFm) ors.push({ stage: 'submitted' });
     // assigned work shows up for whoever it was assigned to, whatever their role;
     // the desk owner keeps seeing the deal (including while the AI runs) until a Finance Manager has it
-    ors.push({ stage: { $in: ['picked_up', 'processing', 'structured', 'ready_for_fi', 'offered'] }, 'reviewer.id': me });
+    ors.push({ stage: { $in: ['picked_up', 'processing', 'structured', 'ready_for_fi', 'offered'] }, [deskKey]: me });
     ors.push({ stage: 'offered', 'offer.fmId': me }, { stage: { $in: ['working', 'in_fi'] }, 'financeManager.id': me });
     // approved and waiting for a Finance Manager: every FM can claim it (either mode), managers watch it
     if (roles.isFm || roles.isManager) ors.push({ stage: 'ready_for_fi' });
     if (roles.isManager) ors.push({ escalatedAt: { $ne: null }, stage: 'offered' }, { stage: 'processing' });
+    needsMeOrs = ors;
     filter.$and = [{ $or: ors }];
     delete filter.$or;
   }
@@ -536,13 +614,12 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   const member = String(req.query.member || '');
   if (member && mongoose.isValidObjectId(member)) {
     const m = new Types.ObjectId(member);
-    (filter.$and ||= []).push({ $or: [{ 'salesperson.id': m }, { 'createdBy.id': m }, { 'reviewer.id': m }, { 'financeManager.id': m }] });
+    (filter.$and ||= []).push({ $or: [{ 'salesperson.id': m }, { 'createdBy.id': m }, ...(deskOwnerShown ? [{ 'reviewer.id': m }] : []), { 'financeManager.id': m }] });
   }
 
   const stages = String(req.query.stage || '')
     .split(',')
     .filter((s) => (DEAL_STAGES as readonly string[]).includes(s));
-  if (stages.length) filter.stage = { $in: stages };
   if ((DEAL_SOURCES as readonly string[]).includes(String(req.query.source))) filter.source = String(req.query.source);
   // Stock-number prefix: L / M lots (e.g. ?stock=L)
   const stock = String(req.query.stock || '').toUpperCase();
@@ -557,14 +634,25 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     filter.$and = [...(filter.$and || []), { $or: ors }];
   }
 
+  const countFilter: Record<string, any> = { ...filter, $and: filter.$and ? [...filter.$and] : undefined };
+  if (!countFilter.$and) delete countFilter.$and;
+  // Counts stay splittable: All open / Needs me / My deals omit Follow Up from
+  // the list, but counts.follow_up is still returned for the Follow Up tab.
+  if (scope === 'open') countFilter.stage = { $in: ACTIVE_STAGES };
+  else if (scope === 'mine') countFilter.stage = { $ne: 'cancelled' };
+  else if (scope === 'needs_me' && needsMeOrs) {
+    countFilter.$and = [...(countFilter.$and || []).filter((clause: unknown) => clause !== filter.$and?.[0]), { $or: [...needsMeOrs, { stage: FOLLOW_UP_STAGE }] }];
+  }
+  if (stages.length) filter.stage = { $in: stages };
+
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
   const page = Math.max(Number(req.query.page) || 1, 1);
   const oldestFirst = scope === 'open' || scope === 'needs_me';
   // When there are more deals than fit, keep the NEWEST ones — sorting oldest-first and
   // cutting at the limit used to drop just-submitted deals off the board.
-  const sort: Record<string, 1 | -1> = oldestFirst ? { stageEnteredAt: -1 } : scope === 'dead' ? { 'dead.at': -1 } : { updatedAt: -1 };
+  const sort: Record<string, 1 | -1> = oldestFirst ? { stageEnteredAt: -1 } : scope === 'dead' ? { 'dead.at': -1 } : scope === 'duplicates' ? { 'duplicateOf.at': -1 } : { updatedAt: -1 };
 
-  const [deals, total] = await Promise.all([
+  const [deals, total, grouped] = await Promise.all([
     DealDeskDeal.find(filter)
       .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
       .sort(sort)
@@ -572,10 +660,17 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
       .limit(limit)
       .lean(),
     DealDeskDeal.countDocuments(filter),
+    DealDeskDeal.aggregate([{ $match: countFilter }, { $group: { _id: '$stage', count: { $sum: 1 } } }]),
   ]);
 
+  const counts: Record<string, number> = {};
+  for (const stage of DEAL_STAGES) counts[stage] = 0;
+  for (const row of grouped as Array<{ _id?: string; count?: number }>) {
+    if (row?._id && row._id in counts) counts[row._id] = row.count || 0;
+  }
+
   if (oldestFirst) deals.reverse(); // the board reads oldest-waiting first
-  ok(res, { deals: await summarizeDeals(actor.orgId, deals), total, page, limit });
+  ok(res, { deals: await summarizeDeals(actor.orgId, deals), total, page, limit, counts });
 });
 
 /** While the form is typing a stock number. Same org as the signed-in user. Never blocks the save. */
@@ -610,6 +705,16 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
     return deal;
   });
   if (syncedStock) deal = syncedStock;
+  // A stored "sold on deal #N" flag is re-checked on open, so a deal whose blocker was
+  // moved back, cancelled, or marked Dead unblocks without waiting for the sweep.
+  if (deal?.vehicleSold?.at && !deal.vehicleSold.resolvedAt && deal.vehicleSold.source === 'deal') {
+    try {
+      const { refreshStaleVehicleSold } = await import('../services/dealDesk/vehicleSoldGuard');
+      deal = (await refreshStaleVehicleSold(deal)) || deal;
+    } catch (err) {
+      console.error('[deal-desk] stale sold flag refresh failed', err);
+    }
+  }
   if (syncDealLocalityTax(deal, { defaultTaxRate: settings.defaultTaxRate, dealerTaxCity: settings.dealerTaxCity })) {
     if (deal.analysis?.computedAt) {
       await deal.save();
@@ -621,6 +726,9 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
         ]);
         await withLiveSmsConsent(recomputed);
         await ensureDealLinkedToCrmLeadSafe(recomputed);
+        await attachCashDealWarnings(recomputed);
+        await attachDcContractedAlert(recomputed);
+        await attachDcMismatchWarning(recomputed);
         return ok(res, {
           deal: detailOf(recomputed, await warnDuplicateStock(recomputed), await loadDealApprovalView(recomputed)),
           messages: messages.reverse().map(toMessageDTO),
@@ -639,6 +747,10 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
   ]);
   await withLiveSmsConsent(deal);
   await ensureDealLinkedToCrmLeadSafe(deal);
+  await attachCashDealWarnings(deal);
+  await attachDcContractedAlert(deal);
+  await attachDcMismatchWarning(deal);
+  deal = await evaluateDealClock(deal);
   ok(res, {
     deal: detailOf(deal, await warnDuplicateStock(deal), await loadDealApprovalView(deal)),
     messages: messages.reverse().map(toMessageDTO),
@@ -649,14 +761,17 @@ export const getDeal = asyncHandler(async (req: Request, res: Response) => {
 
 /** Reviewer powers on this deal: the online sales team, or whoever the deal was assigned to. */
 function isDeskFor(deal: any, actor: any, roles: any) {
-  return roles.isReviewer || (!!deal.reviewer?.id && String(deal.reviewer.id) === actor.id);
+  if (roles.isReviewer || (!!deal.reviewer?.id && String(deal.reviewer.id) === actor.id)) return true;
+  // Desk owner hidden (showDeskOwner off): the deal's Finance Manager has the desk owner's powers on it.
+  return roles.showDeskOwner !== true && !!deal.financeManager?.id && String(deal.financeManager.id) === actor.id;
 }
 
 function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
-  const to = BACK_STEP[deal.stage as DealStage];
+  const stage = effectiveDealStage(deal) as DealStage;
+  const to = BACK_STEP[stage];
   if (!to) return null;
   const isMyFi = String(deal.financeManager?.id) === actor.id;
-  if (deal.stage === 'working' || deal.stage === 'in_fi' || deal.stage === 'signed') return isMyFi || roles.isManager ? to : null;
+  if (stage === 'working' || stage === 'in_fi' || stage === 'signed') return isMyFi || roles.isManager ? to : null;
   return isDeskFor(deal, actor, roles) ? to : null;
 }
 
@@ -664,7 +779,7 @@ function backAllowed(deal: any, actor: any, roles: any): DealStage | null {
 const SOLD_STAGES: DealStage[] = ['draft', ...OPEN_STAGES.filter((st) => st !== 'processing')];
 
 /** Stages a deal can be marked Dead from (not while the AI runs or an offer is ticking). */
-const DEAD_FROM: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'working', 'ready_for_fi', 'in_fi', 'signed'];
+const DEAD_FROM: DealStage[] = ['draft', 'submitted', 'picked_up', 'needs_info', 'structured', 'working', 'ready_for_fi', 'in_fi', 'signed', 'follow_up'];
 
 function permissionsFor(deal: any, actor: any, roles: any) {
   const base = basePermissions(deal, actor, roles);
@@ -673,53 +788,75 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     // A dead deal is frozen: it can be read, talked about and restored — nothing else.
     const frozen: Record<string, any> = {};
     for (const k of Object.keys(base)) frozen[k] = typeof (base as any)[k] === 'boolean' ? false : null;
-    return { ...(frozen as typeof base), message: base.message, downloadSummary: base.downloadSummary, markDead: false, restoreDead: true };
+    return { ...(frozen as typeof base), message: base.message, downloadSummary: base.downloadSummary, markDead: false, restoreDead: true, closeAsDuplicate: canCloseDuplicate(roles), reopenDuplicate: false, followUp: false, leaveFollowUp: false, followUpBackTo: null, followUpExitTo: [] };
   }
-  return { ...base, markDead: DEAD_FROM.includes(stage), restoreDead: false };
+  if (deal.duplicateOf?.at) {
+    const frozen: Record<string, any> = {};
+    for (const k of Object.keys(base)) frozen[k] = typeof (base as any)[k] === 'boolean' ? false : null;
+    return { ...(frozen as typeof base), message: base.message, downloadSummary: base.downloadSummary, markDead: false, restoreDead: false, closeAsDuplicate: false, reopenDuplicate: canCloseDuplicate(roles), followUp: false, leaveFollowUp: false, followUpBackTo: null, followUpExitTo: [] };
+  }
+  const parked = isFollowUpStage(stage);
+  const fromStatus = parked ? String(deal.followUpFromStatus || '') : stage;
+  return {
+    ...base,
+    markDead: DEAD_FROM.includes(stage) || (parked && DEAD_FROM.includes(fromStatus as DealStage)),
+    restoreDead: false,
+    closeAsDuplicate: canCloseDuplicate(roles),
+    reopenDuplicate: false,
+    followUp: !parked,
+    leaveFollowUp: parked,
+    followUpBackTo: parked ? deal.followUpFromStatus || null : null,
+    followUpExitTo: parked ? followUpExitTargets(deal.followUpFromStatus) : [],
+  };
 }
 
 function basePermissions(deal: any, actor: any, roles: any) {
   const isOwner = String(deal.salesperson?.id) === actor.id || String(deal.createdBy?.id) === actor.id;
-  const isOfferedToMe = deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id;
+  const liveStage = deal.stage as DealStage;
+  const parked = isFollowUpStage(liveStage);
+  const stage = (parked ? effectiveDealStage(deal) : liveStage) as DealStage;
+  const isOfferedToMe = !parked && liveStage === 'offered' && String(deal.offer?.fmId) === actor.id;
   const isMyFi = String(deal.financeManager?.id) === actor.id;
   const desk = isDeskFor(deal, actor, roles);
-  const stage = deal.stage as DealStage;
   const backTo = backAllowed(deal, actor, roles);
   return {
     edit:
       (isOwner && EDITABLE_BY_SALES.includes(stage)) ||
       (desk && EDITABLE_BY_REVIEWER.includes(stage)) ||
-      (isMyFi && (stage === 'working' || stage === 'in_fi')) ||
+      (isMyFi && (stage === 'working' || stage === 'in_fi' || stage === 'ready_for_fi' || stage === 'offered')) ||
       // desk, FMs and managers can edit anyone's deal
       (roles.isStaff && EDITABLE_BY_STAFF.includes(stage)),
-    submit: (isOwner || desk || roles.isStaff) && ['draft', 'needs_info'].includes(stage),
-    submitOverride: roles.isStaff && ['draft', 'needs_info'].includes(stage),
-    pickup: (roles.isReviewer || roles.isFm) && stage === 'submitted',
+    submit: !parked && (isOwner || desk || roles.isStaff) && ['draft', 'needs_info'].includes(stage),
+    submitOverride: !parked && roles.isStaff && ['draft', 'needs_info'].includes(stage),
+    pickup: !parked && (roles.isReviewer || roles.isFm) && stage === 'submitted',
     // FMs can take a waiting deal themselves, or grab one that is being offered to someone else
-    claim: (roles.isFm || roles.isManager) && (stage === 'ready_for_fi' || (stage === 'offered' && String(deal.offer?.fmId) !== actor.id)),
-    returnToQueue: desk && stage === 'picked_up',
-    analyze: desk && ['picked_up', 'structured'].includes(stage),
-    requestInfo: desk && ['submitted', 'picked_up', 'structured'].includes(stage),
-    approve: desk && stage === 'structured',
-    // Working / Deposit → In F&I, once the deposit is in (the deal's FM, or a manager)
-    startFi: (isMyFi || roles.isManager) && stage === 'working',
+    claim: !parked && (roles.isFm || roles.isManager) && (stage === 'ready_for_fi' || (stage === 'offered' && String(deal.offer?.fmId) !== actor.id)),
+    returnToQueue: !parked && desk && stage === 'picked_up',
+    analyze: !parked && desk && ['picked_up', 'structured'].includes(stage),
+    requestInfo: !parked && desk && ['submitted', 'picked_up', 'structured'].includes(stage),
+    approve: !parked && desk && stage === 'structured',
+    // In F&I, once the deposit is in (the deal's FM, or a manager).
+    // Assigning an FM no longer moves the deal into Working, so Ready for F&I
+    // and Offered can start F&I once that FM is on the deal.
+    startFi: !parked && (isMyFi || roles.isManager) && (stage === 'working' || ((stage === 'ready_for_fi' || stage === 'offered') && !!deal.financeManager?.id)),
     approveOverride: roles.isManager,
     acceptOffer: isOfferedToMe,
     declineOffer: isOfferedToMe,
-    release: (isMyFi || roles.isManager) && (stage === 'working' || stage === 'in_fi'),
-    markSigned: (isMyFi || roles.isManager) && canMarkSignedFromStage(stage),
-    moveBack: (roles.isReviewer || roles.isManager || roles.isAdmin) && !!previousStageOf(deal),
-    markFunded: (isMyFi || roles.isManager) && stage === 'signed',
+    release: !parked && (isMyFi || roles.isManager) && (stage === 'working' || stage === 'in_fi'),
+    markSigned: (isMyFi || roles.isManager || roles.isFm) && canMarkSignedFromStage(stage) && (!parked || canLeaveFollowUpTo(deal.followUpFromStatus, 'signed')),
+    releaseHeldCar: (roles.isStaff || roles.isManager || roles.isFm) && (stage === 'signed' || stage === 'funded') && !deal.heldCarReleased?.at,
+    moveBack: !parked && (roles.isReviewer || roles.isManager || roles.isAdmin) && !!previousStageOf(deal),
+    markFunded: (isMyFi || roles.isManager) && stage === 'signed' && (!parked || canLeaveFollowUpTo(deal.followUpFromStatus, 'funded')),
     // admins only: put a deal marked funded by mistake back to Signed
-    undoFunded: roles.isAdmin && stage === 'funded',
+    undoFunded: !parked && roles.isAdmin && liveStage === 'funded',
     cancel: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed'].includes(stage),
     // Close as declined: same people as cancel, but not while the AI is still processing
     decline: (roles.isReviewer || isOwner || isMyFi) && !['funded', 'cancelled', 'signed', 'processing'].includes(stage),
     // Mark sold: cash deals only (finance deals go through signed → funded); managers from any open step, or the deal's own FM
     markSold: isCashDeal(deal) && SOLD_STAGES.includes(stage) && (roles.isManager || isMyFi),
-    backToStructured: desk && stage === 'ready_for_fi',
-    back: !!backTo,
-    backTo,
+    backToStructured: !parked && desk && stage === 'ready_for_fi',
+    back: !!backTo && !parked,
+    backTo: parked ? null : backTo,
     assignFm: (roles.isReviewer && ['ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) || (roles.isManager && stage === 'structured') || (isMyFi && stage === 'in_fi'),
     assignFmDirect: roles.isManager && stage === 'structured',
     assignReviewer: roles.isReviewer && ['submitted', 'picked_up', 'processing', 'needs_info', 'structured', 'working', 'ready_for_fi', 'offered', 'in_fi'].includes(stage),
@@ -731,7 +868,7 @@ function basePermissions(deal: any, actor: any, roles: any) {
       ((isOwner && EDITABLE_BY_SALES.includes(stage)) || (roles.isStaff && !['funded', 'cancelled'].includes(stage))),
     message: true,
     // Drafts never reached the desk, so the person who started one (or a manager) can throw it away
-    deleteDraft: stage === 'draft' && (isOwner || roles.isManager),
+    deleteDraft: !parked && liveStage === 'draft' && (isOwner || roles.isManager),
   };
 }
 
@@ -878,7 +1015,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   if (changes.length) await logEvent(deal, actor, 'edited', { fields: changedKeys.filter((k) => !k.includes('ssn')), changes });
 
   let fresh: any = deal;
-  if (deal.analysis?.computedAt && ['structured', 'ready_for_fi', 'working', 'in_fi'].includes(deal.stage)) {
+  if (deal.analysis?.computedAt && ['structured', 'ready_for_fi', 'working', 'in_fi'].includes(effectiveDealStage(deal))) {
     fresh = (await recomputeNumbers(String(deal._id))) || deal;
   }
   try {
@@ -888,6 +1025,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
   } catch (err) {
     console.error('[deal-desk] turn cars after edit failed', err);
   }
+  if (fresh && String(deal.financeManager?.id || '') === actor.id) await noteFmAction(fresh, 'deal_builder_save');
   emitDealChanged(fresh, 'edited');
   const duplicateStock = stockChanged ? await warnDuplicateStock(fresh) : undefined;
   queueAutoAdvance(fresh?._id);
@@ -971,7 +1109,9 @@ export const startFi = asyncHandler(async (req: Request, res: Response) => {
     meta: { depositReceived: !!dep?.receivedAt, depositAmount: dep?.amount },
     systemMessage: `${actor.name} started F&I${dep?.receivedAt ? '' : ' (no deposit recorded as received)'}.`,
   });
-  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'In F&I');
+  const { signedVehicleSoftWarning } = await import('../services/dealDesk/vehicleSoldGuard');
+  const warning = updated ? await signedVehicleSoftWarning(updated) : null;
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}) }, 'In F&I');
 });
 
 /* ───────────────────────── Dead deals ───────────────────────── */
@@ -983,7 +1123,7 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   if (!permissionsFor(deal, actor, roles).markDead) throw new ApiError(409, `A deal can’t be marked Dead while it’s ${STAGE_LABELS[deal.stage as DealStage]}.`);
   const now = new Date();
   const updated = await DealDeskDeal.findOneAndUpdate(
-    { _id: deal._id, organizationId: deal.organizationId, 'dead.at': null, stage: deal.stage },
+    { _id: deal._id, organizationId: deal.organizationId, 'dead.at': null, 'duplicateOf.at': null, stage: deal.stage },
     { $set: { dead: { at: now, by: { id: new Types.ObjectId(actor.id), name: actor.name }, reason, fromStage: deal.stage }, lastActivityAt: now } },
     { new: true },
   );
@@ -999,6 +1139,10 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: null });
+  // A Dead deal no longer sells its unit: clear "sold on deal #N" flags it left on other deals.
+  import('../services/dealDesk/vehicleSoldGuard')
+    .then(({ releaseSoldFlagsFromDeal }) => releaseSoldFlagsFromDeal(updated))
+    .catch((err) => console.error('[deal-desk] releasing sold flags failed', err));
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Marked Dead');
 });
 
@@ -1017,8 +1161,65 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
   await logEvent(updated, actor, 'restored', { note, deadSince: was.at, deadReason: was.reason, stage: updated.stage });
   await postSystemMessage(updated, `${actor.name} restored the deal to ${STAGE_LABELS[updated.stage as DealStage]}${note ? `. ${note}` : '.'}`);
   emitDealChanged(updated, 'restored');
+  if (updated.stage === 'signed' || updated.stage === 'funded') {
+    import('../services/dealDesk/vehicleSoldGuard')
+      .then(({ propagateSoldFromDeal }) => propagateSoldFromDeal(updated))
+      .catch((err) => console.error('[deal-desk] vehicle sold propagate failed', err));
+  }
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: was });
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Restored');
+});
+
+/* ───────────────────────── Duplicate deals ───────────────────────── */
+
+export const closeAsDuplicate = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  assertCanCloseDuplicate(roles);
+  const body = z.object({
+    keepDealNumber: z.coerce.number().int().positive(),
+    reason: z.string().trim().max(500).optional(),
+    mergeThread: z.boolean().optional(),
+  }).parse(req.body || {});
+  const result = await closeDealAsDuplicate(deal, actor, body);
+  ok(res, { deal: toDealDetail(result.deal), permissions: permissionsFor(result.deal, actor, roles), keepDealNumber: result.keep.dealNumber }, `Closed as duplicate of #${result.keep.dealNumber}`);
+});
+
+export const reopenDuplicate = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  assertCanCloseDuplicate(roles);
+  const { note } = z.object({ note: z.string().trim().max(500).optional() }).parse(req.body || {});
+  const updated = await reopenDuplicateDeal(deal, actor, note);
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Reopened');
+});
+
+export const lookupDealsHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  assertCanCloseDuplicate(roles);
+  const q = String(req.query.q || '');
+  const exclude = String(req.query.excludeDealId || '');
+  ok(res, { deals: await lookupDealsForKeep(actor.orgId, q, exclude || undefined) });
+});
+
+export const likelyDuplicatesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  if (!roles.isAdmin) throw new ApiError(403, 'Only an admin can list likely duplicate deals.');
+  ok(res, await findLikelyDuplicates(actor.orgId));
+});
+
+export const bulkCloseDuplicatesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  if (!roles.isAdmin) throw new ApiError(403, 'Only an admin can bulk-close duplicate deals.');
+  const body = z.object({
+    pairs: z.array(z.object({
+      dup: z.coerce.number().int().positive(),
+      keep: z.coerce.number().int().positive(),
+      reason: z.string().trim().max(500).optional(),
+      mergeThread: z.boolean().optional(),
+    })).max(100),
+    dryRun: z.boolean().optional(),
+  }).parse(req.body || {});
+  const dryRun = body.dryRun !== false;
+  ok(res, await bulkCloseDuplicates(actor.orgId, actor, body.pairs, dryRun));
 });
 
 export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
@@ -1078,11 +1279,19 @@ export const pickupDeal = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   // The online sales team and Finance Managers can both pick up new deals.
   if (!roles.isReviewer && !roles.isFm) throw new ApiError(403, 'Only the online sales team or a Finance Manager can pick up deals.');
+  const pickupSet: Record<string, unknown> = { reviewer: { id: new Types.ObjectId(actor.id), name: actor.name } };
+  const autoFm = financeManagerIfEmpty(deal, actor);
+  if (autoFm) pickupSet.financeManager = autoFm;
   const updated = await transition(deal, 'picked_up', actor, {
-    set: { reviewer: { id: new Types.ObjectId(actor.id), name: actor.name } },
+    set: pickupSet,
     action: 'picked_up',
     systemMessage: `${actor.name} picked up the deal.`,
   });
+  if (autoFm && updated) {
+    await logEvent(updated, actor, 'finance_manager_auto_assigned', { fmId: actor.id, fmName: actor.name, reason: 'picked_up' });
+    await postSystemMessage(updated, `${actor.name} was assigned as Finance Manager when the deal was picked up.`);
+    await startFmClock(updated);
+  }
   ok(res, { deal: toDealDetail(updated) }, 'Deal picked up');
 });
 
@@ -1103,6 +1312,7 @@ export const analyzeDealHandler = asyncHandler(async (req: Request, res: Respons
   try {
     const preview = previewBuilderRun(deal);
     const updated = await startAnalysis(String(deal._id), actor);
+    if (updated) await noteFmAction(updated, 'deal_builder');
     ok(res, { deal: toDealDetail(updated), missing: preview.missing, assumptions: preview.assumptions }, 'Deal Builder started', 202);
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -1122,6 +1332,7 @@ export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
     systemMessage: `${actor.name} needs more info: ${note}`,
   });
   if (deal.salesperson?.id) emitToUser(String(deal.salesperson.id), 'deal:needs_info', { deal: toDealSummary(updated), note });
+  if (updated) await noteFmAction(updated, 'documents_request');
   ok(res, { deal: toDealDetail(updated) }, 'Sent back to salesperson');
 });
 
@@ -1176,6 +1387,7 @@ export const takeSalespersonHandler = asyncHandler(async (req: Request, res: Res
 export const acceptOfferHandler = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor } = await loadDeal(req);
   const updated = await acceptOffer(String(deal._id), actor);
+  if (updated) await startFmClock(updated);
   ok(res, { deal: toDealDetail(updated) }, 'Deal accepted');
 });
 
@@ -1199,45 +1411,222 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
   const { deal, actor, roles } = await loadDeal(req);
   const body = z
     .object({
-      to: z.enum(['signed', 'funded', 'cancelled', 'structured']),
+      to: z.string().trim().min(1),
       reason: z.string().max(500).optional(),
       dcDealNumber: z.union([z.string(), z.number()]).optional(),
       dcDealId: z.union([z.string(), z.number()]).optional(),
+      fmConfirmed: z.union([z.boolean(), z.string()]).optional(),
+      confirmedFmId: z.string().trim().max(40).optional(),
     })
     .parse(req.body || {});
-  const { to, reason } = body;
+  const to = body.to as DealStage;
+  const reason = body.reason;
   const perms = permissionsFor(deal, actor, roles);
-  const allowed = (to === 'signed' && perms.markSigned) || (to === 'funded' && perms.markFunded) || (to === 'cancelled' && perms.cancel) || (to === 'structured' && perms.backToStructured);
-  if (!allowed) throw new ApiError(403, 'You can’t make that change.');
+  const parked = isFollowUpStage(deal.stage);
+  const leavingFollowUp = parked && to !== FOLLOW_UP_STAGE;
+
+  if (to === FOLLOW_UP_STAGE) {
+    if (!perms.followUp) throw new ApiError(403, 'You can’t make that change.');
+  } else if (leavingFollowUp) {
+    if (!canLeaveFollowUpTo(deal.followUpFromStatus, to)) {
+      throw new ApiError(409, `This deal can't move from Follow Up to "${STAGE_LABELS[to] || to}".`);
+    }
+    if (to === 'signed' && !perms.markSigned) throw new ApiError(403, 'You can’t make that change.');
+    if (to === 'funded' && !perms.markFunded) throw new ApiError(403, 'You can’t make that change.');
+    if (to === 'cancelled' && !perms.cancel) throw new ApiError(403, 'You can’t make that change.');
+  } else {
+    const allowed =
+      (to === 'signed' && perms.markSigned) ||
+      (to === 'funded' && perms.markFunded) ||
+      (to === 'cancelled' && perms.cancel) ||
+      (to === 'structured' && perms.backToStructured);
+    if (!allowed) throw new ApiError(403, 'You can’t make that change.');
+  }
   if (to === 'cancelled' && !reason) throw new ApiError(400, 'Add a reason for cancelling.');
 
   const signedSet: Record<string, unknown> = {};
   let dcDealNumber: number | undefined;
+  const fmConfirmed = to === 'signed' ? assertSignedConfirmed(body.fmConfirmed) : false;
+  let confirmedFm: { id: unknown; name: string } | null = null;
+  let confirmation: SignedConfirmationRecord | null = null;
   if (to === 'signed') {
-    dcDealNumber = parseDcDealNumber(body.dcDealNumber ?? body.dcDealId);
+    // Back to Signed can reuse the DealersCloud number already stored on the deal.
+    dcDealNumber = parseDcDealNumber(body.dcDealNumber ?? body.dcDealId ?? deal.dcDealNumber ?? deal.externalRefs?.dealersCloud?.dealId);
     signedSet.dcDealNumber = dcDealNumber;
     signedSet['externalRefs.dealersCloud.dealId'] = String(dcDealNumber);
     if (deal.dcHandoff) signedSet['dcHandoff.dcDealId'] = String(dcDealNumber);
+    // FM confirmation from the Mark signed dialog. Optional on the wire so an
+    // older page can still sign; an explicit "not confirmed" is refused.
+    if (fmConfirmed) {
+      confirmedFm = deal.financeManager?.id ? { id: deal.financeManager.id, name: deal.financeManager.name || '' } : null;
+      const pickedId = body.confirmedFmId && /^[a-f0-9]{24}$/i.test(body.confirmedFmId) ? body.confirmedFmId : '';
+      if (body.confirmedFmId && !pickedId) throw new ApiError(400, SIGNED_CONFIRM_FM_MESSAGE);
+      if (pickedId && pickedId !== String(deal.financeManager?.id || '')) {
+        const picked: any = await CrmUser.findOne({ _id: pickedId, organizationId: { $in: orgIdVariants(actor.orgId) }, isActive: { $ne: false } })
+          .select('fullName email')
+          .lean();
+        if (!picked) throw new ApiError(400, SIGNED_CONFIRM_FM_MESSAGE);
+        confirmedFm = { id: picked._id, name: picked.fullName || picked.email || 'User' };
+        // Only fills an empty FM. An assigned FM is never changed from this dialog.
+        if (!deal.financeManager?.id) signedSet.financeManager = { id: picked._id, name: confirmedFm.name };
+      }
+      // No FM yet and none picked: Signed assigns the acting user when their role can be an FM.
+      if (!confirmedFm && canBeFinanceManager(roles)) confirmedFm = { id: actor.id, name: actor.name };
+      confirmation = buildSignedConfirmation({ actor, financeManager: confirmedFm });
+      signedSet.signedConfirmation = confirmation;
+    } else if (deal.signedConfirmation) {
+      // Signed again from an older page: don't keep a confirmation from an earlier signing.
+      signedSet.signedConfirmation = null;
+    }
   }
 
-  const wasInFi = deal.stage === 'in_fi' || deal.stage === 'working';
-  const wasOffered = deal.stage === 'offered' ? String(deal.offer?.fmId || '') : '';
+  const liveFrom = parked ? String(deal.followUpFromStatus || '') : deal.stage;
+  const wasInFi = liveFrom === 'in_fi' || liveFrom === 'working';
+  const wasOffered = liveFrom === 'offered' ? String(deal.offer?.fmId || '') : '';
   const messages: Record<string, string> = {
-    signed: `${actor.name} marked the deal signed${dcDealNumber != null ? ` (DealersCloud #${dcDealNumber})` : ''}.`,
+    follow_up: `${actor.name} moved the deal to Follow Up.`,
+    signed: `${actor.name} marked the deal signed${dcDealNumber != null ? ` (DealersCloud #${dcDealNumber})` : ''}.${signedConfirmationSentence(confirmation)}`,
     funded: `${actor.name} marked the deal funded.`,
     cancelled: `${actor.name} cancelled the deal: ${reason}`,
     structured: `${actor.name} pulled the deal back from the F&I queue.`,
   };
   const updated = await transition(deal, to, actor, {
-    force: to === 'signed',
+    force: to === 'signed' || leavingFollowUp,
     set: to === 'cancelled' ? { cancelReason: reason, offer: { round: 1 } } : to === 'structured' ? { offer: { round: 1 }, escalatedAt: null } : signedSet,
-    action: to,
-    meta: { reason, ...(dcDealNumber != null ? { dcDealNumber } : {}) },
-    systemMessage: messages[to],
+    action: to === FOLLOW_UP_STAGE ? 'follow_up' : leavingFollowUp && to === deal.followUpFromStatus ? 'follow_up_returned' : to,
+    meta: { reason, from: deal.stage, ...(deal.followUpFromStatus ? { followUpFromStatus: deal.followUpFromStatus } : {}), ...(dcDealNumber != null ? { dcDealNumber } : {}), ...signedConfirmationMeta(confirmation) },
+    systemMessage: messages[to] || `${actor.name} moved the deal to “${STAGE_LABELS[to] || to}”.`,
   });
   if (wasInFi && (to === 'signed' || to === 'cancelled')) await onLeaveFi(deal);
-  if (wasOffered) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
-  ok(res, { deal: toDealDetail(updated) }, 'Deal updated');
+  if (wasOffered && to !== FOLLOW_UP_STAGE) emitToUser(wasOffered, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
+  let warning: string | null = null;
+  let warnings: { code: string; message: string }[] = [];
+  if (to === 'signed' && updated) {
+    const { signedVehicleSoftWarning } = await import('../services/dealDesk/vehicleSoldGuard');
+    warning = await signedVehicleSoftWarning(updated);
+    const cashWarnings = await loadCashDealWarnings(updated);
+    warnings = cashWarnings.map((row) => ({ code: row.code, message: row.message }));
+    if (!warning && cashWarnings[0]) warning = cashWarnings[0].message;
+    else if (warning && cashWarnings.length) warning = [warning, ...cashWarnings.map((row) => row.message)].join(' ');
+    (updated as any).cashDealWarnings = cashWarnings;
+    await attachDcMismatchWarning(updated);
+    const mismatch = (updated as any).dcMismatchWarning;
+    if (mismatch?.message) {
+      warnings = [...warnings, { code: 'dc_mismatch', message: mismatch.message }];
+      warning = warning ? `${warning} ${mismatch.message}` : mismatch.message;
+    }
+  }
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}), ...(warnings.length ? { warnings } : {}) }, 'Deal updated');
+});
+
+export const dcMatchDebugHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, roles } = await loadDeal(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can read the DealersCloud match diagnostic.');
+  ok(res, await debugDcMatch(deal));
+});
+
+async function requireFmClockAdmin(req: Request) {
+  const loaded = await loadDeal(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!loaded.roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can use the FM clock test tools.');
+  return loaded;
+}
+
+export const getFmClockHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal } = await requireFmClockAdmin(req);
+  const fresh = await evaluateDealClock(deal);
+  ok(res, { clock: publicFmClock(fresh), stored: fresh?.fmClock || null });
+});
+
+export const testExpireFmClockHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal } = await requireFmClockAdmin(req);
+  const body = (req.body || {}) as { reset?: boolean; revert?: boolean };
+  if (body.revert && deal.fmClock?.previousFmId) {
+    await DealDeskDeal.updateOne(
+      { _id: deal._id },
+      { $set: { financeManager: { id: deal.fmClock.previousFmId, name: deal.fmClock.previousFmName || '' }, 'fmClock.forceExpiredAt': null } },
+    );
+  } else if (body.reset) {
+    await DealDeskDeal.updateOne({ _id: deal._id }, { $unset: { fmClock: 1 } });
+    const cleared = await DealDeskDeal.findById(deal._id);
+    if (cleared) await startFmClock(cleared);
+  } else {
+    if (!deal.fmClock?.deadlineAt) await startFmClock(deal);
+    await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'fmClock.deadlineAt': new Date(), 'fmClock.forceExpiredAt': new Date() } });
+  }
+  const fresh = await DealDeskDeal.findById(deal._id);
+  ok(res, { clock: publicFmClock(fresh), stored: fresh?.fmClock || null }, body.revert ? 'Assignment reverted' : body.reset ? 'Clock reset' : 'Clock expired for this deal');
+});
+
+export const fmClockScoreboardHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor } = await contextFromRequest(req);
+  ok(res, await fmClockScoreboard(actor.orgId));
+});
+
+export const createFmClockTestDealHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can create the FM clock test deal.');
+  const fmId = z.object({ fmId: z.string().refine((v) => mongoose.isValidObjectId(v), 'Invalid FM') }).parse(req.body || {}).fmId;
+  const fm: any = await CrmUser.findOne({ _id: fmId, organizationId: { $in: orgIdVariants(actor.orgId) } }).select('fullName').lean();
+  if (!fm) throw new ApiError(400, 'That Finance Manager is not in this organization.');
+  const now = new Date();
+  const deal = await DealDeskDeal.create({
+    organizationId: new Types.ObjectId(actor.orgId),
+    dealNumber: await nextDealNumber(actor.orgId),
+    source: 'supra',
+    stage: 'working',
+    stageEnteredAt: now,
+    stageHistory: [{ stage: 'working', enteredAt: now, actorId: new Types.ObjectId(actor.id), actorName: actor.name }],
+    customer: { firstName: 'TEST', lastName: 'FM CLOCK' },
+    financeManager: { id: fm._id, name: fm.fullName || 'Finance Manager' },
+    createdBy: { id: new Types.ObjectId(actor.id), name: actor.name },
+    lastActivityAt: now,
+    fmClockTest: true,
+  });
+  await startFmClock(deal, now);
+  await logEvent(deal, actor, 'assigned_fm', { fmId, fmName: fm.fullName, reason: 'fm_clock_test' });
+  const fresh = await DealDeskDeal.findById(deal._id);
+  ok(res, { deal: toDealDetail(fresh) }, 'TEST FM CLOCK deal created', 201);
+});
+
+export const restoreFmClockHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can restore FM clock reassignments.');
+  const body = z.object({
+    since: z.string().datetime(),
+    dryRun: z.boolean(),
+    keep: z.array(z.union([z.number(), z.string()])).default([]),
+  }).parse(req.body || {});
+  const deals = await restoreFmClockMoves({
+    orgId: actor.orgId,
+    since: new Date(body.since),
+    dryRun: body.dryRun,
+    keep: body.keep,
+    actor,
+  });
+  ok(res, { dryRun: body.dryRun, deals }, body.dryRun ? 'FM clock restore dry run' : 'FM clock reassignments restored');
+});
+
+export const deleteFmClockTestDealHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  const grok = await userCanToggleGrok((req as any).crmUser);
+  if (!roles.isAdmin && !grok) throw new ApiError(403, 'Only an admin can delete the FM clock test deal.');
+  const deal: any = await DealDeskDeal.findOne({ _id: req.params.id, organizationId: new Types.ObjectId(actor.orgId) });
+  if (!deal) throw new ApiError(404, 'Deal not found');
+  const testName = String(deal.customer?.firstName || '') === 'TEST' && String(deal.customer?.lastName || '') === 'FM CLOCK';
+  if (!deal.fmClockTest && !testName) throw new ApiError(400, 'Only a TEST FM CLOCK deal can be deleted here.');
+  await DealDeskDeal.deleteOne({ _id: deal._id });
+  ok(res, { deleted: true, id: String(deal._id) }, 'TEST FM CLOCK deal deleted');
+});
+
+export const releaseHeldCarHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  if (!permissionsFor(deal, actor, roles).releaseHeldCar) throw new ApiError(403, 'You can’t release this car.');
+  const fresh = await releaseHeldCar(deal, actor);
+  ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, 'Held car released');
 });
 
 /** Desk reviewers, managers, and admins can move a deal to an earlier stage. */
@@ -1264,8 +1653,6 @@ export const moveStageBack = asyncHandler(async (req: Request, res: Response) =>
   if (from === 'offered' && offerHolder) {
     push = { offerAttempts: { fmId: new Types.ObjectId(offerHolder), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } };
   }
-  if ((from === 'in_fi' || from === 'working') && !['in_fi', 'working'].includes(target)) unset.push('financeManager');
-
   const updated = await transition(deal, target, actor, {
     force: true,
     set,
@@ -1275,10 +1662,6 @@ export const moveStageBack = asyncHandler(async (req: Request, res: Response) =>
     meta: { reason, from, to: target },
     systemMessage: `${actor.name} moved the deal back to “${STAGE_LABELS[target]}”: ${reason}`,
   });
-  if ((from === 'in_fi' || from === 'working') && deal.financeManager?.id && !['in_fi', 'working'].includes(target)) {
-    await decrementFm(String(deal.organizationId), String(deal.financeManager.id));
-    if (String(deal.financeManager.id) !== actor.id) emitToUser(String(deal.financeManager.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'fm' });
-  }
   if (from === 'signed') await reattachFm(deal);
   if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   queueAutoAdvance(updated?._id);
@@ -1390,7 +1773,7 @@ export const deleteDocument = asyncHandler(async (req: Request, res: Response) =
   const doc: any = deal.documents.id(String(req.params.docId));
   if (!doc) throw new ApiError(404, 'Document not found');
   const isUploader = String(doc.uploadedBy?.id) === actor.id;
-  if (!(roles.isReviewer || (isUploader && EDITABLE_BY_SALES.includes(deal.stage as DealStage)))) throw new ApiError(403, 'You can’t remove this document.');
+  if (!(roles.isReviewer || (isUploader && EDITABLE_BY_SALES.includes(effectiveDealStage(deal) as DealStage)))) throw new ApiError(403, 'You can’t remove this document.');
   const key = doc.key;
   doc.deleteOne();
   await deal.save();
@@ -1448,6 +1831,10 @@ export const postMessage = asyncHandler(async (req: Request, res: Response) => {
     body,
   });
   await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { lastActivityAt: new Date() } });
+  if (String(deal.financeManager?.id || '') === actor.id) {
+    const call = /\b(called|call|voicemail|left a message)\b/i.test(body);
+    await noteFmAction(deal, call ? 'logged_call' : 'next_step');
+  }
   emitDealMessage(msg);
   queueAutoAdvance(deal._id);
   // ping the other people on the deal who may not have it open
@@ -1513,7 +1900,18 @@ const settingsSchema = z
     requireDocsToSubmit: z.boolean(),
     assignmentMode: z.enum(['manual', 'auto']),
     showLiveEstimate: z.boolean(),
+    showDeskOwner: z.boolean(),
     dealershipState: z.string().trim().min(2).max(32),
+    fmClockHours: z.object({
+      timezone: z.string().trim().min(3).max(64),
+      days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+      start: z.string().regex(/^\d{2}:\d{2}$/),
+      end: z.string().regex(/^\d{2}:\d{2}$/),
+    }),
+    fmClockGoLiveAt: z.string().datetime(),
+    fmClockExistingGraceMinutes: z.number().int().min(1).max(240),
+    fmClockIgnoredUserIds: idList,
+    fmClockAutoReassign: z.boolean(),
     lenderRuleApproverRoles: z.array(z.enum(['employee', 'manager', 'admin'])).max(3),
     lenderRuleApproverIds: idList,
     lenderRuleStaleDays: z.number().int().min(1).max(3650),
@@ -1538,6 +1936,11 @@ export const getSettingsHandler = asyncHandler(async (req: Request, res: Respons
     ...s,
     orgKey: org?.slug || '',
     dealerName: org?.name || '',
+    fmClockHours: s.fmClockHours || { timezone: 'America/Denver', days: [1, 2, 3, 4, 5, 6], start: '10:00', end: '19:30' },
+    fmClockGoLiveAt: s.fmClockGoLiveAt || null,
+    fmClockExistingGraceMinutes: s.fmClockExistingGraceMinutes || 15,
+    fmClockIgnoredUserIds: (s.fmClockIgnoredUserIds || []).map(String),
+    fmClockAutoReassign: s.fmClockAutoReassign !== false,
     reviewerIds: (s.reviewerIds || []).map(String),
     financeManagerIds: (s.financeManagerIds || []).map(String),
     managerIds: (s.managerIds || []).map(String),
@@ -1710,6 +2113,22 @@ const quoteSchema = z.object({
   residenceMonths: num,
   creditHistoryMonths: num,
   creditUnionMember: bool,
+  city: str(80),
+  zip: str(12),
+  workCounty: str(40),
+  unionOrSchool: str(120),
+  currentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  familyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  willingToJoinAssociation: z.boolean().nullable().optional(),
+  coCity: str(80),
+  coZip: str(12),
+  coState: str(40),
+  coEmployer: str(120),
+  coWorkCounty: str(40),
+  coUnionOrSchool: str(120),
+  coCurrentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  coFamilyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  coWillingToJoinAssociation: z.boolean().nullable().optional(),
 });
 
 async function activeLenders(orgId: string) {
@@ -1798,6 +2217,37 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     kept = kept.map(gate);
     blocked = blocked.map(gate);
   }
+  if (cuMembershipEnabled()) {
+    const membership = applyCuMembership(
+      kept,
+      blocked,
+      readMembershipFacts({
+        customer: { address: { state: q.state, city: q.city, zip: q.zip } },
+        creditApp: { employer: q.employer, creditUnionMember: q.creditUnionMember },
+        membership: {
+          borrower: {
+            workCounty: q.workCounty,
+            unionOrSchool: q.unionOrSchool,
+            currentCreditUnions: q.currentCreditUnions,
+            familyCreditUnions: q.familyCreditUnions,
+            willingToJoinAssociation: q.willingToJoinAssociation ?? undefined,
+          },
+          coBorrower: {
+            workCounty: q.coWorkCounty,
+            unionOrSchool: q.coUnionOrSchool,
+            currentCreditUnions: q.coCurrentCreditUnions,
+            familyCreditUnions: q.coFamilyCreditUnions,
+            willingToJoinAssociation: q.coWillingToJoinAssociation ?? undefined,
+          },
+        },
+        coBuyer: q.coCity || q.coZip || q.coEmployer || q.coState
+          ? { present: true, address: { city: q.coCity, zip: q.coZip, state: q.coState }, employer: q.coEmployer }
+          : { present: false },
+      }),
+    );
+    kept = membership.kept;
+    blocked = membership.doesntQualify;
+  }
   let warnings: { code: string; message: string }[] = [];
   if (dealBuilderRankingV2Enabled()) {
     const applied = applyDealBuilderRanking({
@@ -1817,7 +2267,8 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     blocked = applied.doesntQualify;
     warnings = applied.warnings;
   }
-  const ordered = await orderMatchesByTrackRecord(actor.orgId, kept, ltv);
+  await refreshLenderHitRates(actor.orgId);
+  const ordered = applyCuMembershipRanking(applyUnverifiedLenderRanking(await orderMatchesByTrackRecord(actor.orgId, kept, ltv)));
   const orderedBlocked = await orderMatchesByTrackRecord(actor.orgId, blocked, ltv, false);
   const fits = ordered.filter((m) => m.fit !== 'fail');
   const topReasons = fits.length
@@ -1902,8 +2353,10 @@ export const assignDealHandler = asyncHandler(async (req: Request, res: Response
     }
   }
 
+  if (role === 'fm') await assertFmMayTakeDeal(deal, target.id);
   const updated = await assignDeal(String(deal._id), role, target, actor, { note, force: role === 'fm' && deal.stage === 'structured' });
   const fresh = (await DealDeskDeal.findById(deal._id)) || updated;
+  if (role === 'fm' && fresh) await startFmClock(fresh);
   ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, `Assigned to ${target.name}`);
 });
 
@@ -1911,7 +2364,7 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   const { deal, actor, roles } = await loadDeal(req);
   if (!permissionsFor(deal, actor, roles).selectLender) throw new ApiError(403, 'You can’t choose the lender at this stage.');
   const body = z
-    .object({ lenderId: z.string().max(40).optional(), name: z.string().max(160).optional(), note: z.string().trim().max(300).optional(), clear: z.boolean().optional() })
+    .object({ lenderId: z.string().max(40).optional(), name: z.string().max(160).optional(), note: z.string().trim().max(300).optional(), clear: z.boolean().optional(), useAnyway: z.boolean().optional() })
     .parse(req.body || {});
 
   if (body.clear) {
@@ -1924,16 +2377,18 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   }
 
   const plain: any = deal.toObject();
+  const membershipLists = applyStoredCuMembership<any>(plain);
   const sameLender = (m: any) => (body.lenderId && m.lenderId && String(m.lenderId) === body.lenderId) || (!body.lenderId && body.name && m.name === body.name);
-  const blocked = (plain.doesntQualify || []).find(sameLender);
-  if (blocked) throw new ApiError(409, `${blocked.name} doesn't qualify for this deal. ${blocked.eligibility?.reasons?.[0] || ''}`.trim());
-  const match = (plain.lenderMatches || []).find(sameLender);
+  const blocked = (membershipLists.doesntQualify || []).find(sameLender);
+  const membershipOverride = !!(blocked && body.useAnyway && cuMembershipEnabled() && membershipUseAnywayAllowed(blocked));
+  if (blocked && !membershipOverride) throw new ApiError(409, `${blocked.name} doesn't qualify for this deal. ${blocked.eligibility?.reasons?.[0] || blocked.membership?.path || ''}`.trim());
+  const match = membershipOverride ? blocked : (membershipLists.lenderMatches || []).find(sameLender);
   if (!match) throw new ApiError(404, 'That lender isn’t in this deal’s matches. Re-run the numbers and try again.');
   if (match.fit === 'fail' && !roles.isManager) throw new ApiError(400, `${match.name} doesn’t fit this deal as structured (${(match.reasons || [])[0] || 'see reasons'}). A manager can still choose it.`);
 
   const selected = { ...match, selectedAt: new Date(), selectedBy: { id: new Types.ObjectId(actor.id), name: actor.name }, note: body.note };
   const updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { selectedLender: selected, lastActivityAt: new Date() } }, { new: true });
-  await logEvent(deal, actor, 'lender_selected', { lender: match.name, rate: match.rate, term: match.term, payment: match.payment, fit: match.fit });
+  await logEvent(deal, actor, membershipOverride ? 'lender_membership_override' : 'lender_selected', { lender: match.name, rate: match.rate, term: match.term, payment: match.payment, fit: match.fit, membership: match.membership?.path });
   await postSystemMessage(
     deal,
     `${actor.name} chose ${match.name}${match.tierLabel ? ` (${match.tierLabel})` : ''} — ${match.rate}% for ${match.term} mo, about $${Math.round(match.payment || 0).toLocaleString()}/mo${body.note ? ` — ${body.note}` : ''}.`,
@@ -1941,6 +2396,7 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   const noted = updated ? (await refreshStoredFundingNotes(String(updated._id)).catch(() => null)) || updated : updated;
   emitDealChanged(noted, 'lender_selected');
   queueAutoAdvance(noted?._id);
+  if (noted) await noteFmAction(noted, 'lender_pick');
   ok(res, { deal: toDealDetail(noted) }, `${match.name} selected`);
 });
 
@@ -1961,8 +2417,6 @@ export const backStepHandler = asyncHandler(async (req: Request, res: Response) 
   if (from === 'ready_for_fi' || from === 'offered' || from === 'working' || from === 'in_fi') Object.assign(set, { offer: { round: 1 }, escalatedAt: null });
   if (from === 'offered' && offerHolder)
     push = { offerAttempts: { fmId: new Types.ObjectId(offerHolder), fmName: deal.offer?.fmName, offeredAt: deal.offer?.offeredAt, outcome: 'withdrawn', at: now, round: deal.offer?.round || 1 } };
-  if (from === 'in_fi' || from === 'working') unset.push('financeManager');
-
   const updated = await transition(deal, to, actor, {
     set: {
       ...set,
@@ -1974,10 +2428,6 @@ export const backStepHandler = asyncHandler(async (req: Request, res: Response) 
     meta: { reason, from, to },
     systemMessage: `${actor.name} moved the deal back to “${STAGE_LABELS[to]}”: ${reason}`,
   });
-  if ((from === 'in_fi' || from === 'working') && deal.financeManager?.id) {
-    await decrementFm(String(deal.organizationId), String(deal.financeManager.id));
-    if (String(deal.financeManager.id) !== actor.id) emitToUser(String(deal.financeManager.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'fm' });
-  }
   if (from === 'signed') await reattachFm(deal);
   if (offerHolder) emitToUser(offerHolder, 'offer:cleared', { dealId: String(deal._id), reason: 'withdrawn' });
   if (from === 'picked_up' && deal.reviewer?.id && String(deal.reviewer.id) !== actor.id) emitToUser(String(deal.reviewer.id), 'deal:unassigned', { deal: toDealSummary(updated), role: 'reviewer' });

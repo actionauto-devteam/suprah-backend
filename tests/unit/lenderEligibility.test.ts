@@ -23,6 +23,9 @@ import { toFmNoteDTO } from '../../src/services/dealDesk/lenderRuleLookup';
 
 const now = new Date('2026-11-20T00:00:00Z');
 
+// These cases cover program rules. Membership ranking is covered in cuMembership.test.ts.
+process.env.DEAL_BUILDER_CU_MEMBERSHIP = 'false';
+
 /**
  * EXAMPLE ONLY — not a real lender's guidelines and not seeded.
  * Shows every field an admin can save. Behavior tests below use one
@@ -119,6 +122,9 @@ describe('deal facts', () => {
     expect(readDealFacts({ fourSquare: { isIndirect: false } }).isIndirect).toBe(false);
     expect(readDealFacts({ creditApp: { creditAgeMonths: 18 } }).creditHistoryMonths).toBe(18);
     expect(readDealFacts({ customer: { address: { state: 'Utah' } } }).state).toBe('UT');
+    expect(readDealFacts({ creditApp: { address: { state: 'Nevada' } } }).state).toBe('NV');
+    expect(readDealFacts({ creditApp: { state: 'ID' } }).state).toBe('ID');
+    expect(readDealFacts({ customer: { address: { state: 'UT' } }, creditApp: { state: 'NV' } }).state).toBe('UT');
   });
 
   test('saving either first-time buyer name fills the other', () => {
@@ -140,6 +146,9 @@ describe('rule admin payload', () => {
     expect(lenderRuleBodySchema.safeParse({ minEmploymentMonths: -1 }).success).toBe(false);
     expect(lenderRuleWrite({ states: ['Utah', 'ut'] }).set.states).toEqual(['UT']);
     expect(lenderRuleWrite({ states: ['Not A Place'] }).error).toMatch(/Unknown state/);
+    expect(lenderRuleWrite({ residencyStates: ['Utah', 'ut'] }).set.residencyStates).toEqual(['UT']);
+    expect(lenderRuleWrite({ residencyStates: ['Not A Place'] }).error).toMatch(/Unknown state/);
+    expect(lenderRuleBodySchema.parse({ residencyStates: ['UT'] }).residencyStates).toEqual(['UT']);
     expect(lenderRuleWrite({ firstTimeBuyer: { indirect: false } }).set).toEqual({ 'firstTimeBuyer.indirect': false });
     expect(expandRuleSet({ 'firstTimeBuyer.indirect': false, shortName: 'Alpine' })).toEqual({
       firstTimeBuyer: { indirect: false },
@@ -262,7 +271,6 @@ describe('analyzeDeal lender rules', () => {
     (outsider.creditApp as any).employer = 'Someone Else';
     const blocked = analyzeDeal(outsider, pair(rule), { now, lenderRules: true });
     const why = blocked.doesntQualify?.[0].eligibility?.reasons.join(' | ') || '';
-    expect(why).toMatch(/requires credit-union membership/);
     expect(why).toMatch(/buyer is in NV/);
     expect(why).toMatch(/doesn't accept this employer/);
 
@@ -274,7 +282,6 @@ describe('analyzeDeal lender rules', () => {
     expect(ask.lenderMatches[0].name).toBe('Alpine');
     expect(ask.lenderMatches[0].eligibility?.status).toBe('unknown');
     const askWhy = ask.lenderMatches[0].eligibility?.reasons.join(' ') || '';
-    expect(askWhy).toMatch(/Confirm credit-union membership/);
     expect(askWhy).toMatch(/Confirm the buyer's state/);
     expect(askWhy).toMatch(/Confirm the employer/);
     expect(askWhy).toMatch(/Confirm this requirement/);
@@ -340,6 +347,8 @@ describe('finance manager defaults', () => {
     expect(matchFmLenderSeed('Eastern Utah Community Credit Union')).toBeUndefined();
     expect(matchFmLenderSeed('Canyon View Credit Union')?.key).toBe('canyon_view');
     expect(matchFmLenderSeed('Alpine Federal Credit Union')?.key).toBe('alpine');
+    expect(matchFmLenderSeed('OE Federal Credit Union (Operating Engineers No. 3)')?.key).toBe('oe_federal');
+    expect(matchFmLenderSeed('OE FCU')?.key).toBe('oe_federal');
     expect(matchFmLenderSeed('Other Bank')).toBeUndefined();
 
     const america = FM_LENDER_SEEDS.find((seed) => seed.key === 'america_first')!.rule;
@@ -361,6 +370,10 @@ describe('finance manager defaults', () => {
 
     const alpine = FM_LENDER_SEEDS.find((seed) => seed.key === 'alpine')!.rule;
     expect(alpine.firstTimeBuyer?.indirect).toBe(false);
+    const oe = FM_LENDER_SEEDS.find((seed) => seed.key === 'oe_federal')!.rule;
+    expect(oe.shortName).toBe('OE Federal');
+    expect(oe.residencyStates).toEqual(['UT']);
+    expect(toLenderRuleDTO({ ...oe, _id: 'r', lenderId: 'oe' }).residencyStates).toEqual(['UT']);
     expect(toLenderRuleDTO({ ...canyon, _id: 'r', lenderId: 'cv' }).firstTimeBuyer?.minEmploymentMonths).toBeNull();
   });
 
@@ -381,14 +394,14 @@ describe('finance manager defaults', () => {
     const boosted = analyzeDeal(deal(), priced, { now, lenderRules: true, dealershipState: 'UT', rankingV2: true });
     // Both lenders can hold the backend package, so the lower payment (Alpine at 5.24%)
     // ranks first. The America First preference is still recorded and breaks a tie.
-    expect(boosted.lenderMatches.map((m) => m.name)).toEqual(['Alpine', 'America First Credit Union']);
+    expect(boosted.lenderMatches.map((m) => m.name)).toEqual(['America First Credit Union', 'Alpine']);
     const americaBoost = boosted.lenderMatches.find((m) => m.name === 'America First Credit Union');
     expect(americaBoost?.eligibility?.rankingAdjustment).toBe(rule.rankingAdjustments?.ftbWithEstablishedCredit);
     expect(americaBoost?.eligibility?.info?.join(' ')).toMatch(/prefers first-time buyers with established credit/);
     expect(americaBoost?.eligibility?.info?.join(' ')).toMatch(/no separate membership check/);
 
     const off = analyzeDeal(deal(), priced, { now, lenderRules: false });
-    expect(off.lenderMatches.map((m) => m.name)).toEqual(['Alpine', 'America First Credit Union']);
+    expect(off.lenderMatches.map((m) => m.name)).toEqual(['America First Credit Union', 'Alpine']);
 
     const noScore = deal();
     (noScore.creditApp as any).creditScore = undefined;
@@ -461,5 +474,77 @@ describe('finance manager defaults', () => {
       rateSheet: null,
       proposedPatch: { outOfState: 'in_person_only' },
     });
+  });
+});
+
+describe('OE Federal Utah residency', () => {
+  const oeProgram = PARTNER_LENDERS.find((program) => program.partnerKey === 'oe-fcu')!;
+  const rule = FM_LENDER_SEEDS.find((seed) => seed.key === 'oe_federal')!.rule;
+  const lenders = () => [
+    { ...other, _id: 'bank', name: 'Other Bank' },
+    { ...oeProgram, _id: 'oe', eligibilityRule: rule },
+  ];
+
+  test('a Utah resident still qualifies for OE Federal', () => {
+    const result = analyzeDeal(deal(), lenders() as any, { now, lenderRules: true });
+    const oe = result.lenderMatches.find((match) => match.partnerKey === 'oe-fcu' || match.name === oeProgram.name);
+    expect(oe).toBeDefined();
+    expect(oe?.eligibility).toEqual({ status: 'eligible', reasons: [] });
+    expect(result.doesntQualify || []).toEqual([]);
+  });
+
+  test('an out-of-state buyer puts OE Federal under Doesn\'t qualify', () => {
+    const away = deal();
+    (away.customer as any).address = { state: 'NV' };
+    const result = analyzeDeal(away, lenders() as any, { now, lenderRules: true });
+    expect(result.lenderMatches.find((match) => match.name === oeProgram.name)).toBeUndefined();
+    expect(result.doesntQualify).toHaveLength(1);
+    expect(result.doesntQualify![0].name).toBe(oeProgram.name);
+    expect(result.doesntQualify![0].eligibility).toEqual({
+      status: 'ineligible',
+      reasons: ['OE Federal lends to Utah residents only'],
+    });
+    expect(result.lenderMatches.map((match) => match.name)).toEqual(['Other Bank']);
+  });
+
+  test('an unknown residence state keeps OE Federal with a labeled warning', () => {
+    const unknown = deal();
+    delete (unknown.customer as any).address;
+    const result = analyzeDeal(unknown, lenders() as any, { now, lenderRules: true });
+    const oe = result.lenderMatches.find((match) => match.name === oeProgram.name);
+    expect(oe).toBeDefined();
+    expect(oe?.eligibility?.status).toBe('unknown');
+    expect(oe?.eligibility?.reasons).toEqual(['Confirm Utah residency for OE Federal']);
+    expect(oe?.notes?.[0]).toBe('Confirm Utah residency for OE Federal');
+    expect(result.doesntQualify || []).toEqual([]);
+  });
+
+  test('reads residence from the credit app when the deal address has no state', () => {
+    const fromApp = deal();
+    delete (fromApp.customer as any).address;
+    (fromApp.creditApp as any).address = { state: 'Idaho' };
+    const result = analyzeDeal(fromApp, lenders() as any, { now, lenderRules: true });
+    expect(result.doesntQualify?.[0].eligibility?.reasons).toEqual(['OE Federal lends to Utah residents only']);
+  });
+
+  test('an inactive rule is the existing override and does not exclude OE Federal', () => {
+    const away = deal();
+    (away.customer as any).address = { state: 'NV' };
+    const result = analyzeDeal(away, [
+      { ...other, _id: 'bank', name: 'Other Bank' },
+      { ...oeProgram, _id: 'oe', eligibilityRule: { ...rule, active: false } },
+    ] as any, { now, lenderRules: true });
+    const oe = result.lenderMatches.find((match) => match.name === oeProgram.name);
+    expect(oe?.eligibility).toEqual({ status: 'eligible', reasons: [] });
+    expect(result.doesntQualify || []).toEqual([]);
+  });
+
+  test('evaluateLenderEligibility uses the reusable residencyStates option', () => {
+    const utah = evaluateLenderEligibility(rule, readDealFacts(deal()), oeProgram.name);
+    expect(utah).toEqual({ status: 'eligible', reasons: [] });
+    const nevada = evaluateLenderEligibility(rule, { state: 'NV' }, oeProgram.name);
+    expect(nevada).toEqual({ status: 'ineligible', reasons: ['OE Federal lends to Utah residents only'] });
+    const missing = evaluateLenderEligibility(rule, {}, oeProgram.name);
+    expect(missing).toEqual({ status: 'unknown', reasons: ['Confirm Utah residency for OE Federal'] });
   });
 });

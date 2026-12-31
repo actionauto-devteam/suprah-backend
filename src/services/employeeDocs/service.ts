@@ -69,8 +69,20 @@ import {
   formatSignedDate,
   missingRequiredFields,
   propagateCanonicalValues,
+  sensitiveCanonicalKeys,
   splitAndEncryptValues,
+  resolveIncomingFieldValues,
+  stripRoleFieldWrites,
 } from './values';
+import {
+  buildOnboardingEmail,
+  EMAIL_CUSTOM_MESSAGE_MAX,
+  EMAIL_SEND_COOLDOWN_MS,
+  EMAIL_SEND_MAX_COUNT,
+  normalizeRecipientEmail,
+  OnboardingEmailResult,
+  sendOnboardingDocumentEmail,
+} from './email';
 
 function orgIdOf(user: ICrmUser): string {
   return String(user.organizationId);
@@ -135,6 +147,15 @@ export async function serializeAssignment(
   delete obj.managerSignatureStorageKey;
   delete obj.publicTokenHash;
   delete obj.publicTokenEncrypted;
+  // Keep SSN and bank numbers out of API responses. Signed PDFs are built
+  // server-side from stored field values, so HR download does not need these
+  // keys on canonicalValues. The fill form still receives them on fieldValues
+  // when includeSensitive is set for the person completing the packet.
+  if (obj.canonicalValues && typeof obj.canonicalValues === 'object') {
+    const canonical = { ...(obj.canonicalValues as Record<string, string>) };
+    for (const key of sensitiveCanonicalKeys()) delete canonical[key];
+    obj.canonicalValues = canonical;
+  }
   const decrypted = options.fields
     ? decryptAssignmentValues(options.fields, assignment.fieldValues, assignment.encryptedFieldValues)
     : { ...(assignment.fieldValues || {}) };
@@ -170,6 +191,13 @@ export async function serializeAssignment(
     packetGroupId: assignment.packetGroupId,
     openedAt: assignment.openedAt,
     smsDelivery: defaultSmsDelivery(assignment),
+    emailDelivery: {
+      status: assignment.emailDelivery?.status || 'not_sent',
+      lastSentAt: assignment.emailDelivery?.lastSentAt,
+      sendCount: assignment.emailDelivery?.sendCount || 0,
+      lastError: assignment.emailDelivery?.lastError,
+      toEmail: assignment.emailDelivery?.toEmail,
+    },
     hasPublicLink: Boolean(assignment.publicTokenHash),
     publicTokenExpiresAt: assignment.publicTokenExpiresAt,
     authorizedReviewerIds,
@@ -641,6 +669,7 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
   const recipientType = body.recipientType === 'external_new_hire' ? 'external_new_hire' : 'employee';
   const expiresInDays = clampExpiresInDays(body.expiresInDays);
   const sendSms = body.sendSms === true || (recipientType === 'external_new_hire' && body.sendSms !== false);
+  const sendEmail = body.sendEmail === true;
   const recipientPhone = normalizeRecipientPhone(body.recipientPhone) || (body.recipientPhone ? String(body.recipientPhone).trim() : undefined);
   const recipientEmail = typeof body.recipientEmail === 'string' ? body.recipientEmail.trim() : undefined;
   const requestedReviewers = await resolveSameDealershipReviewerIds(scope, parseIdList(body.authorizedReviewerIds));
@@ -648,6 +677,7 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
   const created: IEmployeeDocumentAssignment[] = [];
   let signingUrl: string | undefined;
   let smsResult: OnboardingSmsResult = { sent: false, status: 'not_sent' };
+  let emailResult: OnboardingEmailResult = { sent: false, status: 'not_sent' };
 
   if (recipientType === 'external_new_hire') {
     const recipientName = String(body.recipientName || '').trim();
@@ -675,6 +705,7 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
         note: body.note,
         status: 'assigned',
         smsDelivery: { status: 'not_sent', sendCount: 0 },
+        emailDelivery: { status: 'not_sent', sendCount: 0 },
       });
       created.push(assignment);
     }
@@ -693,6 +724,18 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
       const tokens = [];
       for (const assignment of created) tokens.push(await issuePublicToken(assignment, expiresInDays));
       signingUrl = tokens[0] ? signingUrlForToken(tokens[0]) : undefined;
+    }
+    if (sendEmail) {
+      const delivered = await deliverAssignmentEmail({
+        actor,
+        assignments: created,
+        recipientName,
+        email: recipientEmail,
+        customMessage: body.customEmailMessage || body.customMessage,
+        expiresInDays,
+      });
+      signingUrl = delivered.signingUrl || signingUrl;
+      emailResult = delivered.emailResult;
     }
   } else {
     const query: Record<string, any> = {
@@ -738,6 +781,7 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
           note: body.note,
           status: 'assigned',
           smsDelivery: { status: 'not_sent', sendCount: 0 },
+          emailDelivery: { status: 'not_sent', sendCount: 0 },
         });
         created.push(assignment);
         employeeAssignments.push(assignment);
@@ -762,6 +806,18 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
         if (!signingUrl) signingUrl = delivered.signingUrl;
         smsResult = delivered.smsResult;
       }
+      if (sendEmail) {
+        const delivered = await deliverAssignmentEmail({
+          actor,
+          assignments: employeeAssignments,
+          recipientName: employee.fullName,
+          email: recipientEmail || employee.email,
+          customMessage: body.customEmailMessage || body.customMessage,
+          expiresInDays,
+        });
+        if (!signingUrl) signingUrl = delivered.signingUrl;
+        emailResult = delivered.emailResult;
+      }
     }
   }
 
@@ -773,7 +829,7 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
       : `${actor.fullName} assigned ${templates.map((template) => template.title).join(', ')} to ${created.length} assignment(s)`,
     performedBy: String(actor._id),
     organizationId: orgIdOf(actor),
-    changes: { createdCount: created.length, recipientType, sendSms, smsStatus: smsResult.status },
+    changes: { createdCount: created.length, recipientType, sendSms, smsStatus: smsResult.status, sendEmail, emailStatus: emailResult.status },
   });
 
   const assignments = await Promise.all(created.map((item) => serializeAssignment(item)));
@@ -783,6 +839,47 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
     createdCount: created.length,
     signingUrl,
     smsResult,
+    emailResult,
+  };
+}
+
+export async function sendAssignmentEmail(user: ICrmUser, id: string, body: Record<string, any>) {
+  const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
+  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
+  if (['completed', 'voided'].includes(assignment.status)) {
+    throw new ApiError(400, 'Completed or voided documents cannot be emailed.');
+  }
+  const expiresInDays = clampExpiresInDays(body.expiresInDays);
+  await issuePublicToken(assignment, expiresInDays, isPublicTokenExpired(assignment.publicTokenExpiresAt) || !assignment.publicTokenHash);
+  const packet = assignment.packetGroupId
+    ? await EmployeeDocumentAssignment.find({
+      packetGroupId: assignment.packetGroupId,
+      organizationId: assignment.organizationId,
+      status: { $nin: ['voided'] },
+    }).sort({ createdAt: 1 })
+    : [assignment];
+  const delivered = await deliverAssignmentEmail({
+    actor,
+    assignments: packet.length ? packet : [assignment],
+    recipientName: assignment.recipientName || assignment.employeeName,
+    email: body.email || body.recipientEmail || assignment.recipientEmail || assignment.employeeEmail,
+    customMessage: body.customMessage,
+    expiresInDays,
+  });
+  if (!delivered.emailResult.sent && delivered.emailResult.error === 'Email is not configured for this dealership.') {
+    throw new ApiError(503, delivered.emailResult.error);
+  }
+  if (!delivered.emailResult.sent && delivered.emailResult.error === 'Add a valid email address before sending.') {
+    throw new ApiError(400, delivered.emailResult.error);
+  }
+  const refreshed = await EmployeeDocumentAssignment.findById(assignment._id);
+  const requestedToken = refreshed
+    ? await issuePublicToken(refreshed, expiresInDays, false)
+    : delivered.token;
+  return {
+    assignment: await serializeAssignment(refreshed || assignment),
+    signingUrl: requestedToken ? signingUrlForToken(requestedToken) : delivered.signingUrl,
+    emailResult: delivered.emailResult,
   };
 }
 
@@ -899,7 +996,14 @@ async function saveDraftInternal(
   if (isLockedAssignmentStatus(assignment.status)) {
     throw new ApiError(400, 'This document can no longer be edited.');
   }
-  const incomingValues = (body.values && typeof body.values === 'object') ? body.values : {};
+  const rawIncoming = (body.values && typeof body.values === 'object')
+    ? body.values
+    : ((body.fieldValues && typeof body.fieldValues === 'object') ? body.fieldValues : {});
+  const incomingValues = stripRoleFieldWrites(
+    template.fields,
+    resolveIncomingFieldValues(template.fields, rawIncoming),
+    'employee',
+  );
   const incomingCanonical = (body.canonicalValues && typeof body.canonicalValues === 'object') ? { ...body.canonicalValues } : {};
   const merged = propagateCanonicalValues(template.fields, incomingValues, incomingCanonical, {
     fillSignedDate,
@@ -1027,6 +1131,129 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
   return serializeAssignment(assignment, { includeSensitive: true, fields: template.fields });
 }
 
+function readManagerCountersignValues(
+  fields: EmployeeDocumentField[],
+  body: Record<string, any>,
+): Record<string, string | boolean> {
+  const incoming = (body.values && typeof body.values === 'object')
+    ? body.values
+    : ((body.fieldValues && typeof body.fieldValues === 'object') ? body.fieldValues : null);
+  if (!incoming) return {};
+  const byName = new Map(fields.map((field) => [field.name, field]));
+  const byPdfName = new Map(fields.map((field) => [field.pdfName, field]));
+  const next: Record<string, string | boolean> = {};
+  for (const [key, value] of Object.entries(incoming)) {
+    const suffixMatches = fields.filter((item) => (
+      item.name === key
+      || item.pdfName === key
+      || item.name.endsWith(`.${key}`)
+      || item.pdfName.endsWith(`.${key}`)
+      || item.label === key
+    ));
+    const field = byName.get(key) || byPdfName.get(key) || (suffixMatches.length === 1 ? suffixMatches[0] : undefined);
+    if (!field) continue;
+    if (field.role !== 'manager') {
+      throw new ApiError(400, 'Countersign can only update employer or manager fields.');
+    }
+    if (field.type === 'signature') continue;
+    next[field.name] = typeof value === 'boolean' ? value : String(value ?? '');
+  }
+  return next;
+}
+
+function defaultEmailDelivery(assignment: IEmployeeDocumentAssignment) {
+  return {
+    status: assignment.emailDelivery?.status || 'not_sent',
+    sendCount: assignment.emailDelivery?.sendCount || 0,
+    lastSentAt: assignment.emailDelivery?.lastSentAt,
+    lastError: assignment.emailDelivery?.lastError,
+    toEmail: assignment.emailDelivery?.toEmail,
+  };
+}
+
+async function deliverAssignmentEmail(params: {
+  actor: ICrmUser;
+  assignments: IEmployeeDocumentAssignment[];
+  recipientName: string;
+  email?: string;
+  customMessage?: string;
+  expiresInDays: number;
+}): Promise<{ signingUrl?: string; emailResult: OnboardingEmailResult; token?: string }> {
+  const primary = params.assignments[0];
+  if (!primary) return { emailResult: { sent: false, status: 'not_sent' } };
+
+  const tokens: string[] = [];
+  for (const assignment of params.assignments) {
+    tokens.push(await issuePublicToken(assignment, params.expiresInDays));
+  }
+  const token = tokens[0];
+  const signingUrl = signingUrlForToken(token);
+  const email = normalizeRecipientEmail(params.email);
+  if (!email) {
+    const emailResult: OnboardingEmailResult = {
+      sent: false,
+      status: 'failed',
+      error: 'Add a valid email address before sending.',
+    };
+    for (const assignment of params.assignments) {
+      assignment.emailDelivery = {
+        ...defaultEmailDelivery(assignment),
+        status: 'failed',
+        lastError: emailResult.error,
+        toEmail: params.email ? String(params.email) : undefined,
+      };
+      assignment.markModified('emailDelivery');
+      await assignment.save();
+    }
+    return { signingUrl, emailResult, token };
+  }
+
+  const customMessage = String(params.customMessage || '').trim();
+  if (customMessage.length > EMAIL_CUSTOM_MESSAGE_MAX) {
+    throw new ApiError(400, `Custom email message must be ${EMAIL_CUSTOM_MESSAGE_MAX} characters or fewer.`);
+  }
+
+  const now = Date.now();
+  for (const assignment of params.assignments) {
+    const delivery = defaultEmailDelivery(assignment);
+    if (delivery.sendCount >= EMAIL_SEND_MAX_COUNT) {
+      throw new ApiError(429, 'This signing link has already been emailed the maximum number of times.');
+    }
+    if (delivery.lastSentAt && now - new Date(delivery.lastSentAt).getTime() < EMAIL_SEND_COOLDOWN_MS) {
+      throw new ApiError(429, 'Please wait a minute before emailing this signing link again.');
+    }
+  }
+
+  const dealershipName = await dealershipNameFor(orgIdOf(params.actor));
+  const message = buildOnboardingEmail({
+    recipientName: params.recipientName,
+    dealershipName,
+    signingUrl,
+    customMessage,
+  });
+  const emailResult = await sendOnboardingDocumentEmail({
+    organizationId: orgIdOf(params.actor),
+    toEmail: email,
+    subject: message.subject,
+    text: message.text,
+    html: message.html,
+  });
+  const sentAt = new Date();
+  for (const assignment of params.assignments) {
+    assignment.recipientEmail = email;
+    assignment.emailDelivery = {
+      status: emailResult.status,
+      lastSentAt: emailResult.sent ? sentAt : assignment.emailDelivery?.lastSentAt,
+      sendCount: (assignment.emailDelivery?.sendCount || 0) + (emailResult.sent ? 1 : 0),
+      lastError: emailResult.sent ? undefined : emailResult.error,
+      toEmail: email,
+    };
+    assignment.markModified('emailDelivery');
+    await assignment.save();
+  }
+  return { signingUrl, emailResult, token };
+}
+
 export async function countersignAssignment(user: ICrmUser, id: string, body: Record<string, any>, req: Request) {
   const { actor, scope, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
   assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
@@ -1051,7 +1278,18 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     note: body.note,
   };
 
-  const values = decryptAssignmentValues(template.fields, assignment.fieldValues, assignment.encryptedFieldValues);
+  const storedValues = decryptAssignmentValues(template.fields, assignment.fieldValues, assignment.encryptedFieldValues);
+  const managerValues = readManagerCountersignValues(template.fields, body);
+  const values = { ...storedValues, ...managerValues };
+  if (Object.keys(managerValues).length) {
+    const encrypted = await splitAndEncryptValues(template.fields, values);
+    assignment.fieldValues = encrypted.fieldValues;
+    assignment.encryptedFieldValues = encrypted.encryptedFieldValues;
+    assignment.maskedSensitiveSummary = encrypted.maskedSensitiveSummary;
+    assignment.markModified('fieldValues');
+    assignment.markModified('encryptedFieldValues');
+    assignment.markModified('maskedSensitiveSummary');
+  }
   const employeePng = assignment.employeeSignatureStorageKey
     ? await getEmployeeDocBuffer(assignment.employeeSignatureStorageKey)
     : undefined;

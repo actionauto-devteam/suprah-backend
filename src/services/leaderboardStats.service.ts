@@ -15,6 +15,7 @@ import { computeScore, DEFAULT_KPI_WEIGHTS } from './kpiEngine.service';
 import { COMPANY_TZ, addDaysToDateStr, getCompanyDayRange, toCompanyDateStr, zoneOffsetMinutes } from '../utils/companyTimezone';
 import { ApiError } from '../utils/ApiError';
 import { creditOwnerId, leadSoldCreditShares } from '../utils/soldCredit';
+import { dedupeAppointments } from './appointmentDedup';
 
 export const PERIOD_PRESETS = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'custom'] as const;
 export type PeriodPreset = (typeof PERIOD_PRESETS)[number];
@@ -626,7 +627,7 @@ export async function loadPeriodData(orgId: string, start: Date, end: Date): Pro
     });
   }
 
-  for (const appointment of appointmentDocs as any[]) {
+  for (const appointment of dedupeAppointments(appointmentDocs as any[])) {
     const key = (appointment.salesperson?.crmUserId && keyOf(people, appointment.salesperson.crmUserId))
       || (appointment.salesperson?.userId && keyOf(people, appointment.salesperson.userId))
       || repKeyOf(people, appointment.createdBy);

@@ -376,7 +376,7 @@ const createNotification = async (params: CreateNotificationParams) => {
       lead_status_changed: '/crm/leads',
       lead_new_inquiry: metadata?.route || '/crm/leads',
       lead_inquiry_review: metadata?.route || '/crm/leads?review=1',
-      crm_message: metadata?.route || '/crm/supra-space',
+      crm_message: metadata?.route || '/supraspace',
       deal_desk_mention: metadata?.route || '/crm/deal-desk',
       crm_task_assigned: metadata?.route || '/crm/leads',
       crm_task_due: metadata?.route || '/crm/leads',

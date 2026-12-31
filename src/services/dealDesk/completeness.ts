@@ -31,6 +31,7 @@
 import { ApiError } from '../../utils/ApiError';
 import { DealStage, STAGE_LABELS, isCashDeal } from './constants';
 import { isPurchaseContract } from './flags';
+import { cashTradeConfirmWarning } from './cashDealChecks';
 
 export interface MissingItem {
   code: string;
@@ -127,6 +128,10 @@ export function missingItems(deal: any): MissingItem[] {
   const items: MissingItem[] = [];
   const cash = isCashDeal(d);
   const contract = isPurchaseContract(d);
+  // The stored deal type decides the submit gate. A deal saved as a purchase
+  // contract skips the lender packet even while DEAL_DESK_PURCHASE_CONTRACT is
+  // off; the flag still decides the F&I packet below.
+  const contractType = purchaseTypeOf(d) === 'purchase_contract';
   const finance = !cash && !contract;
 
   if (!text(customer.firstName) || !text(customer.lastName)) push(items, 'customer_name', 'Customer name', true, true);
@@ -162,8 +167,8 @@ export function missingItems(deal: any): MissingItem[] {
     // stand-in for the uploaded application. The badge (`creditAppReceived`)
     // is stricter and needs real evidence, so a source-only deal can stay
     // submittable while the desk shows that no credit app is on file yet.
-    if (!hasDoc(d, 'credit_app') && !creditAppSourceHint(d)) push(items, 'credit_app', 'Credit application', true, true);
-    if (!hasCreditScoreOrTier(d)) push(items, 'credit_score', 'Credit score or tier', true, false);
+    if (!hasDoc(d, 'credit_app') && !creditAppSourceHint(d)) push(items, 'credit_app', 'Credit application', !contractType, true);
+    if (!hasCreditScoreOrTier(d)) push(items, 'credit_score', 'Credit score or tier', !contractType, false);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   }
 
@@ -174,6 +179,9 @@ export function missingItems(deal: any): MissingItem[] {
       if (trades.some((trade) => !tradeHasPayoff(trade))) push(items, 'trade_payoff', "Trade payoff or 'no payoff'", true, false);
     }
   }
+
+  const cashTrade = cashTradeConfirmWarning(d);
+  if (cashTrade) push(items, cashTrade.code, cashTrade.label, false, false);
   return items;
 }
 
@@ -292,6 +300,8 @@ const STAGE_RANK: Record<string, number> = {
   signed: 10,
   funded: 11,
   cancelled: 12,
+  // Follow Up is off the linear path. Callers pass the stage the deal came from.
+  follow_up: -1,
 };
 
 export function isAdvancingIntoFiGate(from: string, to: string): boolean {

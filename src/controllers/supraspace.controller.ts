@@ -30,6 +30,7 @@ import { stripMessageFormatting, truncateWithEllipsis } from '../utils/messagePr
 import { createPushAvatarFallback } from '../utils/pushPayload';
 import { resolveNextEmployeeId } from '../utils/employeeId.util';
 import sharp from 'sharp';
+import { assertDirectMessageAllowed, filterBlockedMessages, viewerIdsForCrm } from '../services/userBlock.service';
 
 
 const idIn = (arr: any[], id: any) => (arr || []).map(String).includes(id.toString());
@@ -448,10 +449,25 @@ async function ensureCrmIdentityForMainUser(
   }
 }
 
-function supraSpaceMessageUrl(conversationId: string, messageId?: string): string {
-  const params = new URLSearchParams({ conversationId });
-  if (messageId) params.set('messageId', messageId);
-  return `/crm/supra-space?${params.toString()}`;
+/**
+ * Deep link for a SupraSpace conversation.
+ *
+ * `/supraspace` is a real route on www.suprah-app.com and is left un-rewritten
+ * on space.suprah-app.com (the Space proxy only rewrites paths that do not
+ * already start with `/supraspace`). `/crm/supra-space` 404s on the Space
+ * subdomain when a notification tap falls back to `data.url`.
+ *
+ * conversationId and messageId are always preserved as query params so the
+ * service worker can still remap to `/` or `/crm/supra-space` at click time.
+ */
+export function supraSpaceMessageUrl(conversationId: string, messageId?: string): string {
+  const params = new URLSearchParams();
+  const convId = String(conversationId || '').trim();
+  const msgId = String(messageId || '').trim();
+  if (convId) params.set('conversationId', convId);
+  if (msgId) params.set('messageId', msgId);
+  const query = params.toString();
+  return query ? `/supraspace?${query}` : '/supraspace';
 }
 
 function extractMemberId(member: any): string {
@@ -2155,6 +2171,12 @@ const getMessages = asyncHandler(async (req: Request, res: Response) => {
     .limit(requestedLimit)
     .lean();
 
+  const visibleMessages = await filterBlockedMessages({
+    organizationId: String(req.orgId || req.crmUser?.organizationId || ''),
+    viewerIds: await viewerIdsForCrm(String(userId), String(req.orgId || req.crmUser?.organizationId || ''), req.crmUser?.email),
+    messages,
+  });
+
   if (!leftAt) {
     // Complete the receipt before returning the message snapshot. Previously
     // these writes were fire-and-forget, so an immediate conversation refresh
@@ -2193,7 +2215,7 @@ const getMessages = asyncHandler(async (req: Request, res: Response) => {
     avatar: m.metadata?.customerAvatar || null,
     isCustomer: true,
   });
-  const safeMsgs = messages.map((m: any) => ({
+  const safeMsgs = visibleMessages.map((m: any) => ({
     ...m,
     sender: m.sender || fallbackSender(m),
     replyTo: m.replyTo ? { ...m.replyTo, sender: m.replyTo.sender || fallbackSender(m.replyTo) } : m.replyTo,
@@ -2594,6 +2616,17 @@ const sendMessage = asyncHandler(async (req: Request, res: Response) => {
   if (!conversation) throw new ApiError(404, 'Conversation not found');
   if (!idIn(conversation.members as any, userId)) throw new ApiError(403, 'Not a member of this conversation');
   assertConversationWritable(conversation, userId);
+  if (conversation.type === 'direct') {
+    const otherId = (conversation.members || []).map(String).find((memberId) => memberId !== String(userId));
+    if (otherId) {
+      const orgId = String(req.orgId || req.crmUser?.organizationId || '');
+      await assertDirectMessageAllowed({
+        organizationId: orgId,
+        senderIds: await viewerIdsForCrm(String(userId), orgId, req.crmUser?.email),
+        recipientIds: [otherId],
+      });
+    }
+  }
   if (isDayPulseReportConversation(conversation)) {
     throw new ApiError(403, 'DayPulse Reports is read-only. Reports are posted automatically from DayPulse.');
   }

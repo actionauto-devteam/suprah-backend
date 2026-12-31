@@ -3,6 +3,7 @@ import Vehicle from '../models/Vehicle.model';
 import Organization from '../models/Organization.model';
 import DealerWatch from '../models/DealerWatch.model';
 import cacheService from './cache.service';
+import { filterRadarOrgIds, isDemoWorkspaceOrg, radarMarketOrgMatch } from './demoWorkspace.service';
 
 export type ScopeType = 'national' | 'state' | 'metro';
 export type ConditionFilter = 'all' | 'new' | 'used';
@@ -135,6 +136,10 @@ function scopeMatch(scope: MarketScope): Record<string, unknown> {
     return {};
 }
 
+async function marketOrgMatch(viewerOrgId?: string): Promise<Record<string, unknown>> {
+    return radarMarketOrgMatch(viewerOrgId);
+}
+
 async function resolveHomeLocation(orgId: string): Promise<{ state?: string; city?: string }> {
     const cacheKey = `mktiq:home:${orgId}`;
     const cached = await cacheService.get<{ state?: string; city?: string }>(cacheKey);
@@ -214,7 +219,7 @@ async function aggregateDealerRollups(
                 isDeleted: false,
                 ...scopeMatch(scope),
                 ...conditionMatch(condition),
-                organizationId: { $nin: [null, ''] },
+                ...(await marketOrgMatch(orgId)),
                 $or: [{ status: { $ne: 'Sold' } }, { dateSold: { $gte: prevFrom } }],
             },
         },
@@ -329,7 +334,7 @@ async function getOrgRoster(): Promise<Map<string, RosterEntry>> {
     let entries = await cacheService.get<[string, RosterEntry][]>(cacheKey);
 
     if (!entries) {
-        const orgs = await Organization.find({ status: 'active' })
+        const orgs = await Organization.find({ status: 'active', isDemoWorkspace: { $ne: true } })
             .select('name logoUrl')
             .limit(ORG_ROSTER_LIMIT)
             .lean();
@@ -374,7 +379,8 @@ export async function getDealerRollups(
     condition: ConditionFilter,
     days: number,
 ): Promise<DealerRollup[]> {
-    const key = cacheKeyFor('rollups', 'market', scope, condition, days);
+    const isolation = (await isDemoWorkspaceOrg(orgId)) ? `demo:${orgId}` : 'live';
+    const key = cacheKeyFor('rollups', 'market', scope, condition, days, isolation);
 
     let listed = memoGet<DealerRollup[]>(key);
     if (!listed) {
@@ -394,7 +400,13 @@ export async function getDealerRollups(
         if (!seen.has(id)) merged.push(dormantRollup(id, entry, orgId));
     }
 
-    return merged;
+    const allowed = new Set(await filterRadarOrgIds(orgId, merged.map((d) => d.id)));
+    if (await isDemoWorkspaceOrg(orgId) && !allowed.has(orgId)) {
+        const own = await Organization.findById(orgId).select('name logoUrl').lean();
+        if (own) merged.push(dormantRollup(orgId, { name: (own as any).name || 'Demo dealership', logoUrl: (own as any).logoUrl }, orgId));
+        allowed.add(orgId);
+    }
+    return merged.filter((d) => allowed.has(d.id));
 }
 
 function rankBy(rollups: DealerRollup[], metric: keyof DealerRollup, direction: 'desc' | 'asc' = 'desc') {
@@ -735,6 +747,7 @@ export async function getTrends(
         isDeleted: false,
         ...scopeMatch(scope),
         ...conditionMatch(condition),
+        ...(await marketOrgMatch(orgId)),
         dateAdded: { $type: 'date' },
     };
     const priced = { $gt: ['$price', 0] };
@@ -935,8 +948,9 @@ export function assembleTrendSeries(
     return series;
 }
 
-export async function getPriceByModelYear(scope: MarketScope, condition: ConditionFilter) {
-    const key = cacheKeyFor('modelyear', 'market', scope, condition, 0, 'v1');
+export async function getPriceByModelYear(scope: MarketScope, condition: ConditionFilter, viewerOrgId?: string) {
+    const isolation = viewerOrgId && (await isDemoWorkspaceOrg(viewerOrgId)) ? `demo:${viewerOrgId}` : 'live';
+    const key = cacheKeyFor('modelyear', 'market', scope, condition, 0, `v1:${isolation}`);
     const cached = await cacheService.get<any>(key);
     if (cached) return cached;
 
@@ -947,6 +961,7 @@ export async function getPriceByModelYear(scope: MarketScope, condition: Conditi
                 isDeleted: false,
                 ...scopeMatch(scope),
                 ...conditionMatch(condition),
+                ...(await marketOrgMatch(viewerOrgId)),
                 status: { $ne: 'Sold' },
                 price: { $gt: 0 },
                 year: { $gte: 1990, $lte: maxYear },
@@ -1010,6 +1025,7 @@ export async function getSupplyBoards(
         isDeleted: false,
         ...scopeMatch(scope),
         ...conditionMatch(condition),
+        ...(await marketOrgMatch(orgId)),
         make: { $nin: [null, ''] },
         modelName: { $nin: [null, ''] },
     };
@@ -1425,6 +1441,7 @@ export async function getModelDetail(
         isDeleted: false,
         ...scopeMatch(scope),
         ...conditionMatch(condition),
+        ...(await marketOrgMatch(orgId)),
         make: { $regex: `^${escapeRegex(make)}$`, $options: 'i' },
         modelName: { $regex: `^${escapeRegex(model)}$`, $options: 'i' },
     };
@@ -1668,6 +1685,7 @@ export async function getSegments(
                 isDeleted: false,
                 ...scopeMatch(scope),
                 ...conditionMatch(condition),
+                ...(await marketOrgMatch(orgId)),
                 make: { $nin: [null, ''] },
                 modelName: { $nin: [null, ''] },
                 $or: [{ status: { $ne: 'Sold' } }, { dateSold: { $gte: from } }],
@@ -1738,6 +1756,7 @@ export async function getOpportunities(
                 $match: {
                     isDeleted: false,
                     ...scopeMatch(scope),
+                    ...(await marketOrgMatch(orgId)),
                     make: { $nin: [null, ''] },
                     modelName: { $nin: [null, ''] },
                     $or: [{ status: { $ne: 'Sold' } }, { dateSold: { $gte: from } }],
@@ -1850,7 +1869,11 @@ export async function searchDealers(orgId: string, term: string, scope: MarketSc
     const pattern = clean ? escapeRegex(clean) : '';
 
     const [byName, byLocation] = await Promise.all([
-        Organization.find(clean ? { status: 'active', name: { $regex: pattern, $options: 'i' } } : { status: 'active' })
+        Organization.find(
+            (await isDemoWorkspaceOrg(orgId))
+                ? { _id: orgId, status: 'active' }
+                : (clean ? { status: 'active', isDemoWorkspace: { $ne: true }, name: { $regex: pattern, $options: 'i' } } : { status: 'active', isDemoWorkspace: { $ne: true } }),
+        )
             .select('name logoUrl')
             .limit(take)
             .lean(),
@@ -1859,6 +1882,7 @@ export async function searchDealers(orgId: string, term: string, scope: MarketSc
                 {
                     $match: {
                         isDeleted: false,
+                        ...(await marketOrgMatch(orgId)),
                         $or: [
                             { dealerCity: { $regex: pattern, $options: 'i' } },
                             { dealerState: { $regex: pattern, $options: 'i' } },
@@ -1923,6 +1947,10 @@ export async function getDealerProfile(
     days: number,
 ) {
     if (!isObjectId(targetId)) return null;
+    const viewerDemo = await isDemoWorkspaceOrg(orgId);
+    const targetDemo = await isDemoWorkspaceOrg(targetId);
+    if (viewerDemo !== targetDemo) return null;
+    if (viewerDemo && targetId !== orgId) return null;
 
     const rollups = await getDealerRollups(orgId, scope, condition, days);
     const national = rollups.find((d) => d.id === targetId);
@@ -2101,20 +2129,21 @@ export async function removeWatch(orgId: string, targetId: string) {
     await DealerWatch.deleteOne({ organizationId: orgId, targetOrganizationId: targetId });
 }
 
-export async function getScopeOptions() {
-    const key = `mktiq:scopes:v1`;
+export async function getScopeOptions(viewerOrgId?: string) {
+    const isolation = viewerOrgId && (await isDemoWorkspaceOrg(viewerOrgId)) ? `demo:${viewerOrgId}` : 'live';
+    const key = `mktiq:scopes:v1:${isolation}`;
     const cached = await cacheService.get<any>(key);
     if (cached) return cached;
 
     const [states, cities] = await Promise.all([
         Vehicle.aggregate([
-            { $match: { isDeleted: false, dealerState: { $nin: [null, ''] } } },
+            { $match: { isDeleted: false, dealerState: { $nin: [null, ''] }, ...(await marketOrgMatch(viewerOrgId)) } },
             { $group: { _id: '$dealerState', count: { $sum: 1 } } },
             { $sort: { count: -1 } },
             { $limit: 60 },
         ]),
         Vehicle.aggregate([
-            { $match: { isDeleted: false, dealerCity: { $nin: [null, ''] } } },
+            { $match: { isDeleted: false, dealerCity: { $nin: [null, ''] }, ...(await marketOrgMatch(viewerOrgId)) } },
             { $group: { _id: { city: '$dealerCity', state: '$dealerState' }, count: { $sum: 1 } } },
             { $sort: { count: -1 } },
             { $limit: 80 },

@@ -34,13 +34,16 @@ import { notifyExternalRepSafe } from '../services/externalRepNotify';
 import { recordHumanTakeover } from '../utils/aiAutoPause';
 import { isWithinSendingHours } from '../utils/sendingWindow';
 import logger from '../utils/logger';
+import { isMobileAppRequest } from '../utils/mobileClientContext';
+import { webchatSessionHasConsent } from './appSafety.controller';
 import {
   resolveAiAgentSettings,
   processAlexTurn,
 } from '../services/aiAgent.service';
 import { getRelevantAiCoaching } from '../services/aiAgentCoaching.service';
 import { loadReplyKnowledge } from '../services/aiKnowledgeRuntime.service';
-import { buildWebchatTranscript } from '../services/aiReplyContext.service';
+import { buildWebchatTranscript, resolveCurrentVehicleAndPrice } from '../services/aiReplyContext.service';
+import { carfaxLinkFromVehicle } from '../utils/aiCustomerOutboundGuard';
 import { describeVehicleInterest } from '../services/vehicleInterest.service';
 import { queueShadowDraft, queueShadowAttentionSkip, ShadowDraftSource } from '../services/aiShadowDraft.service';
 import { AttentionCheck, beginAiAttentionCheck, finishAiAttentionCheck, screenAiHumanAttention, screenAiHumanAttentionFast,
@@ -260,8 +263,48 @@ function webchatShadowSource(session: any, check: AttentionCheck): ShadowDraftSo
 }
 
 async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: string): Promise<void> {
+  if (session?.skipAiForConsent) {
+    await finishAiAttentionCheck(check).catch(() => undefined);
+    return;
+  }
   const timing = startSalesRepTiming('webchat', session.leadId ? String(session.leadId) : undefined);
+  const repHold = await import('../services/repActiveHold.service');
+  const needsReplyBefore = session.leadId ? await repHold.captureNeedsReply(session.leadId) : null;
+  const needsReplyStartedAt = new Date();
   try {
+    if (session.leadId) {
+      const heldForRep = await repHold.holdAiForActiveRep({
+        organizationId: session.organizationId,
+        lead: { _id: session.leadId },
+        channel: 'webchat',
+        customerWaiting: true,
+        sendOneLiner: async (text: string) => {
+          const paused: any = await WebChatSession.findById(session._id).select('aiPausedAt aiHumanAttention').lean();
+          if (paused?.aiPausedAt || paused?.aiHumanAttention) return false;
+          // Only speak when the AI is actually live for webchat.
+          const { decideAiDelivery: decideHoldDelivery } = await import('../services/aiOperatingMode.service');
+          const holdDelivery = await decideHoldDelivery({ organizationId: session.organizationId, channel: 'webchat', workflow: 'webchat_reply', leadId: session.leadId });
+          if (holdDelivery.action !== 'send') return false;
+          const notice = await WebChatMessage.create({
+            organizationId: session.organizationId,
+            sessionId: session._id,
+            leadId: session.leadId,
+            direction: 'outbound',
+            body: text,
+            sentBy: { userId: AI_AGENT_ACTOR_ID, name: (await resolveAiAgentSettings(session.organizationId)).agentName },
+          });
+          const now = new Date();
+          await WebChatSession.updateOne({ _id: session._id }, { $set: { lastMessageAt: now } });
+          emitToOrg(String(session.organizationId), 'webchat:message', { leadId: String(session.leadId), message: serializeForStaff(notice) });
+          return true;
+        },
+      }).catch(() => false);
+      if (heldForRep) {
+        await finishAiAttentionCheck(check).catch(() => undefined);
+        await repHold.restoreNeedsReplyAfterAutomation(session.leadId, session.organizationId, needsReplyBefore, needsReplyStartedAt);
+        return;
+      }
+    }
     const salesRep = await resolveSalesRepSettings(session.organizationId);
     const [{ agentName }, { mode: webchatMode, source: webchatSource }] = await Promise.all([
       resolveAiAgentSettings(session.organizationId),
@@ -381,6 +424,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         }),
         describeVehicleInterest(lead as any, session.organizationId),
       ]);
+      const carfaxVehicle = await resolveCurrentVehicleAndPrice(lead).catch(() => null);
       markSalesRepTiming(timing, 'context_loaded');
 
       await processAlexTurn({
@@ -400,6 +444,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
         coachingRuleIds: coaching.ids,
         coachingRules: coaching.rules,
         knowledgeCandidates,
+        carfaxLink: carfaxLinkFromVehicle(carfaxVehicle?.vehicle),
         contactRestrictionNote: restrictedSession ? DNC_WEBCHAT_ALEX_NOTE : undefined,
         fastPath: salesRep.active,
         allowNewerInbound: salesRep.active,
@@ -451,11 +496,11 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
             WebChatSession.updateOne({ _id: session._id, organizationId: session.organizationId }, { $set: { lastMessageAt: now } }),
             Lead.updateOne(
               { _id: session.leadId, organizationId: session.organizationId },
-              { $set: { 'followUp.lastRepResponseAt': now }, $max: { 'followUp.lastEngagementAt': now } },
+              { $max: { 'followUp.lastEngagementAt': now } },
             ),
           ]);
           await touchLeadActivity(session.leadId, session.organizationId, now);
-          await recordLeadAnswered(session.leadId, session.organizationId, now);
+          // AI webchat replies leave needs-reply set until a human answers.
           const payload = serializeForStaff(message);
           emitToOrg(String(session.organizationId), 'webchat:message', {
             leadId: String(session.leadId),
@@ -476,12 +521,24 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
             noteSuffix: restrictedSession ? DNC_WEBCHAT_HANDOFF_SUFFIX : undefined,
           });
         },
+        noteInternal: async (note) => {
+          await addLeadNoteAndNotify({
+            organizationId: String(session.organizationId),
+            leadId: String(session.leadId),
+            text: note,
+            authorType: 'ai',
+            authorName: agentName,
+          }).catch((err) => logger.error({ err }, '[AiAgent] Failed to write withheld-history note'));
+        },
         notifyMilestone: async (note) => {
           try {
+            const { decideAiInternalNote } = await import('../utils/aiInternalNotePolicy');
+            const decision = decideAiInternalNote(note, { agentName, kind: 'milestone' });
+            if (!decision.keep) return;
             await addLeadNoteAndNotify({
               organizationId: String(session.organizationId),
               leadId: String(session.leadId),
-              text: note,
+              text: decision.text,
               authorType: 'ai',
               authorName: agentName,
               milestone: true,
@@ -509,6 +566,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
       await WebChatSession.updateOne({ _id: session._id, organizationId: session.organizationId,
         aiGeneratingAt: claimed.aiGeneratingAt }, { $unset: { aiGeneratingAt: '' } });
     }
+    if (session.leadId) await repHold.restoreNeedsReplyAfterAutomation(session.leadId, session.organizationId, needsReplyBefore, needsReplyStartedAt);
   } catch (err) {
     logger.error({ err }, '[Webchat] Alex trigger failed');
   }
@@ -1089,6 +1147,9 @@ export const sendVisitorMessage = asyncHandler(async (req: Request, res: Respons
     throw new ApiError(409, `We're texting you at ${maskPhone(session.visitorPhone || '')}. Please reply to our text to keep chatting.`);
   }
   const body = validateMessageBody(req.body?.message);
+  if (isMobileAppRequest(req) && !(await webchatSessionHasConsent(String(session.organizationId), String(session._id)))) {
+    (session as any).skipAiForConsent = true;
+  }
 
   const recentCount = await WebChatMessage.countDocuments({
     sessionId: session._id,
@@ -1102,6 +1163,7 @@ export const sendVisitorMessage = asyncHandler(async (req: Request, res: Respons
   if ((await getLeadIntakeMode(String(session.organizationId))) !== 'off'
     && !(await openLeadSession(session._id, String(session.organizationId)))) {
     const continued = await continueInFreshConversation(session, body);
+    if ((session as any).skipAiForConsent) (continued.session as any).skipAiForConsent = true;
     triggerWebchatAiReply(continued.session, continued.check, body).catch(() => undefined);
     return res.status(201).json(new ApiResponse(201, {
       message: serializeForVisitor(continued.chatMessage),

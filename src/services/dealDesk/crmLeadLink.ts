@@ -147,7 +147,7 @@ function openDealFilter(organizationId: unknown) {
   return {
     organizationId: { $in: orgIdVariants(String(organizationId)) },
     stage: { $nin: [...OPEN_DEAL_STAGES_EXCLUDED] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
   };
 }
 
@@ -191,7 +191,7 @@ export async function findLeadCandidatesForContact(
     .lean() as Promise<LeadCandidate[]>;
 }
 
-async function survivingLeadId(organizationId: unknown, leadId: unknown): Promise<string | null> {
+export async function survivingLeadId(organizationId: unknown, leadId: unknown): Promise<string | null> {
   const id = idOf(leadId);
   if (!mongoose.isValidObjectId(id)) return null;
   if (typeof (Lead as any).findOne !== 'function') return id;
@@ -373,7 +373,7 @@ export async function findOpenDealForLead(organizationId: unknown, lead: LeadCan
     ...orgFilter,
     'customer.leadId': lead._id,
     stage: { $nin: [...OPEN_DEAL_STAGES_EXCLUDED] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
   });
   const linked = typeof linkedQuery?.sort === 'function' ? await linkedQuery.sort({ createdAt: -1 }) : await linkedQuery;
   if (linked) return linked;

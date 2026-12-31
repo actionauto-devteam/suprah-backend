@@ -92,6 +92,8 @@ export interface IAppointment extends Document {
   noShowFollowUpNextRetryAt?: Date;
   noShowFollowUpFailureReason?: string;
   reviewRequestSentAt?: Date;
+  reviewRequestHeldAt?: Date;
+  reviewRequestEmailHeldAt?: Date;
   reviewRequestStatus?: 'processing' | 'sent' | 'failed' | 'skipped';
   reviewRequestAttemptCount?: number;
   reviewRequestLastAttemptAt?: Date;
@@ -295,6 +297,8 @@ const AppointmentSchema: Schema<IAppointment> = new Schema(
     noShowFollowUpNextRetryAt: { type: Date },
     noShowFollowUpFailureReason: { type: String, trim: true, maxlength: 500 },
     reviewRequestSentAt: { type: Date },
+    reviewRequestHeldAt: { type: Date },
+    reviewRequestEmailHeldAt: { type: Date },
     reviewRequestStatus: {
       type: String,
       enum: ['processing', 'sent', 'failed', 'skipped']
@@ -387,6 +391,8 @@ AppointmentSchema.index(
 );
 AppointmentSchema.index({ 'customerBooking.firstName': 1, 'customerBooking.lastName': 1 });
 AppointmentSchema.index({ 'customerBooking.isCustomerBooking': 1, startTime: -1 });
+AppointmentSchema.index({ organizationId: 1, startTime: 1 });
+AppointmentSchema.index({ organizationId: 1, createdAt: -1 });
 
 const Appointment = mongoose.model<IAppointment>('Appointment', AppointmentSchema);
 

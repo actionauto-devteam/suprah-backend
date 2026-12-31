@@ -224,6 +224,7 @@ export async function announceNewBoardLoad(loadId: string) {
     );
 
     // The same accounts that can sign in and use the Driver Portal.
+    const { driverMaySeeBoardLoad } = await import("./demoWorkspace.service");
     const drivers: any[] = await User.find({
       role: "driver",
       isActive: true,
@@ -231,8 +232,14 @@ export async function announceNewBoardLoad(loadId: string) {
       emailVerified: true,
       onboardingCompleted: true,
     })
-      .select("_id")
+      .select("_id organizationId")
       .lean();
+    const visibleDrivers = [];
+    for (const driver of drivers) {
+      if (await driverMaySeeBoardLoad(driver, organizationId)) visibleDrivers.push(driver);
+    }
+    drivers.length = 0;
+    drivers.push(...visibleDrivers);
     const driverIds = drivers
       .map((driver) => String(driver._id))
       .filter((id) => !alreadyRequested.has(id));

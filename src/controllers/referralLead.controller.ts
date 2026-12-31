@@ -40,7 +40,9 @@ function referralJitsiToken(opts: {
     aud:  'jitsi',
     iss:  'chat',
     sub:  JAAS_APP_ID,
-    room: '*',
+    // Bind the token to the one room the guest or staff client joins.
+    // The iframe roomName is `${AppID}/${room}`; the JWT claim is that room name.
+    room: opts.room,
     exp:  Math.floor(Date.now() / 1000) + 60 * 60 * 4,
     nbf:  Math.floor(Date.now() / 1000) - 10,
   };

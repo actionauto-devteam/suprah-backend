@@ -74,16 +74,19 @@ const getInventory = asyncHandler(async (req: Request, res: Response) => {
 });
 
 // ─── Customer picker ───────────────────────────────────────────────────────────
-// Searches this org's customers by name/email. Also surfaces users with no org
-// (legacy / not-yet-assigned customers) so the buyer can always be found —
-// mirrors the single-dealership fallback philosophy used elsewhere.
+// Searches this org's customers by name/email. A buyer with no dealership is
+// returned only when the search is that buyer's exact email.
 const getCustomers = asyncHandler(async (req: Request, res: Response) => {
   const orgId = req.orgId;
   if (!orgId) throw new ApiError(403, 'Your account is not linked to any organization.');
 
   const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
 
-  const scope = { $or: [{ organizationId: orgId }, { organizationId: null }] };
+  const { garageCustomerScope } = await import('../services/demoWorkspace.service');
+  // Default list is this dealership's customers only. An exact email can also
+  // find a genuine buyer whose account is not linked to a dealership yet.
+  // The reviewer demo never sees unassigned real customers.
+  const scope = await garageCustomerScope(orgId, search);
   const notSuperAdmin = { role: { $ne: 'super_admin' } };
 
   const filter: Record<string, unknown> = search

@@ -84,10 +84,10 @@ async function loadHoldContext(deal: any): Promise<HoldContext> {
         organizationId: deal.organizationId,
         _id: { $ne: deal._id },
         stage: { $in: STOCK_HOLDING_STAGES },
-        'dead.at': null,
+        'dead.at': null, 'duplicateOf.at': null,
         $or: or,
       })
-        .select('dealNumber stage dead vehicle.stockNumber vehicle.vin')
+        .select('dealNumber stage followUpFromStatus dead vehicle.stockNumber vehicle.vin')
         .lean()
     : [];
   let vehicle: HoldContext['vehicle'] = null;
@@ -481,7 +481,7 @@ export function kickAutoAdvance(dealId: unknown) {
 
 async function runDeal(dealId: string) {
   const deal = await DealDeskDeal.findById(dealId);
-  if (!deal || deal.dead?.at) return;
+  if (!deal || deal.dead?.at || (deal as any).duplicateOf?.at) return;
   if (alternativesEnabled() && deal.analysis?.computedAt) await refreshAlternatives(deal);
   if (autoAdvanceEnabled()) await advanceDeal(deal._id);
 }
@@ -535,7 +535,7 @@ export async function autoAdvanceSweep() {
   if (!autoAdvanceEnabled()) return;
   const deals = await DealDeskDeal.find({
     stage: { $in: ['submitted', 'picked_up', 'structured'] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     'autoAdvance.paused': { $ne: true },
   })
     .select('_id')

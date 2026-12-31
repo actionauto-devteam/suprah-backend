@@ -310,13 +310,13 @@ async function ensureHandoffNote(
     const mentionedUserIds = tags?.mentionedUserIds || [];
     const mentionedGroupIds = tags?.mentionedGroupIds || [];
 
-    const customerName = [lead.firstName, lead.lastName].filter(Boolean).join(' ');
-    const summary = describeAttentionReason(attention, customerName, agentName);
-    const topic = tags?.topicLabel ? ` Topic: ${tags.topicLabel}.` : '';
-    const status = attentionKindOf(attention) === 'technical'
-      ? ` ${agentName} is paused until someone resumes it.${quiet ? ' Training mode: logged under Technical in AI Tasks; no staff were notified.' : ''}`
-      : ` ${agentName} is paused — a human needs to respond.`;
-    const text = `${tags?.mentionPrefix || ''}${summary}.${topic}${status}${mockLabel(attention)}`;
+    const reason = attentionKindOf(attention) === 'technical'
+      ? 'safety check'
+      : attention.code === 'ai_identity_concern' || attention.reason === 'AI identity concern'
+        ? 'asked if automated'
+        : 'asked for a person';
+    const { shortAiPauseNote } = await import('../utils/aiInternalNotePolicy');
+    const text = `${shortAiPauseNote(agentName, reason, tags?.mentionPrefix || '')}${quiet ? ' Training mode: logged under Technical in AI Tasks; no staff were notified.' : ''}${mockLabel(attention)}`;
 
     await addLeadNoteAndNotify({
       organizationId: input.organizationId,
@@ -399,17 +399,27 @@ async function ensureHandoff(input: AttentionCheck, attention: AiHumanAttention,
         if (!assigneeIds.length) throw new Error('No active human-attention recipient is configured');
         const customerName = [lead.firstName, lead.lastName].filter(Boolean).join(' ');
         const notificationIds = await crmNotificationRecipients(input.organizationId, assigneeIds);
-        await Promise.all(notificationIds.map(userId => notificationService.createNotification({
-          userId, organizationId: input.organizationId, type: 'ai_agent_handoff_needed',
-          title: `${attention.reason} - customer waiting`,
-          message: `${describeAttentionReason(attention, customerName, agentName)}. ${agentName} is paused. Open the conversation to respond.${mockLabel(attention)}`,
-          metadata: { leadId, taskId: String(attention.taskId), channel: input.channel,
-            route: `/crm/leads?leadId=${leadId}`, reason: attention.reason, attentionKind: kind,
-            ...(attention.code ? { attentionCode: attention.code } : {}),
-            ...(attention.classifierSource ? { classifierSource: attention.classifierSource } : {}),
-            ...(input.channel === 'sms' ? { conversationId: input.targetId } : { sessionId: input.targetId }) },
-          idempotencyKey: `ai-human-attention:${attention.taskId}:${userId}`,
-        })));
+        const { enqueueOrSendRepAlert, shortHandoffAlert } = await import('./delayedRepAlert.service').then(async (mod) => ({
+          enqueueOrSendRepAlert: mod.enqueueOrSendRepAlert,
+          shortHandoffAlert: `${agentName} paused, needs a human reply`,
+        }));
+        await enqueueOrSendRepAlert({
+          organizationId: input.organizationId,
+          leadId,
+          kind: 'ai_handoff',
+          customerMessageAt: new Date(),
+          payload: {
+            userIds: notificationIds,
+            type: 'ai_agent_handoff_needed',
+            title: `${agentName} paused, needs a human reply`,
+            message: `${shortHandoffAlert}. Open the conversation to respond.${mockLabel(attention)}`,
+            metadata: { leadId, taskId: String(attention.taskId), channel: input.channel,
+              route: `/crm/leads?leadId=${leadId}`, reason: attention.reason, attentionKind: kind,
+              ...(attention.code ? { attentionCode: attention.code } : {}),
+              ...(attention.classifierSource ? { classifierSource: attention.classifierSource } : {}),
+              ...(input.channel === 'sms' ? { conversationId: input.targetId } : { sessionId: input.targetId }) },
+          },
+        });
         await AiAgentTask.updateOne({ _id: attention.taskId, organizationId: input.organizationId, notificationLease: lease }, {
           $set: { notificationsCompletedAt: new Date() }, $unset: { notificationLease: '', notificationLeaseUntil: '' },
         });

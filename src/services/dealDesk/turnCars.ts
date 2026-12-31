@@ -470,7 +470,8 @@ export async function selectTurnCar(deal: any, actor: Actor, vehicleId: unknown,
   let fresh: any = deal;
   try {
     const { recomputeNumbers } = await import('./pipeline');
-    if (deal.analysis?.computedAt || ['picked_up', 'structured', 'ready_for_fi', 'working', 'in_fi'].includes(deal.stage)) {
+    const liveStage = deal.stage === 'follow_up' ? deal.followUpFromStatus : deal.stage;
+    if (deal.analysis?.computedAt || ['picked_up', 'structured', 'ready_for_fi', 'working', 'in_fi'].includes(liveStage)) {
       fresh = (await recomputeNumbers(String(deal._id))) || deal;
     }
   } catch (err) {
@@ -494,6 +495,7 @@ export async function recordTurnCarOutcome(deal: any, sold: boolean) {
 export async function turnCarMetrics(organizationId: unknown) {
   const rows: any[] = await DealDeskDeal.find({
     organizationId,
+    'duplicateOf.at': null,
     $or: [{ 'turnCar.optionsCount': { $gt: 0 } }, { 'turnCar.chosenVehicleId': { $type: 'string' } }, { 'turnCarsLink.tokenHash': { $type: 'string' } }],
   })
     .select('turnCar turnCarsLink customerPick selectedLender stage dead')

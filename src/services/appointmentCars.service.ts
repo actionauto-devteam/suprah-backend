@@ -179,6 +179,12 @@ export async function checkedVehicleIds(orgId: string, picked: unknown): Promise
   return ids;
 }
 
+/** A car that came along with the lead, not picked by anyone: left out when it isn't in this dealership's inventory. */
+export async function ownVehicleId(orgId: string, id: unknown): Promise<string | undefined> {
+  const vehicleId = idOf(id);
+  return vehicleId && (await vehiclesById(orgId, [vehicleId], '_id')).has(vehicleId) ? vehicleId : undefined;
+}
+
 /** The places worth saving: for cars on this appointment, and only where they differ from Inventory. */
 export function checkedCarLocations(requested: unknown, cars: AppointmentCar[]): CarLocation[] {
   const places = savedLocations({ carLocations: requested });

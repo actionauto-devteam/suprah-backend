@@ -17,8 +17,16 @@ import { emitDealChanged, emitDealMessage } from './realtime';
 import { trackApprovalTransition } from './approvalAccuracy.service';
 import { shouldClearManualMoveBack } from './stageMoves';
 import { noteCustomerStatusChange } from './customerStatusNotify';
-import { assertFinanceManagerForSigned } from './signedFm';
-import type { Actor } from './access';
+import { ensureFinanceManagerForSigned } from './signedFm';
+import { getSettings, rolesFor, type Actor } from './access';
+import {
+  FOLLOW_UP_CLEAR_FIELDS,
+  FOLLOW_UP_STAGE,
+  assertCanEnterFollowUp,
+  assertCanLeaveFollowUp,
+  followUpEnterFields,
+  isFollowUpStage,
+} from './followUp';
 
 export interface TransitionOptions {
   /** Let a Dead deal move (only restoring does this). */
@@ -82,27 +90,60 @@ export async function transition(
     if (opts.quietConflict) return null;
     throw new ApiError(409, 'This deal is marked Dead. Restore it first.');
   }
+  if ((deal as any).duplicateOf?.at) {
+    if (opts.quietConflict) return null;
+    throw new ApiError(409, 'This deal is closed as a duplicate. Reopen it first.');
+  }
+  if (to === FOLLOW_UP_STAGE) {
+    try {
+      assertCanEnterFollowUp(deal as any);
+    } catch (err) {
+      if (opts.quietConflict) return null;
+      throw err;
+    }
+  } else if (isFollowUpStage(from)) {
+    try {
+      assertCanLeaveFollowUp(deal as any, to);
+    } catch (err) {
+      if (opts.quietConflict) return null;
+      throw err;
+    }
+  }
   if (!opts.force && !STAGE_TRANSITIONS[from]?.includes(to)) {
     if (opts.quietConflict) return null;
     throw new ApiError(409, `This deal is "${STAGE_LABELS[from]}" and can't move to "${STAGE_LABELS[to]}".`);
   }
-  if (to === 'ready_for_fi' || to === 'in_fi') {
-    const { assertFiNotBlockedBySoldVehicle } = await import('./vehicleSoldGuard');
-    assertFiNotBlockedBySoldVehicle(deal, to);
-  }
-  // Forward moves into Structured / Ready for F&I / In F&I need the packet.
-  // A step back (Ready for F&I → Structured, In F&I → Structured) does not.
-  // Pending $set paths count, so the Deal Builder can fill fields from documents
-  // in the same transition that tries to structure the deal.
-  assertFiAdvance(deal, from, to, opts.set);
-  // Entering Submitted is the live-desk gate. Deals already past Submitted
-  // are not pulled back here. Auto-advance and every other source use this path.
-  if (to === 'submitted' && (from === 'draft' || from === 'needs_info') && !opts.submitOverride) {
-    assertSubmitComplete(deal, opts.set);
+  // Gates use the stage the deal came from while it is parked in Follow Up.
+  const gateFrom = isFollowUpStage(from) ? String((deal as any).followUpFromStatus || from) : from;
+  // Entering Follow Up is never gated. Leaving it still uses the normal gates.
+  if (to !== FOLLOW_UP_STAGE) {
+    // Sold, archived, or missing-from-feed vehicles used to hard-block F&I.
+    // Signed and the F&I steps that lead to it now continue; callers may attach a warning.
+    if (to === 'ready_for_fi' || to === 'in_fi') {
+      const { assertFiNotBlockedBySoldVehicle } = await import('./vehicleSoldGuard');
+      assertFiNotBlockedBySoldVehicle(deal, to);
+    }
+    // Forward moves into Structured / Ready for F&I / In F&I need the packet.
+    // A step back (Ready for F&I → Structured, In F&I → Structured) does not.
+    // Pending $set paths count, so the Deal Builder can fill fields from documents
+    // in the same transition that tries to structure the deal.
+    assertFiAdvance(deal, gateFrom, to, opts.set);
+    // Entering Submitted is the live-desk gate. Deals already past Submitted
+    // are not pulled back here. Auto-advance and every other source use this path.
+    if (to === 'submitted' && (gateFrom === 'draft' || gateFrom === 'needs_info') && !opts.submitOverride) {
+      assertSubmitComplete(deal, opts.set);
+    }
   }
   // Every Signed path (Mark signed, undo Funded, repairs) needs an FM on the deal.
+  // If none is set, assign the acting user when their role can be an FM.
+  let autoAssignedFm: { id: unknown; name: string } | null = null;
   if (to === 'signed') {
-    assertFinanceManagerForSigned(deal, opts.set);
+    const settings = actor ? await getSettings(String(deal.organizationId)) : null;
+    const roles = actor && settings ? rolesFor(actor, settings) : null;
+    autoAssignedFm = ensureFinanceManagerForSigned(deal, actor, roles, opts.set);
+    if (autoAssignedFm) {
+      opts.set = { ...(opts.set || {}), financeManager: autoAssignedFm };
+    }
   }
 
   const now = new Date();
@@ -126,6 +167,7 @@ export async function transition(
     lastActivityAt: now,
     ...(opts.set || {}),
   };
+  if (to === FOLLOW_UP_STAGE) Object.assign($set, followUpEnterFields(from, actor, now));
   const milestone = MILESTONE[to];
   if (milestone && (!milestone.firstOnly || !getPath(deal, milestone.field))) $set[milestone.field] = now;
   if (shouldClearManualMoveBack(from, to, actor?.id) && (deal as any).autoAdvance?.manualMoveBack?.at && !(deal as any).autoAdvance?.manualMoveBack?.clearedAt) {
@@ -135,6 +177,9 @@ export async function transition(
   const update: Record<string, unknown> = { $set };
   const $unset: Record<string, ''> = { slaNotifiedStage: '' };
   for (const k of opts.unset || []) $unset[k] = '';
+  if (isFollowUpStage(from) && to !== FOLLOW_UP_STAGE) {
+    for (const k of FOLLOW_UP_CLEAR_FIELDS) $unset[k] = '';
+  }
   update.$unset = $unset;
   if (opts.push) update.$push = opts.push;
 
@@ -147,6 +192,15 @@ export async function transition(
   if (!updated) {
     if (opts.quietConflict) return null;
     throw new ApiError(409, 'Someone else just updated this deal. Refresh and try again.');
+  }
+
+  if (to === 'signed' || to === 'funded') {
+    try {
+      const { markLinkedLeadSoldSafe } = await import('./leadSoldOnSigned');
+      await markLinkedLeadSoldSafe(updated, from, to, actor, (deal as any).followUpFromStatus);
+    } catch (err) {
+      console.error('[deal-desk] marking linked CRM lead Sold failed', err);
+    }
   }
 
   try {
@@ -167,9 +221,20 @@ export async function transition(
   }).catch((err: unknown) => console.error('[deal-desk] audit write failed', err));
 
   if (opts.systemMessage) await postSystemMessage(updated, opts.systemMessage);
+  if (autoAssignedFm && actor) {
+    await logEvent(updated, actor, 'finance_manager_auto_assigned', {
+      fmId: String(autoAssignedFm.id),
+      fmName: autoAssignedFm.name,
+      reason: 'signed',
+    });
+    await postSystemMessage(updated, `${actor.name} was assigned as Finance Manager when the deal was marked Signed.`);
+  }
 
   emitDealChanged(updated, opts.action || 'stage_changed');
-  noteCustomerStatusChange(updated, { stage: from, dead: (deal as any).dead || null });
+  // Parking or unparking must not text the customer.
+  if (to !== FOLLOW_UP_STAGE && !isFollowUpStage(from)) {
+    noteCustomerStatusChange(updated, { stage: from, dead: (deal as any).dead || null });
+  }
   import('./missingItemAutoText')
     .then(({ scheduleMissingItemReminders }) => scheduleMissingItemReminders(updated))
     .catch((err) => console.error('[deal-desk] missing-item reminder schedule failed', err));
@@ -180,6 +245,13 @@ export async function transition(
     import('./turnCars')
       .then(({ recordTurnCarOutcome }) => recordTurnCarOutcome(updated, true))
       .catch((err) => console.error('[deal-desk] turn car outcome failed', err));
+  }
+  // A deal that was Signed/Funded and is moved back or cancelled no longer sells its unit:
+  // clear the "sold on deal #N" flags it left on other deals.
+  if ((from === 'signed' || from === 'funded' || to === 'cancelled') && to !== 'signed' && to !== 'funded') {
+    import('./vehicleSoldGuard')
+      .then(({ releaseSoldFlagsFromDeal }) => releaseSoldFlagsFromDeal(updated))
+      .catch((err) => console.error('[deal-desk] releasing sold flags failed', err));
   }
   return updated;
 }
@@ -230,6 +302,7 @@ export function ageInStage(deal: { stageEnteredAt?: Date }, now = Date.now()): n
 
 /** green until target, amber until 2× target, red after. */
 export function slaStatus(stage: string, enteredAt: Date | undefined, sla: Record<string, number>, now = Date.now()): 'ok' | 'warn' | 'late' | 'none' {
+  if (stage === 'follow_up') return 'none';
   const target = sla[stage];
   if (!target || !enteredAt) return 'none';
   const mins = (now - new Date(enteredAt).getTime()) / 60000;

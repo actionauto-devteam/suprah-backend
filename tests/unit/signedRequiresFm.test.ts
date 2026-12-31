@@ -45,7 +45,8 @@ describe('finance manager required before Signed', () => {
 
   test('transition() is the only stage writer and enforces the FM check', () => {
     const queue = readFileSync(join(__dirname, '../../src/services/dealDesk/queue.ts'), 'utf8');
-    expect(queue).toMatch(/if \(to === 'signed'\) \{\s*assertFinanceManagerForSigned\(deal, opts\.set\);/);
+    expect(queue).toMatch(/if \(to === 'signed'\) \{/);
+    expect(queue).toMatch(/ensureFinanceManagerForSigned\(deal, actor, roles, opts\.set\)/);
 
     const controller = readFileSync(join(__dirname, '../../src/controllers/dealDesk.controller.ts'), 'utf8');
     // Mark signed and undo Funded both call transition(); neither writes stage itself.

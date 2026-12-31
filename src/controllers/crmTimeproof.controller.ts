@@ -15,7 +15,7 @@ import { storageService, BucketType } from '../services/storage.service';
 import { getSignedProofUrl } from '../utils/signedUrlCache';
 import { emitToUser, emitToShiftBoard, isCrmUserOnline, getSocketIO } from '../utils/socketEmitter';
 import CrmPushService from '../services/crmPush.service';
-import UnifiedPushService from '../services/unifiedPush.service';
+import { getVapidDiagnostics } from '../utils/vapidDiagnostics';
 import ExcludedScreenshot from '../models/ExcludedScreenshot.model';
 import ScreenshotDeduction from '../models/ScreenshotDeduction.model';
 import AuditLog from '../models/AuditLog.model';
@@ -1110,7 +1110,7 @@ export const postHeartbeat = asyncHandler(async (req: Request, res: Response) =>
     for (const admin of admins) {
       emitToUser(admin._id.toString(), 'agent:idle', idlePayload);
     }
-    emitToShiftBoard('agent:idle', idlePayload);
+    emitToShiftBoard(user.organizationId?.toString(), 'agent:idle', idlePayload);
 
     for (const admin of admins) {
       notificationService.createNotification({
@@ -1173,7 +1173,7 @@ export const postHeartbeat = asyncHandler(async (req: Request, res: Response) =>
     for (const admin of admins) {
       emitToUser(admin._id.toString(), 'agent:idle', stage2Payload);
     }
-    emitToShiftBoard('agent:idle', stage2Payload);
+    emitToShiftBoard(user.organizationId?.toString(), 'agent:idle', stage2Payload);
   }
 
   if (existingIdleStage < 3 && idleStage >= 3) {
@@ -1210,7 +1210,7 @@ export const postHeartbeat = asyncHandler(async (req: Request, res: Response) =>
     for (const admin of admins) {
       emitToUser(admin._id.toString(), 'agent:break-exceeded', breakExceededPayload);
     }
-    emitToShiftBoard('agent:break-exceeded', breakExceededPayload);
+    emitToShiftBoard(user.organizationId?.toString(), 'agent:break-exceeded', breakExceededPayload);
 
     fireShiftAlert({
       organizationId: user.organizationId.toString(),
@@ -2474,9 +2474,13 @@ export const getCrmPushStatus = asyncHandler(async (req: Request, res: Response)
   const user = req.crmUser!;
   const fresh = await CrmUser.findById(user._id).select('pushSubscriptions').lean();
   const subscriptions = fresh?.pushSubscriptions || [];
+  const vapid = getVapidDiagnostics();
 
   res.json(new ApiResponse(200, {
     subscribed: subscriptions.length > 0,
+    vapidConfigured: vapid.vapidConfigured,
+    vapidPublicKeyFingerprint: vapid.vapidPublicKeyFingerprint,
+    vapidSubjectValid: vapid.vapidSubjectValid,
     devices: subscriptions.map((s: any) => ({
       deviceHint: s.deviceHint || 'unknown',
       createdAt: s.createdAt,
@@ -2495,18 +2499,24 @@ export const sendCrmTestPush = asyncHandler(async (req: Request, res: Response) 
   const last = testPushCooldown.get(key) || 0;
   if (Date.now() - last < 10_000) throw new ApiError(429, 'Wait a few seconds before sending another test.');
   testPushCooldown.set(key, Date.now());
-  const result = await UnifiedPushService.sendToUser(key, {
-    title: 'Test notification',
-    body: 'Desktop notifications are working. Suprah will tell you about new leads, texts, emails and calls here.',
+  const result = await CrmPushService.sendTestWebPushToUser(key, {
+    title: 'Suprah Space • Test Notification',
+    body: 'Push notifications are working on this device.',
     tag: `push-test-${key}-${Date.now()}`,
-    data: { url: '/crm/leads' },
+    data: { url: '/' },
   });
   res.json(new ApiResponse(200, {
-    devices: (result as any).devices || 0,
+    ok: result.ok,
+    attempted: result.attempted,
     sent: result.sent,
     failed: result.failed,
+    pruned: result.pruned,
+    vapidPublicKeyFingerprint: result.vapidPublicKeyFingerprint,
+    results: result.results,
+    // Kept so older clients that still read devices/removed continue to work.
+    devices: result.attempted,
     removed: result.pruned,
-  }, 'Test notification sent'));
+  }, result.attempted === 0 ? 'No web push subscriptions on this account' : 'Test notification sent'));
 });
 
 /**
@@ -2518,24 +2528,44 @@ export const getOrgPushHealth = asyncHandler(async (req: Request, res: Response)
     throw new ApiError(403, 'Only admins/managers can view org push health');
   }
 
-  const users = await CrmUser.find({ organizationId: requestor.organizationId, isActive: true })
-    .select('fullName username role pushSubscriptions')
+  const users = await CrmUser.find({
+    organizationId: requestor.organizationId,
+    isActive: true,
+    isSystem: { $ne: true },
+    isBot: { $ne: true },
+  })
+    .select('fullName username role pushSubscriptions nativePushDevices')
     .sort({ fullName: 1 })
     .lean();
 
   const STALE_DAYS = 7;
   const staleThreshold = Date.now() - STALE_DAYS * 24 * 60 * 60 * 1000;
+  const vapid = getVapidDiagnostics();
+
+  const totals = {
+    activeStaff: users.length,
+    subscribed: 0,
+    unsubscribed: 0,
+    webSubscriptions: 0,
+    nativeDevices: 0,
+    supraSpaceWeb: 0,
+    mainAppWeb: 0,
+    supraSpaceNative: 0,
+    mainAppNative: 0,
+  };
 
   const rows = users.map((u: any) => {
     const subs = u.pushSubscriptions || [];
+    const nativeDevices = Array.isArray(u.nativePushDevices) ? u.nativePushDevices : [];
     const devices = subs.map((s: any) => {
       const lastSuccessMs = s.lastSuccessAt ? new Date(s.lastSuccessAt).getTime() : null;
       const createdMs = s.createdAt ? new Date(s.createdAt).getTime() : null;
       const neverConfirmed = !lastSuccessMs && createdMs !== null && createdMs < staleThreshold;
       const stale = !!lastSuccessMs && lastSuccessMs < staleThreshold;
+      const appSource = s.appSource === 'supraspace' ? 'supraspace' : 'main';
       return {
         deviceHint: s.deviceHint || 'unknown',
-        appSource: s.appSource || null,
+        appSource,
         endpointHost: (() => { try { return new URL(s.endpoint).host; } catch { return 'invalid'; } })(),
         createdAt: s.createdAt,
         lastSuccessAt: s.lastSuccessAt || null,
@@ -2543,17 +2573,56 @@ export const getOrgPushHealth = asyncHandler(async (req: Request, res: Response)
         status: (s.failureCount || 0) > 0 ? 'failing' : neverConfirmed ? 'never-confirmed' : stale ? 'stale' : 'healthy',
       };
     });
+    const native = nativeDevices.map((device: any) => ({
+      platform: device.platform || 'ios',
+      appSource: device.appSource === 'supraspace' ? 'supraspace' : 'main',
+      environment: device.environment || null,
+    }));
+    const supraSpaceWeb = devices.filter((d: { appSource: string }) => d.appSource === 'supraspace').length;
+    const mainAppWeb = devices.length - supraSpaceWeb;
+    const supraSpaceNative = native.filter((d: { appSource: string }) => d.appSource === 'supraspace').length;
+    const mainAppNative = native.length - supraSpaceNative;
+    const subscriptionCount = devices.length + native.length;
+    const subscribed = subscriptionCount > 0;
+
+    totals.webSubscriptions += devices.length;
+    totals.nativeDevices += native.length;
+    totals.supraSpaceWeb += supraSpaceWeb;
+    totals.mainAppWeb += mainAppWeb;
+    totals.supraSpaceNative += supraSpaceNative;
+    totals.mainAppNative += mainAppNative;
+    if (subscribed) totals.subscribed += 1;
+    else totals.unsubscribed += 1;
+
     return {
       userId: u._id,
       fullName: u.fullName,
       username: u.username,
       role: u.role,
-      subscriptionCount: devices.length,
+      subscribed,
+      subscriptionCount,
+      webSubscriptionCount: devices.length,
+      nativeDeviceCount: native.length,
+      supraSpaceWebCount: supraSpaceWeb,
+      mainAppWebCount: mainAppWeb,
+      supraSpaceNativeCount: supraSpaceNative,
+      mainAppNativeCount: mainAppNative,
       devices,
+      nativeDevices: native,
     };
   });
 
-  res.json(new ApiResponse(200, { staleDaysThreshold: STALE_DAYS, users: rows }, 'Org push health'));
+  res.json(new ApiResponse(200, {
+    vapidConfigured: vapid.vapidConfigured,
+    vapidPublicKeyFingerprint: vapid.vapidPublicKeyFingerprint,
+    vapidSubjectValid: vapid.vapidSubjectValid,
+    staleDaysThreshold: STALE_DAYS,
+    totals,
+    activeStaff: totals.activeStaff,
+    subscribedCount: totals.subscribed,
+    unsubscribedCount: totals.unsubscribed,
+    users: rows,
+  }, 'Org push health'));
 });
 
 /**

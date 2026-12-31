@@ -165,7 +165,7 @@ describe('monitoringDevice.service', () => {
         expect.objectContaining({ reason: 'monitoring_device_switched', changes: { activeDevice: { from: 'desktop', to: 'mobile' } }, performedBy: 'user1' }),
       );
       expect(mockEmitToUser).toHaveBeenCalledWith('user1', 'monitoring-device', expect.objectContaining({ activeDevice: 'mobile', by: 'user' }));
-      expect(mockEmitToShiftBoard).toHaveBeenCalledWith('monitoring-device', expect.objectContaining({ userId: 'user1' }));
+      expect(mockEmitToShiftBoard).toHaveBeenCalledWith('org1', 'monitoring-device', expect.objectContaining({ userId: 'user1' }));
     });
 
     it('checks that the phone is sharing fresh location before moving to it', async () => {

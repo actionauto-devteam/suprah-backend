@@ -31,12 +31,13 @@ import logger from '../utils/logger';
 import { notifyExternalRepFromIntake } from './externalRepNotify';
 import { DEALERSHIP_NUMBER_REASON, isDealershipNumber } from './dealershipOwnNumbers.service';
 import { CONFIRM_KEYWORDS, RESCHEDULE_KEYWORDS, isSmsKeyword, normalizeSmsCommand } from '../utils/smsKeywords';
-import { isCourtesyReply, thanksAddressee } from '../utils/courtesyReply';
+import { isCourtesyReply, isReactionText, thanksAddressee } from '../utils/courtesyReply';
 import { leadDisplayName } from './leadMessageNotice.service';
 import { notifyLeadPeople } from './leadNoticeRouting.service';
 import { chooseCreditAppLead } from './dealersCloud/creditAppDetection';
 
 export const LEAD_INTAKE_MAX_ATTEMPTS = 5;
+export const FAILED_INTAKE_RETRY_MS = 30_000;
 
 export interface LeadIntakeRequest extends RecordInquiryInput {
   leadDraft?: Record<string, unknown> | null;
@@ -285,7 +286,9 @@ export async function appendInquiryToLead(organizationId: string, leadId: string
     ],
     { new: true },
   );
-  if (appended && REPLY_KINDS.includes(event.kind)) await markLeadAwaitingReply(appended._id, event.receivedAt, organizationId);
+  if (appended && REPLY_KINDS.includes(event.kind) && !isReactionText(event.comments)) {
+    await markLeadAwaitingReply(appended._id, event.receivedAt, organizationId);
+  }
   return options.fillAddress === false ? appended : fillEmptyLeadAddress(organizationId, appended, event);
 }
 
@@ -325,7 +328,9 @@ export async function createLeadForInquiry(organizationId: string, event: ILeadI
   };
   try {
     const created = await Lead.create(document);
-    if (REPLY_KINDS.includes(event.kind) && !notALead) await markLeadAwaitingReply(created._id, event.receivedAt, organizationId);
+    if (REPLY_KINDS.includes(event.kind) && !notALead && !isReactionText(event.comments)) {
+      await markLeadAwaitingReply(created._id, event.receivedAt, organizationId);
+    }
     return created;
   } catch (err: any) {
     if (err?.code !== 11000) throw err;
@@ -689,7 +694,8 @@ export async function processLeadInquiry(eventId: unknown): Promise<LeadIntakeRe
     });
     return result;
   } catch (err) {
-    await failInquiryProcessing(event._id, owner, err).catch(() => undefined);
+    const firstFailure = (event.processing?.attempts ?? 1) <= 1;
+    await failInquiryProcessing(event._id, owner, err, firstFailure ? { retryBaseMs: FAILED_INTAKE_RETRY_MS } : {}).catch(() => undefined);
     logger.warn({ err, inquiryId, organizationId }, '[LeadIntake] Inquiry kept for retry');
     return { status: 'held', inquiryId };
   }

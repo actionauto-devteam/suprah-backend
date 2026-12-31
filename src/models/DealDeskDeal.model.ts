@@ -90,6 +90,16 @@ export interface IDealLenderMatch {
     message: string;
   };
   eligibility?: { status: 'eligible' | 'ineligible' | 'unknown'; reasons: string[]; rankingAdjustment?: number; info?: string[] };
+  membership?: {
+    status: 'qualifies' | 'association' | 'unknown' | 'not_eligible';
+    path: string;
+    associationName?: string;
+    associationFee?: number;
+    viaCoBorrower?: boolean;
+    soft?: boolean;
+    ruleId?: string;
+    coverage?: 'full' | 'partial' | 'unknown';
+  };
   fmNotes?: { id?: Types.ObjectId; authorName?: string; text: string; createdAt?: Date; tags?: string[] }[];
   appliedRules?: {
     id?: Types.ObjectId;
@@ -127,6 +137,10 @@ export interface IDealDeskDeal extends Document {
   stageEnteredAt: Date;
   stageHistory: IDealStageEntry[];
   slaNotifiedStage?: DealStage;
+  /** Stage the deal was in when it was parked in Follow Up. */
+  followUpFromStatus?: DealStage;
+  followUpAt?: Date;
+  followUpBy?: IDealPersonRef;
 
   salesperson?: IDealPersonRef;
   reviewer?: IDealPersonRef;
@@ -301,6 +315,23 @@ export interface IDealDeskDeal extends Document {
     ssnEncrypted?: string;
     consent?: { granted: boolean; at?: Date; ip?: string; text?: string };
   };
+  /** Optional membership intake. Blank fields never mean no. */
+  membership?: {
+    borrower?: {
+      workCounty?: string;
+      unionOrSchool?: string;
+      currentCreditUnions?: string[];
+      familyCreditUnions?: string[];
+      willingToJoinAssociation?: boolean;
+    };
+    coBorrower?: {
+      workCounty?: string;
+      unionOrSchool?: string;
+      currentCreditUnions?: string[];
+      familyCreditUnions?: string[];
+      willingToJoinAssociation?: boolean;
+    };
+  };
   documents: Types.DocumentArray<IDealDocument & Document>;
 
   analysis?: {
@@ -371,11 +402,50 @@ export interface IDealDeskDeal extends Document {
   discountRequest?: { status?: string; amount?: number; note?: string } | null;
   /** Numeric DealersCloud deal number recorded when the deal is marked signed. */
   dcDealNumber?: number | null;
+  /**
+   * Staff released this deal's hold on its stock after DealersCloud showed a
+   * different car sold to the customer. The deal stage stays as it was.
+   */
+  heldCarReleased?: {
+    at: Date;
+    by?: { id?: Types.ObjectId | string; name?: string };
+    stockNumber?: string | null;
+    vin?: string | null;
+    dcDealNumber?: string | null;
+    dcStockNumber?: string | null;
+  } | null;
+  /** FM confirmation recorded when the deal is marked Signed. */
+  signedConfirmation?: {
+    confirmedBy?: IDealPersonRef;
+    confirmedAt?: Date;
+    financeManager?: IDealPersonRef;
+    onBehalf?: boolean;
+  } | null;
   /** Visible auto-advance hold. Cleared when a later evaluation finds no reasons. */
   autoAdvanceHold?: { reasons: { code: string; label: string }[]; at: Date } | null;
   cancelReason?: string;
   /** Set while the deal is marked Dead (archived). Cleared on restore. */
   dead?: { at: Date; by?: { id?: Types.ObjectId; name?: string }; reason: string; fromStage: DealStage } | null;
+  /** Set while the deal is closed as a duplicate of another deal. Cleared on reopen. Stage and FM stay as they were. */
+  duplicateOf?: {
+    at: Date;
+    by?: { id?: Types.ObjectId; name?: string };
+    reason?: string;
+    keepDealId: Types.ObjectId;
+    keepDealNumber: number;
+    fromStage: DealStage;
+    fromFinanceManager?: { id?: Types.ObjectId; name?: string };
+    mergedThread?: boolean;
+    mergedMessageIds?: string[];
+  } | null;
+  /** Notes on the kept deal: other deals closed as its duplicates. */
+  closedDuplicates?: Array<{
+    dealId: Types.ObjectId;
+    dealNumber: number;
+    at: Date;
+    by?: { id?: Types.ObjectId; name?: string };
+    reason?: string;
+  }>;
   /** True once a deal is signed, funded, or dead and nobody has recorded an F&I outcome. */
   outcomePending?: boolean;
   /** Deposit taken during Working / Deposit. */
@@ -524,6 +594,9 @@ export interface IDealDeskDeal extends Document {
   } | null;
   customerPick?: { vehicleId?: string; at?: Date } | null;
   lastActivityAt: Date;
+  /** Finance Manager response clock. Absent when the clock is off or the deal is closed. */
+  fmClock?: Record<string, unknown> | null;
+  fmClockTest?: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -632,6 +705,22 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
       ),
       default: undefined,
     },
+    membership: {
+      type: new Schema(
+        {
+          status: { type: String, enum: ['qualifies', 'association', 'unknown', 'not_eligible'] },
+          path: String,
+          associationName: String,
+          associationFee: Number,
+          viaCoBorrower: Boolean,
+          soft: Boolean,
+          ruleId: String,
+          coverage: { type: String, enum: ['full', 'partial', 'unknown'] },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     fmNotes: {
       type: [{ id: Schema.Types.ObjectId, authorName: String, text: String, createdAt: Date, tags: [String], _id: false }],
       default: undefined,
@@ -687,6 +776,9 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     stageEnteredAt: { type: Date, default: Date.now },
     stageHistory: { type: [StageEntrySchema], default: [] },
     slaNotifiedStage: { type: String, enum: DEAL_STAGES },
+    followUpFromStatus: { type: String, enum: DEAL_STAGES },
+    followUpAt: Date,
+    followUpBy: PersonRef,
 
     salesperson: PersonRef,
     reviewer: PersonRef,
@@ -846,6 +938,22 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       ssnEncrypted: { type: String, select: false },
       consent: { granted: Boolean, at: Date, ip: String, text: String },
     },
+    membership: {
+      borrower: {
+        workCounty: String,
+        unionOrSchool: String,
+        currentCreditUnions: [String],
+        familyCreditUnions: [String],
+        willingToJoinAssociation: Boolean,
+      },
+      coBorrower: {
+        workCounty: String,
+        unionOrSchool: String,
+        currentCreditUnions: [String],
+        familyCreditUnions: [String],
+        willingToJoinAssociation: Boolean,
+      },
+    },
     documents: { type: [DocumentSchema], default: [] },
 
     analysis: {
@@ -916,6 +1024,27 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
     pricingApproval: { status: String, amount: Number, note: String },
     discountRequest: { status: String, amount: Number, note: String },
     dcDealNumber: { type: Number, default: undefined },
+    heldCarReleased: {
+      type: new Schema(
+        {
+          at: Date,
+          by: PersonRef,
+          stockNumber: String,
+          vin: String,
+          dcDealNumber: String,
+          dcStockNumber: String,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    /** FM confirmation recorded when the deal is marked Signed from the Mark signed dialog. */
+    signedConfirmation: {
+      confirmedBy: PersonRef,
+      confirmedAt: Date,
+      financeManager: PersonRef,
+      onBehalf: Boolean,
+    },
     autoAdvanceHold: {
       reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },
       at: Date,
@@ -933,6 +1062,38 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
         { _id: false },
       ),
       default: null,
+    },
+    duplicateOf: {
+      type: new Schema(
+        {
+          at: { type: Date, required: true },
+          by: { id: { type: Schema.Types.ObjectId }, name: String },
+          reason: { type: String, trim: true, maxlength: 500 },
+          keepDealId: { type: Schema.Types.ObjectId, required: true },
+          keepDealNumber: { type: Number, required: true },
+          fromStage: { type: String, enum: DEAL_STAGES, required: true },
+          fromFinanceManager: { id: { type: Schema.Types.ObjectId }, name: String },
+          mergedThread: Boolean,
+          mergedMessageIds: { type: [String], default: undefined },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    closedDuplicates: {
+      type: [
+        new Schema(
+          {
+            dealId: { type: Schema.Types.ObjectId, required: true },
+            dealNumber: { type: Number, required: true },
+            at: { type: Date, required: true },
+            by: { id: { type: Schema.Types.ObjectId }, name: String },
+            reason: { type: String, trim: true, maxlength: 500 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
     },
     deposit: {
       type: new Schema(
@@ -1131,6 +1292,8 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       default: undefined,
     },
     lastActivityAt: { type: Date, default: Date.now },
+    fmClock: { type: Schema.Types.Mixed, default: undefined },
+    fmClockTest: { type: Boolean, default: undefined },
   },
   { timestamps: true, collection: 'dealdesk_deals' },
 );
@@ -1152,6 +1315,7 @@ DealDeskDealSchema.index(
 );
 DealDeskDealSchema.index({ organizationId: 1, stage: 1, stageEnteredAt: 1 });
 DealDeskDealSchema.index({ organizationId: 1, 'dead.at': -1 });
+DealDeskDealSchema.index({ organizationId: 1, 'duplicateOf.at': -1 });
 DealDeskDealSchema.index({ organizationId: 1, 'salesperson.id': 1, createdAt: -1 });
 DealDeskDealSchema.index({ stage: 1, 'offer.expiresAt': 1 });
 DealDeskDealSchema.index(
