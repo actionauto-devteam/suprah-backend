@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
-export const EXTERNAL_REP_SCOPES = ['rep:messages'] as const;
+export const EXTERNAL_REP_SCOPES = ['rep:messages', 'rep:calls'] as const;
 export type ExternalRepScope = (typeof EXTERNAL_REP_SCOPES)[number];
 
 /** Org-bound API key for the external sales rep. Only the hash is stored. */
