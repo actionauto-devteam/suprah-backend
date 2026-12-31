@@ -5,12 +5,14 @@ import { analyzeDeal } from '../../src/services/dealDesk/analysis';
 import {
   applyCuMembership,
   applyCuMembershipRanking,
+  applyStoredCuMembership,
   cuMembershipEnabled,
   evaluateLenderMembership,
   membershipUseAnywayAllowed,
   readMembershipFacts,
   type MembershipDealFacts,
 } from '../../src/services/dealDesk/cuMembership';
+import { toDealDetail } from '../../src/services/dealDesk/serialize';
 import { utahCountyFromAddress } from '../../src/services/dealDesk/utahCounty';
 
 const lender = (name: string, partnerKey?: string, type = 'credit_union') => ({ name, partnerKey, type });
@@ -205,5 +207,47 @@ describe('ranking and use anyway', () => {
 
   test('flag defaults on', () => {
     expect(cuMembershipEnabled()).toBe(true);
+  });
+
+  test('a stored deal priced before the membership check gets labels when it is opened', () => {
+    const stored = {
+      _id: 'd473',
+      dealNumber: 473,
+      stage: 'structured',
+      fourSquare: { purchaseType: 'finance' },
+      customer: { firstName: 'Colorado', lastName: 'Buyer', address: { city: 'Denver', state: 'CO', zip: '80202' } },
+      lenderMatches: [
+        { name: 'Cyprus Credit Union', partnerKey: 'cyprus-cu', type: 'credit_union', fit: 'good', rate: 5.9, term: 72, payment: 410 },
+        { name: 'America First Credit Union', partnerKey: 'america-first-cu', type: 'credit_union', fit: 'good', rate: 6.4, term: 72, payment: 420 },
+      ],
+      doesntQualify: [],
+    };
+    const detail = toDealDetail(stored);
+    const cyprus = [...detail.lenderMatches, ...(detail.doesntQualify || [])].find((row: { name: string }) => row.name.startsWith('Cyprus'));
+    expect(cyprus?.membership?.path).toBeTruthy();
+    expect(detail.lenderMatches.every((row: { membership?: { path?: string } }) => !!row.membership?.path)).toBe(true);
+  });
+
+  test('a stored soft membership miss moves to doesnt qualify and can be used anyway', () => {
+    const stored = {
+      customer: { address: { city: 'Denver', state: 'CO', zip: '80202' } },
+      creditApp: { employer: 'Cafe', creditUnionMember: false },
+      membership: {
+        borrower: {
+          workCounty: 'Denver',
+          unionOrSchool: 'None',
+          currentCreditUnions: [],
+          familyCreditUnions: [],
+          willingToJoinAssociation: false,
+        },
+      },
+      lenderMatches: [
+        { name: 'Cyprus Credit Union', partnerKey: 'cyprus-cu', type: 'credit_union', fit: 'good', rate: 5.9 },
+      ],
+    };
+    const split = applyStoredCuMembership(stored);
+    expect(split.lenderMatches).toHaveLength(0);
+    expect(split.doesntQualify?.[0]?.membership).toMatchObject({ status: 'not_eligible', soft: true });
+    expect(membershipUseAnywayAllowed(split.doesntQualify?.[0])).toBe(true);
   });
 });
