@@ -3,7 +3,7 @@
  * deal thread messages, audit events, and the per-org deal number counter.
  */
 import mongoose, { Schema, Document, Types } from 'mongoose';
-import { DEFAULT_ACCEPT_WINDOW_SECONDS, DEFAULT_SLA_MINUTES } from '../services/dealDesk/constants';
+import { DEFAULT_SLA_MINUTES } from '../services/dealDesk/constants';
 
 /* ───────────────────────── Settings ───────────────────────── */
 
@@ -12,8 +12,6 @@ export interface IDealDeskSettings extends Document {
   reviewerIds: Types.ObjectId[];
   financeManagerIds: Types.ObjectId[];
   managerIds: Types.ObjectId[];
-  acceptWindowSeconds: number;
-  maxRoundsBeforeEscalation: number;
   maxActiveDealsPerFm: number;
   slaMinutes: Record<string, number>;
   defaultTaxRate: number;
@@ -23,8 +21,6 @@ export interface IDealDeskSettings extends Document {
   maxRateMarkup: number;
   aiEnabled: boolean;
   requireDocsToSubmit: boolean;
-  /** manual: deals wait in "Ready for F&I" until an FM claims them. auto: 5-minute rotation. */
-  assignmentMode: 'manual' | 'auto';
   /** Show the live payment / likely-lenders panel while a deal is being entered. */
   showLiveEstimate: boolean;
   /** Show the separate desk owner (deal.reviewer). Off by default: the UI shows the Finance Manager instead. */
@@ -39,8 +35,6 @@ export interface IDealDeskSettings extends Document {
   fmClockExistingGraceMinutes?: number;
   /** User ids the FM clock ignores. Defaults to Jason Berry when unset. */
   fmClockIgnoredUserIds?: Types.ObjectId[];
-  /** When false, the FM clock never reassigns or escalates. Default true. */
-  fmClockAutoReassign?: boolean;
   /** Last successful FM clock sweep. Used to ignore downtime. */
   fmClockLastSweepAt?: Date | null;
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
@@ -65,8 +59,6 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     reviewerIds: [{ type: Schema.Types.ObjectId }],
     financeManagerIds: [{ type: Schema.Types.ObjectId }],
     managerIds: [{ type: Schema.Types.ObjectId }],
-    acceptWindowSeconds: { type: Number, default: DEFAULT_ACCEPT_WINDOW_SECONDS, min: 60, max: 1800 },
-    maxRoundsBeforeEscalation: { type: Number, default: 1, min: 1, max: 5 },
     maxActiveDealsPerFm: { type: Number, default: 3, min: 1, max: 20 },
     slaMinutes: { type: Schema.Types.Mixed, default: () => ({ ...DEFAULT_SLA_MINUTES }) },
     defaultTaxRate: { type: Number, default: 7.25 },
@@ -75,7 +67,6 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     maxRateMarkup: { type: Number, default: 2 },
     aiEnabled: { type: Boolean, default: true },
     requireDocsToSubmit: { type: Boolean, default: true },
-    assignmentMode: { type: String, enum: ['manual', 'auto'], default: 'manual' },
     showLiveEstimate: { type: Boolean, default: true },
     showDeskOwner: { type: Boolean, default: false },
     dealershipState: { type: String, default: 'UT', uppercase: true, trim: true },
@@ -94,7 +85,6 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     fmClockGoLiveAt: { type: Date, default: null },
     fmClockExistingGraceMinutes: { type: Number, default: 15, min: 1, max: 240 },
     fmClockIgnoredUserIds: { type: [Schema.Types.ObjectId], default: undefined },
-    fmClockAutoReassign: { type: Boolean, default: true },
     fmClockLastSweepAt: { type: Date, default: null },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },

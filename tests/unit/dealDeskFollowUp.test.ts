@@ -203,8 +203,8 @@ describe('Follow Up sweeps and customer view', () => {
     const assignment = readFileSync(join(__dirname, '../../src/services/dealDesk/assignment.ts'), 'utf8');
     expect(assignment).toMatch(/\['ready_for_fi', 'offered'\]\.includes\(deal\.stage\)/);
     const scheduler = readFileSync(join(__dirname, '../../src/services/dealDesk/scheduler.ts'), 'utf8');
-    expect(scheduler).toMatch(/stage: 'ready_for_fi'/);
-    expect(scheduler).toMatch(/stage: 'offered'/);
+    expect(scheduler).not.toMatch(/offerNext/);
+    expect(scheduler).not.toMatch(/expireOffer/);
   });
 
   test('customer status stays on the previous step and summary exposes park fields', () => {

@@ -54,7 +54,6 @@ describe('FM clock guards and restore', () => {
       fmClockGoLiveAt: new Date('2026-12-29T17:00:00.000Z'),
       fmClockExistingGraceMinutes: 15,
       fmClockHours: hours,
-      fmClockAutoReassign: true,
       fmClockIgnoredUserIds: [],
     });
     await DealDeskFmPresence.create([
@@ -96,8 +95,7 @@ describe('FM clock guards and restore', () => {
     });
   }
 
-  test('kill switch leaves an overdue deal with its current FM', async () => {
-    await DealDeskSettings.updateOne({ organizationId: orgId }, { $set: { fmClockAutoReassign: false } });
+  test('an overdue clock leaves the deal with its current FM', async () => {
     const deal = await makeDeal();
     await evaluateDealClock(deal, now);
     const fresh: any = await DealDeskDeal.findById(deal._id).lean();
@@ -134,13 +132,12 @@ describe('FM clock guards and restore', () => {
     expect(String(fresh.financeManager.id)).toBe(String(fmA._id));
   });
 
-  test('a lastActivityAt bump is not FM action, so an untouched overdue clock can still move', async () => {
+  test('a lastActivityAt bump is not FM action, and an overdue clock still does not move the deal', async () => {
     const deal = await makeDeal({ lastActivityAt: now });
     await evaluateDealClock(deal, now);
     const fresh: any = await DealDeskDeal.findById(deal._id).lean();
-    expect(String(fresh.financeManager.id)).toBe(String(fmB._id));
+    expect(String(fresh.financeManager.id)).toBe(String(fmA._id));
     expect(fresh.fmClock?.lastActionAt).toBeFalsy();
-    expect(new Date(fresh.fmClock.deadlineAt).getTime()).toBeGreaterThan(now.getTime());
   });
 
   test('restore puts the first clock FM back, honors keep and dryRun, and lists every deal', async () => {
