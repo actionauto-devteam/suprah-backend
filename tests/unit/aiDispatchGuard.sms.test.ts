@@ -109,6 +109,16 @@ jest.mock('../../src/services/aiOperatingMode.service', () => ({
   ...jest.requireActual('../../src/services/aiOperatingMode.service'),
   assertAiDispatchAllowed: mockAssertAiDispatchAllowed,
 }));
+// Automated sends now snapshot Needs Reply through repActiveHold, which loads
+// the real Lead model. This suite mocks communication.model without
+// ActorRefSchema, so that load fails. The dispatch-guard cases are not about
+// Needs Reply; keep the hold service out of the way.
+jest.mock('../../src/services/repActiveHold.service', () => ({
+  __esModule: true,
+  holdAiForActiveRep: jest.fn().mockResolvedValue(false),
+  captureNeedsReply: jest.fn().mockResolvedValue(null),
+  restoreNeedsReplyAfterAutomation: jest.fn().mockResolvedValue(false),
+}));
 
 import { sendStaffAttributedSms, sendAutomatedSms } from '../../src/services/communication.service';
 import { AiReplySuppressedError } from '../../src/utils/aiReplySuppressed';

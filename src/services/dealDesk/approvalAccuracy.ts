@@ -54,6 +54,7 @@ export const RULE_BODY_KEYS = [
   'membershipRequirement',
   'geographicEligibility',
   'states',
+  'residencyStates',
   'employerEligibility',
   'employers',
   'requirement',

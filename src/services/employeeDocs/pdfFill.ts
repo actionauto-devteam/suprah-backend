@@ -8,6 +8,7 @@ import {
   StandardFonts,
   rgb,
 } from 'pdf-lib';
+import sharp from 'sharp';
 import { sha256Hex } from './storage';
 import { AuditCertificateInput, EmployeeDocumentField, FillPdfInput } from './types';
 
@@ -23,6 +24,128 @@ function truthy(value: string | boolean | undefined): boolean {
   return ['true', 'yes', 'on', '1', 'checked', 'x'].includes(text);
 }
 
+function textForField(field: PDFTextField, value: string | boolean | undefined): string {
+  let text = asString(value).slice(0, 500);
+  const maxLength = field.getMaxLength();
+  if (maxLength && text.length > maxLength) {
+    const digits = text.replace(/\D/g, '');
+    text = digits && digits.length <= maxLength ? digits : text.slice(0, maxLength);
+  }
+  return text;
+}
+
+function fitFontSize(field: EmployeeDocumentField, text: string, font: PDFFont): number {
+  const maxSize = Math.max(6, Math.min(10, field.rect.height - 3));
+  let size = maxSize;
+  while (size > 6 && font.widthOfTextAtSize(text || ' ', size) > Math.max(8, field.rect.width - 4)) {
+    size -= 0.5;
+  }
+  return size;
+}
+
+function setFieldFontSize(field: PDFTextField, size: number) {
+  try {
+    field.setFontSize(size);
+  } catch {
+    field.acroField.setDefaultAppearance(`/Helv ${size} Tf 0 g`);
+  }
+}
+
+function drawCheckMark(pdf: PDFDocument, field: EmployeeDocumentField) {
+  const page = pdf.getPages()[field.page - 1];
+  if (!page) return;
+  const pad = Math.max(1.2, Math.min(field.rect.width, field.rect.height) * 0.18);
+  const x = field.rect.x + pad;
+  const y = field.rect.y + pad;
+  const w = Math.max(4, field.rect.width - pad * 2);
+  const h = Math.max(4, field.rect.height - pad * 2);
+  page.drawLine({
+    start: { x, y: y + h * 0.45 },
+    end: { x: x + w * 0.38, y },
+    thickness: Math.max(1, Math.min(1.6, h * 0.18)),
+    color: rgb(0.05, 0.05, 0.08),
+  });
+  page.drawLine({
+    start: { x: x + w * 0.38, y },
+    end: { x: x + w, y: y + h },
+    thickness: Math.max(1, Math.min(1.6, h * 0.18)),
+    color: rgb(0.05, 0.05, 0.08),
+  });
+}
+
+const SIGNATURE_TRIM_MAX_PIXELS = 4_000_000;
+const SIGNATURE_TRIM_MAX_SIDE = 4096;
+const SIGNATURE_SHARP_OPTIONS = {
+  failOn: 'none' as const,
+  limitInputPixels: SIGNATURE_TRIM_MAX_PIXELS,
+};
+
+export async function trimSignaturePng(png: Buffer): Promise<Buffer> {
+  try {
+    const metadata = await sharp(png, SIGNATURE_SHARP_OPTIONS).metadata();
+    const width = metadata.width || 0;
+    const height = metadata.height || 0;
+    if (
+      !width
+      || !height
+      || width > SIGNATURE_TRIM_MAX_SIDE
+      || height > SIGNATURE_TRIM_MAX_SIDE
+      || width * height > SIGNATURE_TRIM_MAX_PIXELS
+    ) {
+      return png;
+    }
+
+    const { data, info } = await sharp(png, SIGNATURE_SHARP_OPTIONS)
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const decodedWidth = info.width || 0;
+    const decodedHeight = info.height || 0;
+    const { channels } = info;
+    if (
+      !decodedWidth
+      || !decodedHeight
+      || decodedWidth > SIGNATURE_TRIM_MAX_SIDE
+      || decodedHeight > SIGNATURE_TRIM_MAX_SIDE
+      || decodedWidth * decodedHeight > SIGNATURE_TRIM_MAX_PIXELS
+    ) {
+      return png;
+    }
+    let minX = decodedWidth;
+    let minY = decodedHeight;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < decodedHeight; y += 1) {
+      for (let x = 0; x < decodedWidth; x += 1) {
+        const index = (y * decodedWidth + x) * channels;
+        const alpha = data[index + 3];
+        const red = data[index];
+        const green = data[index + 1];
+        const blue = data[index + 2];
+        const ink = alpha > 16 && !(red > 245 && green > 245 && blue > 245);
+        if (!ink) continue;
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX < minX || maxY < minY) return png;
+    const pad = 6;
+    const left = Math.max(0, minX - pad);
+    const top = Math.max(0, minY - pad);
+    const cropWidth = Math.min(decodedWidth - left, maxX - minX + 1 + pad * 2);
+    const cropHeight = Math.min(decodedHeight - top, maxY - minY + 1 + pad * 2);
+    if (cropWidth >= decodedWidth && cropHeight >= decodedHeight) return png;
+    return await sharp(png, SIGNATURE_SHARP_OPTIONS)
+      .extract({ left, top, width: cropWidth, height: cropHeight })
+      .png()
+      .toBuffer();
+  } catch {
+    return png;
+  }
+}
+
 async function drawSignature(
   pdf: PDFDocument,
   png: Buffer,
@@ -31,9 +154,9 @@ async function drawSignature(
   const page = pdf.getPages()[field.page - 1];
   if (!page) return;
   const image = await pdf.embedPng(png);
-  const pad = 2;
+  const pad = 1.5;
   const maxW = Math.max(8, field.rect.width - pad * 2);
-  const maxH = Math.max(8, field.rect.height - pad * 2);
+  const maxH = Math.max(6, field.rect.height - pad * 2);
   const scale = Math.min(maxW / image.width, maxH / image.height);
   const width = image.width * scale;
   const height = image.height * scale;
@@ -154,6 +277,8 @@ async function appendCertificate(
 export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: Buffer; sha256: string; pageCount: number }> {
   const pdf = await PDFDocument.load(input.templateBytes, { ignoreEncryption: true });
   const form = pdf.getForm();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const checkedBoxes: EmployeeDocumentField[] = [];
 
   for (const field of input.fields) {
     const value = input.values[field.name];
@@ -161,10 +286,16 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
     try {
       const pdfField = form.getField(field.pdfName);
       if (pdfField instanceof PDFTextField) {
-        pdfField.setText(asString(value).slice(0, 500));
+        const text = textForField(pdfField, value);
+        setFieldFontSize(pdfField, fitFontSize(field, text, font));
+        pdfField.setText(text);
       } else if (pdfField instanceof PDFCheckBox) {
-        if (truthy(value)) pdfField.check();
-        else pdfField.uncheck();
+        if (truthy(value)) {
+          pdfField.check();
+          checkedBoxes.push(field);
+        } else {
+          pdfField.uncheck();
+        }
       } else if (pdfField instanceof PDFRadioGroup) {
         const selected = asString(value);
         if (selected) pdfField.select(selected);
@@ -178,23 +309,45 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
   }
 
   try {
+    form.updateFieldAppearances(font);
+  } catch {
+    // Some widgets have no default appearance; flatten still proceeds.
+  }
+
+  try {
     form.flatten();
   } catch {
     // Some DocHub widgets cannot flatten cleanly; signatures are drawn after this.
   }
 
-  if (input.employeeSignaturePng) {
-    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'employee')) {
-      await drawSignature(pdf, input.employeeSignaturePng, field);
-    }
-  }
-  if (input.managerSignaturePng) {
-    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager')) {
-      await drawSignature(pdf, input.managerSignaturePng, field);
+  // W-4 checkbox widgets can flatten without a visible mark even after check().
+  // Draw those marks from the stored rectangle. Other boxes, such as I-9
+  // citizenship, already render from their own appearance streams.
+  for (const field of checkedBoxes) {
+    if (/w-4|filing status|multiple jobs|exempt from withholding/i.test(`${field.name} ${field.pdfName} ${field.label}`)) {
+      drawCheckMark(pdf, field);
     }
   }
 
-  await appendCertificate(pdf, input.certificate, input.employeeSignaturePng, input.managerSignaturePng);
+  const employeeSignaturePng = input.employeeSignaturePng
+    ? await trimSignaturePng(input.employeeSignaturePng)
+    : undefined;
+  const managerSignaturePng = input.managerSignaturePng
+    ? await trimSignaturePng(input.managerSignaturePng)
+    : undefined;
+
+  if (employeeSignaturePng) {
+    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'employee')) {
+      await drawSignature(pdf, employeeSignaturePng, field);
+    }
+  }
+  if (managerSignaturePng) {
+    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager')) {
+      await drawSignature(pdf, managerSignaturePng, field);
+    }
+  }
+
+  await appendCertificate(pdf, input.certificate, employeeSignaturePng, managerSignaturePng);
   const bytes = Buffer.from(await pdf.save());
   return { bytes, sha256: sha256Hex(bytes), pageCount: pdf.getPageCount() };
 }

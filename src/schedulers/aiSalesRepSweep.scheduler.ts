@@ -75,6 +75,8 @@ async function handoffLead(lead: any, agentName: string, reason: string): Promis
 async function sendProactiveFollowUp(lead: any, agentName: string, reason: string): Promise<boolean> {
   const gate = await canSendAutomatedText(lead, { proactive: true, organizationId: lead.organizationId, phone: lead.phone });
   if (!gate.ok) return false;
+  const { holdAiForActiveRep } = await import('../services/repActiveHold.service');
+  if (await holdAiForActiveRep({ organizationId: lead.organizationId, lead, channel: 'sms', customerWaiting: false })) return false;
   if (!(await claimAutomatedOutreachLock(lead._id, true))) return false;
 
   const delivery = await decideAiDelivery({
@@ -187,7 +189,7 @@ export async function selectSalesRepSweepCandidates(now = new Date()) {
     DealDeskDeal.find({
       organizationId: { $in: orgIds },
       stage: 'needs_info',
-      'dead.at': null,
+      'dead.at': null, 'duplicateOf.at': null,
     })
       .select('organizationId stage stageEnteredAt customer salesperson financeManager dealNumber')
       .limit(BATCH_LIMIT)

@@ -135,6 +135,22 @@ const normalizeVehicle = (vehicle: any) => ({
 });
 
 /**
+ * What the appointment vehicle picker shows and searches (2026-12-22). The
+ * whole inventory comes at once there, so each car is only a card's worth: one
+ * photo, and no costs, notes, comments or assigned staff.
+ */
+const PICKER_FIELDS = {
+  vin: 1, year: 1, make: 1, modelName: 1, trim: 1, stockNumber: 1, price: 1, mileage: 1, status: 1,
+  dealerCity: 1, dealerState: 1, dealerZip: 1,
+  images: { $slice: [{ $cond: [{ $isArray: "$images" }, "$images", []] }, 3] },
+};
+
+const pickerVehicle = (vehicle: any) => {
+  const { id, vin, year, make, model, trim, stockNumber, price, mileage, status, location, image } = normalizeVehicle(vehicle);
+  return { id, vin, year, make, model, trim, stockNumber, price, mileage, status, location, image };
+};
+
+/**
  * Archive scoping for inventory queries.
  * - Default / archived=false  → only active vehicles ({ $ne: true } also
  *   matches legacy documents created before the isArchived field existed).
@@ -399,6 +415,7 @@ const getVehicles = asyncHandler(async (req: Request, res: Response) => {
     includeMetrics,
     metricsOnly,
     archived,
+    view,
   } = req.query;
 
   const search = searchParam || q;
@@ -649,6 +666,18 @@ const getVehicles = asyncHandler(async (req: Request, res: Response) => {
 
   // Stage 3: Sorting
   pipeline.push({ $sort: sortObj });
+
+  // Every matching car, a card's worth each, for the appointment vehicle picker (2026-12-22).
+  if (view === "picker") {
+    pipeline.push({ $project: PICKER_FIELDS });
+    const databaseStarted = process.hrtime.bigint();
+    const rows = await Vehicle.aggregate(pipeline);
+    const databaseMs = elapsedMs(databaseStarted);
+    const preparationStarted = process.hrtime.bigint();
+    const vehicles = rows.map(pickerVehicle);
+    setTiming(databaseMs, preparationStarted);
+    return res.json(new ApiResponse(200, { vehicles, total: vehicles.length }, "Vehicles fetched successfully"));
+  }
 
   // Stage 4: Pagination & Metadata Facets. The All Inventory page can request
   // the complete filtered set once (`all=true`) and perform sorting/pagination

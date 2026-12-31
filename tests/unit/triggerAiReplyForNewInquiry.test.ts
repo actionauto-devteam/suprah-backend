@@ -64,6 +64,15 @@ jest.mock('../../src/services/ivr.service', () => ({
   ivrAgentFailed: jest.fn(),
   recoverIvrCalls: jest.fn(),
 }));
+// These cases describe the Alex inquiry path when no human rep is active.
+// The hold service loads Lead through the real model, but this suite spies
+// mongoose.model and mocks communication.model without ActorRefSchema.
+jest.mock('../../src/services/repActiveHold.service', () => ({
+  __esModule: true,
+  holdAiForActiveRep: jest.fn().mockResolvedValue(false),
+  captureNeedsReply: jest.fn().mockResolvedValue(null),
+  restoreNeedsReplyAfterAutomation: jest.fn().mockResolvedValue(false),
+}));
 
 import mongoose from 'mongoose';
 import { triggerAiReplyForNewInquiry } from '../../src/services/communication.service';

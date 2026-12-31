@@ -37,6 +37,7 @@ import { notifyLeadPeople } from './leadNoticeRouting.service';
 import { chooseCreditAppLead } from './dealersCloud/creditAppDetection';
 
 export const LEAD_INTAKE_MAX_ATTEMPTS = 5;
+export const FAILED_INTAKE_RETRY_MS = 30_000;
 
 export interface LeadIntakeRequest extends RecordInquiryInput {
   leadDraft?: Record<string, unknown> | null;
@@ -693,7 +694,8 @@ export async function processLeadInquiry(eventId: unknown): Promise<LeadIntakeRe
     });
     return result;
   } catch (err) {
-    await failInquiryProcessing(event._id, owner, err).catch(() => undefined);
+    const firstFailure = (event.processing?.attempts ?? 1) <= 1;
+    await failInquiryProcessing(event._id, owner, err, firstFailure ? { retryBaseMs: FAILED_INTAKE_RETRY_MS } : {}).catch(() => undefined);
     logger.warn({ err, inquiryId, organizationId }, '[LeadIntake] Inquiry kept for retry');
     return { status: 'held', inquiryId };
   }

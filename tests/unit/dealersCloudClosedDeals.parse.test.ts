@@ -28,10 +28,11 @@ describe('DealersCloud closed-deals parser', () => {
     expect(parseDealersCloudDate('/Date(1797984000000)/')?.getTime()).toBe(1797984000000);
   });
 
-  it('strips customer PII immediately and never keeps buyer contact fields', () => {
+  it('keeps the buyer name for deal matching and still strips contact fields', () => {
     const lehi = parseDealsFromHtml(fixture('closed-deals-lehi.html'), 'lehi');
+    const first = lehi.deals.find((deal) => deal.dealId === '1001');
+    expect(first?.buyerName).toBe('REDACT ME BUYER');
     const packed = JSON.stringify(lehi.deals);
-    expect(packed).not.toMatch(/REDACT ME/);
     expect(packed).not.toMatch(/8015550100/);
     expect(packed).not.toMatch(/buyer\.one@example\.test/);
     expect(packed).not.toMatch(/10 S Main/);

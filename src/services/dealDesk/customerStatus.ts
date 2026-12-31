@@ -260,7 +260,7 @@ function downPaymentOutstanding(deal: any): boolean {
  */
 export function customerNeeds(deal: any): string[] {
   const stage = String(deal?.stage || '') === 'follow_up' ? String(deal?.followUpFromStatus || '') : String(deal?.stage || '');
-  if (deal?.dead?.at || stage === 'cancelled' || stage === 'signed' || stage === 'funded') return [];
+  if (deal?.dead?.at || deal?.duplicateOf?.at || stage === 'cancelled' || stage === 'signed' || stage === 'funded') return [];
   const labels = new Set<string>();
   for (const item of missingItems(deal || {})) {
     const label = NEED_BY_CODE[item.code];
@@ -277,7 +277,7 @@ export function customerNeeds(deal: any): string[] {
 }
 
 export function customerStage(deal: any): CustomerStatusStage {
-  if (deal?.dead?.at || String(deal?.stage || '') === 'cancelled') return 'on_hold';
+  if (deal?.dead?.at || deal?.duplicateOf?.at || String(deal?.stage || '') === 'cancelled') return 'on_hold';
   // Follow Up keeps the customer-facing step the deal already had.
   const stage = String(deal?.stage || '') === 'follow_up' ? String(deal?.followUpFromStatus || 'picked_up') : String(deal?.stage || '');
   const base = BASE_STAGE[stage] || 'reviewing';

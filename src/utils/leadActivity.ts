@@ -5,10 +5,21 @@ import { LIFECYCLE_TERMINAL_STATUSES } from '../constants/leadStatus';
 import { isAutomatedActor } from './conversationOwnership';
 
 /** AI, system, and automation senders must not clear a lead's needs-reply flag. */
+/** AI_NEEDS_REPLY_GUARD_ENABLED: default on; "false" restores the pre-guard sender check. */
+function needsReplyGuardOn(): boolean {
+  const raw = process.env.AI_NEEDS_REPLY_GUARD_ENABLED;
+  if (raw == null || String(raw).trim() === '') return true;
+  return !['false', '0', 'off', 'no'].includes(String(raw).trim().toLowerCase());
+}
+
 export function senderClearsNeedsReply(userId: unknown): boolean {
   const id = String(userId || '').trim();
   if (!id) return false;
-  return !isAutomatedActor(id);
+  if (isAutomatedActor(id)) return false;
+  if (!needsReplyGuardOn()) return true;
+  // Only a signed-in team member (a Mongo user id) counts as a human reply.
+  // Other non-human senders, such as the external-rep API, must not clear it.
+  return mongoose.isValidObjectId(id);
 }
 
 export const LEAD_CAMPAIGN_FIELDS = {
