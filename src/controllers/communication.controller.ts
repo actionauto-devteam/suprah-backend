@@ -1122,11 +1122,16 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
     catch (err) { console.error("[comm] Do Not Contact check after dialing failed", err); }
   }
 
-  try {
-    const { handleAiStoreCallEvent } = await import('../services/aiStoreCall.service');
-    if (await handleAiStoreCallEvent(type, payload)) return;
-  } catch (err) {
-    console.error('[AiStoreCall] webhook handler error:', err);
+  const aiStoreCall = recording.decodeRecordingState(payload.client_state)?.kind;
+  const maybeAiStoreCall = (typeof aiStoreCall === 'string' && aiStoreCall.startsWith('ai-store'))
+    || (!payload.client_state && ['call.answered', 'call.hangup', 'call.speak.ended', 'call.conversation.ended'].includes(type));
+  if (maybeAiStoreCall) {
+    try {
+      const { handleAiStoreCallEvent } = await import('../services/aiStoreCall.service');
+      if (await handleAiStoreCallEvent(type, payload)) return;
+    } catch (err) {
+      console.error('[AiStoreCall] webhook handler error:', err);
+    }
   }
 
   const callEvent = CALL_EVENT_TYPES.has(type);

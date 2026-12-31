@@ -356,11 +356,17 @@ function decodeState(value: unknown): { kind?: string; callId?: string } | null 
 
 async function findCallFromPayload(payload: any): Promise<IAiStoreCall | null> {
   const state = decodeState(payload?.client_state);
-  if (state?.callId && mongoose.isValidObjectId(state.callId) && String(state.kind || '').startsWith('ai-store')) {
+  if (String(state?.kind || '').startsWith('ai-store') && state?.callId && mongoose.isValidObjectId(state.callId)) {
     return AiStoreCall.findById(state.callId);
   }
-  if (payload?.call_control_id) {
-    return AiStoreCall.findOne({ providerCallControlId: String(payload.call_control_id) });
+  // Telnyx usually echoes client_state. If a later event omits it, match only a
+  // live AI call, and only when Mongo is already connected so unit tests that
+  // mock the rep webhook never wait on a buffered query.
+  if (!payload?.client_state && payload?.call_control_id && mongoose.connection.readyState === 1) {
+    return AiStoreCall.findOne({
+      providerCallControlId: String(payload.call_control_id),
+      status: { $in: [...AI_STORE_CALL_LIVE_STATUSES] },
+    });
   }
   return null;
 }
@@ -368,11 +374,8 @@ async function findCallFromPayload(payload: any): Promise<IAiStoreCall | null> {
 export async function handleAiStoreCallEvent(type: string, payload: any): Promise<boolean> {
   const state = decodeState(payload?.client_state);
   const tagged = String(state?.kind || '').startsWith('ai-store');
-  const call = tagged || payload?.call_control_id
-    ? await findCallFromPayload(payload)
-    : null;
+  const call = await findCallFromPayload(payload);
   if (!call) return false;
-  if (!tagged && call.providerCallControlId !== String(payload?.call_control_id || '')) return false;
 
   if (type === 'call.answered') {
     const updated = await AiStoreCall.findOneAndUpdate(
