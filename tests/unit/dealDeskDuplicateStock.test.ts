@@ -149,6 +149,7 @@ describe('current duplicate groups', () => {
     expect(openStockReportFilter()).toEqual({
       stage: { $in: STOCK_HOLDING_STAGES },
       'dead.at': null,
+      'duplicateOf.at': null,
       'vehicle.stockNumber': { $type: 'string', $gt: '' },
     });
     const source = fs.readFileSync(path.join(__dirname, '../../src/scripts/report-duplicate-deal-stock.ts'), 'utf8');
@@ -209,6 +210,7 @@ describe('lookups', () => {
     expect(filter.stage.$in).not.toContain('funded');
     expect(filter.stage.$in).not.toContain('cancelled');
     expect(filter['dead.at']).toBeNull();
+    expect(filter['duplicateOf.at']).toBeNull();
     expect(String(filter._id.$ne)).toBe(DEAL_A);
     expect(filter.$or[0]['vehicle.stockKey']).toBe('M21690');
     expect(filter.$or[1].$expr.$eq[1]).toBe('M21690');
@@ -242,6 +244,7 @@ describe('lookups', () => {
     expect(pipeline.filter((stage) => stage.$group).length).toBe(1);
     expect(pipeline[0].$match.stage.$in).toEqual(STOCK_HOLDING_STAGES);
     expect(pipeline[0].$match['dead.at']).toBeNull();
+    expect(pipeline[0].$match['duplicateOf.at']).toBeNull();
     expect(String(pipeline[0].$match.organizationId)).toBe(ORG);
     expect(openStockCountPipeline(ORG, ['M21690'])).toHaveLength(4);
     expect(summaries.map((row) => row.hasDuplicateStock)).toEqual([true, true, false, false]);

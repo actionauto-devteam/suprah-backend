@@ -29,6 +29,7 @@ import { emitToUser } from './realtime';
 import { decorateAnalysisWithTrackRecord } from './approvalAccuracy.service';
 import { refreshLenderHitRates } from './lenderHitRate';
 import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembershipRanking } from './cuMembership';
 import { applyFundingNotes, selectedLenderWithPoi } from './fundingNotes';
 import { syncDealLocalityTax } from './localityTax';
 import {
@@ -284,7 +285,7 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
   }
   if (conflicts.length) result.readiness = Math.max(0, result.readiness - conflicts.length * 8);
   const decorated = await decorateAnalysisWithTrackRecord(orgId, result);
-  decorated.lenderMatches = applyUnverifiedLenderRanking(decorated.lenderMatches || []);
+  decorated.lenderMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking(decorated.lenderMatches || []));
   const tracked = applyFundingNotes(decorated, {
     ...working,
     documents: working.documents,
@@ -439,7 +440,7 @@ export async function recomputeNumbers(dealId: string) {
       staleDays: settings.lenderRuleStaleDays || 90,
     }),
   );
-  ranked.lenderMatches = applyUnverifiedLenderRanking(ranked.lenderMatches || []);
+  ranked.lenderMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking(ranked.lenderMatches || []));
   const result = applyFundingNotes(ranked, plain);
   const { lenderMatches, doesntQualify, ...analysis } = result;
   const rulesOn = lenderEligibilityEnabled();

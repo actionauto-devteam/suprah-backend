@@ -189,7 +189,7 @@ export async function selectSalesRepSweepCandidates(now = new Date()) {
     DealDeskDeal.find({
       organizationId: { $in: orgIds },
       stage: 'needs_info',
-      'dead.at': null,
+      'dead.at': null, 'duplicateOf.at': null,
     })
       .select('organizationId stage stageEnteredAt customer salesperson financeManager dealNumber')
       .limit(BATCH_LIMIT)

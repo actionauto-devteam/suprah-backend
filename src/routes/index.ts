@@ -130,6 +130,7 @@ import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 import repoUpdateRoute from "./repoUpdate.route";
 import employeeDocumentsRoute from "./employeeDocuments.routes";
 import employeeDocumentsPublicRoute from "./employeeDocumentsPublic.routes";
+import testDriveAgreementPublicRoute from "./testDriveAgreementPublic.routes";
 import teamShiftsRoute from "./teamShifts.routes";
 import timeOffRoute from "./timeOff.routes";
 
@@ -367,6 +368,11 @@ const defaultRoutes = [
   {
     path: "/public/employee-documents",
     route: employeeDocumentsPublicRoute,
+  },
+  // Public customer test-drive agreement links. Token in the URL is the credential.
+  {
+    path: "/public/test-drive-agreements",
+    route: testDriveAgreementPublicRoute,
   },
   {
     path: "/crm/booking",

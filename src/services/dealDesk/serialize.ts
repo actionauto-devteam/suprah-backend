@@ -17,6 +17,8 @@ import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
 import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembershipRanking, applyStoredCuMembership } from './cuMembership';
+import { publicFmClock } from './fmResponseClock';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
 
@@ -183,7 +185,8 @@ function exposedFourSquare(fourSquare: any) {
 }
 
 export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean }) {
-  const rankedMatches = applyUnverifiedLenderRanking<any>(d.lenderMatches || []);
+  const membershipLists = applyStoredCuMembership(d);
+  const rankedMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking<any>(membershipLists.lenderMatches || []));
   const best = rankedMatches.find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
@@ -209,6 +212,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : null,
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
+    fmClock: publicFmClock(d),
     ...(d.stage === 'follow_up'
       ? {
           followUpFromStatus: d.followUpFromStatus || null,
@@ -219,6 +223,26 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : {}),
     closedAs: d.closedAs || null,
     dead: d.dead?.at ? { at: d.dead.at, reason: d.dead.reason, fromStage: d.dead.fromStage, by: personDTO(d.dead.by) } : null,
+    duplicateOf: d.duplicateOf?.at
+      ? {
+          at: d.duplicateOf.at,
+          reason: d.duplicateOf.reason || null,
+          keepDealId: idOf(d.duplicateOf.keepDealId),
+          keepDealNumber: d.duplicateOf.keepDealNumber,
+          fromStage: d.duplicateOf.fromStage,
+          by: personDTO(d.duplicateOf.by),
+          mergedThread: !!d.duplicateOf.mergedThread,
+        }
+      : null,
+    closedDuplicates: Array.isArray(d.closedDuplicates)
+      ? d.closedDuplicates.map((row: any) => ({
+          dealId: idOf(row.dealId),
+          dealNumber: row.dealNumber,
+          at: row.at,
+          by: personDTO(row.by),
+          reason: row.reason || null,
+        }))
+      : [],
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
@@ -406,6 +430,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     tradeIn: exposedTradeIn(plain.tradeIn),
     fourSquare: exposedFourSquare(plain.fourSquare),
     creditApp: { ...creditApp, ssnMasked: maskSsn(creditApp.ssnLast4), hasFullSsn: !!_drop },
+    membership: plain.membership || undefined,
     documents: (plain.documents || []).map((doc: any) => ({
       id: String(doc._id),
       kind: doc.kind,
@@ -421,11 +446,14 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
           ...plain.analysis,
           extraction: undefined,
           hasExtraction: !!plain.analysis.extraction,
-          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyUnverifiedLenderRanking(plain.lenderMatches || [])),
+          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyCuMembershipRanking(applyUnverifiedLenderRanking(applyStoredCuMembership(plain).lenderMatches || []))),
         }
       : null,
-    lenderMatches: applyUnverifiedLenderRanking(plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
-    doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
+    lenderMatches: applyCuMembershipRanking(applyUnverifiedLenderRanking(applyStoredCuMembership(plain).lenderMatches || [])).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    doesntQualify: (() => {
+      const blocked = applyStoredCuMembership(plain).doesntQualify;
+      return Array.isArray(blocked) ? blocked.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined;
+    })(),
     selectedLender: plain.selectedLender
       ? {
           ...plain.selectedLender,
@@ -491,5 +519,6 @@ export function toMessageDTO(m: any) {
     authorName: m.authorName,
     body: m.body,
     createdAt: m.createdAt,
+    mergedFromDealNumber: m.mergedFromDealNumber || null,
   };
 }
