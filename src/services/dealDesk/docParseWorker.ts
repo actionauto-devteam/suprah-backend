@@ -6,6 +6,7 @@ import { extractPdfPages, extractPdfFormText, pdfTextLooksReliable, PDF_SAFE_LIM
 import { ocrSafeText, shutdownOcrWorker } from './ocrSafeText';
 import { parseCreditDocumentText } from './creditDocParse';
 import { allowlistDealFields, hasAllowlistedFields } from './fieldAllowlist';
+import { redactDobFromUnknownText, redactSsnsFromUnknownText, residualDobRisk, residualSsnRisk } from './ssnRedact';
 
 const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
@@ -58,11 +59,23 @@ async function handle(msg: { mime: string; kind: string; buffer: Buffer }) {
     return { ok: false, reason: 'unsupported file type' };
   }
 
+  if (msg.kind === 'drivers_license') {
+    raw = '';
+    return { ok: false, reason: 'driver licenses stay on this server' };
+  }
+
   const parsed = parseCreditDocumentText(raw, msg.kind);
   const data = allowlistDealFields(parsed.data);
+  const redactedText = redactDobFromUnknownText(redactSsnsFromUnknownText(raw)).slice(0, 12_000);
   raw = '';
-  if (!hasAllowlistedFields(data)) return { ok: false, reason: 'no allowlisted fields could be read' };
-  return { ok: true, data };
+  if (msg.kind === 'credit_app' || msg.kind === 'proof_income') {
+    if (!hasAllowlistedFields(data)) return { ok: false, reason: 'no allowlisted fields could be read' };
+    return { ok: true, data };
+  }
+  if (!redactedText || residualSsnRisk(redactedText) || residualDobRisk(redactedText)) {
+    return { ok: false, reason: 'document text could not be made safe for AI' };
+  }
+  return { ok: true, data, text: redactedText };
 }
 
 parentPort?.on('message', async (msg: any) => {

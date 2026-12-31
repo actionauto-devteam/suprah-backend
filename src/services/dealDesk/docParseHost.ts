@@ -56,11 +56,11 @@ export function parseCreditDocumentOffLoop(input: {
   mime: string;
   kind: string;
   buffer: Buffer;
-}): Promise<{ ok: true; data: Record<string, any> } | { ok: false; reason: string }> {
+}): Promise<{ ok: true; data: Record<string, any>; text?: string } | { ok: false; reason: string }> {
   const run = async () => {
     const current = getWorker();
     const id = ++seq;
-    return new Promise<{ ok: true; data: Record<string, any> } | { ok: false; reason: string }>((resolve) => {
+    return new Promise<{ ok: true; data: Record<string, any>; text?: string } | { ok: false; reason: string }>((resolve) => {
       const timer = setTimeout(() => {
         current.off('message', onMessage);
         void terminateWorker().then(() => resolve({ ok: false, reason: 'document parse timed out' }));
@@ -69,7 +69,7 @@ export function parseCreditDocumentOffLoop(input: {
         if (msg?.id !== id) return;
         clearTimeout(timer);
         current.off('message', onMessage);
-        if (msg.ok) resolve({ ok: true, data: msg.data || {} });
+        if (msg.ok) resolve({ ok: true, data: msg.data || {}, text: typeof msg.text === 'string' ? msg.text : undefined });
         else resolve({ ok: false, reason: msg.reason || 'document parse failed' });
       };
       current.on('message', onMessage);

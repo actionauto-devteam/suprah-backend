@@ -62,7 +62,7 @@ describe('Deal AI sensitive document handling', () => {
     expect([...SAFE_CREDIT_KINDS]).toEqual(['credit_app', 'proof_income']);
   });
 
-  it('reads a digital credit application locally and still sends the driver license image', async () => {
+  it('reads a digital credit application locally and never sends the driver license image', async () => {
     const pdf = await digitalCreditPdf();
     mockGetDealFileBuffer.mockImplementation(async (key: string) => (key === 'dl-key' ? Buffer.from('jpeg-bytes') : pdf));
     const result = await extractFromDocuments([
@@ -74,12 +74,14 @@ describe('Deal AI sensitive document handling', () => {
     expect(mockGetDealFileBuffer).toHaveBeenCalledWith('credit-key');
     const body = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
     const prompt = JSON.stringify(body);
-    expect(prompt).toContain('drivers license');
+    expect(prompt).not.toContain('drivers license');
+    expect(prompt).not.toContain('jpeg-bytes');
     expect(prompt).toContain('Acme Motors');
     expect(prompt).not.toContain('123-45-6789');
     expect(prompt).not.toContain('credit-123-45-6789.pdf');
     expect(result?.documentsRead).toBeGreaterThan(0);
     expect(JSON.stringify(result?.data)).not.toContain('123-45-6789');
+    expect(result?.skipNote).toMatch(/Driver's license/);
   });
 
   it('scrubs SSN-like text', () => {

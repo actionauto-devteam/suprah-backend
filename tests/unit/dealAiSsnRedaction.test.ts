@@ -371,7 +371,8 @@ describe('Deal AI extraction path', () => {
     expect(prompt).not.toContain(CO_SSN);
     expect(prompt).not.toContain(`credit-${APPLICANT_SSN}.pdf`);
     expect(prompt).not.toContain('application/pdf');
-    expect(prompt).toContain('drivers license');
+    expect(prompt).not.toContain('drivers license');
+    expect(prompt).not.toContain('jpeg-bytes');
     expect(prompt).not.toContain(APPLICANT_SSN);
     expect(result2?.documentsRead).toBeGreaterThan(0);
     expect(JSON.stringify(result2?.data)).not.toContain('123-45-6789');
@@ -391,7 +392,7 @@ describe('Deal AI extraction path', () => {
     ]);
     expect(global.fetch).not.toHaveBeenCalled();
     expect(result?.documentsRead).toBe(0);
-    expect(result?.skipNote).toMatch(/could not extract reliable allowlisted fields/i);
+    expect(result?.skipNote).toMatch(/could not prepare a safe extract/i);
   });
 
   it('does not auto-fill credit score or monthly debt from extraction', () => {

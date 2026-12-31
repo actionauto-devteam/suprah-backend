@@ -224,7 +224,18 @@ export function scrubSummaryText(text: string): string {
   return restore(out, held, 'S');
 }
 
+const LABELED_DOB = /\b(?:d\.?o\.?b\.?|date\s*of\s*birth|birth\s*date|birthday|born(?:\s+on)?)\b[^A-Za-z0-9]{0,16}(?:\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4}|\d{4}[\/.\-]\d{1,2}[\/.\-]\d{1,2}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{2,4})/gi;
+
+/** Remove labeled dates of birth from free text. Unlabeled dates stay, so sale dates survive. */
+export function redactDobFromUnknownText(text: string): string {
+  return String(text || '').replace(LABELED_DOB, SSN_REDACTED);
+}
+
+export function residualDobRisk(text: string): boolean {
+  return new RegExp(LABELED_DOB.source, 'i').test(String(text || ''));
+}
+
 /** Back-compat name used by Deal AI prompt scrubbing. Unknown text stays fail-closed. */
 export function scrubSsnLikeText(text: string): string {
-  return redactSsnsFromUnknownText(text);
+  return redactDobFromUnknownText(redactSsnsFromUnknownText(text));
 }

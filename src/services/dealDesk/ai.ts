@@ -14,7 +14,7 @@
  */
 import { getDealFileBuffer } from './storage';
 import { mergeLocalOverAi } from './creditDocParse';
-import { prepareSafeCreditDocument, safeCreditSkipNote, SAFE_CREDIT_KINDS, type SafeCreditSkip } from './safeCreditDocs';
+import { prepareSafeCreditDocument, safeCreditSkipNote, LOCAL_ONLY_KINDS, type SafeCreditSkip } from './safeCreditDocs';
 import { scrubStructuredSsn, scrubSsnLikeText, scrubSummaryText } from './ssnRedact';
 
 export { scrubSsnLikeText } from './ssnRedact';
@@ -34,7 +34,7 @@ export function aiProvider(): Provider {
 const ANTHROPIC_MODEL = () => process.env.DEAL_AI_MODEL || 'claude-sonnet-5-5';
 const OPENAI_MODEL = () => process.env.DEAL_AI_MODEL || 'gpt-4.1-mini';
 const TIMEOUT_MS = 60_000;
-const SAFE_KIND_SET = new Set<string>(SAFE_CREDIT_KINDS);
+const SAFE_KIND_SET = new Set<string>(LOCAL_ONLY_KINDS);
 
 async function callAnthropic(system: string, content: any[], maxTokens = 1500): Promise<string> {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -130,8 +130,6 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
   const blocks: any[] = [];
   let localData: Record<string, any> = {};
   let total = 0;
-  let safeIndex = 0;
-  let otherIndex = 0;
 
   for (const d of docs) {
     try {
@@ -154,26 +152,14 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
         continue;
       }
 
-      otherIndex += 1;
-      const b64 = buf.toString('base64');
-      const safeName = scrubSsnLikeText(d.name);
-      blocks.push({ type: 'text', text: `Document type: ${kindLabel(d.kind, otherIndex)} (${safeName})` });
-      if (provider === 'anthropic') {
-        blocks.push(
-          d.mime === 'application/pdf'
-            ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: b64 } }
-            : { type: 'image', source: { type: 'base64', media_type: d.mime, data: b64 } },
-        );
-      } else {
-        blocks.push({ type: 'image_url', image_url: { url: `data:${d.mime};base64,${b64}` } });
-      }
+      skippedDocuments.push({ kind: d.kind, reason: 'raw files stay on this server' });
     } catch (err) {
       if (SAFE_KIND_SET.has(d.kind)) skippedDocuments.push({ kind: d.kind, reason: 'could not load document' });
       console.error('[deal-desk] could not load document for AI', d.kind);
     }
   }
 
-  const documentsRead = blocks.filter((b) => b.type !== 'text' || /^Document type: (credit app|proof income)/.test(String(b.text || ''))).length;
+  const documentsRead = blocks.filter((b) => /^Document type: /.test(String(b.text || ''))).length;
   const skipNote = safeCreditSkipNote(skippedDocuments);
   if (!documentsRead && !Object.keys(localData).length) {
     return skippedDocuments.length
