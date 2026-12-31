@@ -83,7 +83,7 @@ describe('Phase 111: lead notices open the lead', () => {
   it('a low rating alert that opens the customer keeps its own tray slot', async () => {
     await notify('crm_task_assigned', { leadId, route: '/crm/customers/abc' });
     expect(lastPush().data.url).toBe('/crm/customers/abc');
-    expect(lastPush().tag).toBe('crm');
+    expect(lastPush().tag).toMatch(/^notice-[0-9a-f]{16}$/);
   });
 
   it('leaves the review list notice on the review list', async () => {
@@ -91,7 +91,7 @@ describe('Phase 111: lead notices open the lead', () => {
     const row: any = await Notification.findById(saved._id).lean();
     expect(row.metadata.route).toBe('/crm/leads?review=1');
     expect(lastPush().data.url).toBe('/crm/leads?review=1');
-    expect(lastPush().tag).toBe('crm');
+    expect(lastPush().tag).toMatch(/^notice-[0-9a-f]{16}$/);
   });
 
   it('a calendar appointment notice still opens the calendar', async () => {
@@ -99,7 +99,7 @@ describe('Phase 111: lead notices open the lead', () => {
     const row: any = await Notification.findById(saved._id).lean();
     expect(row.metadata.route).toBeUndefined();
     expect(lastPush().data.url).toBe('/crm/appointments');
-    expect(lastPush().tag).toBe('appointments');
+    expect(lastPush().tag).toMatch(/^notice-[0-9a-f]{16}$/);
     expect(lastPush().data.leadId).toBeUndefined();
   });
 
@@ -142,7 +142,7 @@ describe('Phase 111: lead notices open the lead', () => {
   it('a lead notice without a lead id falls back to the Lead Inbox', async () => {
     await notify('lead_assigned', {});
     expect(lastPush().data.url).toBe('/crm/leads');
-    expect(lastPush().tag).toBe('crm');
+    expect(lastPush().tag).toMatch(/^notice-[0-9a-f]{16}$/);
   });
 
   it('reading a lead notice clears its phone tray item', async () => {
@@ -159,8 +159,9 @@ describe('Phase 111: lead notices open the lead', () => {
     mockDismiss.mockClear();
     const appointment: any = await notify('appointment_created', { appointmentId: String(new mongoose.Types.ObjectId()) });
     await notificationService.markAsRead(String(appointment._id), orgId, repId);
-    expect(mockDismiss).toHaveBeenCalledTimes(1);
+    expect(mockDismiss).toHaveBeenCalledTimes(2);
     expect(mockDismiss).toHaveBeenCalledWith(repId, 'appointments');
+    expect(mockDismiss).toHaveBeenCalledWith(repId, lastPush().tag);
   });
 
   it('the finance application broadcast without a lead keeps its old destination', async () => {

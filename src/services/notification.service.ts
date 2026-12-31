@@ -232,6 +232,15 @@ function leadPushTag(metadata?: any): string {
   return opensLead(metadata?.route, leadId) ? `lead-${leadId}` : '';
 }
 
+// A personal notice with no tag of its own (no push tag, lead or repeat key) used to share its group's
+// tag, so on computers and phones each new one replaced the last one in that group. It now gets a tag
+// from its own words: different notices each show, while a copy of the same notice sent to someone's
+// linked account still counts as a repeat (2026-12-30).
+function ownPushTag(type: string, title: unknown, message: unknown): string {
+  const words = JSON.stringify([type, String(title ?? ''), String(message ?? '')]);
+  return `notice-${createHash('sha256').update(words).digest('hex').slice(0, 16)}`;
+}
+
 const createNotification = async (params: CreateNotificationParams) => {
   const {
     userId, organizationId, type, title, message, dedupeKey,
@@ -457,7 +466,7 @@ const createNotification = async (params: CreateNotificationParams) => {
     const pushPayload: any = {
       title: notification.title,
       body: notification.message,
-      tag: metadata?.pushTag || leadPushTag(metadata) || dedupeKey || category,
+      tag: metadata?.pushTag || leadPushTag(metadata) || dedupeKey || ownPushTag(type, notification.title, notification.message),
       topic: metadata?.pushTopic || dedupeKey,
       source: metadata?.pushPresentation === 'conversation' ? undefined : (metadata?.pushSource || CATEGORY_PUSH_LABELS[category]),
       data: {
@@ -648,8 +657,11 @@ const markAsRead = async (notificationId: string, _orgId: string, userId: string
   UnifiedPushService.dismiss(userId, category).catch(err =>
     logger.error(err, '[NotificationService] Sync dismiss failed')
   );
+  // The group tag above still closes copies shown before notices had their own tag, and role-wide ones (2026-12-30).
   const leadTag = leadPushTag(notification.metadata);
-  const shownTag = leadTag ? (notification.metadata?.pushTag || leadTag) : '';
+  const ownTag = notification.metadata?.pushTag || notification.dedupeKey || notification.isBroadcast
+    ? '' : ownPushTag(notification.type, notification.title, notification.message);
+  const shownTag = leadTag ? (notification.metadata?.pushTag || leadTag) : ownTag;
   if (shownTag && shownTag !== category) {
     UnifiedPushService.dismiss(userId, shownTag).catch(err =>
       logger.error(err, '[NotificationService] Sync dismiss failed')
