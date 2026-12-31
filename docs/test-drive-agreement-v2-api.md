@@ -23,7 +23,8 @@ Adds:
 locations: [{
   id, code, name,
   streetAddress, city, state, zip, fullAddress,
-  addressSource: "inventory" | "organization" | "none"
+  streetAddress, city, state, zip, phone, fullAddress,
+  addressSource: "location" | "inventory" | "organization" | "none"
 }]
 defaultLocation: { id, code, name, fullAddress, source } | null
 salesAgent: { name, locationStatus: "resolved" | "missing" | "ambiguous" | "unassigned" }
@@ -43,7 +44,7 @@ Existing body still works: optional `vehicleId`, `vehicle`, `clientRequestId`.
 
 New optional fields:
 
-- `locationId` — CrmLocation id. Defaults to the agent's / lead's store.
+- `locationId` — CrmLocation id. Defaults to the agent's assigned store, then the existing fallbacks.
 - `vehicleIds` — inventory ids, in order. Replaces the single vehicle when present.
 - `vehicles` — array of `{ vehicleId }` or `{ year, make, model, trim, vin, stock }`.
 
@@ -175,8 +176,48 @@ These texts use the existing staff SMS path (`sendManualLeadSms`), so they appea
 - Listing URL: `Vehicle.vdpUrl` from the DealersCloud feed (`vdp_vin_url`). Used only when it is already an http(s) URL.
 - Main photo: first entry of `Vehicle.images` (feed picture URLs). MMS needs a public https image. The backend fetches it and sends it through the existing staff MMS path. If the file is missing, not an image, or MMS fails, SMS fallback.
 - Multiple vehicles: **one MMS per vehicle**, not several photos on one MMS. Telnyx MMS is limited to 10 items and 1 MB total; inventory photos are often larger than that, and one photo per text keeps each car paired with its listing.
-- Stores: `CrmLocation` has name, code, aliases, and stock prefixes. It has **no street address**. The street address is taken from inventory `dealerAddress` / `dealerCity` / `dealerState` / `dealerZip` for cars that map to that store, when those rows agree. Organization `physicalMailingAddress` is a single dealership mailing address, used only when inventory has no store address.
-- Sales agent: `Lead.assignedTo` is a `User` id. `CrmUser` has no store field. `User.personalInfo.location` is free text. Default store order: lead `location`, assigned user's profile location, vehicle stock prefix / dealer city, then the only active store if the org has one.
+- Stores: `CrmLocation` now stores `streetAddress`, `city`, `state`, `zip`, and optional `phone`. That stored address is the primary source (`addressSource: "location"`). Inventory `dealerAddress` / city / state / zip is used only when the location has no street and city yet. Organization `physicalMailingAddress` is used only when both of those are missing.
+- Sales agent: `Lead.assignedTo` is a `User` id. Staff records now have `assignedLocationId`, a `CrmLocation` reference, on both `CrmUser` and the linked `User`. Default store order: the agent's assigned store, then lead `location`, assigned user's profile location, vehicle stock prefix / dealer city, then the only active store if the org has one. Staff can still override the store on the agreement before send.
+
+## Store address and staff assignment
+
+These sit on the existing CRM location and user routes.
+
+### Location address
+
+`GET /api/crm/locations` and `GET /api/crm/locations/:id` now include `streetAddress`, `city`, `state`, `zip`, `phone`, and `hasAddress`. Managers and admins can already read those routes.
+
+Any CRM staff can read one store address:
+
+- `GET /api/crm/locations/:id/address` → `{ address: { id, code, name, streetAddress, city, state, zip, phone, hasAddress, revision } }`
+
+Admins update it with the existing location revision check:
+
+- `PATCH /api/crm/locations/:id/address`
+- Body: `{ expectedRevision, address: { streetAddress, city, state, zip, phone } }` or the same fields at the top level
+- `streetAddress` and `city` are what count as a stored address. `state` must be two letters when present. `zip` must be a US ZIP when present. `phone` is optional and must be a 10-digit US number when present.
+
+The existing `PATCH /api/crm/locations/:id` also accepts those address fields inside `location`.
+
+### Assigned staff store
+
+- `PATCH /api/crm/users/:id` now accepts `assignedLocationId` (admin). `null` clears it.
+- `PATCH /api/crm/users/:id/assigned-location` body `{ locationId }` or `{ assignedLocationId }`. Admin only. `null` clears it.
+- `GET /api/crm/users` now includes `assignedLocationId`.
+- Setting the store writes both the `CrmUser` and the linked `User` with the same email, because lead assignment uses the `User` id.
+
+### Counts only
+
+- `GET /api/crm/locations/assignment-counts` — admin, read-only.
+
+```
+{
+  agents: { total, withAssignedStore, withoutAssignedStore },
+  locations: { active, withAddress, withoutAddress }
+}
+```
+
+Counts active, non-system, non-bot, non-offboarded CRM users. A location counts as having an address when it has both street and city. No names, emails, or street values are returned.
 
 ## Tokens
 

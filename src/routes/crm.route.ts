@@ -43,6 +43,7 @@ router.get('/users/assistants',           crmController.getAssistantSenders);
 router.get('/users',                      crmController.getUsers);
 router.post('/users',                     crmController.createUser);
 router.patch('/users/:id',                crmController.updateUser);
+router.patch('/users/:id/assigned-location', crmController.updateUserAssignedLocation);
 router.patch('/users/:id/status',         crmController.toggleUserStatus);
 router.patch('/users/:id/reset-password', crmController.resetPassword);
 router.post('/users/:id/offboard',        crmController.offboardUser);

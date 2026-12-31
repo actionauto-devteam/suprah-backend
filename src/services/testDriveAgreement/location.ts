@@ -88,7 +88,7 @@ async function organizationMailingAddress(organizationId: string): Promise<strin
 
 export async function listSelectableStoreLocations(organizationId: string): Promise<SelectableStoreLocation[]> {
   const rows: any[] = await CrmLocation.find({ organizationId, status: 'active' })
-    .select('code name aliasKeys stockPrefixes')
+    .select('code name aliasKeys stockPrefixes streetAddress city state zip phone')
     .sort({ name: 1, _id: 1 })
     .lean();
   const stores = await activeLeadStores(organizationId);
@@ -100,18 +100,23 @@ export async function listSelectableStoreLocations(organizationId: string): Prom
       keys: Array.from(new Set([normalizeLocationKey(row.name), ...((row.aliasKeys || []) as string[])].filter(Boolean))),
       stockPrefixes: ((row.stockPrefixes || []) as string[]).map((prefix) => String(prefix).trim().toUpperCase()).filter(Boolean),
     };
-    const inventory = await inventoryAddressForStore(organizationId, store);
+    const storedStreet = clean(row.streetAddress, 120);
+    const storedCity = clean(row.city, 60);
+    const storedState = clean(row.state, 20);
+    const storedZip = clean(row.zip, 12);
+    const storedFull = formatStoreAddress({ streetAddress: storedStreet, city: storedCity, state: storedState, zip: storedZip });
+    const inventory = storedStreet && storedCity ? null : await inventoryAddressForStore(organizationId, store);
     const snapshot: SelectableStoreLocation = {
       id: String(row._id),
       locationId: row._id,
       code: String(row.code || ''),
       name: String(row.name || ''),
-      streetAddress: inventory?.streetAddress || '',
-      city: inventory?.city || '',
-      state: inventory?.state || '',
-      zip: inventory?.zip || '',
-      fullAddress: inventory?.fullAddress || mailing || '',
-      addressSource: inventory ? 'inventory' : mailing ? 'organization' : 'none',
+      streetAddress: storedStreet && storedCity ? storedStreet : inventory?.streetAddress || '',
+      city: storedStreet && storedCity ? storedCity : inventory?.city || '',
+      state: storedStreet && storedCity ? storedState : inventory?.state || '',
+      zip: storedStreet && storedCity ? storedZip : inventory?.zip || '',
+      fullAddress: storedStreet && storedCity ? storedFull : inventory?.fullAddress || mailing || '',
+      addressSource: storedStreet && storedCity ? 'location' : inventory ? 'inventory' : mailing ? 'organization' : 'none',
     };
     locations.push(snapshot);
   }
@@ -130,17 +135,34 @@ export async function snapshotForLocationId(organizationId: string, locationId: 
 
 async function userForAgent(organizationId: string, userId: unknown, email?: string) {
   if (userId && mongoose.isValidObjectId(String(userId))) {
-    const byId: any = await User.findOne({ _id: userId, organizationId }).select('name email personalInfo.location').lean();
-    if (byId) return byId;
+    const byId: any = await User.findOne({ _id: userId, organizationId }).select('name email personalInfo.location assignedLocationId').lean();
+    if (byId) {
+      const crmByEmail: any = byId.email
+        ? await CrmUser.findOne({ email: String(byId.email).toLowerCase(), organizationId }).select('fullName email assignedLocationId').lean()
+        : null;
+      return {
+        ...byId,
+        assignedLocationId: byId.assignedLocationId || crmByEmail?.assignedLocationId || null,
+        name: byId.name || crmByEmail?.fullName,
+      };
+    }
   }
   const crm: any = userId && mongoose.isValidObjectId(String(userId))
-    ? await CrmUser.findOne({ _id: userId, organizationId }).select('fullName email').lean()
+    ? await CrmUser.findOne({ _id: userId, organizationId }).select('fullName email assignedLocationId').lean()
     : null;
   const lookupEmail = String(email || crm?.email || '').trim().toLowerCase();
-  if (!lookupEmail) return crm ? { name: crm.fullName, email: crm.email, personalInfo: {} } : null;
-  const byEmail: any = await User.findOne({ email: lookupEmail, organizationId }).select('name email personalInfo.location').lean();
-  if (byEmail) return byEmail;
-  return crm ? { name: crm.fullName, email: crm.email, personalInfo: {} } : null;
+  if (!lookupEmail) return crm ? { name: crm.fullName, email: crm.email, assignedLocationId: crm.assignedLocationId || null, personalInfo: {} } : null;
+  const byEmail: any = await User.findOne({ email: lookupEmail, organizationId }).select('name email personalInfo.location assignedLocationId').lean();
+  const crmByEmail: any = await CrmUser.findOne({ email: lookupEmail, organizationId }).select('fullName email assignedLocationId').lean();
+  if (byEmail || crmByEmail || crm) {
+    return {
+      name: byEmail?.name || crmByEmail?.fullName || crm?.fullName,
+      email: lookupEmail,
+      personalInfo: byEmail?.personalInfo || {},
+      assignedLocationId: byEmail?.assignedLocationId || crmByEmail?.assignedLocationId || crm?.assignedLocationId || null,
+    };
+  }
+  return null;
 }
 
 function matchStoreName(stores: Array<{ name: string; keys: string[] }>, label: unknown): { name: string | null; ambiguous: boolean } {
@@ -195,10 +217,20 @@ export async function resolveDefaultStore(params: {
     return location ? { ...location, source } : null;
   };
 
-  let chosen =
-    tryLabel(lead?.location, 'lead') ||
-    tryLabel(agentUser?.personalInfo?.location, 'agent') ||
-    null;
+  const assignedLocationId = String(agentUser?.assignedLocationId || '').trim();
+  let chosen = assignedLocationId
+    ? (() => {
+        const location = locations.find((item) => item.id === assignedLocationId) || null;
+        return location ? { ...location, source: 'assigned_store' } : null;
+      })()
+    : null;
+
+  if (!chosen) {
+    chosen =
+      tryLabel(lead?.location, 'lead') ||
+      tryLabel(agentUser?.personalInfo?.location, 'agent') ||
+      null;
+  }
 
   if (!chosen && params.vehicles?.length) {
     for (const vehicle of params.vehicles) {

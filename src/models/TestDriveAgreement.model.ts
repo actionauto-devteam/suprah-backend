@@ -2,7 +2,7 @@ import mongoose, { Document, Schema } from 'mongoose';
 
 export type TestDriveAgreementStatus = 'pending_send' | 'sent' | 'signed';
 export type TestDriveAddendumStatus = 'pending_send' | 'sent' | 'signed';
-export type TestDriveLocationAddressSource = 'inventory' | 'organization' | 'none';
+export type TestDriveLocationAddressSource = 'location' | 'inventory' | 'organization' | 'none';
 
 export interface TestDriveVehicleSnapshot {
   vehicleId?: mongoose.Types.ObjectId | null;
@@ -155,7 +155,7 @@ const LocationSnapshotSchema = new Schema<TestDriveLocationSnapshot>(
     state: { type: String, default: '', trim: true },
     zip: { type: String, default: '', trim: true },
     fullAddress: { type: String, default: '', trim: true },
-    addressSource: { type: String, enum: ['inventory', 'organization', 'none'], default: 'none' },
+    addressSource: { type: String, enum: ['location', 'inventory', 'organization', 'none'], default: 'none' },
   },
   { _id: false },
 );

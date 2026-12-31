@@ -53,6 +53,7 @@ export interface IUser extends Document {
   isApproved: boolean;
   organizationId?: mongoose.Types.ObjectId;
   organizationRole?: string;
+  assignedLocationId?: mongoose.Types.ObjectId | null;
   defaultLeaderboardLane?: 'auto' | 'sales' | 'online' | 'finance';
   // Transportation/Driver Review capability scoped per organization.
   // This deliberately does NOT change role or organizationRole, so the user's
@@ -184,6 +185,11 @@ const UserSchema = new Schema(
     },
     organizationRole: {
       type: String,
+    },
+    assignedLocationId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CrmLocation',
+      default: null,
     },
     defaultLeaderboardLane: {
       type: String,

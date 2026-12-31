@@ -71,6 +71,19 @@ describe('location input validation', () => {
     expect(parseLocationInput({ code: 'orem', name: 'Orem', aliases }, 'create').issues.map((issue) => issue.code)).toContain('too_many');
   });
 
+  it('accepts a structured store address and optional phone', () => {
+    const { value, issues } = parseLocationInput({
+      name: 'Orem',
+      streetAddress: ' 100 State St ',
+      city: 'Orem',
+      state: 'ut',
+      zip: '84057',
+      phone: '(801) 555-0100',
+    }, 'update');
+    expect(issues).toEqual([]);
+    expect(value).toMatchObject({ streetAddress: '100 State St', city: 'Orem', state: 'UT', zip: '84057', phone: '(801) 555-0100' });
+  });
+
   it('cleans "Stock number starts with" to unique upper-case letters and numbers', () => {
     const { value, issues } = parseLocationInput({ name: 'Lehi', stockPrefixes: [' l ', 'L', 'lx2', ''] }, 'update');
     expect(issues).toEqual([]);

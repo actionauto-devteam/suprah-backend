@@ -65,6 +65,7 @@ export interface ICrmUser extends Document {
   leadReviewAccess?: boolean;
   isAssistant?: boolean;
   payrollLocation?: 'Utah' | 'Philippines';
+  assignedLocationId?: mongoose.Types.ObjectId | null;
   googleCalendar?: {
     calendarConnected: boolean;
     gmailAddress?: string;
@@ -319,6 +320,11 @@ const CrmUserSchema = new Schema<ICrmUser>(
     payrollLocation: {
       type: String,
       enum: ['Utah', 'Philippines'],
+      default: null,
+    },
+    assignedLocationId: {
+      type: Schema.Types.ObjectId,
+      ref: 'CrmLocation',
       default: null,
     },
     googleCalendar: {

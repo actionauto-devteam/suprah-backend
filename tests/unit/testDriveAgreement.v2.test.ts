@@ -122,6 +122,11 @@ describe('test drive agreement v2', () => {
       aliases: ['Orem'],
       aliasKeys: ['orem'],
       stockPrefixes: ['W'],
+      streetAddress: '500 University Pkwy',
+      city: 'Orem',
+      state: 'UT',
+      zip: '84058',
+      phone: '8015550100',
       createdBy: actor,
       updatedBy: actor,
     });
@@ -132,6 +137,10 @@ describe('test drive agreement v2', () => {
       aliases: ['Lehi'],
       aliasKeys: ['lehi'],
       stockPrefixes: ['L'],
+      streetAddress: '200 Center St',
+      city: 'Lehi',
+      state: 'UT',
+      zip: '84043',
       createdBy: actor,
       updatedBy: actor,
     });
@@ -141,7 +150,8 @@ describe('test drive agreement v2', () => {
       email: `alex-${agentId}@example.com`,
       organizationId: orgId,
       role: 'employee',
-      personalInfo: { location: 'Orem' },
+      personalInfo: { location: 'Lehi' },
+      assignedLocationId: orem._id,
     });
     accord = await Vehicle.create({
       organizationId: String(orgId),
@@ -222,9 +232,10 @@ describe('test drive agreement v2', () => {
     expect(locations.status).toBe(200);
     expect(locations.body.data.locations).toHaveLength(2);
     const oremRow = locations.body.data.locations.find((row: any) => row.name === 'Orem');
-    expect(oremRow.fullAddress).toContain('100 State St');
-    expect(oremRow.addressSource).toBe('inventory');
+    expect(oremRow.fullAddress).toContain('500 University Pkwy');
+    expect(oremRow.addressSource).toBe('location');
     expect(locations.body.data.defaultLocation.name).toBe('Orem');
+    expect(locations.body.data.defaultLocation.source).toBe('assigned_store');
     expect(locations.body.data.salesAgent.name).toBe('Alex Agent');
     expect(locations.body.data.salesAgent.locationStatus).toBe('resolved');
   });
@@ -290,7 +301,7 @@ describe('test drive agreement v2', () => {
     const bodies = mockSendSms.mock.calls.map((call) => call[0].body as string);
     expect(bodies.some((body) => body.includes('/test-drive-agreement-copy/'))).toBe(true);
     expect(bodies.some((body) => body.includes('Alex Agent'))).toBe(true);
-    expect(bodies.some((body) => body.includes('100 State St'))).toBe(true);
+    expect(bodies.some((body) => body.includes('500 University Pkwy'))).toBe(true);
     expect(bodies.some((body) => body.includes('https://www.example-dealer.test/inventory/accord'))).toBe(true);
     expect(mockSendSms.mock.calls.some((call) => Array.isArray(call[0].files) && call[0].files.length === 1)).toBe(true);
 
