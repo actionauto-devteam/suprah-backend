@@ -265,7 +265,7 @@ Use only the facts given. Do not invent numbers. Refer to the customer by first 
 
 export function templateSummary(input: SummaryInput): string {
   const a = input.analysis;
-  const best = input.lenders.filter((l) => l.fit !== 'fail').slice(0, 2);
+  const best = input.lenders.filter((l) => l.fit !== 'fail' && !(l as { ratesUnverified?: boolean }).ratesUnverified).slice(0, 2);
   const money = (v?: number) => (v != null ? `$${Math.round(v).toLocaleString()}` : '—');
   const pct = (v?: number) => (v != null ? `${v}%` : 'unknown');
   if (input.purchaseContract) {

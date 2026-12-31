@@ -7,6 +7,7 @@ import { isSmsDestinationError } from '../utils/smsDestination';
 import { isDoNotContactError } from '../services/contactRestriction.service';
 import { isWithinSendingHours } from '../utils/sendingWindow';
 import { recentVisitSince } from '../utils/oldVisit';
+import { reviewRequestHoldEnabled, reviewRequestHoldMaxAgeHours, reviewRequestHoldReason } from '../services/reviewRequestHold.service';
 
 const CRON_SCHEDULE = process.env.REVIEW_REQUEST_CRON || '*/15 * * * *';
 const DELAY_MINUTES = parseInt(process.env.REVIEW_REQUEST_DELAY_MINUTES || '60', 10);
@@ -78,7 +79,18 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
       ],
       'customerBooking.phone': { $exists: true, $ne: '' },
       customerMessagesOff: { $ne: true },
-      updatedAt: ageWindow,
+      $or: reviewRequestHoldEnabled()
+        ? [
+            { updatedAt: ageWindow },
+            {
+              reviewRequestHeldAt: { $ne: null },
+              updatedAt: {
+                $gte: new Date(now.getTime() - reviewRequestHoldMaxAgeHours() * 60 * 60 * 1000),
+                $lte: new Date(now.getTime() - DELAY_MINUTES * 60 * 1000),
+              },
+            },
+          ]
+        : [{ updatedAt: ageWindow }],
       startTime: { $gte: recentVisitSince(now) },
     })
       .select('title organizationId customerBooking leadId vehicleId reviewRequestAttemptCount')
@@ -89,6 +101,17 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
 
     for (const appointment of candidates as any[]) {
       try {
+        const holdReason = await reviewRequestHoldReason(appointment);
+        if (holdReason) {
+          await Appointment.updateOne(
+            { _id: appointment._id },
+            { $set: { reviewRequestHeldAt: now, reviewRequestFailureReason: `Held: ${holdReason}` } },
+            { timestamps: false },
+          );
+          stats.skipped++;
+          continue;
+        }
+
         const earlyPauseCheck = await checkConversationPauseForLead({
           organizationId: appointment.organizationId,
           phone: appointment.customerBooking?.phone,
@@ -259,7 +282,18 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
       ],
       'customerBooking.email': { $exists: true, $ne: '' },
       customerMessagesOff: { $ne: true },
-      updatedAt: ageWindow,
+      $or: reviewRequestHoldEnabled()
+        ? [
+            { updatedAt: ageWindow },
+            {
+              reviewRequestEmailHeldAt: { $ne: null },
+              updatedAt: {
+                $gte: new Date(now.getTime() - reviewRequestHoldMaxAgeHours() * 60 * 60 * 1000),
+                $lte: new Date(now.getTime() - DELAY_MINUTES * 60 * 1000),
+              },
+            },
+          ]
+        : [{ updatedAt: ageWindow }],
       startTime: { $gte: recentVisitSince(now) },
     })
       .select('title organizationId customerBooking leadId vehicleId reviewRequestEmailAttemptCount')
@@ -270,6 +304,17 @@ export async function runReviewRequestSweep(): Promise<ReviewRequestStats> {
 
     for (const appointment of emailCandidates as any[]) {
       try {
+        const holdReason = await reviewRequestHoldReason(appointment);
+        if (holdReason) {
+          await Appointment.updateOne(
+            { _id: appointment._id },
+            { $set: { reviewRequestEmailHeldAt: now, reviewRequestEmailFailureReason: `Held: ${holdReason}` } },
+            { timestamps: false },
+          );
+          stats.skipped++;
+          continue;
+        }
+
         const earlyPauseCheck = await checkConversationPauseForLead({
           organizationId: appointment.organizationId,
           phone: appointment.customerBooking?.phone,

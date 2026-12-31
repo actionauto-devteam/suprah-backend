@@ -59,6 +59,7 @@ import { initCustomerRequestAvailabilityScheduler } from "./schedulers/customerR
 import { initCalendarShipmentSyncScheduler } from "./schedulers/calendarShipmentSync.scheduler";
 import { initDealersCloudClosedDealsSyncScheduler } from "./schedulers/dealersCloudClosedDealsSync.scheduler";
 import { initDealersCloudApptSyncScheduler } from "./schedulers/dealersCloudApptSync.scheduler";
+import { initFmResponseClockScheduler } from "./schedulers/fmResponseClock.scheduler";
 // Driver GPS silence is monitored by startDriverLocationMonitor in driverTracking.routes.
 import { startProjectDeadlineReminders } from "./services/projectDeadlineReminder.service";
 import { startCalendarReminderSweep } from "./services/calendarReminderSweep.service";
@@ -68,6 +69,7 @@ import healthRoute from "./routes/health.route";
 import crmExtensionRoute from "./routes/crmExtension.routes";
 import supraSpaceRoute from "./routes/supraspace.route";
 import { initSupraSpaceSocket } from "./socket/supraspace.socket";
+import { attachAiStoreCallRelay } from "./services/aiStoreCallRelay.service";
 
 import { globalLimiter } from "./middleware/rate-limit.middleware";
 import { httpLogger } from "./utils/logger";
@@ -213,6 +215,7 @@ const io = new Server(httpServer, {
 setupSocket(io);
 setSocketIO(io);
 initSupraSpaceSocket(httpServer); // Initialize the specialized SupraSpace socket server
+attachAiStoreCallRelay(httpServer);
 
 logger.info("✓ CORS configured with origins: %s", config.corsOrigin);
 logger.info("✓ Environment: %s", config.env);
@@ -309,6 +312,7 @@ if (require.main === module) {
       initCalendarShipmentSyncScheduler();
       initDealersCloudClosedDealsSyncScheduler();
       initDealersCloudApptSyncScheduler();
+      initFmResponseClockScheduler();
       // SuprahPay payout day notice for super admins (2026-12-01).
       initPayoutDayScheduler();
       // Do not also start the legacy org-wide driver alert scheduler.

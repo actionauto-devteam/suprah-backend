@@ -184,7 +184,8 @@ async function buildDraft(input: {
       logger.warn({ organizationId, leadId: String(lead._id), channel, reason: generation.error }, '[AiAgentDraft] No draft was generated');
       throw draftError(502, STAFF_DRAFT_MESSAGES.failed, STAFF_DRAFT_CODES.failed);
     }
-    const text = generation.text;
+    const { guardAuctionReportOffer } = await import('../utils/aiCustomerOutboundGuard');
+    const text = guardAuctionReportOffer(generation.text).text;
     const note = generation.handoffReason ? `${agentName} suggests a team member follows up: ${generation.handoffReason}` : null;
     const deterministic = channel === 'email' ? validateOutboundEmailMessage(text, prices, amountAllowance) : validateOutboundMessage(text, amountAllowance);
     if (!deterministic.ok) {

@@ -27,8 +27,22 @@ export interface IDealDeskSettings extends Document {
   assignmentMode: 'manual' | 'auto';
   /** Show the live payment / likely-lenders panel while a deal is being entered. */
   showLiveEstimate: boolean;
+  /** Show the separate desk owner (deal.reviewer). Off by default: the UI shows the Finance Manager instead. */
+  showDeskOwner?: boolean;
   /** Home state for out-of-state lender rules. Defaults to Utah. */
   dealershipState?: string;
+  /** FM response clock hours. Defaults to Mon–Sat 10:00–19:30 America/Denver. */
+  fmClockHours?: { timezone?: string; days?: number[]; start?: string; end?: string };
+  /** First moment the FM clock applies. Deals assigned before this are existing deals. */
+  fmClockGoLiveAt?: Date | null;
+  /** Business minutes existing deals get from go-live before normal enforcement. Default 30. */
+  fmClockExistingGraceMinutes?: number;
+  /** User ids the FM clock ignores. Defaults to Jason Berry when unset. */
+  fmClockIgnoredUserIds?: Types.ObjectId[];
+  /** When false, the FM clock never reassigns or escalates. Default true. */
+  fmClockAutoReassign?: boolean;
+  /** Last successful FM clock sweep. Used to ignore downtime. */
+  fmClockLastSweepAt?: Date | null;
   /** CRM roles that may approve lender rules. Defaults to admin when unset. */
   lenderRuleApproverRoles?: string[];
   /** Extra people who may approve lender rules, besides the roles above. */
@@ -63,7 +77,25 @@ const DealDeskSettingsSchema = new Schema<IDealDeskSettings>(
     requireDocsToSubmit: { type: Boolean, default: true },
     assignmentMode: { type: String, enum: ['manual', 'auto'], default: 'manual' },
     showLiveEstimate: { type: Boolean, default: true },
+    showDeskOwner: { type: Boolean, default: false },
     dealershipState: { type: String, default: 'UT', uppercase: true, trim: true },
+    fmClockHours: {
+      type: new Schema(
+        {
+          timezone: { type: String, default: 'America/Denver' },
+          days: { type: [Number], default: [1, 2, 3, 4, 5, 6] },
+          start: { type: String, default: '10:00' },
+          end: { type: String, default: '19:30' },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    fmClockGoLiveAt: { type: Date, default: null },
+    fmClockExistingGraceMinutes: { type: Number, default: 15, min: 1, max: 240 },
+    fmClockIgnoredUserIds: { type: [Schema.Types.ObjectId], default: undefined },
+    fmClockAutoReassign: { type: Boolean, default: true },
+    fmClockLastSweepAt: { type: Date, default: null },
     lenderRuleApproverRoles: { type: [String], default: undefined },
     lenderRuleApproverIds: { type: [Schema.Types.ObjectId], default: undefined },
     lenderRuleStaleDays: { type: Number, default: 90, min: 1, max: 3650 },
@@ -450,6 +482,9 @@ export interface IDealDeskMessage extends Document {
   authorName?: string;
   body: string;
   createdAt: Date;
+  mergedFromDealNumber?: number;
+  mergedFromDealId?: Types.ObjectId;
+  mergedFromMessageId?: Types.ObjectId;
 }
 
 const DealDeskMessageSchema = new Schema<IDealDeskMessage>(
@@ -460,6 +495,9 @@ const DealDeskMessageSchema = new Schema<IDealDeskMessage>(
     authorId: Schema.Types.ObjectId,
     authorName: String,
     body: { type: String, required: true, maxlength: 4000 },
+    mergedFromDealNumber: Number,
+    mergedFromDealId: Schema.Types.ObjectId,
+    mergedFromMessageId: Schema.Types.ObjectId,
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'dealdesk_messages' },
 );

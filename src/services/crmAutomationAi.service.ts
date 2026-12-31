@@ -82,6 +82,10 @@ export async function runAiFollowUpStep(run: ICrmAutomationRun, instructions: st
     if (!deterministic.ok || verdict !== 'SAFE') {
       return { status: 'skipped', detail: `The safety check held the follow-up back: ${deterministic.reasons.join(', ') || verdict}` };
     }
+    const { holdAiForActiveRep } = await import('./repActiveHold.service');
+    if (lead?._id && await holdAiForActiveRep({ organizationId: orgId, lead, channel: 'sms', customerWaiting: false })) {
+      return { status: 'skipped', detail: 'A sales rep is active in this conversation' };
+    }
     const sent = await sendStaffAttributedSms({
       orgId,
       toPhone: phone,

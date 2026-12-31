@@ -10,7 +10,15 @@
  * - Never volunteer history unprompted.
  * - Internal-only content never reaches a customer text. Prefer stripping;
  *   if nothing customer-safe remains, hold the message for a rep.
+ * - Never share auction information with a customer: auction reports,
+ *   condition reports, auction photos, grades, announcements, auction
+ *   purchase price, or where or when the vehicle was bought at auction.
+ *   A rep can go over condition and history. The Carfax link, only when
+ *   asked, and the dealership's own listing photos stay allowed.
+ *   AI_BLOCK_AUCTION_INFO defaults on; set it to false to skip that check.
  */
+
+import logger from './logger';
 
 const CARFAX_LINK = /(?:https?:\/\/)?(?:www\.)?carfax\.com\/[^\s)]+/i;
 
@@ -38,6 +46,21 @@ const TRIM_MISMATCH = [
 const CUSTOMER_ASKED_CARFAX = /\b(carfax|auto\s*check|vehicle history report|history report)\b/i;
 const CUSTOMER_ASKED_ACCIDENT = /\b(accident|accidents|damage|damaged|wreck|collision|condition)\b/i;
 const APPOINTMENT_STEER = /\b(appointment|come in|come by|stop by|test drive|schedule|today|tomorrow|this afternoon|this evening)\b/i;
+
+/** Customer-safe line used when an auction-info sentence was the whole draft. */
+export const AUCTION_REPORT_SAFE_REPLY = "A sales rep can go over the vehicle's condition and history with you.";
+
+export const AUCTION_REPORT_PROMPT_RULE =
+  "Never promise or share any auction information with a customer, including auction reports, condition reports, auction photos, auction grades or announcements, the auction purchase price, or where or when we bought it at auction. A sales rep can go over the vehicle's condition and history. Our own listing photos are fine. If the customer asks for the Carfax, reply with only the Carfax link.";
+
+const AUCTION_SOURCE = String.raw`(?:manheim|adesa|o\.?v\.?e\.?)`;
+
+const AUCTION_REPORT_OFFER = [
+  /\bauction\b/i,
+  /\bcondition reports?\b/i,
+  new RegExp(String.raw`\b${AUCTION_SOURCE}\b`, 'i'),
+  /\b(wholesale (report|document|pdf|photos?|images?)|internal auction)\b/i,
+];
 
 const INTERNAL_PATTERNS = [
   /\bteam mt call\b/i,
@@ -102,6 +125,56 @@ export function internalOnlyContentIn(text: string): boolean {
   return INTERNAL_PATTERNS.some((pattern) => pattern.test(String(text || '')));
 }
 
+/** Default on. Set AI_BLOCK_AUCTION_INFO to false, 0, off, or no to skip. */
+export function auctionReportOfferGuardEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = env.AI_BLOCK_AUCTION_INFO;
+  if (raw == null || String(raw).trim() === '') return true;
+  return !['false', '0', 'off', 'no'].includes(String(raw).trim().toLowerCase());
+}
+
+export function auctionReportOfferIn(text: string): boolean {
+  return AUCTION_REPORT_OFFER.some((pattern) => pattern.test(String(text || '')));
+}
+
+/**
+ * Strip sentences that offer or promise an auction report. If nothing safe
+ * remains, rewrite to the condition handoff line. Logs each withheld sentence.
+ */
+export function guardAuctionReportOffer(text: string): CustomerOutboundGuardResult {
+  const original = String(text || '').trim();
+  if (!auctionReportOfferGuardEnabled() || !original || !auctionReportOfferIn(original)) {
+    return { action: 'send', text: original, withheldDetails: [], reasons: [] };
+  }
+  const withheldDetails: string[] = [];
+  const kept: string[] = [];
+  for (const sentence of sentencesOf(original)) {
+    if (auctionReportOfferIn(sentence)) withheldDetails.push(sentence);
+    else kept.push(sentence);
+  }
+  if (!withheldDetails.length) {
+    withheldDetails.push(original);
+  }
+  logger.warn(
+    { withheld: withheldDetails.map((sentence) => sentence.slice(0, 180)) },
+    '[AiAuctionInfoGuard] Removed auction information from a customer draft',
+  );
+  const cleaned = kept.join(' ').replace(/\s+/g, ' ').trim();
+  if (cleaned.length < 10) {
+    return {
+      action: 'strip',
+      text: AUCTION_REPORT_SAFE_REPLY,
+      withheldDetails,
+      reasons: ['auction information'],
+    };
+  }
+  return {
+    action: 'strip',
+    text: cleaned,
+    withheldDetails,
+    reasons: ['auction information'],
+  };
+}
+
 function isDamageList(sentence: string): boolean {
   const hits = (sentence.match(/\b(accident|damage|damaged|collision|wreck|scratch|dent|paint)\b/gi) || []).length;
   return hits >= 2 || /\b(damage history|reported accidents?|accident history|history shows)\b/i.test(sentence);
@@ -111,10 +184,14 @@ export function guardCustomerOutboundText(
   text: string,
   opts: { customerText?: string; carfaxLink?: string | null; internalOnly?: boolean } = {},
 ): CustomerOutboundGuardResult {
-  const original = String(text || '').trim();
+  const auction = guardAuctionReportOffer(text);
+  const original = auction.action === 'send' ? String(text || '').trim() : auction.text;
   const customerText = String(opts.customerText || '');
   if (!original) {
     return { action: 'hold', text: '', withheldDetails: [], reasons: ['empty'] };
+  }
+  if (auction.action !== 'send' && opts.internalOnly) {
+    return auction;
   }
 
   const withheldDetails: string[] = [];
@@ -185,8 +262,12 @@ export function guardCustomerOutboundText(
     cleaned = `${cleaned} Want to set a time to come see it?`.trim();
   }
 
-  if (!withheldDetails.length && cleaned === original) {
+  if (!withheldDetails.length && cleaned === original && auction.action === 'send') {
     return { action: 'send', text: original, withheldDetails: [], reasons: [] };
+  }
+  if (auction.action !== 'send') {
+    withheldDetails.unshift(...auction.withheldDetails);
+    reasons.push(...auction.reasons);
   }
   if (cleaned.length < 10) {
     return {

@@ -454,6 +454,15 @@ export async function sendLeadReplyEmail(
   if (isLocalUiAcceptanceMode()) {
     throw new Error('[LOCAL_UI_ACCEPTANCE_MODE] Blocked outbound Gmail send.');
   }
+  const needsReplyEmailStartedAt = new Date();
+  let needsReplyBeforeEmail: Date | null = null;
+  {
+    const { senderClearsNeedsReply } = await import('../utils/leadActivity');
+    if (!senderClearsNeedsReply(userId)) {
+      const { captureNeedsReply } = await import('../services/repActiveHold.service');
+      needsReplyBeforeEmail = await captureNeedsReply(lead?._id);
+    }
+  }
 
   const config = await OrgLeadConfig.findOne({
     organizationId: orgId,
@@ -642,6 +651,10 @@ export async function sendLeadReplyEmail(
   await Promise.all([touchLeadActivity(lead._id, orgId), options.skipEngagement ? undefined : touchLeadEngagement(lead._id)]);
   const { senderClearsNeedsReply } = await import('../utils/leadActivity');
   if (senderClearsNeedsReply(userId)) await recordLeadAnswered(lead._id, orgId);
+  else if (needsReplyBeforeEmail) {
+    const { restoreNeedsReplyAfterAutomation } = await import('../services/repActiveHold.service');
+    await restoreNeedsReplyAfterAutomation(lead._id, orgId, needsReplyBeforeEmail, needsReplyEmailStartedAt);
+  }
 
   return {
     gmailMessageId: sendResult?.data?.id || null,
