@@ -15,8 +15,10 @@ import { addLeadNoteAndNotify } from '../../utils/leadNote';
 import { isSmsOptedOut } from '../communication.service';
 import { CONTACT_RESTRICTION_MESSAGES, resolveContactRestriction } from '../contactRestriction.service';
 import { decryptPii, encryptPii, ensurePiiKeysReady, piiEncryptionAvailable } from '../dealDesk/pii';
+import { parseAamvaBarcode } from './aamva';
 import { currentTestDriveDisclosure } from './disclosure';
 import { readSignerSubmission, type SignerFields } from './fields';
+import { deleteLicenseImage, prepareLicenseImage, storeLicenseImage, streamLicenseImage } from './licenseImages';
 import { enrichVehicleMedia } from './listing';
 import { locationPublic, locationsMatch, resolveDefaultStore, snapshotForLocationId } from './location';
 import { buildSignedAddendumPdf, buildSignedAgreementPdf } from './pdf';
@@ -532,6 +534,7 @@ export async function sendLeadAgreement(params: {
   const agreement = new TestDriveAgreement({
     organizationId: params.orgId,
     leadId: params.leadId,
+    customerId: lead.customerId || null,
     status: 'pending_send',
     dealershipName: dealer,
     customerFirstName: firstNameOf(lead),
@@ -854,6 +857,58 @@ export async function getPublicAgreement(token: string) {
       text: agreement.disclosureText,
     },
     expiresAt: agreement.publicTokenExpiresAt,
+    licensePhotosUploaded: Boolean(agreement.licenseImages?.uploadedAt),
+  };
+}
+
+export async function uploadPublicLicensePhotos(token: string, files: { front?: { buffer: Buffer; mimetype?: string; size?: number }; back?: { buffer: Buffer; mimetype?: string; size?: number } }, body: Record<string, unknown> = {}) {
+  const agreement = await loadByPublicToken(token);
+  if (agreement.status === 'signed') {
+    throw new PublicAgreementError(409, 'This test drive agreement has already been signed.', 'SIGNED');
+  }
+  if (!files.front || !files.back) throw new ApiError(400, 'Take a photo of the front and the back of the license.');
+  const front = await prepareLicenseImage(files.front);
+  const back = await prepareLicenseImage(files.back);
+  const withKeys = await TestDriveAgreement.findById(agreement._id).select('+licenseImages.frontKey +licenseImages.backKey');
+  const previousFront = withKeys?.licenseImages?.frontKey;
+  const previousBack = withKeys?.licenseImages?.backKey;
+  const frontKey = await storeLicenseImage({
+    organizationId: String(agreement.organizationId),
+    agreementId: String(agreement._id),
+    side: 'front',
+    image: front,
+  });
+  const backKey = await storeLicenseImage({
+    organizationId: String(agreement.organizationId),
+    agreementId: String(agreement._id),
+    side: 'back',
+    image: back,
+  });
+  const extracted = parseAamvaBarcode(body.aamvaText || body.barcodeText);
+  await TestDriveAgreement.updateOne(
+    { _id: agreement._id },
+    {
+      $set: {
+        licenseImages: {
+          frontKey,
+          backKey,
+          frontContentType: 'image/jpeg',
+          backContentType: 'image/jpeg',
+          uploadedAt: new Date(),
+          extractionSource: extracted ? 'aamva' : 'none',
+        },
+      },
+      $push: {
+        audit: { type: 'license_photos_uploaded', at: new Date(), detail: extracted ? 'aamva' : 'photos_only' },
+      },
+    },
+  );
+  await deleteLicenseImage(previousFront);
+  await deleteLicenseImage(previousBack);
+  return {
+    stored: true,
+    extracted,
+    extractionSource: extracted ? 'aamva' : 'none',
   };
 }
 
@@ -864,6 +919,11 @@ export async function submitPublicAgreement(token: string, body: Record<string, 
   }
   if (String(body.disclosureVersion || '') !== agreement.disclosureVersion) {
     throw new ApiError(409, 'This agreement was updated. Refresh the page and review the disclosure again.');
+  }
+
+  const withImages = await TestDriveAgreement.findById(agreement._id).select('+licenseImages.frontKey +licenseImages.backKey');
+  if (!withImages?.licenseImages?.frontKey || !withImages?.licenseImages?.backKey) {
+    throw new ApiError(400, 'Take a photo of the front and the back of the license before signing.');
   }
 
   const submission = readSignerSubmission(body || {});
@@ -886,7 +946,7 @@ export async function submitPublicAgreement(token: string, body: Record<string, 
         signerEncrypted: encrypted,
         signatureDataUrl: submission.signatureDataUrl,
         signatureSha256: submission.signatureSha256,
-        entryMethod: submission.entryMethod,
+        entryMethod: submission.entryMethod === 'manual' ? 'photo' : submission.entryMethod,
         disclosureAcknowledged: true,
       },
       $push: {
@@ -1070,6 +1130,78 @@ export async function getPublicAddendumCopyPdf(token: string) {
     timeZone: await dealershipTimeZone(String(agreement.organizationId)),
   });
   return { pdf, filename: 'test-drive-addendum.pdf' };
+}
+
+function licenseImageSummary(agreement: ITestDriveAgreement, leadId: string) {
+  const uploaded = Boolean(agreement.licenseImages?.uploadedAt);
+  return {
+    agreementId: String(agreement._id),
+    leadId,
+    customerId: agreement.customerId ? String(agreement.customerId) : null,
+    signedAt: agreement.signedAt || null,
+    uploadedAt: agreement.licenseImages?.uploadedAt || null,
+    hasFront: uploaded,
+    hasBack: uploaded,
+    frontPath: uploaded ? `/api/leads/${leadId}/license-images/front` : null,
+    backPath: uploaded ? `/api/leads/${leadId}/license-images/back` : null,
+  };
+}
+
+async function latestSignedAgreementWithImages(orgId: string, leadId: string) {
+  return TestDriveAgreement.findOne({ organizationId: orgId, leadId, status: 'signed' })
+    .sort({ signedAt: -1, createdAt: -1 })
+    .select('+licenseImages.frontKey +licenseImages.backKey');
+}
+
+async function logLicenseImageView(agreement: ITestDriveAgreement, actor: StaffActor, detail: string) {
+  await TestDriveAgreement.updateOne(
+    { _id: agreement._id },
+    {
+      $push: {
+        audit: {
+          type: 'license_images_viewed',
+          at: new Date(),
+          actorUserId: String(actor.userId || ''),
+          actorName: actor.name,
+          detail,
+        },
+      },
+    },
+  );
+}
+
+export async function getLeadLicenseImages(orgId: string, leadId: string, actor: StaffActor) {
+  const lead = await loadLead(orgId, leadId);
+  const agreement = await latestSignedAgreementWithImages(orgId, leadId);
+  if (!agreement) throw new ApiError(404, 'No signed test drive license photos were found for this lead.');
+  await logLicenseImageView(agreement, actor, 'lead');
+  return {
+    ...licenseImageSummary(agreement, String(lead._id)),
+    customerId: lead.customerId ? String(lead.customerId) : (agreement.customerId ? String(agreement.customerId) : null),
+  };
+}
+
+export async function getDealLicenseImages(orgId: string, dealId: string, actor: StaffActor) {
+  if (!mongoose.isValidObjectId(dealId)) throw new ApiError(404, 'Deal not found');
+  const DealDeskDeal = (await import('../../models/DealDeskDeal.model')).default;
+  const deal: any = await DealDeskDeal.findOne({ _id: dealId, organizationId: orgId }).select('customer.leadId').lean();
+  if (!deal) throw new ApiError(404, 'Deal not found');
+  const leadId = deal.customer?.leadId ? String(deal.customer.leadId) : '';
+  if (!leadId) throw new ApiError(404, 'This deal is not linked to a lead.');
+  const data = await getLeadLicenseImages(orgId, leadId, actor);
+  return { ...data, dealId };
+}
+
+export async function streamLeadLicenseImage(orgId: string, leadId: string, side: string, actor: StaffActor) {
+  if (side !== 'front' && side !== 'back') throw new ApiError(404, 'License photo not found');
+  await loadLead(orgId, leadId);
+  const agreement = await latestSignedAgreementWithImages(orgId, leadId);
+  const key = side === 'front' ? agreement?.licenseImages?.frontKey : agreement?.licenseImages?.backKey;
+  if (!agreement || !key) throw new ApiError(404, 'License photo not found');
+  await logLicenseImageView(agreement, actor, side);
+  const file = await streamLicenseImage(key);
+  if (!file) throw new ApiError(404, 'License photo not found');
+  return file;
 }
 
 export { testDriveCopyUrl };

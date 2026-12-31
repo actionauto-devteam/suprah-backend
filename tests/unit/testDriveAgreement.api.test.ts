@@ -70,6 +70,21 @@ function tokenFromUrl(signingUrl: string): string {
   return decodeURIComponent(String(signingUrl).split('/').pop() || '');
 }
 
+async function fakeLicenseJpeg() {
+  const sharp = (await import('sharp')).default;
+  return sharp({ create: { width: 32, height: 20, channels: 3, background: '#cccccc' } }).jpeg().toBuffer();
+}
+
+async function uploadLicensePhotos(token: string, extra: Record<string, string> = {}) {
+  const photo = await fakeLicenseJpeg();
+  const req = request(app())
+    .post(`/api/public/test-drive-agreements/${token}/license-photos`)
+    .attach('front', photo, { filename: 'front.jpg', contentType: 'image/jpeg' })
+    .attach('back', photo, { filename: 'back.jpg', contentType: 'image/jpeg' });
+  for (const [key, value] of Object.entries(extra)) req.field(key, value);
+  return req;
+}
+
 function submitBody(overrides: Record<string, unknown> = {}) {
   return {
     firstName: 'Jordan',
@@ -198,6 +213,16 @@ describe('test drive agreement API', () => {
     expect(publicGet.body.data.disclosure.version).toBe(TEST_DRIVE_DISCLOSURE_VERSION);
     expect(JSON.stringify(publicGet.body)).not.toContain('8015550148');
 
+    const missingPhotos = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
+    expect(missingPhotos.status).toBe(400);
+
+    const uploaded = await uploadLicensePhotos(token, {
+      aamvaText: 'ANSI 636026080102DL00410288ZA03290015DLDAQD1234567\nDCSLee\nDACJordan\nDAD\nDBB04121990\nDBA04122029\nDAG100 Main St\nDAILehi\nDAJUT\nDAK84043',
+    });
+    expect(uploaded.status).toBe(200);
+    expect(uploaded.body.data.extracted.licenseNumber).toBe('D1234567');
+    expect(JSON.stringify(uploaded.body)).not.toContain('frontKey');
+
     const signed = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
     expect(signed.status).toBe(200);
     expect(signed.body.data.status).toBe('signed');
@@ -233,6 +258,27 @@ describe('test drive agreement API', () => {
     expect(pdf.status).toBe(200);
     expect(pdf.headers['content-type']).toContain('application/pdf');
     expect(pdf.body.slice(0, 4).toString()).toBe('%PDF');
+
+    const images = await request(app()).get(`/api/leads/${lead._id}/license-images`);
+    expect(images.status).toBe(200);
+    expect(images.body.data.hasFront).toBe(true);
+    expect(images.body.data.frontPath).toContain('/license-images/front');
+    expect(JSON.stringify(images.body)).not.toContain('test-license:');
+    const front = await request(app()).get(`/api/leads/${lead._id}/license-images/front`);
+    expect(front.status).toBe(200);
+    expect(front.headers['content-type']).toContain('image/jpeg');
+
+    const DealDeskDeal = (await import('../../src/models/DealDeskDeal.model')).default;
+    const deal = await DealDeskDeal.create({
+      organizationId: orgId,
+      dealNumber: 1001,
+      customer: { leadId: lead._id, firstName: 'Jordan', lastName: 'Lee' },
+    });
+    const byDeal = await request(app()).get(`/api/leads/license-images/deal/${deal._id}`);
+    expect(byDeal.status).toBe(200);
+    expect(byDeal.body.data.leadId).toBe(String(lead._id));
+    expect(byDeal.body.data.dealId).toBe(String(deal._id));
+    await DealDeskDeal.deleteMany({ organizationId: orgId });
 
     const encrypted = await TestDriveAgreement.findById(stored!._id).select('+signerEncrypted');
     expect(encrypted?.signerEncrypted).toBeTruthy();

@@ -8,6 +8,7 @@ import {
   getPublicCopyPdf,
   submitPublicAddendum,
   submitPublicAgreement,
+  uploadPublicLicensePhotos,
 } from '../services/testDriveAgreement/service';
 
 function sendPublicError(error: unknown, res: Response, next: NextFunction) {
@@ -35,6 +36,19 @@ export const getPublicTestDriveAgreement = asyncHandler(async (req: Request, res
 export const submitPublicTestDriveAgreement = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const data = await submitPublicAgreement(String(req.params.token || ''), req.body || {}, req);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data });
+  } catch (error) {
+    sendPublicError(error, res, next);
+  }
+});
+
+export const uploadPublicTestDriveLicensePhotos = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const files = (req as any).files || {};
+    const front = Array.isArray(files.front) ? files.front[0] : files.front;
+    const back = Array.isArray(files.back) ? files.back[0] : files.back;
+    const data = await uploadPublicLicensePhotos(String(req.params.token || ''), { front, back }, req.body || {});
     res.setHeader('Cache-Control', 'no-store');
     res.json({ success: true, data });
   } catch (error) {

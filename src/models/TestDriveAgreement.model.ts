@@ -48,7 +48,9 @@ export interface TestDriveAuditEvent {
     | 'addendum_created'
     | 'addendum_sent'
     | 'addendum_signed'
-    | 'addendum_send_failed';
+    | 'addendum_send_failed'
+    | 'license_photos_uploaded'
+    | 'license_images_viewed';
   at: Date;
   actorUserId?: string;
   actorName?: string;
@@ -122,8 +124,17 @@ export interface ITestDriveAgreement extends Document {
   signerEncrypted?: string;
   signatureDataUrl?: string;
   signatureSha256?: string;
-  entryMethod?: 'scan' | 'manual';
+  entryMethod?: 'scan' | 'manual' | 'photo';
   disclosureAcknowledged?: boolean;
+  customerId?: mongoose.Types.ObjectId | null;
+  licenseImages?: {
+    frontKey?: string;
+    backKey?: string;
+    frontContentType?: string;
+    backContentType?: string;
+    uploadedAt?: Date;
+    extractionSource?: 'aamva' | 'none';
+  } | null;
   addendums: ITestDriveAddendum[];
   audit: TestDriveAuditEvent[];
   createdAt: Date;
@@ -217,6 +228,8 @@ const AuditSchema = new Schema<TestDriveAuditEvent>(
         'addendum_sent',
         'addendum_signed',
         'addendum_send_failed',
+        'license_photos_uploaded',
+        'license_images_viewed',
       ],
       required: true,
     },
@@ -269,8 +282,17 @@ const TestDriveAgreementSchema = new Schema<ITestDriveAgreement>(
     signerEncrypted: { type: String, select: false },
     signatureDataUrl: { type: String, maxlength: 350_000, select: false },
     signatureSha256: { type: String },
-    entryMethod: { type: String, enum: ['scan', 'manual'] },
+    entryMethod: { type: String, enum: ['scan', 'manual', 'photo'] },
     disclosureAcknowledged: { type: Boolean },
+    customerId: { type: Schema.Types.ObjectId, default: null },
+    licenseImages: {
+      frontKey: { type: String, select: false },
+      backKey: { type: String, select: false },
+      frontContentType: String,
+      backContentType: String,
+      uploadedAt: Date,
+      extractionSource: { type: String, enum: ['aamva', 'none'] },
+    },
     addendums: { type: [AddendumSchema], default: [] },
     audit: { type: [AuditSchema], default: [] },
   },

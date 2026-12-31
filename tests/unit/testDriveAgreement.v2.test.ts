@@ -68,6 +68,19 @@ function tokenFromUrl(url: string): string {
   return decodeURIComponent(String(url).split('/').pop() || '');
 }
 
+async function fakeLicenseJpeg() {
+  const sharp = (await import('sharp')).default;
+  return sharp({ create: { width: 32, height: 20, channels: 3, background: '#cccccc' } }).jpeg().toBuffer();
+}
+
+async function uploadLicensePhotos(token: string) {
+  const photo = await fakeLicenseJpeg();
+  return request(app())
+    .post(`/api/public/test-drive-agreements/${token}/license-photos`)
+    .attach('front', photo, { filename: 'front.jpg', contentType: 'image/jpeg' })
+    .attach('back', photo, { filename: 'back.jpg', contentType: 'image/jpeg' });
+}
+
 function submitBody() {
   return {
     firstName: 'Jordan',
@@ -293,6 +306,7 @@ describe('test drive agreement v2', () => {
     expect(sent.status).toBe(201);
     const token = tokenFromUrl(sent.body.data.signingUrl);
     mockSendSms.mockClear();
+    expect((await uploadLicensePhotos(token)).status).toBe(200);
     const signed = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
     expect(signed.status).toBe(200);
     expect(signed.body.data.status).toBe('signed');
@@ -342,6 +356,7 @@ describe('test drive agreement v2', () => {
       throw new Error('Telnyx unavailable');
     });
     const failToken = tokenFromUrl(failSent.body.data.signingUrl);
+    expect((await uploadLicensePhotos(failToken)).status).toBe(200);
     const stillSigned = await request(app()).post(`/api/public/test-drive-agreements/${failToken}/submit`).send(submitBody());
     expect(stillSigned.status).toBe(200);
     const stored = await TestDriveAgreement.findOne({ leadId: failLead._id });
@@ -366,6 +381,7 @@ describe('test drive agreement v2', () => {
     const sent = await request(app()).post(`/api/leads/${walker._id}/test-drive-agreement/send`).send({});
     expect(sent.status).toBe(201);
     const token = tokenFromUrl(sent.body.data.signingUrl);
+    expect((await uploadLicensePhotos(token)).status).toBe(200);
     await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
 
     mockSendSms.mockClear();

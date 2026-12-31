@@ -86,15 +86,52 @@ Register more specific paths first:
 - `GET /addendums/:token` — addendum page payload.
 - `POST /addendums/:token/submit` — sign the addendum.
 - `GET /addendum-copies/:token` — signed addendum PDF, 30 days.
+- `POST /:token/license-photos` — upload front and back license photos.
 - `GET /:token` and `POST /:token/submit` — original signing flow.
+
+### License photos
+
+The customer takes a photo of the front and the back of the license. Live barcode scanning is no longer required.
+
+`POST /api/public/test-drive-agreements/:token/license-photos`
+
+Multipart fields: `front`, `back`. Optional `aamvaText` or `barcodeText` if the phone already decoded the PDF417 barcode on the back.
+
+Limits: JPG, PNG, WEBP, or HEIC. 8 MB each. The server rotates, downscales to 1600px on the long edge, and stores JPEG.
+
+Success:
+
+```
+{
+  stored: true,
+  extracted: { firstName, middleName, lastName, street, city, state, postalCode, dateOfBirth, licenseNumber, licenseState, licenseExpiration } | null,
+  extractionSource: "aamva" | "none"
+}
+```
+
+The frontend may decode the back barcode itself and autofill from `extracted` or from its own parse. The customer can still review and correct the fields. The 18+ and unexpired-license checks still run on submit.
+
+This repo has no existing barcode decoder, and `package.json` is in other open PRs, so the server does not OCR the photo. If the client sends the decoded AAMVA text, the server parses it and returns the fields. Photos are still required either way.
+
+Photos are stored in the private R2 bucket under `test-drive-licenses/{orgId}/{agreementId}/`. They are never public, never listed, and never returned on the public signing endpoints. Local disk fallback is off, same as Deal Desk ID files.
 
 ### Changed public GET `/:token`
 
-Unsigned and signed payloads include `vehicles` (array) and keep `vehicle` as the first item. Unsigned also includes `location: { name, fullAddress }` when stored. Still no license data.
+Unsigned and signed payloads include `vehicles` (array) and keep `vehicle` as the first item. Unsigned also includes `location: { name, fullAddress }` when stored, and `licensePhotosUploaded`. Still no license data and no photo URLs.
 
 ### Changed public POST `/:token/submit`
 
-Same required signer fields. Success still `{ status, dealershipName, vehicle, signedAt }` plus `vehicles`. Signing is saved even if the follow-up text fails.
+Same required signer fields. Both license photos must already be uploaded. Success still `{ status, dealershipName, vehicle, signedAt }` plus `vehicles`. Signing is saved even if the follow-up text fails.
+
+### Staff license photo reads
+
+Any authenticated CRM staff who can open leads and deals:
+
+- `GET /api/leads/:id/license-images` — metadata and staff proxy paths for the latest signed agreement on that lead
+- `GET /api/leads/:id/license-images/front` and `.../back` — authenticated image stream
+- `GET /api/leads/license-images/deal/:dealId` — same payload for the deal's `customer.leadId`
+
+Each read appends `license_images_viewed` to the agreement audit. Addendums reuse the original photos; there is no second upload.
 
 ### Addendum GET `/addendums/:token`
 
@@ -124,7 +161,7 @@ No license number, date of birth, or address.
 }
 ```
 
-No re-entry of license or insurance fields. Same 72-hour token model as the original signing link. After signing, the customer is texted that vehicle's listing link and photo, plus the addendum copy link.
+No re-entry of license or insurance fields, and no new license photos. The original front and back photos stay on the signed agreement. Same 72-hour token model as the original signing link. After signing, the customer is texted that vehicle's listing link and photo, plus the addendum copy link.
 
 ## Frontend routes (for the frontend repo)
 

@@ -4,11 +4,14 @@ import { ApiError } from '../utils/ApiError';
 import { ApiResponse } from '../utils/ApiResponse';
 import {
   addUnsignedVehicle,
+  getDealLicenseImages,
   getLeadAgreementLocations,
   getLeadAgreementState,
+  getLeadLicenseImages,
   getStaffAddendumPdf,
   getStaffAgreement,
   getStaffAgreementPdf,
+  streamLeadLicenseImage,
   removeUnsignedVehicle,
   sendLeadAgreement,
   sendSignedAddendum,
@@ -123,6 +126,27 @@ export const downloadLeadTestDriveAgreementPdf = asyncHandler(async (req: Reques
   res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
   res.setHeader('Cache-Control', 'no-store');
   res.send(pdf);
+});
+
+export const getLeadLicenseImagesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const staff = requireStaff(req);
+  const data = await getLeadLicenseImages(orgOf(req), String(req.params.id), staff);
+  res.json(new ApiResponse(200, data, 'License photos'));
+});
+
+export const getDealLicenseImagesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const staff = requireStaff(req);
+  const data = await getDealLicenseImages(orgOf(req), String(req.params.dealId), staff);
+  res.json(new ApiResponse(200, data, 'License photos'));
+});
+
+export const streamLeadLicenseImageHandler = asyncHandler(async (req: Request, res: Response) => {
+  const staff = requireStaff(req);
+  const file = await streamLeadLicenseImage(orgOf(req), String(req.params.id), String(req.params.side), staff);
+  res.setHeader('Content-Type', file.contentType || 'image/jpeg');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  file.stream.pipe(res);
 });
 
 export const downloadLeadTestDriveAddendumPdf = asyncHandler(async (req: Request, res: Response) => {

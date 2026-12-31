@@ -59,9 +59,12 @@ import {
   addLeadTestDriveAgreementVehicle,
   downloadLeadTestDriveAddendumPdf,
   downloadLeadTestDriveAgreementPdf,
+  getDealLicenseImagesHandler,
+  getLeadLicenseImagesHandler,
   getLeadTestDriveAgreement,
   getLeadTestDriveAgreementDetail,
   getLeadTestDriveAgreementLocations,
+  streamLeadLicenseImageHandler,
   removeLeadTestDriveAgreementVehicle,
   resendLeadTestDriveAgreement,
   sendLeadTestDriveAddendum,
@@ -103,6 +106,7 @@ router.get("/mentions", secondaryReads, listLeadMentionsHandler);
 router.get("/mentions/count", secondaryReads, getLeadMentionCountHandler);
 router.post("/mentions/complete", completeLeadMentionsHandler);
 router.get("/possible-matches", getLicensePossibleMatchesHandler);
+router.get("/license-images/deal/:dealId", getDealLicenseImagesHandler);
 
 router.post(
   "/bulk-reply",
@@ -110,6 +114,8 @@ router.post(
   bulkReplyToInquiries,
 );
 
+router.get("/:id/license-images", getLeadLicenseImagesHandler);
+router.get("/:id/license-images/:side", streamLeadLicenseImageHandler);
 router.get("/:id/test-drive-agreement", getLeadTestDriveAgreement);
 router.get("/:id/test-drive-agreement/locations", getLeadTestDriveAgreementLocations);
 router.post("/:id/test-drive-agreement/send", replyLimiter, sendLeadTestDriveAgreement);
