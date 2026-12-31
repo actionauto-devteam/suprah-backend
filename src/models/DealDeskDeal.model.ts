@@ -426,6 +426,26 @@ export interface IDealDeskDeal extends Document {
   cancelReason?: string;
   /** Set while the deal is marked Dead (archived). Cleared on restore. */
   dead?: { at: Date; by?: { id?: Types.ObjectId; name?: string }; reason: string; fromStage: DealStage } | null;
+  /** Set while the deal is closed as a duplicate of another deal. Cleared on reopen. Stage and FM stay as they were. */
+  duplicateOf?: {
+    at: Date;
+    by?: { id?: Types.ObjectId; name?: string };
+    reason?: string;
+    keepDealId: Types.ObjectId;
+    keepDealNumber: number;
+    fromStage: DealStage;
+    fromFinanceManager?: { id?: Types.ObjectId; name?: string };
+    mergedThread?: boolean;
+    mergedMessageIds?: string[];
+  } | null;
+  /** Notes on the kept deal: other deals closed as its duplicates. */
+  closedDuplicates?: Array<{
+    dealId: Types.ObjectId;
+    dealNumber: number;
+    at: Date;
+    by?: { id?: Types.ObjectId; name?: string };
+    reason?: string;
+  }>;
   /** True once a deal is signed, funded, or dead and nobody has recorded an F&I outcome. */
   outcomePending?: boolean;
   /** Deposit taken during Working / Deposit. */
@@ -1043,6 +1063,38 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       ),
       default: null,
     },
+    duplicateOf: {
+      type: new Schema(
+        {
+          at: { type: Date, required: true },
+          by: { id: { type: Schema.Types.ObjectId }, name: String },
+          reason: { type: String, trim: true, maxlength: 500 },
+          keepDealId: { type: Schema.Types.ObjectId, required: true },
+          keepDealNumber: { type: Number, required: true },
+          fromStage: { type: String, enum: DEAL_STAGES, required: true },
+          fromFinanceManager: { id: { type: Schema.Types.ObjectId }, name: String },
+          mergedThread: Boolean,
+          mergedMessageIds: { type: [String], default: undefined },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    closedDuplicates: {
+      type: [
+        new Schema(
+          {
+            dealId: { type: Schema.Types.ObjectId, required: true },
+            dealNumber: { type: Number, required: true },
+            at: { type: Date, required: true },
+            by: { id: { type: Schema.Types.ObjectId }, name: String },
+            reason: { type: String, trim: true, maxlength: 500 },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
     deposit: {
       type: new Schema(
         {
@@ -1263,6 +1315,7 @@ DealDeskDealSchema.index(
 );
 DealDeskDealSchema.index({ organizationId: 1, stage: 1, stageEnteredAt: 1 });
 DealDeskDealSchema.index({ organizationId: 1, 'dead.at': -1 });
+DealDeskDealSchema.index({ organizationId: 1, 'duplicateOf.at': -1 });
 DealDeskDealSchema.index({ organizationId: 1, 'salesperson.id': 1, createdAt: -1 });
 DealDeskDealSchema.index({ stage: 1, 'offer.expiresAt': 1 });
 DealDeskDealSchema.index(

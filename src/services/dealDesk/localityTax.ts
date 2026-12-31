@@ -79,9 +79,9 @@ export function resolveDealerLocationTax(
   return { taxRate: hit.rate, taxRateSource: 'dealer-location', taxLocality: hit.name };
 }
 
-export function dealIsOpenForTaxRefresh(deal: { stage?: string; dead?: { at?: unknown } | null } | null | undefined): boolean {
+export function dealIsOpenForTaxRefresh(deal: { stage?: string; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null } | null | undefined): boolean {
   if (!deal) return false;
-  if (deal.dead?.at) return false;
+  if (deal.dead?.at || deal.duplicateOf?.at) return false;
   return deal.stage !== 'funded' && deal.stage !== 'cancelled';
 }
 

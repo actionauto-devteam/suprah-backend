@@ -80,7 +80,7 @@ export async function reviewRequestHoldReason(appointment: any): Promise<string 
       const openDeal = await DealDeskDeal.exists({
         organizationId: orgVariants(organizationId),
         stage: { $nin: REVIEW_HOLD_DONE_STAGES },
-        'dead.at': null,
+        'dead.at': null, 'duplicateOf.at': null,
         $or: dealMatch,
       });
       if (openDeal) return 'Customer has an open Deal Desk deal that is not signed yet';

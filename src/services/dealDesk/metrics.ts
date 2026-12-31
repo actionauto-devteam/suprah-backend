@@ -48,12 +48,13 @@ export async function getQueueMetrics(orgId: string, range: MetricsRange, scope:
   const scopeFilter = scope.onlySalespersonId ? { 'salesperson.id': new Types.ObjectId(scope.onlySalespersonId) } : {};
 
   const [open, recent, presence] = await Promise.all([
-    DealDeskDeal.find({ organizationId: org, stage: { $in: ACTIVE_STAGES }, 'dead.at': null, ...scopeFilter })
+    DealDeskDeal.find({ organizationId: org, stage: { $in: ACTIVE_STAGES }, 'dead.at': null, 'duplicateOf.at': null, ...scopeFilter })
       .select('stage stageEnteredAt source')
       .lean(),
     DealDeskDeal.find({
       organizationId: org,
       ...scopeFilter,
+      'duplicateOf.at': null,
       $or: [{ createdAt: { $gte: since } }, { 'timestamps.submittedAt': { $gte: since } }, { lastActivityAt: { $gte: since } }],
     })
       .select('stage source stageHistory timestamps offerAttempts salesperson financeManager reviewer createdAt escalatedAt')

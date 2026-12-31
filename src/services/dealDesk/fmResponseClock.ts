@@ -157,9 +157,10 @@ export function businessMinutesBetween(from: Date, to: Date, hours: FmClockHours
   return sign * minutes;
 }
 
-export function clockApplies(deal: { stage?: string; dead?: { at?: unknown } | null; financeManager?: { id?: unknown; name?: string | null; email?: string | null } | null }): boolean {
+export function clockApplies(deal: { stage?: string; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null; financeManager?: { id?: unknown; name?: string | null; email?: string | null } | null }): boolean {
   if (!fmResponseClockEnabled()) return false;
   if (deal?.dead?.at) return false;
+  if ((deal as { duplicateOf?: { at?: unknown } | null })?.duplicateOf?.at) return false;
   const stage = String(deal?.stage || '');
   if (stage === 'signed' || stage === 'funded' || stage === 'cancelled' || stage === 'draft') return false;
   if (!OPEN_STAGES.includes(stage as any) && stage !== 'follow_up') return false;
@@ -415,7 +416,7 @@ async function dcActivitySince(deal: any, since: Date): Promise<boolean> {
 
 async function openDealCounts(orgId: unknown): Promise<Map<string, number>> {
   const rows = await DealDeskDeal.aggregate([
-    { $match: { organizationId: orgId, stage: { $in: [...OPEN_STAGES, 'follow_up'] }, 'dead.at': null, 'financeManager.id': { $ne: null } } },
+    { $match: { organizationId: orgId, stage: { $in: [...OPEN_STAGES, 'follow_up'] }, 'dead.at': null, 'duplicateOf.at': null, 'financeManager.id': { $ne: null } } },
     { $group: { _id: '$financeManager.id', n: { $sum: 1 } } },
   ]);
   return new Map(rows.map((row: any) => [String(row._id), Number(row.n) || 0]));
@@ -652,7 +653,7 @@ async function pushOpenClockDeadlines(gapMs: number): Promise<void> {
   if (gapMs <= 0) return;
   const deals: any[] = await DealDeskDeal.find({
     stage: { $in: [...OPEN_STAGES, 'follow_up'] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     'fmClock.deadlineAt': { $ne: null },
   }).select('_id fmClock.deadlineAt');
   for (const deal of deals) {
@@ -712,7 +713,7 @@ export async function sweepFmClocks(now = new Date()): Promise<number> {
     if (downtime) await pushOpenClockDeadlines(gapMs);
     const deals = await DealDeskDeal.find({
       stage: { $in: [...OPEN_STAGES, 'follow_up'] },
-      'dead.at': null,
+      'dead.at': null, 'duplicateOf.at': null,
       'financeManager.id': { $ne: null },
       'fmClock.jasonFlag': { $ne: true },
     }).select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary').limit(200);
@@ -819,8 +820,9 @@ export async function fmClockScoreboard(orgId: string, now = new Date()) {
   const start = new Date(now.getTime() - 36 * 60 * 60 * 1000);
   const deals: any[] = await DealDeskDeal.find({
     organizationId: orgId,
+    'duplicateOf.at': null,
     $or: [{ 'fmClock.startedAt': { $gte: start } }, { updatedAt: { $gte: start } }],
-  }).select('financeManager fmClock analysis creditApp stage').lean();
+  }).select('financeManager fmClock analysis creditApp stage duplicateOf').lean();
   const byFm = new Map<string, { fmId: string; name: string; firstResponses: number[]; dealsWorked: number; hardDeals: number; reassignedAway: number }>();
   const rowFor = (id: string, name: string) => {
     const hit = byFm.get(id) || { fmId: id, name, firstResponses: [], dealsWorked: 0, hardDeals: 0, reassignedAway: 0 };

@@ -29,7 +29,7 @@ export function missingItemReminderBody(deal: any, needs = missingItemReminderNe
 }
 
 export function dealStillCollectingItems(deal: any): boolean {
-  if (!deal || deal?.dead?.at) return false;
+  if (!deal || deal?.dead?.at || deal?.duplicateOf?.at) return false;
   const stage = String(deal.stage || '');
   if (!COLLECTION_STAGES.has(stage)) return false;
   return missingItemReminderNeeds(deal).length > 0;
@@ -170,7 +170,7 @@ export async function flushMissingItemReminders(deps: MissingItemTextDeps = {}) 
 
   const open = await DealDeskDeal.find({
     stage: { $in: [...COLLECTION_STAGES] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     $or: [
       { 'missingItemReminders.nextDueAt': { $lte: now } },
       { missingItemReminders: { $exists: false } },

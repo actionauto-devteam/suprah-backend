@@ -27,6 +27,7 @@ export interface HoldContext {
     stage?: string;
     followUpFromStatus?: string | null;
     dead?: { at?: unknown } | null;
+    duplicateOf?: { at?: unknown } | null;
     vehicle?: { stockNumber?: string | null; vin?: string | null } | null;
   }>;
   vehicle?: { status?: string | null; stockNumber?: string | null; vin?: string | null; isDeleted?: boolean | null } | null;
@@ -400,6 +401,7 @@ export function evaluateAutoAdvanceHolds(deal: any, ctx?: HoldContext): HoldReas
   for (const other of ctx?.otherDeals || []) {
     if (selfId && String(other._id || '') === selfId) continue;
     if (other.dead?.at) continue;
+    if (other.duplicateOf?.at) continue;
     if (other.stage === 'funded' || other.stage === 'cancelled') continue;
     const otherStock = normalizeStockNumber(other.vehicle?.stockNumber);
     const otherVin = normalizeVin(other.vehicle?.vin);
