@@ -64,6 +64,7 @@ router.post('/deals/:id/turn-cars-link', turnCars.postTurnCarsLink);
 router.delete('/deals/:id/turn-cars-link', turnCars.deleteTurnCarsLink);
 router.post('/deals/:id/turn-cars-link/shared', turnCars.postTurnCarsLinkShared);
 router.post('/deals/:id/turn-cars-text', turnCars.postTurnCarsText);
+router.get('/deals/:id/backend-profit-prefill', c.backendProfitPrefillHandler);
 router.get('/deals/:id', c.getDeal);
 router.get('/deals/:id/dc-match-debug', c.dcMatchDebugHandler);
 router.get('/deals/:id/fm-clock', c.getFmClockHandler);

@@ -15,6 +15,7 @@ import { DEALERSCLOUD_STORES } from '../../services/dealersCloudClosedDeals/stor
 import type { ParsedDealersCloudDeal, ParsedDealersCloudEmployee, StaffDirectoryPerson } from '../../services/dealersCloudClosedDeals/types';
 import {
   defaultLaunch,
+  fetchDealEditHtml,
   fetchEmployeesHtml,
   fetchStoreDealsHtml,
   login,
@@ -24,6 +25,13 @@ import type { DealsSyncCliArgs } from './cliArgs';
 import { loadDealsSyncEnv } from './env';
 import { buildDealsSyncReport, writeDealsSyncReport } from './report';
 import { parseSnapshotPayload } from './snapshot';
+import { isClosedRetailDeal } from '../../services/dealersCloudClosedDeals/closedDealRules';
+import {
+  cachedProfitIsFresh,
+  dealIsInProfitWindow,
+  parseDealDetailProfit,
+} from '../../services/dealersCloudClosedDeals/dealDetailProfit';
+import DealersCloudClosedDeal from '../../models/DealersCloudClosedDeal.model';
 import type { DealsBrowserPage, DealsSyncReport } from './types';
 
 export interface DealsSyncRunnerDeps {
@@ -166,6 +174,14 @@ export async function runClosedDealsSync(args: DealsSyncCliArgs, deps: DealsSync
         warnings.push(`Deduplicated DealID values: ${merged.duplicateDealIds.join(', ')}`);
       }
 
+      if (page) {
+        const profit = await enrichContractedDealProfit(page, env.dealersCloudUrl, env.organizationId, parsedDeals, warnings);
+        parsedDeals = profit.deals;
+        notes.push(`Deal-detail profit fetched for ${profit.fetched} contracted deal(s) in the last 120 days; ${profit.cached} reused from cache.`);
+      } else {
+        notes.push('Offline snapshot mode did not open deal detail, so DealersCloud back-end profit was not fetched.');
+      }
+
       let directory: StaffDirectoryPerson[] = [];
       if (deps.loadDirectory) {
         directory = await deps.loadDirectory();
@@ -255,6 +271,81 @@ export async function runClosedDealsSync(args: DealsSyncCliArgs, deps: DealsSync
       if (page) await page.close();
     }
   });
+}
+
+async function enrichContractedDealProfit(
+  page: DealsBrowserPage,
+  baseUrl: string,
+  organizationId: string,
+  deals: ParsedDealersCloudDeal[],
+  warnings: string[],
+): Promise<{ deals: ParsedDealersCloudDeal[]; fetched: number; cached: number }> {
+  const cached = new Map<string, { backendProfit?: number | null; productProfit?: number | null; financeReserve?: number | null; profitFetchedAt?: Date | null }>();
+  if (organizationId && mongoose.connection.readyState === 1) {
+    const rows = await DealersCloudClosedDeal.find({ organizationId })
+      .select('dealId backendProfit productProfit financeReserve profitFetchedAt')
+      .lean();
+    for (const row of rows as Array<{ dealId?: string; backendProfit?: number | null; productProfit?: number | null; financeReserve?: number | null; profitFetchedAt?: Date | null }>) {
+      if (row.dealId) cached.set(String(row.dealId), row);
+    }
+  }
+  let fetched = 0;
+  let reused = 0;
+  const next: ParsedDealersCloudDeal[] = [];
+  for (const deal of deals) {
+    if (!isClosedRetailDeal(deal) || !dealIsInProfitWindow(deal.dealDate)) {
+      next.push(deal);
+      continue;
+    }
+    const hit = cached.get(deal.dealId);
+    if (hit && cachedProfitIsFresh(hit.profitFetchedAt ? new Date(hit.profitFetchedAt) : null)) {
+      reused += 1;
+      next.push({
+        ...deal,
+        backendProfit: hit.backendProfit ?? null,
+        productProfit: hit.productProfit ?? deal.productProfit,
+        financeReserve: hit.financeReserve ?? deal.financeReserve,
+        profitFetchedAt: hit.profitFetchedAt ? new Date(hit.profitFetchedAt) : new Date(),
+      });
+      continue;
+    }
+    try {
+      let html = await fetchDealEditHtml(page, baseUrl, deal.dealId);
+      let parsed = parseDealDetailProfit(html);
+      if (parsed.backendProfit == null) {
+        await page.clickFirst(['[data-target="#AftermarketInfo"]', '[href="#AftermarketInfo"]'], 'read');
+        await page.waitForTimeout(400);
+        html = await page.content();
+        parsed = parseDealDetailProfit(html);
+      }
+      if (parsed.financeReserve == null) {
+        await page.clickFirst(['[data-target="#FinanceInfo"]', '[href="#FinanceInfo"]'], 'read');
+        await page.waitForTimeout(400);
+        html = await page.content();
+        const again = parseDealDetailProfit(html);
+        parsed = {
+          productProfit: parsed.productProfit ?? again.productProfit,
+          financeReserve: again.financeReserve ?? parsed.financeReserve,
+          backendProfit: null,
+        };
+        if (parsed.productProfit != null || parsed.financeReserve != null) {
+          parsed.backendProfit = Math.round(((parsed.productProfit || 0) + (parsed.financeReserve || 0)) * 100) / 100;
+        }
+      }
+      fetched += 1;
+      next.push({
+        ...deal,
+        backendProfit: parsed.backendProfit,
+        productProfit: parsed.productProfit,
+        financeReserve: parsed.financeReserve,
+        profitFetchedAt: new Date(),
+      });
+    } catch (err) {
+      warnings.push(`Deal ${deal.dealId} detail: ${err instanceof Error ? err.message : String(err)}`);
+      next.push(deal);
+    }
+  }
+  return { deals: next, fetched, cached: reused };
 }
 
 export { createMemoryOverlapLock };

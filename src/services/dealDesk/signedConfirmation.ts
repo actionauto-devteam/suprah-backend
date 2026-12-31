@@ -23,6 +23,7 @@ export interface SignedConfirmationRecord {
   confirmedAt: Date;
   financeManager?: { id: Types.ObjectId | string; name: string } | null;
   onBehalf?: boolean;
+  backendProfit?: number | null;
 }
 
 /** true / false when the client sent the flag, undefined when it did not. */
@@ -92,5 +93,6 @@ export function signedConfirmationDTO(raw: any) {
     confirmedAt: raw.confirmedAt || null,
     financeManager: person(raw.financeManager),
     onBehalf: !!raw.onBehalf,
+    backendProfit: typeof raw.backendProfit === 'number' && Number.isFinite(raw.backendProfit) ? raw.backendProfit : null,
   };
 }

@@ -52,6 +52,16 @@ export interface ParsedDealersCloudDeal {
   netPl: number | null;
   commissionPaid: number | null;
   amountFinanced: number | null;
+  backendProfit: number | null;
+  profitFetchedAt?: Date | null;
+  backendGross: number | null;
+  productProfit: number | null;
+  financeReserve: number | null;
+  reserve: number | null;
+  amPrice: number | null;
+  vscPrice: number | null;
+  vtrPrice: number | null;
+  vgp2: number | null;
 }
 
 export interface ParsedDealersCloudEmployee {

@@ -71,6 +71,16 @@ import {
 } from './performanceStore';
 import { STANDINGS_NOTE, buildRuleMeta, mergeStoredScoringWeights } from './performanceWeights';
 import DealersCloudEmployee from '../../models/DealersCloudEmployee.model';
+import DealersCloudClosedDeal from '../../models/DealersCloudClosedDeal.model';
+import {
+  dedupeContractedDeals,
+  firstContractAt,
+  inPeriod,
+  isContractedState,
+  matchDcDeal,
+  pickBackendProfit,
+  signingFinanceManager,
+} from './financeContracted';
 import {
   boardStoreCodeForDeal,
   isDealersCloudSalesLeaderboardEnabled,
@@ -866,13 +876,17 @@ async function buildFinanceLane(
   dataNotes: string[],
 ): Promise<BuiltLane> {
   const orgObjectId = new mongoose.Types.ObjectId(orgId);
-  const [deals, deskSettings] = await Promise.all([
+  const [deals, deskSettings, dcDeals] = await Promise.all([
     DealDeskDeal.find({
       organizationId: orgObjectId,
-      stage: { $in: [...FI_STAGES, 'cancelled'] },
+      'dead.at': null,
+      stage: { $in: [...FI_STAGES, 'cancelled', 'follow_up'] },
       'duplicateOf.at': null,
-    }).select('stage stageEnteredAt stageHistory financeManager salesperson fourSquare customer worksheet vehicle timestamps dead duplicateOf').lean(),
+    }).select('dealNumber stage followUpFromStatus stageEnteredAt stageHistory financeManager signedFinanceManager signedConfirmation salesperson fourSquare customer worksheet vehicle timestamps dead duplicateOf dcDealNumber externalRefs dcHandoff').lean(),
     DealDeskSettings.findOne({ organizationId: orgObjectId }).select('financeManagerIds').lean(),
+    DealersCloudClosedDeal.find({ organizationId: orgObjectId })
+      .select('dealId stockNumber vin buyerName dealStatusText backendProfit backendGross productProfit financeReserve reserve amPrice vscPrice vtrPrice')
+      .lean(),
   ]);
   const listedFinanceManagerKeys = new Set<string>();
   for (const id of ((deskSettings as any)?.financeManagerIds || [])) {
@@ -904,10 +918,10 @@ async function buildFinanceLane(
   }).select('salesperson').lean();
   const appointmentById = new Map((appointments as any[]).map((row) => [String(row._id), row]));
 
-  const financeInputs = new Map<string, { deals: FinanceDealScoreInput[]; touched: number; reviews: ReviewScoreInput[]; stores: Map<string, LeaderboardRepStore>; revenues: number[]; backends: number[] }>();
+  const financeInputs = new Map<string, { deals: FinanceDealScoreInput[]; touched: number; reviews: ReviewScoreInput[]; stores: Map<string, LeaderboardRepStore>; revenues: number[]; backends: number[]; missingBackend: number; source: { dc: number; desk: number; missing: number }; retail: number }>();
   const ensure = (key: string) => {
     if (!financeInputs.has(key)) {
-      financeInputs.set(key, { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [] });
+      financeInputs.set(key, { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [], missingBackend: 0, source: { dc: 0, desk: 0, missing: 0 }, retail: 0 });
     }
     return financeInputs.get(key)!;
   };
@@ -915,14 +929,13 @@ async function buildFinanceLane(
   const storeBuckets = new Map<string, { units: number; dealCount: number; revenues: number[]; backends: number[] }>();
   let missingTurn = 0;
   let dealDeskLinkedCount = 0;
+  const laneSource = { dc: 0, desk: 0, missing: 0 };
+  let laneMissingBackend = 0;
 
-  for (const deal of deals as any[]) {
-    if (!dealTouchedInPeriod(deal, period) && deal.stage !== 'cancelled') continue;
-    const fmKey = deal.financeManager?.id ? personKey(index, deal.financeManager.id) : null;
-    if (!fmKey) continue;
+  const storeCodeFor = (deal: any) => {
     const linkedLead = deal.customer?.leadId ? leadById.get(String(deal.customer.leadId)) : null;
     const linkedVehicle = linkedLead?.vehicleId ? leadVehicleById.get(String(linkedLead.vehicleId)) : null;
-    const storeCode = resolveFinanceStoreCode(stores, {
+    return resolveFinanceStoreCode(stores, {
       dealDealerCity: deal.vehicle?.dealerCity,
       dealStock: deal.vehicle?.stockNumber,
       leadLocation: linkedLead?.location,
@@ -931,31 +944,60 @@ async function buildFinanceLane(
       leadStock: stockNumberOf(linkedLead?.vehicle),
       inventoryStock: linkedVehicle?.stockNumber,
     });
-    if (storeFilter !== 'all' && storeFilter !== 'online' && storeCode !== storeFilter) continue;
-    if (storeFilter === 'online') continue;
+  };
+  const storeAllowed = (storeCode: string) => {
+    if (storeFilter === 'online') return false;
+    if (storeFilter !== 'all' && storeCode !== storeFilter) return false;
+    return true;
+  };
 
-    const closed = dealClosedInPeriod(deal, period);
-    const signedAt = deal.timestamps?.signedAt ? new Date(deal.timestamps.signedAt) : (closed && deal.stageEnteredAt ? new Date(deal.stageEnteredAt) : null);
+  const contracted = dedupeContractedDeals((deals as any[]).filter((deal) => isContractedState(deal)))
+    .filter((deal) => inPeriod(firstContractAt(deal), period.start, period.end));
+  const contractedIds = new Set(contracted.map((deal) => String(deal._id)));
+
+  for (const deal of deals as any[]) {
+    const contractedNow = contractedIds.has(String(deal._id));
+    if (isContractedState(deal) && !contractedNow) continue;
+    const unwound = deal.stage === 'cancelled' && Boolean(firstContractAt(deal)) && inPeriod(
+      deal.timestamps?.cancelledAt ? new Date(deal.timestamps.cancelledAt) : (deal.stageEnteredAt ? new Date(deal.stageEnteredAt) : null),
+      period.start,
+      period.end,
+    );
+    if (!contractedNow && !unwound && !dealTouchedInPeriod(deal, period)) continue;
+    const fm = signingFinanceManager(deal);
+    const fmKey = fm?.id ? personKey(index, fm.id) : null;
+    if (!fmKey) continue;
+    const storeCode = storeCodeFor(deal);
+    if (!storeAllowed(storeCode)) continue;
+
+    const signedAt = firstContractAt(deal);
     const readyAt = readyForFiAt(deal);
-    if (closed && (!readyAt || !deal.timestamps?.signedAt)) missingTurn += 1;
-    const unwound = deal.stage === 'cancelled' && (deal.timestamps?.signedAt || deal.timestamps?.fundedAt);
+    if (contractedNow && (!readyAt || !signedAt)) missingTurn += 1;
+    const dcMatch = contractedNow ? matchDcDeal(deal, dcDeals as any[]) : null;
+    const profit = contractedNow ? pickBackendProfit(deal, dcMatch) : { amount: null, source: 'missing' as const, missing: true };
     const input = ensure(fmKey);
     input.touched += 1;
     input.deals.push({
-      closed,
+      closed: contractedNow,
       purchaseType: deal.fourSquare?.purchaseType || null,
-      backendProducts: typeof deal.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null,
+      backendProducts: contractedNow ? (profit.amount ?? 0) : null,
       outOfState: isOutOfState(deal),
       readyForFiAt: readyAt,
       signedAt,
       unwound: Boolean(unwound),
     });
-    if (closed) {
+    if (contractedNow) {
       dealDeskLinkedCount += 1;
       const revenue = typeof deal.fourSquare?.salePrice === 'number' ? deal.fourSquare.salePrice : null;
-      const backend = typeof deal.fourSquare?.backendProducts === 'number' ? deal.fourSquare.backendProducts : null;
+      const backend = profit.amount ?? 0;
       if (revenue != null) input.revenues.push(revenue);
-      if (backend != null) input.backends.push(backend);
+      input.backends.push(backend);
+      if (profit.missing) input.missingBackend += 1;
+      input.source[profit.source] += 1;
+      laneSource[profit.source] += 1;
+      if (profit.missing) laneMissingBackend += 1;
+      const retail = typeof dcMatch?.amPrice === 'number' && Number.isFinite(dcMatch.amPrice) ? dcMatch.amPrice : null;
+      if (retail != null) input.retail += retail;
       const label = storeLabelForCode(stores, storeCode);
       addStore(input.stores, storeCode, label, 1, revenue);
       bumpStoreBucket(storeBuckets, storeCode, revenue, backend);
@@ -975,7 +1017,8 @@ async function buildFinanceLane(
     });
   }
 
-  if (missingTurn) dataNotes.push(`${missingTurn} signed/funded deal(s) were missing ready_for_fi or signedAt, so fast-turnaround stayed unavailable for those deals.`);
+  if (missingTurn) dataNotes.push(`${missingTurn} contracted deal(s) were missing ready_for_fi or a first contract date, so fast-turnaround stayed unavailable for those deals.`);
+  dataNotes.push('F&I deals count once, on the first contract date. Dead, cancelled, and never-signed deals are excluded. Back-end profit uses DealersCloud deal-detail product price minus cost plus finance reserve when that profit is stored, then the amount confirmed at signing, then Deal Desk Products. Deal-list retail prices are not profit.');
   dataNotes.push('Deal Desk Penalties are paused by default, matching the F&I playbook.');
   dataNotes.push('We Owe and hire/retain 60+ days are not stored as Deal Desk events, so those lines stay unavailable or manual.');
   dataNotes.push('Front-end discount is paused and also lacks a reliable sold-discount amount.');
@@ -1003,7 +1046,7 @@ async function buildFinanceLane(
   }
 
   const rows: LeaderboardRepRow[] = roster.map((person) => {
-    const input = financeInputs.get(person.key) || { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [] };
+    const input = financeInputs.get(person.key) || { deals: [], touched: 0, reviews: [], stores: new Map(), revenues: [], backends: [], missingBackend: 0, source: { dc: 0, desk: 0, missing: 0 }, retail: 0 };
     const scored = scoreFinanceRep({
       deals: input.deals,
       fiDealsTouched: input.touched,
@@ -1027,6 +1070,12 @@ async function buildFinanceLane(
       revenue,
       backendTotal,
       avgBackendPerDeal: avgOrNull(backendTotal, closedCount),
+      contractedDeals: closedCount,
+      backendProfit: backendTotal,
+      pvr: avgOrNull(backendTotal, closedCount),
+      missingBackendCount: input.missingBackend,
+      backendSource: input.source,
+      dcAftermarketRetail: input.retail || null,
       salesRank: 0,
       performanceRank: 0,
       score: scored.score,
@@ -1057,6 +1106,11 @@ async function buildFinanceLane(
       revenue: laneTotals.revenue,
       backendTotal: laneTotals.backendTotal,
       avgBackendPerDeal: laneTotals.avgBackendPerDeal,
+      contractedDeals: laneTotals.dealCount,
+      backendProfit: laneTotals.backendTotal,
+      pvr: laneTotals.avgBackendPerDeal,
+      missingBackendCount: laneMissingBackend,
+      backendSource: laneSource,
       activeRepCount: rows.filter((row) => index.people.get(row.personKey)?.active).length,
       dealDeskLinkedCount,
       dataNotes,

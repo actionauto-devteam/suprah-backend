@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { parseDealersCloudDate, parseDealsFromHtml, mergeStoreDealLists } from '../../src/services/dealersCloudClosedDeals/parseDealsHtml';
+import { parseDealRow, parseDealersCloudDate, parseDealsFromHtml, mergeStoreDealLists } from '../../src/services/dealersCloudClosedDeals/parseDealsHtml';
 import { parseEmployeesFromHtml, computeIsSalesRep } from '../../src/services/dealersCloudClosedDeals/parseEmployeesHtml';
 import { isClosedRetailDeal } from '../../src/services/dealersCloudClosedDeals/closedDealRules';
 import { salesCreditSharesForDeal } from '../../src/services/dealersCloudClosedDeals/credit';
@@ -23,9 +23,32 @@ describe('DealersCloud closed-deals parser', () => {
     expect(first?.dealDateText).toBe('12/23/2026');
     expect(first?.storeCode).toBe('lehi');
     expect(first?.soldAtId).toBe('1359428');
+    expect(first?.vgp).toBe(2200);
+    expect(first?.backendProfit).toBeNull();
+    expect(first?.backendGross).toBeNull();
     const escaped = lehi.deals.find((deal) => deal.dealId === '1002');
     expect(escaped?.dealDate).toBeInstanceOf(Date);
     expect(parseDealersCloudDate('/Date(1797984000000)/')?.getTime()).toBe(1797984000000);
+  });
+
+  it('reads explicit back-end profit columns and does not treat VGP as back-end profit', () => {
+    const parsed = parseDealRow({
+      DealID: 1099,
+      StockNumber: 'L1099',
+      VGP: 2200,
+      NetPL: 1800,
+      BackEndGross: 1450,
+      FinanceReserve: 400,
+      ProductProfit: 1050,
+    }, 'lehi');
+    expect(parsed.deal?.backendGross).toBe(1450);
+    expect(parsed.deal?.financeReserve).toBe(400);
+    expect(parsed.deal?.productProfit).toBe(1050);
+    expect(parsed.deal?.vgp).toBe(2200);
+    const listed = parseDealRow({ DealID: 1100, AMPrice: 1800, VSCPrice: 1200, VTRPrice: 0, VGP: 900, VGP2: 400 }, 'lehi');
+    expect(listed.deal?.amPrice).toBe(1800);
+    expect(listed.deal?.vscPrice).toBe(1200);
+    expect(listed.deal?.vgp2).toBe(400);
   });
 
   it('keeps the buyer name for deal matching and still strips contact fields', () => {

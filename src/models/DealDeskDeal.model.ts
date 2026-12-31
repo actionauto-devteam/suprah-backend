@@ -383,6 +383,8 @@ export interface IDealDeskDeal extends Document {
     firstOfferedAt?: Date;
     acceptedAt?: Date;
     signedAt?: Date;
+    /** First time the deal was marked Signed. Later re-signs do not move this date. */
+    firstSignedAt?: Date;
     fundedAt?: Date;
     cancelledAt?: Date;
   };
@@ -414,12 +416,16 @@ export interface IDealDeskDeal extends Document {
     dcDealNumber?: string | null;
     dcStockNumber?: string | null;
   } | null;
+  /** Finance Manager on the deal at the first signing. Later FM changes do not rewrite this. */
+  signedFinanceManager?: IDealPersonRef | null;
   /** FM confirmation recorded when the deal is marked Signed. */
   signedConfirmation?: {
     confirmedBy?: IDealPersonRef;
     confirmedAt?: Date;
     financeManager?: IDealPersonRef;
     onBehalf?: boolean;
+    /** Back-end profit the FM confirmed at signing. */
+    backendProfit?: number | null;
   } | null;
   /** Visible auto-advance hold. Cleared when a later evaluation finds no reasons. */
   autoAdvanceHold?: { reasons: { code: string; label: string }[]; at: Date } | null;
@@ -1004,6 +1010,7 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       firstOfferedAt: Date,
       acceptedAt: Date,
       signedAt: Date,
+      firstSignedAt: Date,
       fundedAt: Date,
       cancelledAt: Date,
     },
@@ -1039,11 +1046,13 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       default: undefined,
     },
     /** FM confirmation recorded when the deal is marked Signed from the Mark signed dialog. */
+    signedFinanceManager: PersonRef,
     signedConfirmation: {
       confirmedBy: PersonRef,
       confirmedAt: Date,
       financeManager: PersonRef,
       onBehalf: Boolean,
+      backendProfit: Number,
     },
     autoAdvanceHold: {
       reasons: { type: [{ code: String, label: String, _id: false }], default: undefined },
