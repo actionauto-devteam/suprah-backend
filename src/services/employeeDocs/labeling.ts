@@ -47,6 +47,132 @@ function inferCanonicalKey(label: string, type: string): CanonicalKey | undefine
   return undefined;
 }
 
+const CUSTOM_SIGNATURE_RE = /(^|[^a-z])sig[_\s-]|signature|sign here|firma/i;
+const CUSTOM_EMPLOYEE_SIG_RE = /signature of employee|employee signature|applicant signature|w-4 employee signature/i;
+const CUSTOM_MANAGER_RE = /\b(manager|employer|authorized representative|hr representative|company representative|management name|emp or auth|employer or ar)\b|(^|[^a-z])hr[_\s-]/i;
+
+function fieldHaystack(field: EmployeeDocumentField): string {
+  return `${field.name} ${field.pdfName} ${field.label}`.toLowerCase();
+}
+
+function compactName(value: string): string {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+function isComposedW4Field(field: EmployeeDocumentField): boolean {
+  const haystack = fieldHaystack(field);
+  return /f1_01|first name and middle/.test(haystack) || /f1_04|city,?\s*state,?\s*(and|&)?\s*zip/.test(haystack);
+}
+
+function isDriverLicenseStateField(field: EmployeeDocumentField): boolean {
+  return /(dl.?state|license issued|issued in|state of issuance)/i.test(fieldHaystack(field));
+}
+
+function inferCustomCanonicalKey(field: EmployeeDocumentField): CanonicalKey | undefined {
+  if (field.type === 'signature' || field.role === 'manager') return undefined;
+  if (isComposedW4Field(field) || isDriverLicenseStateField(field)) return undefined;
+  const haystack = fieldHaystack(field);
+  const compact = compactName(`${field.name} ${field.pdfName} ${field.label}`);
+  if (/(emerg|emergency)/.test(haystack) && /(email|e-mail)/.test(haystack)) return 'emergencyContactEmail';
+  if (/(emerg|emergency)/.test(haystack) && /(phone|tel)/.test(haystack)) return 'emergencyContactPhone';
+  if (/(emerg|emergency)/.test(haystack) && /name/.test(haystack)) return 'emergencyContactName';
+  if (/emp_?address|street address|home address/.test(haystack) || compact.includes('empaddress')) return 'streetAddress';
+  if (/bank_?account|account number/.test(haystack) || compact.includes('bankaccount')) return 'accountNumber';
+  if (/bank_?routing|routing number/.test(haystack)) return 'routingNumber';
+  if (/bank_?name/.test(haystack)) return 'bankName';
+  if (/emp_?first_?name|employee first name/.test(haystack) || compact === 'employeefirstname') return 'firstName';
+  if (/emp_?last_?name|employee last name/.test(haystack) || compact === 'employeelastname') return 'lastName';
+  if (/emp_?dob|date of birth/.test(haystack)) return 'dob';
+  if (/emp_?ssn|social security/.test(haystack)) return 'ssn';
+  if (/emp_?phone|mobile phone/.test(haystack)) return 'phone';
+  if (/emp_?email|personal email/.test(haystack)) return 'email';
+  if (/emp_?city|^city$|employee city/.test(haystack) || compact === 'employeecity') return 'city';
+  if ((/emp_?state|employee state/.test(haystack) || compact === 'employeestate') && !isDriverLicenseStateField(field)) return 'state';
+  if (/emp_?zip|zip code|employee zip/.test(haystack)) return 'zip';
+  if (/t-?shirt/.test(haystack)) return 'tshirtSize';
+  if (/start date|first day of employment/.test(haystack) && !/employer/.test(haystack)) return 'startDate';
+  if (/key.?code|key machine/.test(haystack)) return 'keyCode';
+  if (/sign_?date|date signed|signed date|employee signed date/.test(haystack)) return 'signedDate';
+  return inferCanonicalKey(field.label, field.type);
+}
+
+function customUploadLabel(field: EmployeeDocumentField): string {
+  const haystack = fieldHaystack(field);
+  if (/f1_01|first name and middle/.test(haystack)) return 'W-4 first name and middle initial';
+  if (/f1_02/.test(haystack)) return 'W-4 last name';
+  if (/f1_03/.test(haystack)) return 'W-4 address';
+  if (/f1_04|city,?\s*state,?\s*(and|&)?\s*zip/.test(haystack)) return 'W-4 city, state, and ZIP';
+  if (/f1_05/.test(haystack)) return 'W-4 Social Security Number';
+  if (/f1_06/.test(haystack)) return 'W-4 qualifying children amount';
+  if (/f1_07/.test(haystack)) return 'W-4 other dependents amount';
+  if (/f1_08|step 3 total/.test(haystack)) return 'W-4 Step 3 total credits';
+  if (/f1_09/.test(haystack)) return 'W-4 other income';
+  if (/f1_10/.test(haystack)) return 'W-4 deductions';
+  if (/f1_11/.test(haystack)) return 'W-4 extra withholding';
+  if (/f1_12/.test(haystack)) return 'W-4 employer name and address';
+  if (/f1_13/.test(haystack)) return 'W-4 employer first date of employment';
+  if (/f1_14/.test(haystack)) return 'W-4 employer identification number';
+  if (/c1_1\[0\]/.test(haystack)) return 'W-4 filing status: Single or married filing separately';
+  if (/c1_1\[1\]/.test(haystack)) return 'W-4 filing status: Married filing jointly';
+  if (/c1_1\[2\]/.test(haystack)) return 'W-4 filing status: Head of household';
+  if (/c1_2/.test(haystack)) return 'W-4 multiple jobs or spouse works';
+  if (/c1_3|exempt from withholding/.test(haystack)) return 'W-4 exempt from withholding';
+  if (field.name === 'CB_1' || field.pdfName === 'CB_1' || /i-9 u\.?s\.? citizen/i.test(haystack)) return 'I-9: U.S. citizen';
+  if (field.name === 'CB_2' || field.pdfName === 'CB_2' || /i-9 noncitizen national/i.test(haystack)) return 'I-9: Noncitizen national';
+  if (field.name === 'CB_3' || field.pdfName === 'CB_3' || field.name === 'I-9 Lawful Permanent Resident' || field.pdfName === 'I-9 Lawful Permanent Resident') return 'I-9: Lawful permanent resident';
+  if (field.name === 'CB_4' || field.pdfName === 'CB_4' || /i-9 alien authorized to work/i.test(haystack)) return 'I-9: Alien authorized to work';
+  return field.label;
+}
+
+function isCustomManagerField(field: EmployeeDocumentField): boolean {
+  const haystack = fieldHaystack(field);
+  if (CUSTOM_EMPLOYEE_SIG_RE.test(haystack)) return false;
+  if (CUSTOM_MANAGER_RE.test(haystack)) return true;
+  if (/\bf1_1[234]\b/.test(haystack) || /f1_1[234]/.test(field.name) || /f1_1[234]/.test(field.pdfName)) return true;
+  if (/(list a|list b|list c|issuing authority|firstdayemployed|first day of employment|s2 todays date|cb_alt|cb alt|31800578|additional information|document title|employers business|document number|expiration date if any)/.test(haystack)) {
+    if (/(uscis|i-?94|passport|work authorization|alien)/.test(haystack) && !/list [abc]|employer/.test(haystack)) return false;
+    return true;
+  }
+  return field.role === 'manager';
+}
+
+function classifyCustomUploadFields(fields: EmployeeDocumentField[]): EmployeeDocumentField[] {
+  return fields.map((field) => {
+    const haystack = fieldHaystack(field);
+    const signature = field.type === 'signature' || CUSTOM_SIGNATURE_RE.test(haystack);
+    const manager = isCustomManagerField({ ...field, type: signature ? 'signature' : field.type });
+    const type = signature ? 'signature' : field.type;
+    const label = customUploadLabel({ ...field, type, role: manager ? 'manager' : 'employee' });
+    const next: EmployeeDocumentField = {
+      ...field,
+      type,
+      label,
+      role: manager ? 'manager' : 'employee',
+      required: manager ? false : (signature || field.required),
+      canonicalKey: undefined,
+    };
+    if (!manager && type !== 'signature') {
+      next.canonicalKey = inferCustomCanonicalKey({ ...next, label });
+      if (next.canonicalKey === 'signedDate' && next.type === 'text') next.type = 'date';
+      if (next.canonicalKey === 'dob' && next.type === 'text') next.type = 'date';
+      if (next.canonicalKey === 'startDate' && next.type === 'text') next.type = 'date';
+    }
+    next.sensitive = next.sensitive
+      || next.canonicalKey === 'ssn'
+      || next.canonicalKey === 'routingNumber'
+      || next.canonicalKey === 'accountNumber'
+      || SENSITIVE_RE.test(label);
+    if (manager && signature) {
+      next.label = /i-9|employer or/.test(haystack) ? (label || 'Employer signature') : (label || 'Manager signature');
+      next.required = false;
+    }
+    if (!manager && signature) {
+      next.required = true;
+    }
+    return next;
+  });
+}
+
 function inferStepGroup(field: EmployeeDocumentField, policyPages: Set<number>): StepGroup {
   if (field.stepGroup) return field.stepGroup;
   if (policyPages.has(field.page) || field.type === 'signature' || field.canonicalKey === 'signedDate') return 'policies';
@@ -379,12 +505,16 @@ export function labelExtractedFields(
     return field;
   });
 
-  return sortFields(next).map((field) => ({
+  const labeled = sortFields(next).map((field) => ({
     ...field,
     canonicalKey: field.role === 'manager' ? undefined : field.canonicalKey,
     stepGroup: field.stepGroup || inferStepGroup(field, policyPages),
     section: field.section || sectionForPage(field.page, policySections),
   }));
+
+  // Custom uploads only. Built-in packets keep the labeling already stored
+  // and covered by the existing PDF tests.
+  return options.builtIn ? labeled : classifyCustomUploadFields(labeled);
 }
 
 export function canonicalFieldCatalog(fields: EmployeeDocumentField[]) {

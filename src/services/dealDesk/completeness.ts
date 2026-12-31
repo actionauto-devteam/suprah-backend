@@ -128,6 +128,10 @@ export function missingItems(deal: any): MissingItem[] {
   const items: MissingItem[] = [];
   const cash = isCashDeal(d);
   const contract = isPurchaseContract(d);
+  // The stored deal type decides the submit gate. A deal saved as a purchase
+  // contract skips the lender packet even while DEAL_DESK_PURCHASE_CONTRACT is
+  // off; the flag still decides the F&I packet below.
+  const contractType = purchaseTypeOf(d) === 'purchase_contract';
   const finance = !cash && !contract;
 
   if (!text(customer.firstName) || !text(customer.lastName)) push(items, 'customer_name', 'Customer name', true, true);
@@ -163,8 +167,8 @@ export function missingItems(deal: any): MissingItem[] {
     // stand-in for the uploaded application. The badge (`creditAppReceived`)
     // is stricter and needs real evidence, so a source-only deal can stay
     // submittable while the desk shows that no credit app is on file yet.
-    if (!hasDoc(d, 'credit_app') && !creditAppSourceHint(d)) push(items, 'credit_app', 'Credit application', true, true);
-    if (!hasCreditScoreOrTier(d)) push(items, 'credit_score', 'Credit score or tier', true, false);
+    if (!hasDoc(d, 'credit_app') && !creditAppSourceHint(d)) push(items, 'credit_app', 'Credit application', !contractType, true);
+    if (!hasCreditScoreOrTier(d)) push(items, 'credit_score', 'Credit score or tier', !contractType, false);
     if (!hasDoc(d, 'drivers_license')) push(items, 'drivers_license', "Driver's license", false, true);
   }
 

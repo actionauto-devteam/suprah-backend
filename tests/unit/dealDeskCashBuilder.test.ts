@@ -36,6 +36,7 @@ jest.mock('../../src/services/dealDesk/realtime', () => ({
   emitToUser: jest.fn(),
 }));
 jest.mock('../../src/services/dealDesk/ai', () => ({
+  ...jest.requireActual('../../src/services/dealDesk/ai'),
   extractFromDocuments: (...args: unknown[]) => mockExtract(...args),
   mergeExtraction: jest.fn(),
   summarizeDeal: async () => ({ text: 'Cash totals ready.', provider: 'none' }),

@@ -1376,6 +1376,16 @@ export async function sendSmsFromUser(opts: {
   const mediaUrls = prepared?.mediaUrls || [];
 
   await opts.beforeSend?.();
+  let needsReplyBefore: Date | null = null;
+  const needsReplyStartedAt = new Date();
+  {
+    const { senderClearsNeedsReply: senderIsHuman } = await import("../utils/leadActivity");
+    if (leadId && !senderIsHuman(opts.user?.userId)) {
+      const { captureNeedsReply } = await import("./repActiveHold.service");
+      needsReplyBefore = await captureNeedsReply(leadId);
+    }
+  }
+
   const message = await CommunicationMessage.create({
     orgId: opts.orgId,
     conversationId: conversation._id,
@@ -1397,7 +1407,12 @@ export async function sendSmsFromUser(opts: {
     await assertContactAllowed(restrictionTarget, restrictionContext);
     dispatched = true;
     await opts.beforeDispatch?.();
-    const sent = mediaUrls.length ? await telnyx.sendSms(to, body, fromNumber, mediaUrls) : await telnyx.sendSms(to, body, fromNumber);
+    const { suppressExternalSideEffects } = await import("./demoWorkspace.service");
+    const sent = (await suppressExternalSideEffects(opts.orgId))
+      ? { id: `demo-org-${Date.now()}`, to: [{ phone_number: to }] }
+      : mediaUrls.length
+        ? await telnyx.sendSms(to, body, fromNumber, mediaUrls)
+        : await telnyx.sendSms(to, body, fromNumber);
     try {
       message.providerMessageId = sent.id;
       message.status = "sent";
@@ -1448,6 +1463,10 @@ export async function sendSmsFromUser(opts: {
   }
 
   await bumpConversationAfterSend(conversation._id, message);
+  if (needsReplyBefore && leadId) {
+    const { restoreNeedsReplyAfterAutomation } = await import("./repActiveHold.service");
+    await restoreNeedsReplyAfterAutomation(leadId, opts.orgId, needsReplyBefore, needsReplyStartedAt);
+  }
   const { senderClearsNeedsReply } = await import("../utils/leadActivity");
   const humanReply = senderClearsNeedsReply(opts.user?.userId);
   if (humanReply && leadId && (opts.answersCustomer ?? opts.destinationPolicy === "manual")) {
@@ -1524,6 +1543,40 @@ export async function triggerSmsAiReply(
       resolveAiAgentSettings(String(orgId)),
       resolveAiChannelMode(orgId, "sms"),
     ]);
+    const { holdAiForActiveRep, captureNeedsReply, restoreNeedsReplyAfterAutomation } = await import("./repActiveHold.service");
+    const needsReplyBefore = await captureNeedsReply(lead._id);
+    const needsReplyStartedAt = new Date();
+    const heldForRep = await holdAiForActiveRep({
+      organizationId: orgId,
+      lead,
+      channel: "sms",
+      customerWaiting: true,
+      sendOneLiner: async (text: string) => {
+        // A rep who paused the AI (takeover) should not have the bot speak at all.
+        const pausedNow: any = await Conversation.findById(conversation._id).select("aiPausedAt aiHumanAttention aiAutoPausedUntil").lean();
+        if (pausedNow?.aiPausedAt || pausedNow?.aiHumanAttention) return false;
+        if (pausedNow?.aiAutoPausedUntil && new Date(pausedNow.aiAutoPausedUntil) > new Date()) return false;
+        // Only speak when the AI is actually live for this channel.
+        const { decideAiDelivery: decideHoldDelivery } = await import("./aiOperatingMode.service");
+        const holdDelivery = await decideHoldDelivery({ organizationId: orgId, channel: "sms", workflow: "sms_reply", toPhone: conversation.customerPhone, leadId: lead._id });
+        if (holdDelivery.action !== "send") return false;
+        const result = await sendStaffAttributedSms({
+          orgId,
+          toPhone: conversation.customerPhone,
+          body: text,
+          leadId: lead._id,
+          customerId: conversation.customerId,
+          actor: { userId: AI_AGENT_ACTOR_ID, name: (await resolveAiAgentSettings(String(orgId))).agentName },
+          aiWorkflow: "sms_reply",
+        });
+        return Boolean(result);
+      },
+    }).catch(() => false);
+    if (heldForRep) {
+      await finishAiAttentionCheck(check).catch(() => undefined);
+      await restoreNeedsReplyAfterAutomation(lead._id, orgId, needsReplyBefore, needsReplyStartedAt);
+      return;
+    }
     if (!isAttentionScreeningMode(smsMode)) { await finishAiAttentionCheck(check); return; }
 
     if (salesRep.active) {
@@ -1763,6 +1816,7 @@ export async function triggerSmsAiReply(
     } finally {
       await Conversation.updateOne({ _id: conversation._id, orgId, aiGeneratingAt: claimed.aiGeneratingAt }, { $unset: { aiGeneratingAt: "" } });
     }
+    await restoreNeedsReplyAfterAutomation(lead._id, orgId, needsReplyBefore, needsReplyStartedAt);
   } catch (err) {
     console.error("[comm] Alex trigger failed:", err);
   }
@@ -3477,6 +3531,11 @@ export function initTabCredentialCleanup(): void {
 }
 
 export async function getRtcToken(user: IActorRef, rawTabKey?: unknown) {
+  const account = user.userId ? await User.findById(user.userId).select('organizationId').lean() : null;
+  const { suppressExternalSideEffects, DEMO_SIDE_EFFECT_MESSAGE } = await import('./demoWorkspace.service');
+  if (account && (await suppressExternalSideEffects((account as any).organizationId))) {
+    throw new ApiError(403, DEMO_SIDE_EFFECT_MESSAGE);
+  }
   const startedAt = Date.now();
   const logToken = (line: string, created: boolean) => console.info(
     `[rtc-token] user=${String(user.userId).slice(-6)} line=${line} created=${created ? "yes" : "no"} ms=${Date.now() - startedAt}`

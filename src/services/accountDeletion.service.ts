@@ -213,6 +213,11 @@ export async function eraseAccount(
   moreSteps?: (id: mongoose.Types.ObjectId, steps: Array<Promise<unknown>>, privateFiles: string[]) => Promise<void>,
 ): Promise<void> {
   const id = new mongoose.Types.ObjectId(userId);
+  const { isProtectedDemoLogin } = await import("./demoWorkspace.service");
+  if (await isProtectedDemoLogin(userId)) {
+    logger.info({ userId }, "Demo reviewer login kept after a deletion request");
+    return;
+  }
   const before = await User.findById(id).select("avatar").lean<{ avatar?: string | null } | null>();
 
   // 1. Lock the account and remove what identifies the person, so nothing can use it from here on.

@@ -90,6 +90,10 @@ export async function transition(
     if (opts.quietConflict) return null;
     throw new ApiError(409, 'This deal is marked Dead. Restore it first.');
   }
+  if ((deal as any).duplicateOf?.at) {
+    if (opts.quietConflict) return null;
+    throw new ApiError(409, 'This deal is closed as a duplicate. Reopen it first.');
+  }
   if (to === FOLLOW_UP_STAGE) {
     try {
       assertCanEnterFollowUp(deal as any);
@@ -244,6 +248,13 @@ export async function transition(
     import('./turnCars')
       .then(({ recordTurnCarOutcome }) => recordTurnCarOutcome(updated, true))
       .catch((err) => console.error('[deal-desk] turn car outcome failed', err));
+  }
+  // A deal that was Signed/Funded and is moved back or cancelled no longer sells its unit:
+  // clear the "sold on deal #N" flags it left on other deals.
+  if ((from === 'signed' || from === 'funded' || to === 'cancelled') && to !== 'signed' && to !== 'funded') {
+    import('./vehicleSoldGuard')
+      .then(({ releaseSoldFlagsFromDeal }) => releaseSoldFlagsFromDeal(updated))
+      .catch((err) => console.error('[deal-desk] releasing sold flags failed', err));
   }
   return updated;
 }

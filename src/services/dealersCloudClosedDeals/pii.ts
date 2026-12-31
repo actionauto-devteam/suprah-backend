@@ -37,10 +37,13 @@ export const DEAL_FIELD_ALLOWLIST = [
 
 const ALLOWED = new Set(DEAL_FIELD_ALLOWLIST.map((key) => key.toLowerCase()));
 
+/** Buyer names kept only so Deal Desk can match a closed deal to a customer. Contact fields stay stripped. */
+const STORED_BUYER_NAME_KEYS = new Set(['buyername', 'cobuyername']);
+
 export function isCustomerPiiKey(key: string): boolean {
   const trimmed = String(key || '').trim();
   if (!trimmed) return false;
-  if (ALLOWED.has(trimmed.toLowerCase())) return false;
+  if (ALLOWED.has(trimmed.toLowerCase()) || STORED_BUYER_NAME_KEYS.has(trimmed.toLowerCase())) return false;
   return PII_KEY.test(trimmed) || PII_KEY_FRAGMENT.test(trimmed);
 }
 

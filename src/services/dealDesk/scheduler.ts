@@ -43,7 +43,7 @@ async function guarded(key: keyof typeof busy, fn: () => Promise<void>) {
 }
 
 async function expireTick() {
-  const due = await DealDeskDeal.find({ stage: 'offered', 'offer.expiresAt': { $lte: new Date() } })
+  const due = await DealDeskDeal.find({ stage: 'offered', 'offer.expiresAt': { $lte: new Date() }, 'duplicateOf.at': null })
     .select('_id offer')
     .limit(50)
     .lean();
@@ -53,7 +53,7 @@ async function expireTick() {
 }
 
 async function waitingTick() {
-  const waiting = await DealDeskDeal.find({ stage: 'ready_for_fi', 'dead.at': null }).sort({ stageEnteredAt: 1 }).select('_id organizationId').limit(100).lean();
+  const waiting = await DealDeskDeal.find({ stage: 'ready_for_fi', 'dead.at': null, 'duplicateOf.at': null }).sort({ stageEnteredAt: 1 }).select('_id organizationId').limit(100).lean();
   const stalledOrgs = new Set<string>();
   for (const d of waiting as any[]) {
     const org = String(d.organizationId);
@@ -70,7 +70,7 @@ async function waitingTick() {
  */
 export async function stuckProcessingTick() {
   const cutoff = new Date(Date.now() - STUCK_PROCESSING_MS);
-  const stuck = await DealDeskDeal.find({ stage: 'processing', stageEnteredAt: { $lte: cutoff } }).limit(50);
+  const stuck = await DealDeskDeal.find({ stage: 'processing', stageEnteredAt: { $lte: cutoff }, 'duplicateOf.at': null }).limit(50);
   for (const deal of stuck) {
     if (isAnalysisRunning(String(deal._id))) continue;
     await transition(deal, 'picked_up', null, {
@@ -92,7 +92,7 @@ async function soldTick() {
 }
 
 async function slaTick() {
-  const open = await DealDeskDeal.find({ stage: { $in: SLA_WATCH_STAGES }, 'dead.at': null })
+  const open = await DealDeskDeal.find({ stage: { $in: SLA_WATCH_STAGES }, 'dead.at': null, 'duplicateOf.at': null })
     .select('_id organizationId stage stageEnteredAt slaNotifiedStage dealNumber customer vehicle salesperson reviewer financeManager offer analysis offerAttempts escalatedAt documents timestamps createdAt updatedAt lastActivityAt source')
     .limit(2000)
     .lean();

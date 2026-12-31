@@ -15,6 +15,14 @@ jest.mock('../../src/models/Load.model', () => ({
   __esModule: true,
   default: { find: mockLoadFind, updateMany: mockLoadUpdateMany, deleteMany: mockLoadDeleteMany },
 }));
+jest.mock('../../src/models/CrmUser.model', () => ({
+  __esModule: true,
+  default: { find: jest.fn().mockReturnValue({ select: jest.fn().mockResolvedValue([]) }), updateMany: jest.fn().mockResolvedValue({}) },
+}));
+jest.mock('../../src/models/Session.model', () => ({
+  __esModule: true,
+  default: { deleteMany: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({}) },
+}));
 jest.mock('../../src/services/trayDevice.service', () => ({ revokeTrayDevicesForEmail: jest.fn().mockResolvedValue(0) }));
 jest.mock('../../src/utils/socketEmitter', () => ({ getSocketIO: jest.fn(), disconnectUserSockets: jest.fn() }));
 jest.mock('../../src/utils/cache.util', () => ({ invalidateUserCache: jest.fn() }));

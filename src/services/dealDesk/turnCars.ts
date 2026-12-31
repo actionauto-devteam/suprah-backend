@@ -495,6 +495,7 @@ export async function recordTurnCarOutcome(deal: any, sold: boolean) {
 export async function turnCarMetrics(organizationId: unknown) {
   const rows: any[] = await DealDeskDeal.find({
     organizationId,
+    'duplicateOf.at': null,
     $or: [{ 'turnCar.optionsCount': { $gt: 0 } }, { 'turnCar.chosenVehicleId': { $type: 'string' } }, { 'turnCarsLink.tokenHash': { $type: 'string' } }],
   })
     .select('turnCar turnCarsLink customerPick selectedLender stage dead')

@@ -266,10 +266,11 @@ export function invoiceFeeFields(settings: { feePercent: number; feeFixed?: numb
 export async function dealershipForPayments(orgId: string | undefined | null): Promise<DealershipForPayments> {
   if (!orgId || !mongoose.isValidObjectId(orgId)) throw new ApiError(400, 'Choose a dealership first.');
   const [org, platform] = await Promise.all([
-    Organization.findById(orgId).select('name subscription.tier suprahPay').lean(),
+    Organization.findById(orgId).select('name subscription.tier suprahPay isDemoWorkspace').lean(),
     getPlatformSettings(),
   ]);
   if (!org) throw new ApiError(404, "Your dealership couldn't be found.");
+  if ((org as any).isDemoWorkspace) throw new ApiError(403, "This demo dealership cannot take real payments.");
   if (!suprahPayOn(org)) throw new ApiError(403, SUPRAHPAY_OFF_MESSAGE);
   return {
     name: String(org.name || ''),
