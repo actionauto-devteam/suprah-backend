@@ -1,6 +1,6 @@
 /**
  * Deal Desk API — /api/crm/deal-desk
- * AI Deal Builder · Supra New Deal channel · Deal Queue · F&I rotation
+ * AI Deal Builder · Supra New Deal channel · Deal Queue · F&I assignment
  */
 import { Request, Response } from 'express';
 import mongoose, { Types } from 'mongoose';
@@ -51,7 +51,7 @@ import {
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
-import { canBeFinanceManager, financeManagerIfEmpty } from '../services/dealDesk/signedFm';
+import { canBeFinanceManager, financeManagerIfEmpty, signingFinanceManagerOverride } from '../services/dealDesk/signedFm';
 import {
   SIGNED_CONFIRM_FM_MESSAGE,
   assertSignedConfirmed,
@@ -65,7 +65,6 @@ import { attachDcContractedAlert } from '../services/dealDesk/dcContractedAlert'
 import { attachDcMismatchWarning, debugDcMatch, releaseHeldCar } from '../services/dealDesk/dcMismatchWarning';
 import { userCanToggleGrok } from '../services/supraspaceAgentSettings.service';
 import {
-  assertFmMayTakeDeal,
   evaluateDealClock,
   fmClockScoreboard,
   noteFmAction,
@@ -79,7 +78,6 @@ import {
   declineOffer,
   emitPresence,
   listPresence,
-  offerNext,
   onLeaveFi,
   releaseDeal,
   setAvailability,
@@ -508,9 +506,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
     roles,
     settings: {
       sla: slaFor(settings),
-      acceptWindowSeconds: settings.acceptWindowSeconds,
       requireDocsToSubmit: settings.requireDocsToSubmit,
-      assignmentMode: settings.assignmentMode || 'manual',
       showLiveEstimate: settings.showLiveEstimate !== false,
       showDeskOwner: settings.showDeskOwner === true,
       defaultTaxRate: settings.defaultTaxRate,
@@ -1330,21 +1326,20 @@ export const requestInfo = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const approveDeal = asyncHandler(async (req: Request, res: Response) => {
-  const { deal, actor, roles, settings } = await loadDeal(req);
+  const { deal, actor, roles } = await loadDeal(req);
   if (!isDeskFor(deal, actor, roles)) throw new ApiError(403, 'Only the online sales team or the person working this deal can do this.');
   const { override, note } = z.object({ override: z.boolean().optional(), note: z.string().max(500).optional() }).parse(req.body || {});
   if (hasBlockingFlags(deal.analysis?.flags as any)) {
     if (!override) throw new ApiError(400, 'This deal has blocking issues. Fix them, or a manager can approve with override.');
     assertManager(roles);
   }
-  const manual = (settings.assignmentMode || 'manual') === 'manual';
   const updated = await transition(deal, 'ready_for_fi', actor, {
     set: { offer: { round: 1 }, escalatedAt: null },
     action: 'approved',
     meta: { override: !!override, note },
-    systemMessage: `${actor.name} approved the deal for F&I${override ? ' (manager override)' : ''}. ${manual ? 'Ready for a Finance Manager to claim.' : 'Finding a Finance Manager…'}`,
+    systemMessage: `${actor.name} approved the deal for F&I${override ? ' (manager override)' : ''}. Ready for a Finance Manager to claim.`,
   });
-  if (updated && manual) {
+  if (updated) {
     // The person who built the deal keeps it if they are a Finance Manager themselves.
     if (roles.isFm) {
       try {
@@ -1353,7 +1348,7 @@ export const approveDeal = asyncHandler(async (req: Request, res: Response) => {
         await announceReadyForFi(updated); // over their limit — leave it for someone else to claim
       }
     } else await announceReadyForFi(updated);
-  } else if (updated) await offerNext(updated._id as Types.ObjectId);
+  }
   const fresh = await DealDeskDeal.findById(deal._id);
   ok(res, { deal: toDealDetail(fresh) }, 'Approved for F&I');
 });
@@ -1388,7 +1383,7 @@ export const declineOfferHandler = asyncHandler(async (req: Request, res: Respon
   const { deal, actor } = await loadDeal(req);
   await declineOffer(String(deal._id), actor);
   const fresh = await DealDeskDeal.findById(deal._id);
-  ok(res, { deal: toDealDetail(fresh) }, 'Passed to the next Finance Manager');
+  ok(res, { deal: toDealDetail(fresh) }, 'Passed — the deal is waiting for a Finance Manager to claim it');
 });
 
 export const releaseHandler = asyncHandler(async (req: Request, res: Response) => {
@@ -1471,6 +1466,15 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       // Signed again from an older page: don't keep a confirmation from an earlier signing.
       signedSet.signedConfirmation = null;
     }
+    const signingOverride = signingFinanceManagerOverride(deal, actor, roles);
+    if (signingOverride) {
+      signedSet.financeManager = signingOverride;
+      confirmedFm = { id: signingOverride.id, name: signingOverride.name };
+      if (fmConfirmed) {
+        confirmation = buildSignedConfirmation({ actor, financeManager: confirmedFm });
+        signedSet.signedConfirmation = confirmation;
+      }
+    }
   }
 
   const liveFrom = parked ? String(deal.followUpFromStatus || '') : deal.stage;
@@ -1508,6 +1512,12 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       warnings = [...warnings, { code: 'dc_mismatch', message: mismatch.message }];
       warning = warning ? `${warning} ${mismatch.message}` : mismatch.message;
     }
+  }
+  if (to === 'signed' && updated && signingFinanceManagerOverride(deal, actor, roles)) {
+    await logEvent(updated, actor, 'fm_signed_override', {
+      from: deal.financeManager?.id ? String(deal.financeManager.id) : null,
+      to: actor.id,
+    });
   }
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}), ...(warnings.length ? { warnings } : {}) }, 'Deal updated');
 });
@@ -1869,7 +1879,7 @@ export const updateAvailability = asyncHandler(async (req: Request, res: Respons
   if (!roles.isFm) throw new ApiError(403, 'Only Finance Managers set availability.');
   const { available } = z.object({ available: z.boolean() }).parse(req.body || {});
   const p = await setAvailability(actor, available);
-  ok(res, { available: p.available, activeDealCount: p.activeDealCount }, available ? 'You’re available for deals' : 'You’re off the rotation');
+  ok(res, { available: p.available, activeDealCount: p.activeDealCount }, available ? 'You’re available for deals' : 'You’re marked unavailable');
 });
 
 /* ───────────────────────── settings ───────────────────────── */
@@ -1881,8 +1891,6 @@ const settingsSchema = z
     reviewerIds: idList,
     financeManagerIds: idList,
     managerIds: idList,
-    acceptWindowSeconds: z.number().int().min(60).max(1800),
-    maxRoundsBeforeEscalation: z.number().int().min(1).max(5),
     maxActiveDealsPerFm: z.number().int().min(1).max(20),
     slaMinutes: z.record(z.string(), z.number().min(1).max(10080)),
     defaultTaxRate: z.number().min(0).max(20),
@@ -1891,7 +1899,6 @@ const settingsSchema = z
     maxRateMarkup: z.number().min(0).max(5),
     aiEnabled: z.boolean(),
     requireDocsToSubmit: z.boolean(),
-    assignmentMode: z.enum(['manual', 'auto']),
     showLiveEstimate: z.boolean(),
     showDeskOwner: z.boolean(),
     dealershipState: z.string().trim().min(2).max(32),
@@ -1904,7 +1911,6 @@ const settingsSchema = z
     fmClockGoLiveAt: z.string().datetime(),
     fmClockExistingGraceMinutes: z.number().int().min(1).max(240),
     fmClockIgnoredUserIds: idList,
-    fmClockAutoReassign: z.boolean(),
     lenderRuleApproverRoles: z.array(z.enum(['employee', 'manager', 'admin'])).max(3),
     lenderRuleApproverIds: idList,
     lenderRuleStaleDays: z.number().int().min(1).max(3650),
@@ -1933,7 +1939,6 @@ export const getSettingsHandler = asyncHandler(async (req: Request, res: Respons
     fmClockGoLiveAt: s.fmClockGoLiveAt || null,
     fmClockExistingGraceMinutes: s.fmClockExistingGraceMinutes || 15,
     fmClockIgnoredUserIds: (s.fmClockIgnoredUserIds || []).map(String),
-    fmClockAutoReassign: s.fmClockAutoReassign !== false,
     reviewerIds: (s.reviewerIds || []).map(String),
     financeManagerIds: (s.financeManagerIds || []).map(String),
     managerIds: (s.managerIds || []).map(String),
@@ -2330,7 +2335,6 @@ export const assignDealHandler = asyncHandler(async (req: Request, res: Response
     }
   }
 
-  if (role === 'fm') await assertFmMayTakeDeal(deal, target.id);
   const updated = await assignDeal(String(deal._id), role, target, actor, { note, force: role === 'fm' && deal.stage === 'structured' });
   const fresh = (await DealDeskDeal.findById(deal._id)) || updated;
   if (role === 'fm' && fresh) await startFmClock(fresh);

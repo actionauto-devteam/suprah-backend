@@ -11,6 +11,7 @@ import {
   canBeFinanceManager,
   ensureFinanceManagerForSigned,
   financeManagerIfEmpty,
+  signingFinanceManagerOverride,
 } from '../../src/services/dealDesk/signedFm';
 import type { Actor } from '../../src/services/dealDesk/access';
 
@@ -19,6 +20,15 @@ const manager: Actor = { id: '64b0000000000000000000a1', name: 'Morgan Manager',
 const sales: Actor = { id: '64b0000000000000000000s1', name: 'Sam Sales', role: 'employee', orgId: 'org1' };
 
 describe('auto-assign finance manager', () => {
+  test('an active FM who signs another FM’s deal takes the assignment', () => {
+    const nick = { id: '64b0000000000000000000n1', name: 'Nick' };
+    expect(signingFinanceManagerOverride({ financeManager: nick }, fm, { isFm: true })).toMatchObject({ name: 'Riley FM' });
+    expect(String(signingFinanceManagerOverride({ financeManager: nick }, fm, { isFm: true })?.id)).toBe(fm.id);
+    expect(signingFinanceManagerOverride({ financeManager: { id: fm.id, name: fm.name } }, fm, { isFm: true })).toBeNull();
+    expect(signingFinanceManagerOverride({ financeManager: nick }, manager, { isFm: false })).toBeNull();
+    expect(signingFinanceManagerOverride({ financeManager: null }, fm, { isFm: true })).toBeNull();
+  });
+
   test('pickup or claim fills an empty FM and leaves an existing FM alone', () => {
     expect(financeManagerIfEmpty({ financeManager: null }, fm)).toMatchObject({ name: 'Riley FM' });
     expect(String(financeManagerIfEmpty({}, fm)?.id)).toBe(fm.id);

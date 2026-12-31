@@ -239,7 +239,6 @@ describe('aggregates exclude closed duplicates', () => {
     'src/services/dealDesk/metrics.ts',
     'src/services/dealDesk/fmResponseClock.ts',
     'src/services/dealDesk/scheduler.ts',
-    'src/services/dealDesk/assignment.ts',
     'src/services/dealDesk/autoAdvance.ts',
     'src/services/leaderboard/performanceBoard.service.ts',
     'src/services/leadNoticeRouting.service.ts',

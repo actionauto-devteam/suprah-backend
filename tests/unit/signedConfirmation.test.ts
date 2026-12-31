@@ -86,6 +86,11 @@ describe('Mark Signed wiring', () => {
     expect(controller).toContain('if (!deal.financeManager?.id) signedSet.financeManager = { id: picked._id, name: confirmedFm.name };');
   });
 
+  test('an FM who signs a deal assigned to someone else takes the signing credit', () => {
+    expect(controller).toContain('signingFinanceManagerOverride(deal, actor, roles)');
+    expect(controller).toContain("logEvent(updated, actor, 'fm_signed_override'");
+  });
+
   test('the confirmation adds no DealersCloud write and no customer text', () => {
     const start = controller.indexOf('const fmConfirmed = to === ');
     const block = controller.slice(start, controller.indexOf('const liveFrom', start));

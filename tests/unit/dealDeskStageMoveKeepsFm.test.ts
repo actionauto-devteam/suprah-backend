@@ -41,7 +41,6 @@ jest.mock('../../src/services/dealDesk/assignment', () => ({
   declineOffer: jest.fn(),
   emitPresence: jest.fn(),
   listPresence: jest.fn(),
-  offerNext: jest.fn(),
   onLeaveFi: jest.fn(),
   releaseDeal: jest.fn(),
   setAvailability: jest.fn(),

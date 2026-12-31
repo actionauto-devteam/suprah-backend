@@ -164,7 +164,7 @@ test('stage machine: every stage has rules, terminal stages are final, F&I path 
   }
   const path = ['draft', 'submitted', 'picked_up', 'processing', 'structured', 'ready_for_fi', 'offered', 'in_fi', 'signed', 'funded'] as const;
   for (let i = 0; i < path.length - 1; i++) assert.ok(STAGE_TRANSITIONS[path[i]].includes(path[i + 1]), `${path[i]} → ${path[i + 1]}`);
-  assert.ok(STAGE_TRANSITIONS.offered.includes('ready_for_fi'), 'rotation: offered → ready_for_fi');
+  assert.ok(STAGE_TRANSITIONS.offered.includes('ready_for_fi'), 'offered → ready_for_fi');
   assert.ok(STAGE_TRANSITIONS.processing.includes('needs_info'));
 });
 
