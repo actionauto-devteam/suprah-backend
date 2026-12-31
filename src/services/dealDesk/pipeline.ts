@@ -19,7 +19,7 @@ import { applyPendingSet, fiAdvanceProblems } from './completeness';
 import { isCashDeal } from './constants';
 import { lenderEligibilityEnabled } from './lenderEligibility';
 import { attachStoredEligibilityRules } from './lenderRuleLookup';
-import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider, heldDealAiDocumentKinds, dealAiHoldNote } from './ai';
+import { extractFromDocuments, mergeExtraction, summarizeDeal, aiProvider } from './ai';
 import { getSettings, Actor } from './access';
 import { transition, postSystemMessage, postSystemMessageOnce } from './queue';
 import { isPurchaseContract, multiTradeEnabled, purchaseContractEnabled } from './flags';
@@ -222,31 +222,32 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
   let extraction: any = null;
   let mergeSet: Record<string, unknown> = {};
   let conflicts: string[] = [];
-  const heldKinds = settings.aiEnabled && aiProvider() !== 'none'
-    ? heldDealAiDocumentKinds(deal.documents as any)
-    : [];
+  let skipNote = '';
   if (settings.aiEnabled && aiProvider() !== 'none' && (deal.documents || []).length) {
     progress('extract');
     try {
       const res = await extractFromDocuments(deal.documents as any);
-      if (res?.documentsRead) {
+      skipNote = res?.skipNote || '';
+      if (res && (res.documentsRead || Object.keys(res.data || {}).length)) {
         extraction = res.data;
         const merged = mergeExtraction(working, res.data);
         mergeSet = merged.set;
         conflicts = merged.conflicts;
         for (const [path, value] of Object.entries(merged.set)) setPath(working, path, value);
-        await postSystemMessage(
-          deal,
-          `Read ${res.documentsRead} document${res.documentsRead === 1 ? '' : 's'}. Filled ${merged.filled.length} empty field${merged.filled.length === 1 ? '' : 's'}${conflicts.length ? `, found ${conflicts.length} mismatch${conflicts.length === 1 ? '' : 'es'}` : ''}.`,
-          'ai',
-        );
+        if (res.documentsRead) {
+          await postSystemMessage(
+            deal,
+            `Read ${res.documentsRead} document${res.documentsRead === 1 ? '' : 's'}. Filled ${merged.filled.length} empty field${merged.filled.length === 1 ? '' : 's'}${conflicts.length ? `, found ${conflicts.length} mismatch${conflicts.length === 1 ? '' : 'es'}` : ''}.`,
+            'ai',
+          );
+        }
       }
     } catch (err) {
-      console.error('[deal-desk] extraction failed — continuing with entered data', err);
+      console.error('[deal-desk] extraction failed — continuing with entered data');
       await postSystemMessageOnce(deal, 'Could not read the documents automatically. Continuing with the entered data.', 'ai');
     }
-    if (heldKinds.length) {
-      await postSystemMessageOnce(deal, dealAiHoldNote(heldKinds), 'ai');
+    if (skipNote) {
+      await postSystemMessageOnce(deal, skipNote, 'ai');
     }
   }
 
@@ -280,8 +281,8 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     throw new BuilderRunError('BUILDER_ANALYZE', 'Deal Builder could not price this deal from the numbers on the worksheet. Check the sale price and lender setup, then try again.');
   }
   for (const c of conflicts) result.flags.push({ level: 'warn', code: 'doc_conflict', message: c });
-  if (heldKinds.length) {
-    result.flags.push({ level: 'info', code: 'ai_documents_held', message: dealAiHoldNote(heldKinds) });
+  if (skipNote) {
+    result.flags.push({ level: 'info', code: 'ai_documents_skipped', message: skipNote });
   }
   if (conflicts.length) result.readiness = Math.max(0, result.readiness - conflicts.length * 8);
   const decorated = await decorateAnalysisWithTrackRecord(orgId, result);
@@ -317,8 +318,8 @@ async function runPipeline(dealId: string, actor: Actor): Promise<{ outcome: 'pr
     ...(purchaseContractEnabled() && working.fourSquare?.purchaseType === 'purchase_contract' ? { purchaseContract: true } : {}),
     paymentMethod: working.fourSquare?.downPaymentMethod,
   });
-  if (heldKinds.length) {
-    summary.text = `${summary.text} ${dealAiHoldNote(heldKinds)}`.trim();
+  if (skipNote) {
+    summary.text = `${summary.text} ${skipNote}`.trim();
   }
 
   const fresh = await DealDeskDeal.findById(dealId);
