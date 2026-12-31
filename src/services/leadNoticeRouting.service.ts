@@ -73,7 +73,10 @@ function openDealFilter(organizationId: string) {
   return {
     organizationId: { $in: orgIdVariants(organizationId) },
     stage: { $nin: CLOSED_STAGES },
-    $or: [{ 'dead.at': { $exists: false } }, { 'dead.at': null }],
+    $and: [
+      { $or: [{ 'dead.at': { $exists: false } }, { 'dead.at': null }] },
+      { $or: [{ 'duplicateOf.at': { $exists: false } }, { 'duplicateOf.at': null }] },
+    ],
   };
 }
 

@@ -50,11 +50,13 @@ import CrmLeadGroup from '../models/CrmLeadGroup.model';
 import CrmUser from '../models/CrmUser.model';
 import { resolveOrgSystemUserId } from '../utils/orgSystemUser';
 import { NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadStatus';
+import { LEAD_SOURCE } from '../constants/leadSource';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { clearSplitAfterOwnerChange } from './leadSplit.service';
 import { ensureSoldCreditSaved, entersSoldGroup, saveSoldCredit } from './leadSoldCredit.service';
 import { repSlotForUser } from '../utils/leadRepSlot';
+import { isOldVisitResult } from '../utils/oldVisit';
 
 const MINUTE = 60 * 1000;
 const OVERLAP_MS = 2 * MINUTE;
@@ -70,7 +72,7 @@ const MESSAGE_STEPS = new Set(['send_message', 'send_review_invitation', 'send_a
 const MAX_RETRIES = 3;
 const NOT_PENDING_STATUSES = new Set(['Contacted', 'Appointment Set', 'Closed']);
 const UNIT_MS: Record<string, number> = { minutes: MINUTE, hours: 60 * MINUTE, days: 24 * 60 * MINUTE };
-const LEAD_FIELDS = 'firstName lastName email phone normalizedPhone normalizedEmail channel source status tags assignedTo location vehicle createdAt intakeIdentity organizationId';
+const LEAD_FIELDS = 'firstName lastName email phone normalizedPhone normalizedEmail channel source firstContactBy firstContactVia status tags assignedTo location vehicle createdAt intakeIdentity organizationId';
 const APPOINTMENT_STATUS_EVENTS: Record<string, string> = {
   confirmed: 'appointment_confirmed',
   cancelled: 'appointment_cancelled',
@@ -90,6 +92,7 @@ export interface EngineEvent {
   location?: string;
   vehicle?: { id: string; label: string; price: number | null; link: string } | null;
   runFrom?: Date;
+  staffAdded?: boolean;
 }
 
 interface ActionResult {
@@ -149,6 +152,11 @@ function leadMatches(event: string, lead: any): boolean {
   return true;
 }
 
+function staffAddedLead(lead: any): boolean {
+  if (lead.firstContactBy === 'team' && lead.firstContactVia === 'added_by_team') return true;
+  return !lead.firstContactBy && lead.source === LEAD_SOURCE.MANUAL_ENTRY;
+}
+
 async function collectEvents(orgId: string, event: string, since: Date, now: Date, quietMs = 0): Promise<EngineEvent[]> {
   const orgIds = orgIdVariants(orgId);
   if (event === 'lead_went_quiet') return collectQuietEvents(orgId, since, now, quietMs);
@@ -157,7 +165,10 @@ async function collectEvents(orgId: string, event: string, since: Date, now: Dat
   if (event === 'vehicle_price_dropped') return collectPriceDropEvents(orgId, since, now);
   if (['lead_created', 'website_form_lead', 'adf_lead_received', 'email_lead_received'].includes(event)) {
     const leads = await Lead.find({ organizationId: { $in: orgIds }, createdAt: { $gt: since, $lte: now } }).select(LEAD_FIELDS).limit(RECORD_LIMIT).lean();
-    return leads.filter((lead: any) => leadMatches(event, lead)).map((lead: any) => leadEvent(lead, `lead:${lead._id}`, new Date(lead.createdAt)));
+    return leads.filter((lead: any) => leadMatches(event, lead)).map((lead: any) => ({
+      ...leadEvent(lead, `lead:${lead._id}`, new Date(lead.createdAt)),
+      ...(event === 'lead_created' && staffAddedLead(lead) ? { staffAdded: true } : {}),
+    }));
   }
   if (event === 'lead_status_changed' || event === 'lead_assigned') {
     const path = event === 'lead_status_changed' ? 'statusHistory' : 'assignmentHistory';
@@ -405,6 +416,7 @@ export async function sweepTriggers(now = new Date()): Promise<number> {
       for (const item of events) {
         for (const automation of list) {
           if (automation.statusChangedAt && item.triggerAt < new Date(automation.statusChangedAt)) continue;
+          if (item.staffAdded && automation.trigger?.includeStaffAdded !== true) continue;
           if (await startRun(automation, item, orgId, locationCache.get(orgId) as Map<string, string[]>)) created += 1;
         }
       }
@@ -697,6 +709,9 @@ async function appointmentMessagesOff(run: ICrmAutomationRun): Promise<boolean> 
 }
 
 async function executeStep(run: ICrmAutomationRun, step: any, values: Record<string, string>, agentName: string): Promise<ActionResult> {
+  if (MESSAGE_STEPS.has(step.type) && isOldVisitResult(run.event, run.targetAt, run.triggerAt)) {
+    return { status: 'skipped', detail: 'This visit was more than 3 days ago, so the customer was not messaged' };
+  }
   if (MESSAGE_STEPS.has(step.type) && await appointmentMessagesOff(run)) {
     return { status: 'skipped', detail: 'Messages to the customer are turned off for this appointment' };
   }

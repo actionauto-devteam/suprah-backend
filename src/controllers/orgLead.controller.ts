@@ -223,9 +223,10 @@ const sync = asyncHandler(async (req: Request, res: Response) => {
     };
 
     // 1. Sync Gmail Leads
+    const calendarOnly = req.body?.calendarOnly === true;
     let gmailResult;
     try {
-        gmailResult = await orgGmailService.syncLeadsForOrg(orgId);
+        gmailResult = calendarOnly ? { processed: 0, errors: [] } : await orgGmailService.syncLeadsForOrg(orgId);
     } catch (err: any) {
         if (isInsufficientScopes(err)) {
             // Stale token — clear both Gmail & Calendar so the UI prompts reconnect

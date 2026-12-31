@@ -44,8 +44,9 @@ export function canLeaveFollowUpTo(fromStatus: string | null | undefined, to: st
   return followUpExitTargets(fromStatus).includes(to as DealStage);
 }
 
-export function assertCanEnterFollowUp(deal: { stage?: string; dead?: { at?: unknown } | null }) {
+export function assertCanEnterFollowUp(deal: { stage?: string; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null }) {
   if (deal?.dead?.at) throw new ApiError(409, 'This deal is marked Dead. Restore it first.');
+  if (deal?.duplicateOf?.at) throw new ApiError(409, 'This deal is closed as a duplicate. Reopen it first.');
   if (isFollowUpStage(deal?.stage)) throw new ApiError(409, 'This deal is already in Follow Up.');
   if (!isDealStage(deal?.stage)) throw new ApiError(409, 'This deal has no stage to park from.');
 }

@@ -198,6 +198,10 @@ export interface ICallLog extends Document {
   locationCode?: string | null;
   locationSource?: "line" | "menu" | "lead";
   outcome?: string;
+  aiSummary?: string;
+  aiTranscriptExcerpt?: string;
+  aiNextStep?: string;
+  aiSalesOutcome?: string;
   closedBy?: string;
   localHangup?: boolean;
   createdAt: Date;
@@ -243,6 +247,10 @@ const CallLogSchema = new Schema<ICallLog>(
     locationCode: { type: String, default: null },
     locationSource: { type: String, enum: ["line", "menu", "lead"] },
     outcome: { type: String },
+    aiSummary: { type: String },
+    aiTranscriptExcerpt: { type: String },
+    aiNextStep: { type: String },
+    aiSalesOutcome: { type: String },
     closedBy: { type: String },
     localHangup: { type: Boolean },
     routing: { type: Schema.Types.Mixed },

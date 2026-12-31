@@ -73,8 +73,8 @@ function soldAtMs(deal: { stage?: string; timestamps?: { fundedAt?: Date | strin
 }
 
 /** Funded beats signed. Otherwise the earliest sold timestamp, then the lowest deal number. */
-export function pickCanonicalSoldDeal<T extends { _id?: unknown; stage?: string; dealNumber?: number; dead?: { at?: unknown } | null }>(deals: T[]): T | null {
-  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at);
+export function pickCanonicalSoldDeal<T extends { _id?: unknown; stage?: string; dealNumber?: number; dead?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null }>(deals: T[]): T | null {
+  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at && !(deal as any).duplicateOf?.at && !(deal as any).heldCarReleased?.at);
   if (!live.length) return null;
   return [...live].sort((a, b) => {
     const funded = (a.stage === 'funded' ? 0 : 1) - (b.stage === 'funded' ? 0 : 1);
@@ -102,6 +102,7 @@ export function dealLineageIds(deal: any): string[] {
 export function isClosedOrDeadDeal(deal: { stage?: string; dead?: { at?: unknown } | null } | null | undefined): boolean {
   if (!deal) return true;
   if (deal.dead?.at) return true;
+  if ((deal as { duplicateOf?: { at?: unknown } | null }).duplicateOf?.at) return true;
   return CLOSED_STAGES.includes(deal.stage as (typeof CLOSED_STAGES)[number]);
 }
 
@@ -198,7 +199,7 @@ export function otherOpenDealFilter(organizationId: unknown, keys: { stock: stri
   const filter: Record<string, unknown> = {
     organizationId,
     stage: { $in: OPEN_OR_DRAFT },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     $or: or.length ? or : [{ _id: null }],
   };
   if (excludeDealId) filter._id = { $ne: excludeDealId };
@@ -458,14 +459,15 @@ async function findCanonicalSoldDeal(organizationId: unknown, keys: { stock: str
   const rows = await DealDeskDeal.find({
     organizationId,
     stage: { $in: [...SOLD_STAGES] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
+    'heldCarReleased.at': null,
     ...(excludeDealId ? { _id: { $ne: excludeDealId } } : {}),
     $or: [
       ...(keys.stock ? [{ 'vehicle.stockKey': keys.stock }, { 'vehicle.stockNumber': new RegExp(`^${keys.stock.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }] : []),
       ...(keys.vin ? [{ 'vehicle.vin': keys.vin }] : []),
     ],
   })
-    .select('_id dealNumber stage vehicle timestamps stageEnteredAt dead createdAt updatedAt')
+    .select('_id dealNumber stage vehicle timestamps stageEnteredAt dead createdAt updatedAt heldCarReleased')
     .lean();
   return pickCanonicalSoldDeal(rows as any[]);
 }
@@ -524,7 +526,7 @@ export async function flagDealVehicleSold(deal: any, flag: Omit<VehicleSoldFlag,
 
 export async function propagateSoldFromDeal(soldDeal: any) {
   if (!vehicleSoldGuardEnabled()) return 0;
-  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at) return 0;
+  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at || soldDeal?.duplicateOf?.at || soldDeal?.heldCarReleased?.at) return 0;
   const keys = keysOf(soldDeal);
   if (!keys.stock && !keys.vin) return 0;
   const canonical = (await findCanonicalSoldDeal(soldDeal.organizationId, keys)) || soldDeal;
@@ -556,6 +558,178 @@ export async function resolveVehicleSold(deal: any, actor?: Actor | null) {
   return DealDeskDeal.findById(deal._id);
 }
 
+const UNRESOLVED_SOLD = [{ 'vehicleSold.resolvedAt': null }, { 'vehicleSold.resolvedAt': { $exists: false } }];
+
+/** A deal only makes its unit "sold" for other deals while it is Signed or Funded and not Dead. */
+export function dealCountsAsSold(deal: { stage?: string; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null } | null | undefined): boolean {
+  if (!deal || deal.dead?.at || deal.duplicateOf?.at || deal.heldCarReleased?.at) return false;
+  return SOLD_STAGES.includes(String(deal.stage || '') as (typeof SOLD_STAGES)[number]);
+}
+
+/** Hold text when inventory (not another deal) says the unit is sold. DealersCloud removals say so by name. */
+export function inventorySoldHoldLabel(source: string | null | undefined): string {
+  return source === 'dealerscloud' ? 'Vehicle is sold in DealersCloud' : 'The vehicle is sold or pending sold';
+}
+
+function isSoldHoldReason(row: { code?: unknown; label?: unknown }): boolean {
+  const code = String(row?.code || '');
+  const label = String(row?.label || '');
+  if (code === 'stock_conflict' && /^Stock or VIN sold on deal #/i.test(label)) return true;
+  if (code === 'vehicle_unavailable' && (/^Stock .* sold on Deal #/i.test(label) || label === 'The vehicle is sold or pending sold')) return true;
+  return false;
+}
+
+/** Drop the auto-advance hold reasons that flagDealVehicleSold / the sold flag added, keeping any other reasons. */
+async function clearSoldHoldReasons(dealId: unknown, relabel?: { code: string; label: string }) {
+  const current: any = await DealDeskDeal.findById(dealId).select('autoAdvanceHold autoAdvance.hold').lean();
+  if (!current) return;
+  const update: Record<string, any> = {};
+  for (const path of ['autoAdvanceHold', 'autoAdvance.hold']) {
+    const hold = path === 'autoAdvanceHold' ? current.autoAdvanceHold : current.autoAdvance?.hold;
+    if (!hold || !Array.isArray(hold.reasons)) continue;
+    let kept = hold.reasons.filter((row: any) => !isSoldHoldReason(row));
+    const removed = kept.length !== hold.reasons.length;
+    // Inventory still says sold: keep a hold, but name inventory instead of the cancelled deal.
+    if (relabel && removed && !kept.some((row: any) => row?.label === relabel.label)) kept = [...kept, relabel];
+    if (!removed) continue;
+    if (!update.$set) update.$set = {};
+    if (!update.$unset) update.$unset = {};
+    if (kept.length) update.$set[path] = { ...hold, reasons: kept };
+    else update.$unset[path] = '';
+  }
+  if (!update.$set && !update.$unset) return;
+  if (update.$set && !Object.keys(update.$set).length) delete update.$set;
+  if (update.$unset && !Object.keys(update.$unset).length) delete update.$unset;
+  await DealDeskDeal.updateOne({ _id: dealId }, update);
+}
+
+/**
+ * Re-check a stored "sold on another deal" flag against the deals as they are now.
+ * The flag is written once when another deal is Signed/Funded and was only ever
+ * cleared by reassigning the car, so a blocking deal that was moved back,
+ * cancelled, or marked Dead kept blocking. Returns the deal (reloaded if changed).
+ */
+export async function refreshStaleVehicleSold(deal: any): Promise<any> {
+  if (!vehicleSoldGuardEnabled() || !deal) return deal;
+  const flag = unresolvedVehicleSold(deal);
+  if (!flag || flag.source !== 'deal') return deal;
+
+  const keys = keysOf(deal);
+  const flagKeys = { stock: normalizeStockNumber(flag.stockNumber), vin: normalizeVin(flag.vin) };
+  const vehicleChanged = !!(flagKeys.stock || flagKeys.vin) && !!(keys.stock || keys.vin) && !sameKeys(keys, flagKeys);
+
+  if (!vehicleChanged && flag.soldOnDealId) {
+    const soldOn: any = await DealDeskDeal.findById(flag.soldOnDealId).select('stage dead vehicle heldCarReleased').lean();
+    // Still Signed/Funded on the same unit: the flag stands.
+    if (soldOn && dealCountsAsSold(soldOn) && sameKeys(keys, keysOf(soldOn))) return deal;
+    // Sold-on deal deleted: fall through and look for any other sold deal.
+  } else if (!vehicleChanged && !flag.soldOnDealId) {
+    return deal;
+  }
+
+  const now = new Date();
+  const canonical: any = keys.stock || keys.vin ? await findCanonicalSoldDeal(deal.organizationId, keys, deal._id) : null;
+  if (canonical && !shouldSkipSoldFlag(deal, String(canonical._id))) {
+    const soldOnDealId = String(canonical._id);
+    if (soldOnDealId === String(flag.soldOnDealId || '') && !vehicleChanged) return deal;
+    await DealDeskDeal.updateOne(
+      { _id: deal._id, 'vehicleSold.at': { $ne: null }, $or: UNRESOLVED_SOLD },
+      {
+        $set: {
+          'vehicleSold.soldOnDealId': soldOnDealId,
+          'vehicleSold.soldOnDealNumber': Number(canonical.dealNumber) || null,
+          'vehicleSold.stockNumber': keys.stock || deal.vehicle?.stockNumber || null,
+          'vehicleSold.vin': keys.vin || deal.vehicle?.vin || null,
+        },
+      },
+    );
+    const fresh = (await DealDeskDeal.findById(deal._id)) || deal;
+    emitDealChanged(fresh, 'vehicle_sold');
+    return fresh;
+  }
+
+  // No Signed/Funded deal holds this unit any more. Keep the flag only if inventory itself says sold.
+  const unit = keys.stock || keys.vin ? await findInventoryUnit(deal.organizationId, { stockNumber: keys.stock, vin: keys.vin }) : null;
+  const inventorySource = unit ? inventorySoldSource(unit) : null;
+  if (inventorySource) {
+    await DealDeskDeal.updateOne(
+      { _id: deal._id, 'vehicleSold.at': { $ne: null }, $or: UNRESOLVED_SOLD },
+      { $set: { 'vehicleSold.source': inventorySource, 'vehicleSold.soldOnDealId': null, 'vehicleSold.soldOnDealNumber': null } },
+    );
+    await clearSoldHoldReasons(deal._id, { code: 'vehicle_unavailable', label: inventorySoldHoldLabel(inventorySource) });
+  } else {
+    await DealDeskDeal.updateOne(
+      { _id: deal._id, 'vehicleSold.at': { $ne: null }, $or: UNRESOLVED_SOLD },
+      { $set: { 'vehicleSold.resolvedAt': now, lastActivityAt: now } },
+    );
+    await clearSoldHoldReasons(deal._id);
+    try {
+      await logEvent(deal, null, 'vehicle_sold_released', {
+        stockNumber: flag.stockNumber,
+        soldOnDealId: flag.soldOnDealId,
+        soldOnDealNumber: flag.soldOnDealNumber,
+        reason: 'sold_on_deal_no_longer_sold',
+      });
+    } catch {
+      /* audit only */
+    }
+  }
+  const fresh = (await DealDeskDeal.findById(deal._id)) || deal;
+  emitDealChanged(fresh, 'vehicle_sold_released');
+  return fresh;
+}
+
+/** Re-check every open deal flagged as sold on this deal, after this deal stops being Signed/Funded or is marked Dead. */
+export async function releaseSoldFlagsFromDeal(changedDeal: any): Promise<number> {
+  if (!vehicleSoldGuardEnabled() || !changedDeal?._id) return 0;
+  if (dealCountsAsSold(changedDeal)) return 0;
+  const rows: any[] = await DealDeskDeal.find({
+    organizationId: changedDeal.organizationId,
+    'vehicleSold.soldOnDealId': String(changedDeal._id),
+    'vehicleSold.at': { $ne: null },
+    $or: UNRESOLVED_SOLD,
+  })
+    .limit(500)
+    .lean();
+  let released = 0;
+  for (const row of rows) {
+    try {
+      const before = unresolvedVehicleSold(row);
+      const after = await refreshStaleVehicleSold(row);
+      const still = unresolvedVehicleSold(after);
+      if (before && (!still || String(still.soldOnDealId || '') !== String(before.soldOnDealId || '') || still.source !== before.source)) released += 1;
+    } catch (err) {
+      logger.warn({ err, dealId: String(row._id) }, '[deal-desk] releasing stale sold flag failed');
+    }
+  }
+  return released;
+}
+
+/** Sweep step: clear or retarget stored deal-sold flags whose sold-on deal is no longer Signed/Funded. */
+async function refreshStaleSoldFlags(organizationId?: unknown) {
+  const rows: any[] = await DealDeskDeal.find({
+    ...(organizationId ? { organizationId } : {}),
+    stage: { $nin: ['cancelled'] },
+    'vehicleSold.at': { $ne: null },
+    'vehicleSold.source': 'deal',
+    $or: UNRESOLVED_SOLD,
+  })
+    .limit(4000)
+    .lean();
+  let changed = 0;
+  for (const row of rows) {
+    try {
+      const before = unresolvedVehicleSold(row);
+      const after = await refreshStaleVehicleSold(row);
+      const still = unresolvedVehicleSold(after);
+      if (before && (!still || String(still.soldOnDealId || '') !== String(before.soldOnDealId || '') || still.source !== before.source)) changed += 1;
+    } catch (err) {
+      logger.warn({ err, dealId: String(row._id) }, '[deal-desk] stale sold flag refresh failed');
+    }
+  }
+  return changed;
+}
+
 let sweepInFlight: Promise<{ flagged: number }> | null = null;
 const lastSweepAt = new Map<string, number>();
 export const VEHICLE_SOLD_SWEEP_MIN_MS = 60_000;
@@ -572,7 +746,12 @@ export async function sweepVehicleSold(organizationId?: unknown) {
   if (Date.now() - last < VEHICLE_SOLD_SWEEP_MIN_MS && sweepInFlight) return sweepInFlight;
   if (sweepInFlight) return sweepInFlight;
   if (Date.now() - last < VEHICLE_SOLD_SWEEP_MIN_MS) return { flagged: 0 };
-  sweepInFlight = runVehicleSoldSweep(organizationId).finally(() => {
+  sweepInFlight = (async () => {
+    await refreshStaleSoldFlags(organizationId).catch((err) =>
+      logger.warn({ err }, '[deal-desk] stale sold flag sweep failed'),
+    );
+    return runVehicleSoldSweep(organizationId);
+  })().finally(() => {
     lastSweepAt.set(key, Date.now());
     sweepInFlight = null;
   });
@@ -584,10 +763,11 @@ async function runVehicleSoldSweep(organizationId?: unknown) {
   const soldDeals = await DealDeskDeal.find({
     ...orgFilter,
     stage: { $in: [...SOLD_STAGES] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
+    'heldCarReleased.at': null,
     $or: [{ 'vehicle.stockNumber': { $type: 'string', $gt: '' } }, { 'vehicle.vin': { $type: 'string', $gt: '' } }],
   })
-    .select('_id organizationId dealNumber stage vehicle dead')
+    .select('_id organizationId dealNumber stage vehicle dead heldCarReleased')
     .limit(2000)
     .lean();
 
@@ -605,7 +785,7 @@ async function runVehicleSoldSweep(organizationId?: unknown) {
   const open = await DealDeskDeal.find({
     ...orgFilter,
     stage: { $in: OPEN_OR_DRAFT },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     $or: [{ 'vehicle.stockNumber': { $type: 'string', $gt: '' } }, { 'vehicle.vin': { $type: 'string', $gt: '' } }],
   })
     .select('_id organizationId dealNumber stage vehicle vehicleSold dead salesperson financeManager customer')

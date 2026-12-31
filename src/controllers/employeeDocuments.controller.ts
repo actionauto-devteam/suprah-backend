@@ -96,6 +96,11 @@ export const sendAssignmentSms = asyncHandler(async (req: Request, res: Response
   res.json({ success: true, data });
 });
 
+export const sendAssignmentEmail = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.sendAssignmentEmail(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data });
+});
+
 export const getSigningLink = asyncHandler(async (req: Request, res: Response) => {
   const data = await docs.getAssignmentSigningLink(actor(req), req.params.id);
   res.json({ success: true, data });

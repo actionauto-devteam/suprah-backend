@@ -33,7 +33,7 @@ import CrmAutomation from '../src/models/CrmAutomation.model';
 import CrmAutomationRun from '../src/models/CrmAutomationRun.model';
 import CrmAutomationCursor from '../src/models/CrmAutomationCursor.model';
 import { CallLog, Conversation, CommunicationMessage } from '../src/models/communication.model';
-import { setAutomationStatus } from '../src/services/crmAutomation.service';
+import { createAutomation, setAutomationStatus, updateAutomation } from '../src/services/crmAutomation.service';
 import { checkAutomationAlerts, nextSendingTime, runDueSteps, sweepReplies, sweepTriggers } from '../src/services/crmAutomationEngine.service';
 import { automationForMissedCallText } from '../src/services/crmAutomationCalls.service';
 import DealershipPhoneNumber from '../src/models/DealershipPhoneNumber.model';
@@ -689,6 +689,35 @@ describe('Real-DB proof: automation engine (local dev MongoDB only)', () => {
     expect(await automationForMissedCallText(call(web))).toBeNull();
     await CrmAutomation.updateOne({ _id: auto._id }, { $set: { 'trigger.repeat': { mode: 'every_time', days: null, per: [] } } });
     expect(await automationForMissedCallText(call(web))).toBe('Website callers');
+  });
+
+  it('16. "New lead received" skips leads the team added by hand unless "Also run for leads added by staff" is on, and inbound leads still run', async () => {
+    const steps = [{ id: 'm', type: 'send_message', config: { body: 'Hi {first_name}, this is {dealership_name}!', timing: { when: 'on', amount: null, unit: null }, assignTo: null } }];
+    const trigger = { source: 'suprah_leads', event: 'lead_created', repeat: { mode: 'every_time' }, sendingHours: 'any_time' };
+    const plain = await createAutomation(org, actor, { name: 'New lead intro', trigger, steps });
+    expect(plain.trigger?.includeStaffAdded).toBe(false);
+    const created = await createAutomation(org, actor, { name: 'New lead intro for everyone', trigger, steps });
+    const optIn = await updateAutomation(org, actor, created.id, { trigger: { ...created.trigger, includeStaffAdded: true } });
+    expect(optIn.trigger?.includeStaffAdded).toBe(true);
+    const otherTrigger = await createAutomation(org, actor, { name: 'Missed call text', trigger: { source: 'suprah', event: 'call_missed', includeStaffAdded: true }, steps });
+    expect(otherTrigger.trigger?.includeStaffAdded).toBe(false);
+    await setAutomationStatus(org, actor, plain.id, 'active');
+    await setAutomationStatus(org, actor, optIn.id, 'active');
+    await startCursor();
+    const hand = await lead({ firstName: 'Hand', channel: 'sms', source: 'Manual Entry', firstContactBy: 'team', firstContactVia: 'added_by_team' });
+    const legacy = await lead({ firstName: 'Legacy', channel: 'sms', source: 'Manual Entry' });
+    const web = await lead({ firstName: 'Web' });
+    const texted = await lead({ firstName: 'Texter', channel: 'sms', source: 'Inbound SMS', firstContactBy: 'customer', firstContactVia: null });
+    await sweepTriggers(later(MINUTE));
+    const names = async (id: string) => (await CrmAutomationRun.find({ automationId: id }).lean()).map((run: any) => run.contact.firstName).sort();
+    expect(await names(plain.id)).toEqual(['Texter', 'Web']);
+    expect(await names(optIn.id)).toEqual(['Hand', 'Legacy', 'Texter', 'Web']);
+    expect(await runDueSteps(later(MINUTE))).toBe(6);
+    const sentTo = mockSendSms.mock.calls.map((call) => call[0]);
+    expect(sentTo.filter((phone) => phone === hand.phone)).toHaveLength(1);
+    expect(sentTo.filter((phone) => phone === legacy.phone)).toHaveLength(1);
+    expect(sentTo.filter((phone) => phone === web.phone)).toHaveLength(2);
+    expect(sentTo.filter((phone) => phone === texted.phone)).toHaveLength(2);
   });
 
   it('9. alerts tell the chosen people when an automation ran too little or dropped, once a day, and never for a new automation', async () => {

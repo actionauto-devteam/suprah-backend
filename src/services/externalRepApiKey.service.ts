@@ -44,7 +44,7 @@ export function hashExternalRepApiKey(plain: string): string {
 
 function parseScopes(raw: unknown): ExternalRepScope[] {
   if (raw === undefined) return ['rep:messages'];
-  if (!Array.isArray(raw) || !raw.length) throw new ApiError(400, 'scopes must include rep:messages');
+  if (!Array.isArray(raw) || !raw.length) throw new ApiError(400, 'scopes must include rep:messages or rep:calls');
   const allowed = new Set<string>(EXTERNAL_REP_SCOPES);
   const scopes = [...new Set(raw.map((item) => String(item)))];
   if (scopes.some((item) => !allowed.has(item))) throw new ApiError(400, 'Unknown API key scope');

@@ -144,7 +144,7 @@ async function syncTransfers(organizationId: string): Promise<boolean> {
 async function syncDeals(organizationId: string, roomSince: Date): Promise<boolean> {
   let changed = false;
   const since = new Date(Math.max(Date.now() - HOUR, roomSince.getTime()));
-  const deals: any[] = await DealDeskDeal.find({ organizationId, stage: { $in: LIVE_STAGES }, stageEnteredAt: { $gte: since }, 'customer.leadId': { $exists: true } })
+  const deals: any[] = await DealDeskDeal.find({ organizationId, stage: { $in: LIVE_STAGES }, stageEnteredAt: { $gte: since }, 'customer.leadId': { $exists: true }, 'duplicateOf.at': null })
     .select('dealNumber stage stageEnteredAt customer.leadId').sort({ stageEnteredAt: 1 }).limit(100).lean();
   const keyOf = (deal: any) => `deal:${deal._id}:${new Date(deal.stageEnteredAt).getTime()}`;
   const known = new Set((await OneRoomMessage.find({ eventKey: { $in: deals.map(keyOf) } }).select('eventKey').lean()).map((message) => message.eventKey));
@@ -203,7 +203,7 @@ async function tellPaid(organizationId: string, thread: IOneRoomThread, payment:
     leadsOf(organizationId, [thread]).then((leads) => leads.get(String(thread._id))),
     payment.leadId ? Lead.findOne({ _id: payment.leadId, organizationId }).select('assignedTo splitRep.userId helperReps.userId').lean() : null,
     leadIds.length
-      ? DealDeskDeal.findOne({ organizationId, 'customer.leadId': { $in: leadIds }, stage: { $ne: 'cancelled' } }).select('salesperson reviewer financeManager createdBy').sort({ createdAt: -1 }).lean()
+      ? DealDeskDeal.findOne({ organizationId, 'customer.leadId': { $in: leadIds }, stage: { $ne: 'cancelled' }, 'duplicateOf.at': null }).select('salesperson reviewer financeManager createdBy').sort({ createdAt: -1 }).lean()
       : null,
   ]);
   const handling = [
@@ -308,7 +308,7 @@ async function readyRecipients(person: OneRoomPerson, organizationId: string, ap
     oneRoomPeople(organizationId),
     appointment.leadId ? Lead.findOne({ _id: appointment.leadId, organizationId }).select('assignedTo helperReps.userId').lean() : null,
     leadIds.length
-      ? DealDeskDeal.findOne({ organizationId, 'customer.leadId': { $in: leadIds }, stage: { $nin: ['funded', 'cancelled'] } }).select('salesperson reviewer financeManager createdBy').sort({ createdAt: -1 }).lean()
+      ? DealDeskDeal.findOne({ organizationId, 'customer.leadId': { $in: leadIds }, stage: { $nin: ['funded', 'cancelled'] }, 'duplicateOf.at': null }).select('salesperson reviewer financeManager createdBy').sort({ createdAt: -1 }).lean()
       : null,
   ]);
   const onVisit = [appointment.salesperson?.userId, appointment.createdBy, lead?.assignedTo, ...(lead?.helperReps || []).map((rep: any) => rep.userId)];

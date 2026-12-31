@@ -118,6 +118,32 @@ import {
   normalizeClientRequestId,
   type ComposerSendStart,
 } from '../services/leadComposer.service';
+const LEAD_LIST_LOOKUP_CACHE_MS = 60_000;
+const LEAD_LIST_LOOKUP_CACHE_MAX = 1000;
+const leadListLookupCache = new Map<string, { until: number; value: unknown }>();
+
+async function rememberedLeadLookup<T>(key: string, load: () => Promise<T>, keep: (value: T) => boolean): Promise<T> {
+  const hit = leadListLookupCache.get(key);
+  if (hit && hit.until > Date.now()) return hit.value as T;
+  const value = await load();
+  leadListLookupCache.delete(key);
+  if (keep(value)) {
+    if (leadListLookupCache.size >= LEAD_LIST_LOOKUP_CACHE_MAX) {
+      const oldest = leadListLookupCache.keys().next().value;
+      if (oldest !== undefined) leadListLookupCache.delete(oldest);
+    }
+    leadListLookupCache.set(key, { until: Date.now() + LEAD_LIST_LOOKUP_CACHE_MS, value });
+  }
+  return value;
+}
+
+function cachedLeadStores(orgId: string) {
+  return rememberedLeadLookup(`stores:${orgId}`, () => activeLeadStores(orgId), (stores) => stores.length > 0);
+}
+
+function cachedSavedLeadLocations(orgId: string) {
+  return rememberedLeadLookup(`locations:${orgId}`, async () => Lead.distinct('location', { organizationId: orgId }), () => true);
+}
 
 async function viewerUserId(req: Request): Promise<string> {
   const actor = (req as any).crmUser || (req as any).user;
@@ -428,6 +454,15 @@ export async function sendLeadReplyEmail(
   if (isLocalUiAcceptanceMode()) {
     throw new Error('[LOCAL_UI_ACCEPTANCE_MODE] Blocked outbound Gmail send.');
   }
+  const needsReplyEmailStartedAt = new Date();
+  let needsReplyBeforeEmail: Date | null = null;
+  {
+    const { senderClearsNeedsReply } = await import('../utils/leadActivity');
+    if (!senderClearsNeedsReply(userId)) {
+      const { captureNeedsReply } = await import('../services/repActiveHold.service');
+      needsReplyBeforeEmail = await captureNeedsReply(lead?._id);
+    }
+  }
 
   const config = await OrgLeadConfig.findOne({
     organizationId: orgId,
@@ -616,6 +651,10 @@ export async function sendLeadReplyEmail(
   await Promise.all([touchLeadActivity(lead._id, orgId), options.skipEngagement ? undefined : touchLeadEngagement(lead._id)]);
   const { senderClearsNeedsReply } = await import('../utils/leadActivity');
   if (senderClearsNeedsReply(userId)) await recordLeadAnswered(lead._id, orgId);
+  else if (needsReplyBeforeEmail) {
+    const { restoreNeedsReplyAfterAutomation } = await import('../services/repActiveHold.service');
+    await restoreNeedsReplyAfterAutomation(lead._id, orgId, needsReplyBeforeEmail, needsReplyEmailStartedAt);
+  }
 
   return {
     gmailMessageId: sendResult?.data?.id || null,
@@ -1078,10 +1117,10 @@ export const getAllLeads = async (req: Request, res: Response) => {
           ],
         });
       } else {
-        const stores = await activeLeadStores(orgId);
+        const stores = await cachedLeadStores(orgId);
         const storeName = storeForLabel(stores, location);
         if (storeName) {
-          const savedLabels = await Lead.distinct('location', { organizationId: orgId });
+          const savedLabels = await cachedSavedLeadLocations(orgId);
           query.location = { $in: labelsForStore(stores, storeName, savedLabels) };
         } else {
           query.location = { $regex: `^${escapeRegex(location)}$`, $options: 'i' };
@@ -1218,7 +1257,7 @@ export const getAllLeads = async (req: Request, res: Response) => {
     }
 
     const [leadStores, appointmentFieldsFor] = await Promise.all([
-      activeLeadStores(orgId),
+      cachedLeadStores(orgId),
       listAppointmentFields(String(orgId), leads),
     ]);
     const normalizedLeads = leads.map((lead: any) => {
@@ -1313,7 +1352,7 @@ export const getLeadLocationCounts = async (req: Request, res: Response) => {
       },
     ]);
 
-    const stores = await activeLeadStores(orgId);
+    const stores = await cachedLeadStores(orgId);
     const counts: Record<string, number> = {};
     for (const row of results) {
       if (!row._id) continue;
