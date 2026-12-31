@@ -27,6 +27,7 @@ import {
   sha256Hex,
   signatureObjectKey,
   signedPdfKey,
+  templatePdfKey,
 } from './storage';
 import {
   collectCanonicalValues,
@@ -35,6 +36,8 @@ import {
   missingRequiredFields,
   propagateCanonicalValues,
   splitAndEncryptValues,
+  resolveIncomingFieldValues,
+  stripRoleFieldWrites,
 } from './values';
 
 export class PublicDocumentError extends ApiError {
@@ -113,7 +116,11 @@ async function savePublicDraftValues(
   if (!['assigned', 'in_progress'].includes(assignment.status)) {
     throw new ApiError(400, 'This document can no longer be edited.');
   }
-  const incoming = incomingValues(body);
+  const incoming = stripRoleFieldWrites(
+    template.fields,
+    resolveIncomingFieldValues(template.fields, incomingValues(body)),
+    'employee',
+  );
   const incomingCanonical = (body.canonicalValues && typeof body.canonicalValues === 'object') ? { ...body.canonicalValues } : {};
   const merged = propagateCanonicalValues(template.fields, incoming, incomingCanonical, {
     fillSignedDate,
@@ -258,6 +265,25 @@ export async function streamPublicSignedPdf(token: string) {
   return {
     ...streamed,
     filename: `${assignment.templateTitle.replace(/[^\w.\-]+/g, '_')}-signed.pdf`,
+  };
+}
+
+export async function streamPublicTemplatePdf(token: string) {
+  const assignment = await loadByPublicToken(token);
+  const template = await loadTemplate(assignment);
+  const scope = await resolveDealershipScope(String(assignment.organizationId));
+  const key = template.storageKey || templatePdfKey(scope, String(template._id));
+  if (!key) throw new ApiError(404, 'Template PDF not found');
+  if (!storageKeyInScope(key, scope)) throw new ApiError(403, 'You cannot access documents from another dealership.');
+  if (String(template.organizationId) !== String(assignment.organizationId)
+    && String(template.dealershipId || template.organizationId) !== String(assignment.dealershipId || assignment.organizationId)) {
+    throw new ApiError(403, 'You cannot access documents from another dealership.');
+  }
+  const streamed = await getEmployeeDocStream(key);
+  if (!streamed) throw new ApiError(404, 'Template PDF not found');
+  return {
+    ...streamed,
+    filename: `${assignment.templateTitle.replace(/[^\w.\-]+/g, '_')}-template.pdf`,
   };
 }
 

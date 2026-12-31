@@ -25,6 +25,7 @@ const router = express.Router();
 router.use(publicDocumentLimiter);
 
 router.get('/:token/pdf', c.streamPublicPdf);
+router.get('/:token/template-pdf', c.streamPublicTemplatePdf);
 router.get('/:token', c.getPublicDocument);
 router.patch('/:token/draft', c.savePublicDraft);
 router.post('/:token/submit', c.submitPublicDocument);
