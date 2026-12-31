@@ -250,4 +250,97 @@ describe('ranking and use anyway', () => {
     expect(split.doesntQualify?.[0]?.membership).toMatchObject({ status: 'not_eligible', soft: true });
     expect(membershipUseAnywayAllowed(split.doesntQualify?.[0])).toBe(true);
   });
+
+  test('an out-of-state buyer is still ruled out of a Utah county credit union when the county is blank', () => {
+    const miss = evaluateLenderMembership(
+      lender('Cyprus Credit Union', 'cyprus-cu'),
+      facts({
+        state: 'CO',
+        county: undefined,
+        workCounty: 'Denver',
+        currentCreditUnions: [],
+        familyCreditUnions: [],
+        willingToJoinAssociation: false,
+      }),
+    );
+    expect(miss.status).toBe('not_eligible');
+  });
+});
+
+describe('CUDL 12/30 membership updates', () => {
+  test('Utah First existing members qualify and Community Volunteers stays confirm', () => {
+    const member = evaluateLenderMembership(
+      lender('Utah First Federal Credit Union'),
+      facts({ currentCreditUnions: ['Utah First'] }),
+    );
+    expect(member).toMatchObject({ status: 'qualifies', path: 'Existing member' });
+
+    const joiner = evaluateLenderMembership(lender('Utah First Federal Credit Union'), facts({ county: 'Salt Lake' }));
+    expect(joiner.status).toBe('unknown');
+    expect(joiner.path).toBe('Membership: confirm');
+    expect(joiner.notes?.join(' ')).toMatch(/Community Volunteers/);
+  });
+
+  test('Granite new members must live in Juab or Utah County', () => {
+    expect(evaluateLenderMembership(lender('Granite Credit Union', 'granite-cu'), facts({ county: 'Utah' })).status).toBe('qualifies');
+    const miss = evaluateLenderMembership(
+      lender('Granite Credit Union', 'granite-cu'),
+      facts({ county: 'Salt Lake', workCounty: 'Salt Lake', currentCreditUnions: ['UCCU'], familyCreditUnions: [] }),
+    );
+    expect(miss.status).toBe('not_eligible');
+    expect(miss.notes?.join(' ')).toMatch(/ITIN/);
+  });
+
+  test('Utah Heritage qualifies Sanpete or Sevier residents and family', () => {
+    expect(evaluateLenderMembership(lender('Utah Heritage Credit Union'), facts({ county: 'Sanpete', workCounty: 'Sanpete' })).path).toBe('Lives in Sanpete County');
+    expect(evaluateLenderMembership(lender('Utah Heritage Credit Union'), facts({ county: 'Utah', familyCreditUnions: ['Utah Heritage'] })).path).toBe('Family member');
+  });
+
+  test('Trona Valley qualifies Wyoming and the listed Utah counties', () => {
+    expect(evaluateLenderMembership(lender('Trona Valley Federal Credit Union'), facts({ state: 'WY', county: undefined })).path).toBe('Lives in WY');
+    expect(evaluateLenderMembership(lender('Trona Valley Federal Credit Union'), facts({ county: 'Uintah', workCounty: 'Uintah' })).path).toBe('Lives in Uintah County');
+    expect(evaluateLenderMembership(lender('Trona Valley Federal Credit Union'), facts({ state: 'CO', county: undefined })).status).toBe('unknown');
+  });
+
+  test('Deseret First and Canyon View score floors are soft notes', () => {
+    const deseret = evaluateLenderMembership(
+      lender('Deseret First Credit Union', 'deseret-first-cu'),
+      { ...facts({ unionOrSchool: 'LDS Church', currentCreditUnions: [] }), score: 610 },
+    );
+    expect(deseret.status).toBe('qualifies');
+    expect(deseret.notes?.join(' ')).toMatch(/630/);
+    expect(deseret.soft).toBe(true);
+
+    const canyon = evaluateLenderMembership(
+      lender('Canyon View Credit Union', 'canyon-view-cu'),
+      { ...facts({ county: 'Utah', workCounty: 'Utah' }), score: 620 },
+    );
+    expect(canyon.status).toBe('qualifies');
+    expect(canyon.notes?.join(' ')).toMatch(/640/);
+  });
+
+  test('Elko adds a soft branch note and does not hard-block', () => {
+    const result = evaluateLenderMembership(
+      lender('Elko Federal Credit Union', 'elko-fcu'),
+      { ...facts({ state: 'NV', county: undefined, currentCreditUnions: ['Elko'] }), score: 580 },
+    );
+    expect(result.status).toBe('qualifies');
+    expect(result.notes?.join(' ')).toMatch(/branch/);
+  });
+
+  test('Credit Union of Colorado and Wasatch Peaks stay confirm', () => {
+    expect(evaluateLenderMembership(lender('Credit Union of Colorado', 'cu-of-colorado'), facts()).status).toBe('unknown');
+    expect(evaluateLenderMembership(lender('Wasatch Peaks Credit Union'), facts()).path).toBe('Membership: confirm');
+  });
+
+  test('Hercules rules stay and the CUDL removal is noted', () => {
+    const result = evaluateLenderMembership(lender('Hercules First Federal Credit Union', 'hercules-ffcu'), facts({ county: 'Utah', workCounty: 'Utah' }));
+    expect(result.status).toBe('qualifies');
+    expect(result.notes?.join(' ')).toMatch(/December 30 CUDL/);
+  });
+
+  test('finance companies in the matrix need no membership', () => {
+    expect(evaluateLenderMembership(lender('Westlake Financial', undefined, 'bank'), facts()).path).toBe('No membership needed');
+    expect(evaluateLenderMembership(lender('CPS — Consumer Portfolio Services', 'cps', 'bank'), facts()).path).toBe('No membership needed');
+  });
 });
