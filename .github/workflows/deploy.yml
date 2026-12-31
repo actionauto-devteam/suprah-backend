@@ -44,7 +44,9 @@ jobs:
 
       - name: Run isolated unit tests
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
+          # --runInBand keeps one Jest process for the whole suite, so heap grows
+          # across files. 6144 MB OOMs near the end of the current suite.
+          NODE_OPTIONS: --max-old-space-size=8192
         run: node node_modules/jest/bin/jest.js --config jest.release-unit.config.cjs --runInBand --silent
 
   build-and-push:

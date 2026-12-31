@@ -685,6 +685,8 @@ const getOrgDrivers = asyncHandler(async (req: Request, res: Response) => {
   // the same driver directory, not just drivers who signed up under them.
   const userFilter: Record<string, unknown> = { role: "driver" };
   if (!includeInactive) userFilter.isActive = true;
+  const { driverDirectoryFilterForViewer } = await import("../services/demoWorkspace.service");
+  Object.assign(userFilter, await driverDirectoryFilterForViewer(organizationId));
 
   if (!scope) {
     const users: any[] = await User.find(userFilter).select(DIRECTORY_USER_FIELDS).lean();

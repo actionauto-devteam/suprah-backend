@@ -73,6 +73,7 @@ const BODY_KEYS = [
   'membershipRequirement',
   'geographicEligibility',
   'states',
+  'residencyStates',
   'employerEligibility',
   'employers',
   'requirement',

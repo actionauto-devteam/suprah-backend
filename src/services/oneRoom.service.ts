@@ -286,7 +286,7 @@ export const transferText = (transfer: any) => `${TRANSFER_TEXT[transfer.status]
 /** The deals this person may see: the Deal Desk feature, then Deal Desk's own rule for each deal. */
 async function visibleDeals(person: OneRoomPerson, organizationId: string, filter: Record<string, unknown>) {
   if (!person.features.includes('dealDesk')) return [];
-  const deals: any[] = await DealDeskDeal.find({ ...filter, organizationId })
+  const deals: any[] = await DealDeskDeal.find({ ...filter, organizationId, 'duplicateOf.at': null })
     .select('dealNumber stage salesperson reviewer financeManager createdBy').sort({ createdAt: -1 }).limit(50).lean();
   return deals.filter((deal) => canViewDeal(person.actor, person.deskRoles, deal));
 }

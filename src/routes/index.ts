@@ -90,6 +90,7 @@ import publicFilesRoute from "./publicFiles.route";
 import cannedReplyRoute from "./cannedReply.routes";
 import leadFollowUpRoute from "./leadFollowUp.routes";
 import webchatRoute from "./webchat.route";
+import appSafetyRoute from "./appSafety.route";
 import crmWebchatRoute from "./crmWebchat.routes";
 import crmDemoRoute from "./crmDemo.routes";
 import smsCampaignRoute from "./smsCampaign.routes";
@@ -132,6 +133,7 @@ import shoppingEstimateAdminRoute from "./shoppingEstimateAdmin.route";
 import shoppingValuationAssistantRoute from "./shoppingValuationAssistant.route";
 import employeeDocumentsRoute from "./employeeDocuments.routes";
 import employeeDocumentsPublicRoute from "./employeeDocumentsPublic.routes";
+import testDriveAgreementPublicRoute from "./testDriveAgreementPublic.routes";
 import teamShiftsRoute from "./teamShifts.routes";
 import timeOffRoute from "./timeOff.routes";
 
@@ -370,6 +372,11 @@ const defaultRoutes = [
     path: "/public/employee-documents",
     route: employeeDocumentsPublicRoute,
   },
+  // Public customer test-drive agreement links. Token in the URL is the credential.
+  {
+    path: "/public/test-drive-agreements",
+    route: testDriveAgreementPublicRoute,
+  },
   {
     path: "/crm/booking",
     route: onlineBookingRoute,
@@ -401,6 +408,10 @@ const defaultRoutes = [
   {
     path: "/webchat",
     route: webchatRoute,
+  },
+  {
+    path: "/app-safety",
+    route: appSafetyRoute,
   },
   {
     path: "/crm/calendar",

@@ -11,12 +11,14 @@ jest.mock('../../src/models/Vehicle.model', () => ({
       const chain: any = { select: () => chain, populate: () => Promise.resolve(mockFound(query)) };
       return chain;
     },
+    aggregate: (pipeline: any[]) => mockAggregate(pipeline),
   },
 }));
 jest.mock('../../src/services/cache.service', () => ({ __esModule: true, default: { get: jest.fn(), set: jest.fn(), invalidateByPrefix: jest.fn() } }));
 
 // Used by the fakes from customerVehicleLookup.test.ts (above the imports, as in that file)
 const mockFindOne = jest.fn();
+const mockAggregate = jest.fn();
 let mockFound: (query: any) => unknown = () => null;
 
 import { MARKETPLACE_MAX_LIMIT, containsText, exactText, marketplacePaging, marketplaceSearchClause, marketplaceSort, queryNumber } from '../../src/services/marketplaceQuery';
@@ -160,5 +162,41 @@ describe('customerVehicleLookup.test.ts', () => {
     mockFindOne.mockClear();
     await lookUp({ _id: 'x1', role: 'something-else' });
     expect(mockFindOne).toHaveBeenCalledWith({ _id: CAR, isDeleted: false, status: 'Ready for Sale', isArchived: { $ne: true } });
+  });
+});
+
+describe('the light list for the appointment vehicle picker (2026-12-22)', () => {
+  const CIVIC = {
+    _id: '64b0000000000000000000a1', vin: '1HGCV1F34NA123456', year: 2022, make: 'Honda', modelName: 'Civic', trim: 'EX', stockNumber: 'M1',
+    price: 20000, mileage: 1200, status: 'Ready for Sale', dealerCity: 'Orem', dealerState: 'UT', dealerZip: '84057', images: ['', 'one.jpg', 'two.jpg'],
+    cost: 15000, notes: [{ text: 'private' }], comments: 'private', assignedTo: { name: 'Sam' },
+  };
+  const list = (query: Record<string, unknown>) => new Promise<any>((resolve, reject) => {
+    const res: any = { append: jest.fn(), set: jest.fn(), json: (body: any) => resolve(body.data) };
+    (vehicleController as any).getVehicles({ query, orgId: 'org-1' }, res, reject);
+  });
+  beforeEach(() => jest.clearAllMocks());
+
+  it('asks only for a card\'s worth of each car, with the same filters, dealership and order', async () => {
+    mockAggregate.mockResolvedValue([CIVIC]);
+    const data = await list({ view: 'picker', all: 'true', make: 'Honda', sortBy: 'make', sortOrder: 'asc' });
+    const pipeline = mockAggregate.mock.calls[0][0];
+    expect(pipeline[0]).toEqual({ $match: { organizationId: 'org-1', isDeleted: false } });
+    expect(pipeline[1].$match).toMatchObject({ isDeleted: false, isArchived: { $ne: true }, make: expect.any(RegExp) });
+    expect(pipeline[2]).toEqual({ $sort: { make: 1, modelName: 1 } });
+    expect(Object.keys(pipeline[3].$project)).not.toEqual(expect.arrayContaining(['cost']));
+    expect(pipeline).toHaveLength(4);
+    expect(data).toEqual({ total: 1, vehicles: [{
+      id: CIVIC._id, vin: CIVIC.vin, year: 2022, make: 'Honda', model: 'Civic', trim: 'EX', stockNumber: 'M1', price: 20000, mileage: 1200,
+      status: 'Ready for Sale', location: 'Orem, UT, 84057', image: 'one.jpg',
+    }] });
+  });
+
+  it('leaves the Inventory page\'s full list as it was', async () => {
+    mockAggregate.mockResolvedValue([{ metadata: [{ total: 1 }], data: [CIVIC] }]);
+    const data = await list({ all: 'true' });
+    expect(mockAggregate.mock.calls[0][0].at(-1)).toHaveProperty('$facet');
+    expect(data.vehicles[0]).toMatchObject({ cost: 15000, images: ['one.jpg', 'two.jpg'], assignedTo: { name: 'Sam' } });
+    expect(data).toHaveProperty('inventoryVersion');
   });
 });

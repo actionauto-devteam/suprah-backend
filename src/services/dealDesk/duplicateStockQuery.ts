@@ -15,6 +15,8 @@ import {
   customerLabel,
 } from './duplicateStock';
 import { toDealSummary } from './serialize';
+import { attachDcContractedAlerts } from './dcContractedAlert';
+import { attachDcMismatchWarnings } from './dcMismatchWarning';
 
 const HIT_FIELDS = 'dealNumber stage customer.firstName customer.lastName salesperson.name';
 
@@ -65,6 +67,8 @@ export async function countOpenDuplicateStock(
 
 /** Queue summaries. When the warning is off, this is toDealSummary and nothing else. */
 export async function summarizeDeals(organizationId: unknown, deals: any[]): Promise<any[]> {
+  await attachDcContractedAlerts(organizationId, deals);
+  await attachDcMismatchWarnings(organizationId, deals);
   if (!duplicateStockWarningEnabled()) return deals.map((deal) => toDealSummary(deal));
   try {
     const counts = await countOpenDuplicateStock(organizationId, deals);

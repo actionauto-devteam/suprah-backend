@@ -40,6 +40,7 @@ import { getLeadAiSummary, regenerateLeadAiSummary } from "../controllers/leadAi
 import { getLeadConversation, getLeadEarlierConversation } from "../controllers/leadConversation.controller";
 import { generateLeadAiDraftHandler, getLeadReplyOptionsHandler } from "../controllers/leadComposer.controller";
 import { staffAiDraftLimiter } from "../middleware/trainingLabRateLimit";
+import { requireMobileAiConsent } from "../middleware/requireMobileAiConsent.middleware";
 import { getLeadVehiclePreviewHandler } from "../controllers/leadVehiclePreview.controller";
 import { searchLeadVehiclesHandler } from "../controllers/leadVehiclePick.controller";
 import { getLicensePossibleMatchesHandler } from "../controllers/licensePossibleMatch.controller";
@@ -54,6 +55,13 @@ import {
 import { validateAdfSignature } from "../middleware/adfValidation.middleware";
 import { uploadLeadReplyAttachments } from "../middleware/lead-reply-upload.middleware";
 import { downloadLeadEmailAttachment } from "../controllers/leadEmailAttachment.controller";
+import {
+  downloadLeadTestDriveAgreementPdf,
+  getLeadTestDriveAgreement,
+  getLeadTestDriveAgreementDetail,
+  resendLeadTestDriveAgreement,
+  sendLeadTestDriveAgreement,
+} from "../controllers/testDriveAgreement.controller";
 import { readFromSecondaries } from "../utils/secondaryReads";
 
 const router = Router();
@@ -96,6 +104,12 @@ router.post(
   bulkReplyToInquiries,
 );
 
+router.get("/:id/test-drive-agreement", getLeadTestDriveAgreement);
+router.post("/:id/test-drive-agreement/send", replyLimiter, sendLeadTestDriveAgreement);
+router.post("/:id/test-drive-agreement/resend", replyLimiter, resendLeadTestDriveAgreement);
+router.get("/:id/test-drive-agreement/:agreementId/pdf", downloadLeadTestDriveAgreementPdf);
+router.get("/:id/test-drive-agreement/:agreementId", getLeadTestDriveAgreementDetail);
+
 router.get("/:id", getLeadById);
 router.get("/:id/thread", getThreadMessages);
 router.get("/:id/email-attachments/:gmailId/:index", downloadLeadEmailAttachment);
@@ -103,9 +117,9 @@ router.get("/:id/conversation", getLeadConversation);
 router.get("/:id/conversation/earlier/:earlierId", getLeadEarlierConversation);
 router.get("/:id/reply-options", getLeadReplyOptionsHandler);
 router.get("/:id/vehicle-preview", getLeadVehiclePreviewHandler);
-router.post("/:id/ai-draft", staffAiDraftLimiter, generateLeadAiDraftHandler);
-router.get("/:id/ai-summary", getLeadAiSummary);
-router.post("/:id/ai-summary/regenerate", regenerateLeadAiSummary);
+router.post("/:id/ai-draft", staffAiDraftLimiter, requireMobileAiConsent, generateLeadAiDraftHandler);
+router.get("/:id/ai-summary", requireMobileAiConsent, getLeadAiSummary);
+router.post("/:id/ai-summary/regenerate", requireMobileAiConsent, regenerateLeadAiSummary);
 router.patch("/:id/read", markAsRead);
 router.patch("/:id/opened", markLeadOpened);
 router.patch("/:id/no-reply-needed", markNoReplyNeeded);

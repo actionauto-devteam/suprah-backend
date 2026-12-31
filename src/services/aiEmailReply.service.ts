@@ -63,6 +63,31 @@ export async function triggerAiEmailReplyForNewInquiry(orgId: any, lead: any, in
     );
     if (!claimed) return;
 
+    const { holdAiForActiveRep } = await import('./repActiveHold.service');
+    const emailHoldStartedAt = new Date();
+    const { captureNeedsReply, restoreNeedsReplyAfterAutomation } = await import('./repActiveHold.service');
+    const emailNeedsReplyBefore = await captureNeedsReply(lead._id);
+    if (await holdAiForActiveRep({
+      organizationId: orgId,
+      lead,
+      channel: 'email',
+      customerWaiting: true,
+      sendOneLiner: async (text: string) => {
+        const { decideAiDelivery: decideHoldDelivery } = await import('./aiOperatingMode.service');
+        const holdDelivery = await decideHoldDelivery({ organizationId: orgId, channel: 'email', workflow: 'email_reply', leadId: lead._id });
+        if (holdDelivery.action !== 'send') return false;
+        const config = await OrgLeadConfig.findOne({ organizationId: orgId, isActive: true }).select('gmailAddress').lean();
+        await sendLeadReplyEmail(lead, text, AI_AGENT_ACTOR_ID, String(orgId), [], (config as any)?.gmailAddress, {
+          beforeDispatch: emailDispatchGuard(orgId, lead._id),
+          requireVerifiedRecipient: true,
+        });
+        return true;
+      },
+    }).catch(() => false)) {
+      await restoreNeedsReplyAfterAutomation(lead._id, orgId, emailNeedsReplyBefore, emailHoldStartedAt);
+      return;
+    }
+
     const { agentName } = await resolveAiAgentSettings(String(orgId));
     const { mode: emailMode } = await resolveAiChannelMode(orgId, 'email');
     if (!isAttentionScreeningMode(emailMode)) return;

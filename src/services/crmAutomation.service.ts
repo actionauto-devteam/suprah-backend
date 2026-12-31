@@ -374,6 +374,7 @@ async function cleanTrigger(orgId: string, value: any): Promise<CrmAutomationTri
     cancelFirstOnReply: stopOnReply && flag('cancelFirstOnReply', true),
     aiContinuesOnReply: flag('aiContinuesOnReply', false),
     stopOnFailure: flag('stopOnFailure', false),
+    includeStaffAdded: event === 'lead_created' && flag('includeStaffAdded', false),
   };
 }
 

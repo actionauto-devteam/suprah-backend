@@ -76,6 +76,8 @@ describe('AI sales rep settings', () => {
     const lines = salesRepPersonaLines().join('\n');
     expect(lines).toContain('specific appointment time');
     expect(lines).toContain('Never ask for SSN');
+    expect(lines).toContain('Never promise or share any auction information with a customer');
+    expect(lines).toContain('Our own listing photos are fine');
     expect(salesRepFromMetadata({ salesRep: { displayName: 'Riley' } }).displayName).toBe('Riley');
   });
 });

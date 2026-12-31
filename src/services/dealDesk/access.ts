@@ -33,6 +33,8 @@ export interface Roles {
   isFm: boolean;
   /** Reviewers, FMs and managers see the whole org queue. */
   isStaff: boolean;
+  /** Desk owner setting is on. Off (default): the deal's Finance Manager also counts as the desk for that deal. */
+  showDeskOwner?: boolean;
 }
 
 export function actorFromRequest(req: Request): Actor {
@@ -79,7 +81,7 @@ export function rolesFor(actor: Actor, settings: IDealDeskSettings): Roles {
   const isManager = isAdmin || actor.role === 'manager' || inList(settings.managerIds, actor.id);
   const isReviewer = isManager || inList(settings.reviewerIds, actor.id);
   const isFm = inList(settings.financeManagerIds, actor.id);
-  return { isAdmin, isManager, isReviewer, isFm, isStaff: isReviewer || isFm || isManager };
+  return { isAdmin, isManager, isReviewer, isFm, isStaff: isReviewer || isFm || isManager, showDeskOwner: settings.showDeskOwner === true };
 }
 
 type PersonLike = { id?: unknown } | undefined;

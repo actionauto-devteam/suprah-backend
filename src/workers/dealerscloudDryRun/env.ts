@@ -45,6 +45,7 @@ export function loadWorkerEnv(env: NodeJS.ProcessEnv, need: EnvNeed): WorkerEnv 
     : String(env.DEALERSCLOUD_BOT_URL || '').trim();
   const dealersCloudUsername = need.dealersCloud ? required(env, 'DEALERSCLOUD_BOT_USERNAME') : String(env.DEALERSCLOUD_BOT_USERNAME || '');
   const dealersCloudPassword = need.dealersCloud ? required(env, 'DEALERSCLOUD_BOT_PASSWORD') : String(env.DEALERSCLOUD_BOT_PASSWORD || '');
+  // The inventory FTP login cannot open the deals index. The browser bot vars are required.
   const suprahApiUrl = need.suprahApi
     ? optionalUrl(required(env, 'SUPRAH_API_URL'), 'SUPRAH_API_URL')
     : String(env.SUPRAH_API_URL || '').trim();

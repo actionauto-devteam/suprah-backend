@@ -5,6 +5,8 @@ import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
 import { invalidateUserCache } from '../utils/cache.util';
 import { disconnectUserSockets, getSocketIO } from '../utils/socketEmitter';
+import CrmUser from '../models/CrmUser.model';
+import Session from '../models/Session.model';
 import { DRIVER_ACTIVE_LOAD_STATUSES } from './driverReviewAccess.service';
 import { announceReopenedQuotes, reopenQuotesOfDeletedLoads } from './quoteReopen.service';
 
@@ -137,6 +139,27 @@ export async function removeMemberFromOrganization(input: {
     invalidateUserCache(userId);
     // Stop organization events reaching the removed member right away.
     disconnectUserSockets(userId);
+
+    // Removal used to leave the CRM login and both session families alive.
+    // Deactivate the linked CRM seat and revoke main and CRM sessions so the
+    // removed person cannot keep reading leads or deals.
+    const removed = await User.findById(userId);
+    const email = String((removed as { email?: string } | null)?.email ?? '').trim().toLowerCase();
+    if (email) {
+        const crmUsers = await CrmUser.find({ email, organizationId: id }).select('_id');
+        if (crmUsers.length) {
+            await CrmUser.updateMany(
+                { _id: { $in: crmUsers.map((crmUser) => crmUser._id) }, organizationId: id },
+                { $set: { isActive: false } },
+            );
+            await Session.deleteMany({ authKind: 'crm', crmUserId: { $in: crmUsers.map((crmUser) => crmUser._id) } });
+            for (const crmUser of crmUsers) disconnectUserSockets(crmUser._id);
+        }
+    }
+    await Session.updateMany(
+        { userId, revokedAt: { $exists: false } },
+        { $set: { revokedAt: new Date() } },
+    );
 
     try {
         await announceReopenedQuotes(id, reopenedQuoteIds);
