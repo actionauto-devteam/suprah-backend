@@ -191,7 +191,7 @@ Any CRM staff can read one store address:
 
 - `GET /api/crm/locations/:id/address` → `{ address: { id, code, name, streetAddress, city, state, zip, phone, hasAddress, revision } }`
 
-Admins update it with the existing location revision check:
+Admins and super admins, the same roles that can already edit locations, update it with the existing location revision check:
 
 - `PATCH /api/crm/locations/:id/address`
 - Body: `{ expectedRevision, address: { streetAddress, city, state, zip, phone } }` or the same fields at the top level
@@ -202,7 +202,7 @@ The existing `PATCH /api/crm/locations/:id` also accepts those address fields in
 ### Assigned staff store
 
 - `PATCH /api/crm/users/:id` now accepts `assignedLocationId` (admin). `null` clears it.
-- `PATCH /api/crm/users/:id/assigned-location` body `{ locationId }` or `{ assignedLocationId }`. Admin only. `null` clears it.
+- `PATCH /api/crm/users/:id/assigned-location` body `{ locationId }` or `{ assignedLocationId }`. Same roles that can edit locations: `admin` and `super_admin`. `null` clears it.
 - `GET /api/crm/users` now includes `assignedLocationId`.
 - Setting the store writes both the `CrmUser` and the linked `User` with the same email, because lead assignment uses the `User` id.
 

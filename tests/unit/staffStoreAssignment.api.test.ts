@@ -128,4 +128,26 @@ describe('staff store assignment and location address', () => {
     expect(after.body.data.locations.withAddress).toBe(1);
     expect(after.body.data.locations.withoutAddress).toBe(0);
   });
+
+  it('lets a super_admin update a location address', async () => {
+    mockSignIn.crmUser = { ...admin.toObject(), role: 'super_admin' };
+    const current = await CrmLocation.findById(orem._id).lean();
+    const updated = await request(app())
+      .patch(`/api/crm/locations/${orem._id}/address`)
+      .send({
+        expectedRevision: current?.revision,
+        address: { streetAddress: '500 University Pkwy', city: 'Orem', state: 'UT', zip: '84058', phone: '8015550100' },
+      });
+    expect(updated.status).toBe(200);
+    expect(updated.body.data.address.streetAddress).toBe('500 University Pkwy');
+  });
+
+  it('lets a super_admin assign a staff store', async () => {
+    mockSignIn.crmUser = { ...admin.toObject(), role: 'super_admin' };
+    const assigned = await request(app())
+      .patch(`/api/crm/users/${agent._id}/assigned-location`)
+      .send({ locationId: String(orem._id) });
+    expect(assigned.status).toBe(200);
+    expect(assigned.body.data.assignedLocationId).toBe(String(orem._id));
+  });
 });

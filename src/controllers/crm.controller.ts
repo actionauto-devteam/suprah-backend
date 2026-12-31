@@ -1243,7 +1243,8 @@ const getAssistantSenders = asyncHandler(async (req: Request, res: Response) => 
 
 const updateUserAssignedLocation = asyncHandler(async (req: Request, res: Response) => {
   const actor = req.crmUser;
-  if (!actor || actor.role !== "admin") {
+  const { locationAccess } = await import("../services/crmLocation.service");
+  if (!actor || locationAccess(actor) !== "admin") {
     throw new ApiError(403, "Only admins can assign a staff store");
   }
   const { setStaffAssignedLocation } = await import("../services/staffStore.service");
