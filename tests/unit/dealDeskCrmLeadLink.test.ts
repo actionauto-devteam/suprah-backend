@@ -49,10 +49,11 @@ describe('Deal Desk CRM lead matching', () => {
     expect(pickUniqueLeadMatch({ phone: seth.phone, email: other.email }, [seth, other]).reason).toBe('conflict');
   });
 
-  it('does not match placeholder contacts, combined leads, or Not a Lead', () => {
+  it('does not match placeholder contacts, combined leads, Not a Lead, or Test Lead', () => {
     expect(pickUniqueLeadMatch({ phone: '111-111-1111', email: 'none@none.com' }, [seth]).reason).toBe('no_contact');
     expect(isLinkableLead({ ...seth, combinedInto: { leadId: other._id } })).toBe(false);
     expect(pickUniqueLeadMatch({ phone: seth.phone }, [{ ...seth, status: 'Not a Lead' }]).reason).toBe('no_match');
+    expect(pickUniqueLeadMatch({ phone: seth.phone }, [{ ...seth, status: 'Test Lead' }]).reason).toBe('no_match');
   });
 
   it('refuses an email-only match when that lead already has a different phone', () => {

@@ -3,7 +3,7 @@ import Lead from '../models/lead.model';
 import { CallLog, CommunicationMessage } from '../models/communication.model';
 import SmsCampaignRecipient from '../models/SmsCampaignRecipient.model';
 import LeadHandlingEvent from '../models/LeadHandlingEvent.model';
-import { NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { isGenuineDemoLead } from '../constants/leadSource';
 
 export interface OutreachCount {
@@ -58,7 +58,7 @@ async function loadLeads(orgId: string, ids: string[]): Promise<Map<string, any>
 function countedLeadId(byId: Map<string, any>, id: string): string | null {
   let lead = byId.get(id);
   if (lead?.combinedInto?.leadId) lead = byId.get(String(lead.combinedInto.leadId));
-  if (!lead || lead.combinedInto?.leadId || lead.status === NOT_A_LEAD_STATUS) return null;
+  if (!lead || lead.combinedInto?.leadId || isNonCustomerLeadStatus(lead.status)) return null;
   if (isGenuineDemoLead(lead.source, lead.phone)) return null;
   return String(lead._id);
 }

@@ -6,7 +6,7 @@ import { ApiError } from '../utils/ApiError';
 import Lead from '../models/lead.model';
 import SmsCampaign from '../models/SmsCampaign.model';
 import SmsCampaignRecipient from '../models/SmsCampaignRecipient.model';
-import { LEAD_STATUS_VALUES, NOT_A_LEAD_STATUS, countedLeadFilter } from '../constants/leadStatus';
+import { LEAD_STATUS_VALUES, NON_CUSTOMER_LEAD_STATUSES, countedLeadFilter } from '../constants/leadStatus';
 import {
   CAMPAIGN_BATCH_SIZE,
   MAX_CAMPAIGN_RECIPIENTS,
@@ -19,7 +19,7 @@ import {
 } from '../constants/campaignBatches';
 import { uniqueAudienceSize } from '../services/campaignBatches.service';
 
-const VALID_STATUSES = LEAD_STATUS_VALUES.filter((status) => status !== NOT_A_LEAD_STATUS);
+const VALID_STATUSES = LEAD_STATUS_VALUES.filter((status) => !NON_CUSTOMER_LEAD_STATUSES.includes(status));
 const OPT_OUT_REMINDER = 'reply stop';
 
 function parseStatuses(raw: unknown): string[] {

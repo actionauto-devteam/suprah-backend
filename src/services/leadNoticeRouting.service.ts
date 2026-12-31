@@ -13,7 +13,7 @@ import { identityFromMetadata } from '../utils/aiAgentIdentity';
 import { aiHandoffTopicLabel, cleanAiHandoffTopicTeams, guessAiHandoffTopic } from '../constants/aiHandoffTopics';
 import { aiHandoffNoteText } from './aiHandoffRouting.service';
 import { samePersonIds } from '../utils/samePersonIds';
-import { NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { isNonCustomerLeadStatus } from '../constants/leadStatus';
 import logger from '../utils/logger';
 
 export type LeadNoticeAudience = 'owner' | 'ring_team' | 'team' | 'admins' | 'nobody';
@@ -212,7 +212,7 @@ async function pickLeadNoticePeople(
     ...(await activeSplitIds(organizationId, lead)),
     ...(await activeOnlineRepIds(organizationId, lead)),
   ].filter(Boolean))];
-  const dealReplyIds = input.type === 'lead_message' && lead && lead.status !== NOT_A_LEAD_STATUS
+  const dealReplyIds = input.type === 'lead_message' && lead && !isNonCustomerLeadStatus(lead.status)
     ? await dealCustomerReplyIds(organizationId, lead)
     : [];
   if (owners.length) {
@@ -220,7 +220,7 @@ async function pickLeadNoticePeople(
     return { audience: 'owner', ids };
   }
   if (customerReply) {
-    if (!lead || lead.status === NOT_A_LEAD_STATUS) return { audience: 'owner', ids: [] };
+    if (!lead || isNonCustomerLeadStatus(lead.status)) return { audience: 'owner', ids: [] };
     const found = await findLeadTeam(organizationId, lead, input);
     const ids = [...new Set([...(found?.team.memberIds || []), ...dealReplyIds])];
     if (!ids.length) return found ? { audience: 'team', ids: found.team.memberIds } : null;

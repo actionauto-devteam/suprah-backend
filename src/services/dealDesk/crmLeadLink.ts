@@ -12,7 +12,7 @@
 import mongoose, { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
 import Lead from '../../models/lead.model';
-import { NOT_A_LEAD_STATUS } from '../../constants/leadStatus';
+import { NON_CUSTOMER_LEAD_STATUSES, isNonCustomerLeadStatus } from '../../constants/leadStatus';
 import { matchableIdentityEmail, matchableIdentityPhone } from '../../utils/contactIdentity';
 import { orgIdVariants } from '../../utils/crmStaff';
 import logger from '../../utils/logger';
@@ -77,7 +77,7 @@ export function emailOfLead(lead: LeadCandidate): string | null {
 export function isLinkableLead(lead: LeadCandidate | null | undefined): boolean {
   if (!lead?._id) return false;
   if (lead.combinedInto?.leadId) return false;
-  return String(lead.status || '') !== NOT_A_LEAD_STATUS;
+  return !isNonCustomerLeadStatus(lead.status);
 }
 
 /**
@@ -183,7 +183,7 @@ export async function findLeadCandidatesForContact(
   return Lead.find({
     organizationId: { $in: orgIdVariants(String(organizationId)) },
     'combinedInto.leadId': { $exists: false },
-    status: { $ne: NOT_A_LEAD_STATUS },
+    status: { $nin: NON_CUSTOMER_LEAD_STATUSES },
     $or: ors,
   })
     .select(LEAD_MATCH_FIELDS)
@@ -217,7 +217,7 @@ export async function survivingLeadId(organizationId: unknown, leadId: unknown):
       .lean();
     if (!current) return null;
   }
-  if (String(current.status || '') === NOT_A_LEAD_STATUS) return null;
+  if (isNonCustomerLeadStatus(current.status)) return null;
   return idOf(current._id);
 }
 

@@ -8,7 +8,12 @@ import {
   REASON_REQUIRED_STATUSES,
   MY_LEADS_CLOSED_STATUSES,
   LIFECYCLE_ACTIVE_STATUSES,
+  TEST_LEAD_STATUS,
+  NON_CUSTOMER_LEAD_STATUSES,
   classifyLeadLifecycle,
+  countedLeadFilter,
+  isNonCustomerLeadStatus,
+  leadInboxStatusCondition,
   leadStatusBucketCondition,
 } from '../../src/constants/leadStatus';
 import mongoose from 'mongoose';
@@ -84,6 +89,42 @@ describe('Follow Up status', () => {
     const lead = new Lead({ organizationId: new mongoose.Types.ObjectId(), status: 'Follow Up' });
     expect(lead.validateSync()?.errors?.status).toBeUndefined();
     const bad = new Lead({ organizationId: new mongoose.Types.ObjectId(), status: 'Follow-up' });
+    expect(bad.validateSync()?.errors?.status).toBeDefined();
+  });
+});
+
+describe('Test Lead status', () => {
+  it('uses the exact value Test Lead in the NotALead category', () => {
+    expect(TEST_LEAD_STATUS).toBe('Test Lead');
+    expect(LEAD_STATUS_VALUES).toContain('Test Lead');
+    expect(LEAD_STATUS_CATEGORY_OF['Test Lead']).toBe('NotALead');
+    expect(LEAD_STATUS_CATEGORIES.NotALead).toEqual(['Not a Lead', 'Test Lead']);
+  });
+
+  it('is terminal, not nurture-eligible, and excluded from counts like Not a Lead', () => {
+    expect(classifyLeadLifecycle('Test Lead')).toBe('terminal');
+    expect(TERMINAL_LEAD_STATUSES).toContain('Test Lead');
+    expect(REASON_REQUIRED_STATUSES).toContain('Test Lead');
+    expect(NURTURE_ELIGIBLE_STATUSES).not.toContain('Test Lead');
+    expect(LIFECYCLE_ACTIVE_STATUSES).not.toContain('Test Lead');
+    expect(MY_LEADS_CLOSED_STATUSES).not.toContain('Test Lead');
+    expect(isNonCustomerLeadStatus('Test Lead')).toBe(true);
+    expect(NON_CUSTOMER_LEAD_STATUSES).toEqual(['Not a Lead', 'Test Lead']);
+    expect(countedLeadFilter()).toEqual({
+      'combinedInto.leadId': { $exists: false },
+      status: { $nin: ['Not a Lead', 'Test Lead'] },
+    });
+    expect((leadStatusBucketCondition('open') as { $nin: string[] }).$nin).toEqual(
+      expect.arrayContaining(['Not a Lead', 'Test Lead']),
+    );
+    expect(leadInboxStatusCondition({})).toEqual({ $nin: ['Not a Lead', 'Test Lead'] });
+    expect(leadInboxStatusCondition({ status: 'Test Lead' })).toBe('Test Lead');
+  });
+
+  it('can be saved on a lead', () => {
+    const lead = new Lead({ organizationId: new mongoose.Types.ObjectId(), status: 'Test Lead' });
+    expect(lead.validateSync()?.errors?.status).toBeUndefined();
+    const bad = new Lead({ organizationId: new mongoose.Types.ObjectId(), status: 'test_lead' });
     expect(bad.validateSync()?.errors?.status).toBeDefined();
   });
 });

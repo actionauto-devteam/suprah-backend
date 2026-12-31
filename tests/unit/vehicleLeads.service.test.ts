@@ -21,7 +21,7 @@ import {
   summarizeLeadsForVehicles,
   visibleLeadFilter,
 } from '../../src/services/vehicleLeads.service';
-import { MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS } from '../../src/constants/leadStatus';
+import { MY_LEADS_CLOSED_STATUSES, NON_CUSTOMER_LEAD_STATUSES } from '../../src/constants/leadStatus';
 
 const ORG = '507f1f77bcf86cd799439011';
 const VEHICLE_ID = '665f0c2a9b1e4a0012ab34cd';
@@ -124,14 +124,14 @@ describe('vehicle lead query parsing and caps', () => {
     expect(parseVehicleLeadSummaryIds(`${VEHICLE_ID},${VEHICLE_ID}`)).toEqual([VEHICLE_ID]);
   });
 
-  it('excludes combined leads, Not a Lead, and closed statuses by default', () => {
+  it('excludes combined leads, Not a Lead, Test Lead, and closed statuses by default', () => {
     expect(visibleLeadFilter({ includeClosed: false })).toEqual({
       'combinedInto.leadId': { $exists: false },
-      status: { $nin: [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS] },
+      status: { $nin: [...MY_LEADS_CLOSED_STATUSES, ...NON_CUSTOMER_LEAD_STATUSES] },
     });
     expect(visibleLeadFilter({ includeClosed: true })).toEqual({
       'combinedInto.leadId': { $exists: false },
-      status: { $ne: NOT_A_LEAD_STATUS },
+      status: { $nin: NON_CUSTOMER_LEAD_STATUSES },
     });
   });
 });

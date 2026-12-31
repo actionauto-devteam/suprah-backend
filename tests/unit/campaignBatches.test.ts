@@ -247,7 +247,7 @@ describe('leadsStillInAudience', () => {
     });
   });
 
-  it('only leaves out Not a Lead and combined leads when the campaign had no status filter', async () => {
+  it('only leaves out Not a Lead, Test Lead, and combined leads when the campaign had no status filter', async () => {
     const lean = jest.fn().mockResolvedValue([]);
     mockLeadFind.mockReturnValue({ select: jest.fn(() => ({ lean })) });
 
@@ -257,7 +257,7 @@ describe('leadsStillInAudience', () => {
       _id: { $in: ['l1'] },
       organizationId: 'org-1',
       'combinedInto.leadId': { $exists: false },
-      status: { $ne: 'Not a Lead' },
+      status: { $nin: ['Not a Lead', 'Test Lead'] },
     });
   });
 });

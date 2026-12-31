@@ -12,7 +12,7 @@ import { ApiError } from '../utils/ApiError';
 import { orgIdVariants } from '../utils/crmStaff';
 import { activeLeadStores, storeForLabel, storeForStock } from '../utils/leadStore';
 import { CALENDAR_TZ } from '../constants/calendarTimezone';
-import { CONTACT_RESTRICTED_STATUSES, NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { CONTACT_RESTRICTED_STATUSES, isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { resolveSalesperson } from './appointmentHistory.service';
 import { feedbackPageBase } from './customerFeedback.service';
 import appointmentService from './appointment.service';
@@ -177,7 +177,7 @@ export async function createBookingLink(input: { organizationId: string; crmUser
     .select('firstName lastName phone email status location vehicle combinedInto')
     .lean();
   if (!lead) throw new ApiError(404, 'Lead not found');
-  if (lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead.status)) {
+  if (isNonCustomerLeadStatus(lead.status) || CONTACT_RESTRICTED_STATUSES.includes(lead.status)) {
     throw new ApiError(400, 'This customer can’t get a booking link.');
   }
   if (!String(lead.phone || '').trim() && !String(lead.email || '').trim()) {
@@ -231,7 +231,7 @@ export async function createAppointmentBookingLink(appointment: any, options: { 
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: { $in: orgIdVariants(organizationId) } })
     .select('status location vehicle assignedTo')
     .lean();
-  if (!lead || lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead.status)) return null;
+  if (!lead || isNonCustomerLeadStatus(lead.status) || CONTACT_RESTRICTED_STATUSES.includes(lead.status)) return null;
 
   const salesperson =
     (await resolveSalesperson(organizationId, appointment.salesperson?.userId).catch(() => null)) ||
@@ -341,7 +341,7 @@ export async function publicBookingView(token: string, now = new Date(), options
   const ready = settings.stores.filter((s) => s.ready);
   const wanted = String(options.store || '').trim().toLowerCase().slice(0, 40);
   const store = ready.find((s) => s.code === wanted) || ready.find((s) => s.code === link.storeCode) || ready[0] || null;
-  const unavailable = !repActive || !lead || !store || lead.status === NOT_A_LEAD_STATUS || CONTACT_RESTRICTED_STATUSES.includes(lead?.status);
+  const unavailable = !repActive || !lead || !store || isNonCustomerLeadStatus(lead.status) || CONTACT_RESTRICTED_STATUSES.includes(lead?.status);
   const name = firstWord(lead?.firstName);
   const shownStore = booked ? settings.stores.find((s) => s.code === booked.storeCode) || null : store;
   const canChange = Boolean(booked && !unavailable && shownStore?.ready && new Date(booked.appointment.startTime).getTime() > now.getTime());

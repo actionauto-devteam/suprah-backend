@@ -14,6 +14,8 @@ Backend constant: `TEST_LEAD_STATUS` in `src/constants/leadStatus.ts`.
 
 Category key: `NotALead` (same group as `Not a Lead`).
 
+`GET` lead lists hide `Test Lead` unless the caller asks for that exact status, matching `Not a Lead`.
+
 ## API notes
 
 - `PATCH` lead status accepts `Test Lead` once this backend is deployed.
