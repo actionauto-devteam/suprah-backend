@@ -12,6 +12,7 @@ export interface EmployeeOnboardingChecklistItem {
   review?: string;
   condition?: string;
   sectionId?: string;
+  dueDate?: Date;
   placeholder: boolean;
   done: boolean;
   doneAt?: Date;
@@ -49,6 +50,7 @@ const ItemSchema = new Schema<EmployeeOnboardingChecklistItem>(
     review: { type: String },
     condition: { type: String },
     sectionId: { type: String },
+    dueDate: { type: Date },
     placeholder: { type: Boolean, default: false },
     done: { type: Boolean, default: false },
     doneAt: { type: Date },

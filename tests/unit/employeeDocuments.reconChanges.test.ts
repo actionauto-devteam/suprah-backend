@@ -436,4 +436,62 @@ describe('recon onboarding packet backend changes', () => {
     expect(approved.status).toBe(200);
     expect(approved.body.data.assignment.status).toBe('completed');
   });
+
+  it('stores employer settings and requires a work location once locations exist', async () => {
+    signIn(salesManager);
+    expect((await request(app()).put('/api/crm/hr/documents/employer-settings').send({ ein: '000000000' })).status).toBe(403);
+
+    signIn(hrManager);
+    const saved = await request(app())
+      .put('/api/crm/hr/documents/employer-settings')
+      .send({
+        ein: '000000000',
+        legalBusinessName: 'Example Motors',
+        locations: [
+          { name: 'Orem', streetAddress: '100 Test Street', city: 'Orem', state: 'UT', zip: '84057' },
+          { name: 'Lehi', streetAddress: '200 Test Street', city: 'Lehi', state: 'UT', zip: '84043' },
+        ],
+      });
+    expect(saved.status).toBe(200);
+    expect(saved.body.data.locations).toHaveLength(2);
+    const orem = saved.body.data.locations.find((location: any) => location.name === 'Orem');
+
+    const created = await request(app())
+      .post('/api/crm/hr/documents/assignments')
+      .send({
+        recipientType: 'external_new_hire',
+        recipientName: 'Location Hire',
+        recipientPhone: '8015552222',
+        templateId,
+        sendSms: false,
+        requiresCountersign: true,
+      });
+    const token = tokenFromUrl(created.body.data.signingUrl);
+    await request(app())
+      .post(`/api/public/employee-documents/${token}/submit`)
+      .send({
+        fieldValues: { emp_first_name: 'Location' },
+        canonicalValues: { firstName: 'Location', lastName: 'Hire' },
+        signatureDataUrl: PNG_DATA_URL,
+        typedSignatureName: 'Location Hire',
+        consentAccepted: true,
+      });
+
+    signIn(admin);
+    const missingLocation = await request(app())
+      .post(`/api/crm/hr/documents/assignments/${created.body.data.assignment._id}/approve`)
+      .send({ signatureDataUrl: PNG_DATA_URL, signerName: 'Ada Admin', startDate: '01/15/2027' });
+    expect(missingLocation.status).toBe(400);
+
+    const approved = await request(app())
+      .post(`/api/crm/hr/documents/assignments/${created.body.data.assignment._id}/approve`)
+      .send({
+        signatureDataUrl: PNG_DATA_URL,
+        signerName: 'Ada Admin',
+        startDate: '01/15/2027',
+        workLocationId: orem.id,
+      });
+    expect(approved.status).toBe(200);
+    expect(approved.body.data.assignment.workLocationName).toBe('Orem');
+  });
 });

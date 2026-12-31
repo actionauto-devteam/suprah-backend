@@ -25,6 +25,7 @@ const SENSITIVE_KEY_PATTERNS: RegExp[] = [
   /^(lat|lng|lon|latitude|longitude|coords|coordinates|accuracy)$/i,
   /^(content|message|note|notes|text|body|reason|decisionreason)$/i,
   /(card|cvv|iban|routing|accountnumber)/i,
+  /^(ein|employeridentificationnumber|taxid)$/i,
 ];
 
 export function isSensitiveLogKey(key: string) {

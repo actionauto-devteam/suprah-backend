@@ -55,7 +55,7 @@ export function signatureObjectKey(
   scope: DealershipScope | string,
   employeeId: string,
   assignmentId: string,
-  who: 'employee' | 'manager',
+  who: 'employee' | 'manager' | 'examiner',
 ): string {
   return `employee-docs/${dealershipStorageScope(scope)}/${employeeId}/${assignmentId}-${who}-signature.png`;
 }

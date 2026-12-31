@@ -16,7 +16,10 @@ import {
   requireFullDealershipDocumentAccess,
   requireHrManagerOrAdmin,
 } from './access';
-import { autofillEmployerFields } from './employerAutofill';
+import { autofillEmployerFields, packetNeedsI9Section2 } from './employerAutofill';
+import { loadEmployerSettings, publicWorkLocations, resolveWorkLocation } from './employerSettings';
+import { i9DueDateFromStart } from './i9Section2';
+import { startOnboardingChecklist } from './onboardingCompletion';
 import {
   applyLicenseFieldHints,
   decryptLicensePayload,
@@ -193,6 +196,7 @@ export async function serializeAssignment(
   delete obj.licenseEncrypted;
   delete obj.licenseImageStorageKey;
   delete obj.approvingManagerPhone;
+  delete obj.i9ExaminerSignatureStorageKey;
   // Keep SSN and bank numbers out of API responses. Signed PDFs are built
   // server-side from stored field values, so HR download does not need these
   // keys on canonicalValues. The fill form still receives them on fieldValues
@@ -262,6 +266,11 @@ export async function serializeAssignment(
     onboardingChecklistId: assignment.onboardingChecklistId ? String(assignment.onboardingChecklistId) : undefined,
     managerApproval: assignment.managerCountersign,
     approvalLabel: 'Manager Approval',
+    workLocationId: assignment.workLocationId,
+    workLocationName: assignment.workLocationName,
+    startDate: assignment.startDate,
+    i9Section2DueDate: assignment.i9Section2DueDate,
+    i9Section2Complete: Boolean(assignment.i9Section2),
     overdue: Boolean(
       assignment.dueDate
       && assignment.dueDate.getTime() < Date.now()
@@ -591,6 +600,7 @@ export async function listAssignments(user: ICrmUser, query: Record<string, any>
     in_progress: all.filter((item) => item.status === 'in_progress').length,
     submitted: all.filter((item) => item.status === 'submitted').length,
     awaiting_countersign: awaitingCountersign,
+    awaiting_i9_section2: all.filter((item) => item.status === 'awaiting_i9_section2').length,
     completed: all.filter((item) => item.status === 'completed').length,
     overdue: all.filter((item) => item.dueDate && item.dueDate.getTime() < Date.now() && !['completed', 'voided'].includes(item.status)).length,
   };
@@ -598,6 +608,7 @@ export async function listAssignments(user: ICrmUser, query: Record<string, any>
     totalAssigned: all.length,
     inProgress: stats.in_progress,
     awaitingCountersign,
+    awaitingI9Section2: stats.awaiting_i9_section2,
     completed: stats.completed,
     overdue: stats.overdue,
   };
@@ -1065,11 +1076,14 @@ export async function getAssignmentDetail(user: ICrmUser, id: string) {
       encryptedPayload: assignment.licenseEncrypted,
       capturedAt: assignment.licenseCapturedAt || new Date(),
     } : null,
+    workLocation: (await loadEmployerSettings(String(assignment.organizationId))).locations.find((item) => item.id === assignment.workLocationId) || null,
   });
+  const employerSettings = await loadEmployerSettings(String(assignment.organizationId));
   return {
     assignment: await serializeAssignment(assignment, { includeSensitive: true, fields }),
     template: serializeTemplate(template),
     remainingEmployerFields: employer.remaining,
+    workLocations: publicWorkLocations(employerSettings.locations),
     canViewLicense: isHrManagerOrAdmin(actor),
     prefill: employee ? prefillFor(employee) : {
       fullName: recipientName,
@@ -1239,9 +1253,14 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
   );
   assignment.signedPdfSha256 = filled.sha256;
   const needsApproval = assignmentRequiresApproval(assignment, template.requiresCountersign);
-  assignment.status = needsApproval ? 'submitted' : 'completed';
+  const needsI9 = packetNeedsI9Section2(runtimePacketFields(template));
+  assignment.status = needsApproval ? 'submitted' : (needsI9 ? 'awaiting_i9_section2' : 'completed');
+  if (!needsApproval && needsI9) {
+    assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate);
+  }
   await assignment.save();
   if (needsApproval) await sendManagerApprovalSms(assignment);
+  else if (needsI9) await startOnboardingChecklist(assignment);
   else await fileCompletedPacket(assignment);
 
   await writeEmployeeDocAudit({
@@ -1417,11 +1436,18 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     || body.startDate
     || '',
   );
+  const { location } = await resolveWorkLocation(orgIdOf(actor), body.workLocationId || body.workLocation);
+  if (location) {
+    assignment.workLocationId = location.id;
+    assignment.workLocationName = location.name;
+  }
+  if (startDate) assignment.startDate = startDate;
   const autofilled = await autofillEmployerFields({
     organizationId: orgIdOf(actor),
     fields,
     values: { ...storedValues, ...managerValues },
     startDate: startDate || undefined,
+    workLocation: location,
     license: assignment.licenseEncrypted ? {
       entryMethod: assignment.licenseEntryMethod || 'manual',
       encryptedPayload: assignment.licenseEncrypted,
@@ -1447,7 +1473,9 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
-  assignment.status = 'completed';
+  const needsI9 = packetNeedsI9Section2(fields);
+  assignment.status = needsI9 ? 'awaiting_i9_section2' : 'completed';
+  if (needsI9) assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate || startDate);
   await assignment.save();
 
   await writeEmployeeDocAudit({
@@ -1464,11 +1492,14 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
       orgIdOf(actor),
       'employee_document_completed',
       'Document completed',
-      `${template.title} received Manager Approval and is complete.`,
+      needsI9
+        ? `${template.title} received Manager Approval and is waiting for I-9 Section 2.`
+        : `${template.title} received Manager Approval and is complete.`,
       String(assignment._id),
     );
   }
-  await fileCompletedPacket(assignment);
+  if (needsI9) await startOnboardingChecklist(assignment);
+  else await fileCompletedPacket(assignment);
   return serializeAssignment(assignment, { includeSensitive: true, fields: runtimePacketFields(template) });
 }
 

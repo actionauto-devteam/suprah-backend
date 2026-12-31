@@ -3,11 +3,11 @@ export const TARGET_AUDIENCES = ['all', 'utah', 'philippines', 'sales'] as const
 export const FIELD_TYPES = ['text', 'checkbox', 'radio', 'dropdown', 'signature', 'date'] as const;
 export const FIELD_ROLES = ['employee', 'manager'] as const;
 export const STEP_GROUPS = ['personal', 'payroll_tax', 'policies', 'licensing', 'additional'] as const;
-export const ASSIGNMENT_STATUSES = ['assigned', 'in_progress', 'submitted', 'awaiting_countersign', 'completed', 'voided'] as const;
+export const ASSIGNMENT_STATUSES = ['assigned', 'in_progress', 'submitted', 'awaiting_countersign', 'awaiting_i9_section2', 'completed', 'voided'] as const;
 export const RECIPIENT_TYPES = ['employee', 'external_new_hire'] as const;
 export const SMS_DELIVERY_STATUSES = ['not_sent', 'sent', 'failed'] as const;
 export const AWAITING_COUNTERSIGN_STATUSES = ['submitted', 'awaiting_countersign'] as const;
-export const LOCKED_ASSIGNMENT_STATUSES = ['submitted', 'awaiting_countersign', 'completed', 'voided'] as const;
+export const LOCKED_ASSIGNMENT_STATUSES = ['submitted', 'awaiting_countersign', 'awaiting_i9_section2', 'completed', 'voided'] as const;
 
 export const CANONICAL_KEYS = [
   'fullName',
@@ -98,6 +98,7 @@ export interface FillPdfInput {
   values: Record<string, string | boolean>;
   employeeSignaturePng?: Buffer;
   managerSignaturePng?: Buffer;
+  examinerSignaturePng?: Buffer;
   certificate: AuditCertificateInput;
 }
 

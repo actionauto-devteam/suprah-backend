@@ -389,10 +389,24 @@ describe('employee onboarding fill-and-sign backend support', () => {
         },
       });
     expect(countersigned.status).toBe(200);
-    expect(countersigned.body.data.assignment.status).toBe('completed');
+    expect(countersigned.body.data.assignment.status).toBe('awaiting_i9_section2');
     expect(countersigned.body.data.assignment.employeeSignature.signerName).toBe(employeeSignature.signerName);
     expect(countersigned.body.data.assignment.fieldValues.emp_first_name).toBe('Jordan');
     expect(countersigned.body.data.assignment.fieldValues['I-9 Employer First Day of Employment']).toBe('01/05/2027');
+
+    const section2 = await request(app())
+      .post(`/api/crm/hr/documents/assignments/${assignmentId}/i9-section2`)
+      .send({
+        documentChoice: 'list_b_c',
+        listB: { title: "Driver's license", issuingAuthority: 'UT', number: 'D0000000', expiration: '01/01/2030' },
+        listC: { title: 'Social Security card', issuingAuthority: 'SSA', number: '000000000' },
+        examinerName: 'Admin Flow A',
+        examinerTitle: 'HR Manager',
+        firstDayOfEmployment: '01/05/2027',
+        signatureDataUrl: PNG_DATA_URL,
+      });
+    expect(section2.status).toBe(200);
+    expect(section2.body.data.assignment.status).toBe('completed');
   });
 
   it('emails a signing link on assign and resend without sending SMS or rotating the token', async () => {

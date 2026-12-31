@@ -101,6 +101,12 @@ export interface IEmployeeDocumentAssignment extends Document {
   taxAnswers?: Record<string, unknown>;
   employeeFileFiledAt?: Date;
   onboardingChecklistId?: mongoose.Types.ObjectId;
+  workLocationId?: string;
+  workLocationName?: string;
+  startDate?: string;
+  i9Section2DueDate?: Date;
+  i9Section2?: Record<string, unknown>;
+  i9ExaminerSignatureStorageKey?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -198,6 +204,12 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
     taxAnswers: { type: Schema.Types.Mixed },
     employeeFileFiledAt: { type: Date },
     onboardingChecklistId: { type: Schema.Types.ObjectId, ref: 'EmployeeOnboardingChecklist' },
+    workLocationId: { type: String },
+    workLocationName: { type: String },
+    startDate: { type: String },
+    i9Section2DueDate: { type: Date },
+    i9Section2: { type: Schema.Types.Mixed },
+    i9ExaminerSignatureStorageKey: { type: String },
   },
   { timestamps: true },
 );

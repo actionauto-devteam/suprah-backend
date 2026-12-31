@@ -154,6 +154,30 @@ export const getEmployeeFile = asyncHandler(async (req: Request, res: Response) 
   res.json({ success: true, data });
 });
 
+export const getEmployerSettings = asyncHandler(async (req: Request, res: Response) => {
+  const { getEmployerSettings } = await import('../services/employeeDocs/employerSettings');
+  const data = await getEmployerSettings(actor(req));
+  res.json({ success: true, data });
+});
+
+export const saveEmployerSettings = asyncHandler(async (req: Request, res: Response) => {
+  const { saveEmployerSettings } = await import('../services/employeeDocs/employerSettings');
+  const data = await saveEmployerSettings(actor(req), req.body || {});
+  res.json({ success: true, data });
+});
+
+export const getI9Section2 = asyncHandler(async (req: Request, res: Response) => {
+  const { getI9Section2Draft } = await import('../services/employeeDocs/i9Section2');
+  const data = await getI9Section2Draft(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
+export const completeI9Section2 = asyncHandler(async (req: Request, res: Response) => {
+  const { completeI9Section2 } = await import('../services/employeeDocs/i9Section2');
+  const data = await completeI9Section2(actor(req), req.params.id, req.body || {}, req);
+  res.json({ success: true, data });
+});
+
 export const streamTemplatePagePdf = asyncHandler(async (req: Request, res: Response) => {
   const page = await docs.streamTemplatePagePdf(actor(req), req.params.id, Number(req.params.page));
   res.setHeader('Content-Type', 'application/pdf');

@@ -1,6 +1,7 @@
-import Organization from '../../models/Organization.model';
 import { EmployeeDocumentField } from './types';
 import { decryptLicensePayload, StoredLicenseRecord } from './licenseCapture';
+import { formatLocationAddress, loadEmployerSettings } from './employerSettings';
+import { EmployerWorkLocation } from '../../models/EmployerOnboardingSettings.model';
 
 export interface RemainingEmployerField {
   name: string;
@@ -12,14 +13,8 @@ function haystack(field: EmployeeDocumentField): string {
   return `${field.name} ${field.pdfName} ${field.label}`.toLowerCase();
 }
 
-function orgAddress(org: { name?: string; metadata?: any } | null): string {
-  const meta = org?.metadata && typeof org.metadata === 'object' ? org.metadata : {};
-  return String(meta.address || meta.streetAddress || meta.employerAddress || '').trim();
-}
-
-function orgEin(org: { metadata?: any } | null): string {
-  const meta = org?.metadata && typeof org.metadata === 'object' ? org.metadata : {};
-  return String(meta.ein || meta.employerEin || meta.taxId || '').trim();
+export function packetNeedsI9Section2(fields: EmployeeDocumentField[]): boolean {
+  return fields.some((field) => /i-9|list a|list b|list c|first day of employment|employers business|employer or authorized/i.test(haystack(field)));
 }
 
 export async function autofillEmployerFields(params: {
@@ -27,16 +22,18 @@ export async function autofillEmployerFields(params: {
   fields: EmployeeDocumentField[];
   values: Record<string, string | boolean>;
   startDate?: string;
+  workLocation?: EmployerWorkLocation | null;
   license?: StoredLicenseRecord | null;
+  includeI9Documents?: boolean;
 }): Promise<{
   values: Record<string, string | boolean>;
   remaining: RemainingEmployerField[];
 }> {
-  const org = await Organization.findById(params.organizationId).select('name metadata').lean();
+  const settings = await loadEmployerSettings(params.organizationId);
   const values = { ...params.values };
-  const employerName = String(org?.name || '').trim();
-  const employerAddress = orgAddress(org);
-  const ein = orgEin(org);
+  const employerName = settings.legalBusinessName;
+  const employerAddress = formatLocationAddress(params.workLocation);
+  const ein = settings.ein;
   const license = decryptLicensePayload(params.license?.encryptedPayload);
 
   for (const field of params.fields) {
@@ -45,7 +42,11 @@ export async function autofillEmployerFields(params: {
     if (current != null && String(current).trim() !== '') continue;
     const text = haystack(field);
 
-    if (/f1_12|employer name and address|employers business|employer.?s business/.test(text) && employerName) {
+    if (/f1_12|employer name and address/.test(text) && employerName) {
+      values[field.name] = [employerName, employerAddress].filter(Boolean).join(', ');
+      continue;
+    }
+    if (/employers business|employer.?s business|business address/.test(text) && (employerName || employerAddress)) {
       values[field.name] = [employerName, employerAddress].filter(Boolean).join(', ');
       continue;
     }
@@ -57,19 +58,19 @@ export async function autofillEmployerFields(params: {
       values[field.name] = params.startDate;
       continue;
     }
-    if (license?.licenseNumber && /list b/.test(text) && /document title/.test(text)) {
+    if (params.includeI9Documents && license?.licenseNumber && /list b/.test(text) && /document title/.test(text)) {
       values[field.name] = "Driver's license";
       continue;
     }
-    if (license?.licenseState && /list b/.test(text) && /issuing authority/.test(text)) {
+    if (params.includeI9Documents && license?.licenseState && /list b/.test(text) && /issuing authority/.test(text)) {
       values[field.name] = license.licenseState;
       continue;
     }
-    if (license?.licenseNumber && /list b/.test(text) && /document number/.test(text)) {
+    if (params.includeI9Documents && license?.licenseNumber && /list b/.test(text) && /document number/.test(text)) {
       values[field.name] = license.licenseNumber;
       continue;
     }
-    if (license?.licenseExpiration && /list b/.test(text) && /expiration/.test(text)) {
+    if (params.includeI9Documents && license?.licenseExpiration && /list b/.test(text) && /expiration/.test(text)) {
       values[field.name] = license.licenseExpiration;
     }
   }
@@ -81,58 +82,26 @@ export async function autofillEmployerFields(params: {
     if (value != null && String(value).trim() !== '') continue;
     const text = haystack(field);
     if (/department|role|approved days? off|official start date|start date/.test(text) && !/i-9|w-4|employer/.test(text)) {
-      remaining.push({
-        name: field.name,
-        label: field.label,
-        reason: 'The approving manager fills this at approval time.',
-      });
+      remaining.push({ name: field.name, label: field.label, reason: 'The approving manager fills this at approval time.' });
       continue;
     }
     if (/f1_14|ein|employer identification/.test(text)) {
-      remaining.push({
-        name: field.name,
-        label: field.label,
-        reason: 'The dealership EIN is not stored on the organization record, so it cannot be auto-filled.',
-      });
+      remaining.push({ name: field.name, label: field.label, reason: 'Add the dealership EIN in employer settings so this box can be auto-filled.' });
       continue;
     }
-    if (/f1_12|employer name and address/.test(text)) {
-      remaining.push({
-        name: field.name,
-        label: field.label,
-        reason: 'The dealership street address is not stored on the organization record.',
-      });
+    if (/f1_12|employer name and address|employers business|business address/.test(text)) {
+      remaining.push({ name: field.name, label: field.label, reason: 'Choose a work location with a street address so the employer address can be auto-filled.' });
       continue;
     }
-    if (/list c|social security/.test(text) && /list|document|i-9|employer/.test(text)) {
-      remaining.push({
-        name: field.name,
-        label: field.label,
-        reason: 'I-9 List C still requires the employer to examine a work-authorization document such as a Social Security card.',
-      });
-      continue;
-    }
-    if (/list a|list b|document title|issuing authority|document number|expiration/.test(text)) {
-      remaining.push({
-        name: field.name,
-        label: field.label,
-        reason: 'I-9 Section 2 requires the employer to record the documents that were examined. License details are filled when a scan was stored; any remaining List A/B/C boxes still need employer review.',
-      });
+    if (/list a|list b|list c|document title|issuing authority|document number|expiration/.test(text)) {
+      remaining.push({ name: field.name, label: field.label, reason: 'HR completes I-9 Section 2 after Manager Approval. The employer cannot require specific documents.' });
       continue;
     }
     if (/preparer|translator/.test(text)) {
-      remaining.push({
-        name: field.name,
-        label: field.label,
-        reason: 'Only needed if a preparer or translator helped complete the form.',
-      });
+      remaining.push({ name: field.name, label: field.label, reason: 'Only needed if a preparer or translator helped complete the form.' });
       continue;
     }
-    remaining.push({
-      name: field.name,
-      label: field.label,
-      reason: 'This employer box is not collected from the employee and could not be auto-filled.',
-    });
+    remaining.push({ name: field.name, label: field.label, reason: 'This employer box is not collected from the employee and could not be auto-filled.' });
   }
 
   return { values, remaining };

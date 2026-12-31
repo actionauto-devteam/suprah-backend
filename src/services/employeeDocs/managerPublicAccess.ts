@@ -6,7 +6,10 @@ import { autofillEmployerFields } from './employerAutofill';
 import { decodeSignatureDataUrl } from './pdfExtract';
 import { fillAndCertifyPdf } from './pdfFill';
 import { clientIp, loadByManagerApprovalToken } from './managerApproval';
-import { fileCompletedPacket } from './onboardingCompletion';
+import { fileCompletedPacket, startOnboardingChecklist } from './onboardingCompletion';
+import { packetNeedsI9Section2 } from './employerAutofill';
+import { loadEmployerSettings, publicWorkLocations, resolveWorkLocation } from './employerSettings';
+import { i9DueDateFromStart } from './i9Section2';
 import { extractPdfPage } from './packetLayout';
 import {
   ensureTemplatePacketLayout,
@@ -48,6 +51,7 @@ export async function getManagerApprovalPacket(token: string) {
     template: serializeTemplate(template),
     remainingEmployerFields: employer.remaining,
     managerFields: fields.filter((field) => field.role === 'manager' && field.type !== 'signature'),
+    workLocations: publicWorkLocations((await loadEmployerSettings(String(assignment.organizationId))).locations),
     approvalLabel: 'Manager Approval',
   };
 }
@@ -105,11 +109,18 @@ export async function submitManagerApproval(token: string, body: Record<string, 
   }
 
   const stored = decryptAssignmentValues(fields, assignment.fieldValues, assignment.encryptedFieldValues);
+  const { location } = await resolveWorkLocation(String(assignment.organizationId), body.workLocationId || body.workLocation);
+  if (location) {
+    assignment.workLocationId = location.id;
+    assignment.workLocationName = location.name;
+  }
+  if (body.startDate) assignment.startDate = String(body.startDate);
   const autofilled = await autofillEmployerFields({
     organizationId: String(assignment.organizationId),
     fields,
     values: { ...stored, ...managerValues },
     startDate: String(body.startDate || ''),
+    workLocation: location,
     license: assignment.licenseEncrypted ? {
       entryMethod: assignment.licenseEntryMethod || 'manual',
       encryptedPayload: assignment.licenseEncrypted,
@@ -169,9 +180,12 @@ export async function submitManagerApproval(token: string, body: Record<string, 
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
-  assignment.status = 'completed';
+  const needsI9 = packetNeedsI9Section2(fields);
+  assignment.status = needsI9 ? 'awaiting_i9_section2' : 'completed';
+  if (needsI9) assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate || String(body.startDate || ''));
   await assignment.save();
-  await fileCompletedPacket(assignment);
+  if (needsI9) await startOnboardingChecklist(assignment);
+  else await fileCompletedPacket(assignment);
   await writeEmployeeDocAudit({
     entityId: String(assignment._id),
     action: 'UPDATE',
@@ -181,6 +195,7 @@ export async function submitManagerApproval(token: string, body: Record<string, 
   });
   return {
     assignment: await serializeAssignment(assignment, { maskSensitive: true, fields }),
-    completed: true,
+    completed: assignment.status === 'completed',
+    awaitingI9Section2: assignment.status === 'awaiting_i9_section2',
   };
 }

@@ -22,7 +22,9 @@ import {
   serializeAssignment,
   serializeTemplate,
 } from './service';
-import { assignmentRequiresApproval, fileCompletedPacket } from './onboardingCompletion';
+import { assignmentRequiresApproval, fileCompletedPacket, startOnboardingChecklist } from './onboardingCompletion';
+import { packetNeedsI9Section2 } from './employerAutofill';
+import { i9DueDateFromStart } from './i9Section2';
 import { sendManagerApprovalSms } from './managerApproval';
 import { applyTaxAnswers, readTaxAnswers } from './taxQuestionnaire';
 import {
@@ -251,9 +253,12 @@ export async function submitPublicAssignment(token: string, body: Record<string,
   );
   assignment.signedPdfSha256 = filled.sha256;
   const needsApproval = assignmentRequiresApproval(assignment, template.requiresCountersign);
-  assignment.status = needsApproval ? 'awaiting_countersign' : 'completed';
+  const needsI9 = packetNeedsI9Section2(runtimePacketFields(template));
+  assignment.status = needsApproval ? 'awaiting_countersign' : (needsI9 ? 'awaiting_i9_section2' : 'completed');
+  if (!needsApproval && needsI9) assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate);
   await assignment.save();
   if (needsApproval) await sendManagerApprovalSms(assignment);
+  else if (needsI9) await startOnboardingChecklist(assignment);
   else await fileCompletedPacket(assignment);
 
   await writeEmployeeDocAudit({

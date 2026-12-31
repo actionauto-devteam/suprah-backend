@@ -341,8 +341,25 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
       await drawSignature(pdf, employeeSignaturePng, field);
     }
   }
+  const examinerSignaturePng = input.examinerSignaturePng
+    ? await trimSignaturePng(input.examinerSignaturePng)
+    : undefined;
+  const isI9EmployerSignature = (item: EmployeeDocumentField) => (
+    item.type === 'signature'
+    && item.role === 'manager'
+    && /i-9|employer|authorized representative|emp or auth/i.test(`${item.name} ${item.pdfName} ${item.label}`)
+  );
   if (managerSignaturePng) {
-    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager')) {
+    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager' && !isI9EmployerSignature(item))) {
+      await drawSignature(pdf, managerSignaturePng, field);
+    }
+  }
+  if (examinerSignaturePng) {
+    for (const field of input.fields.filter(isI9EmployerSignature)) {
+      await drawSignature(pdf, examinerSignaturePng, field);
+    }
+  } else if (managerSignaturePng) {
+    for (const field of input.fields.filter(isI9EmployerSignature)) {
       await drawSignature(pdf, managerSignaturePng, field);
     }
   }
