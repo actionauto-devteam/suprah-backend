@@ -482,6 +482,9 @@ export interface IDealDeskMessage extends Document {
   authorName?: string;
   body: string;
   createdAt: Date;
+  mergedFromDealNumber?: number;
+  mergedFromDealId?: Types.ObjectId;
+  mergedFromMessageId?: Types.ObjectId;
 }
 
 const DealDeskMessageSchema = new Schema<IDealDeskMessage>(
@@ -492,6 +495,9 @@ const DealDeskMessageSchema = new Schema<IDealDeskMessage>(
     authorId: Schema.Types.ObjectId,
     authorName: String,
     body: { type: String, required: true, maxlength: 4000 },
+    mergedFromDealNumber: Number,
+    mergedFromDealId: Schema.Types.ObjectId,
+    mergedFromMessageId: Schema.Types.ObjectId,
   },
   { timestamps: { createdAt: true, updatedAt: false }, collection: 'dealdesk_messages' },
 );

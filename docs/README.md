@@ -39,6 +39,7 @@ Comprehensive documentation for the ActionAuto automotive CRM and logistics plat
 - [Appointments](./features/appointments.md) - Service appointment scheduling
 - [Deal Desk completeness gate](./deal-desk-completeness-gate-api.md) - Submit gate, missing list, override, owner edit access
 - [Deal Desk Follow Up](./deal-desk-follow-up-api.md) - Park a deal in Follow Up and return it to the previous stage
+- [Deal Desk duplicate deals](./deal-desk-duplicate-deals-api.md) - Close a deal as a duplicate of another deal without marking it Dead
 - [DealersCloud dry-run worker](./deal-desk-dc-dry-run-worker.md) - Phase B browser dry-run; never saves a DealersCloud deal
 
 #### Logistics & Transportation

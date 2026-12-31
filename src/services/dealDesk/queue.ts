@@ -90,6 +90,10 @@ export async function transition(
     if (opts.quietConflict) return null;
     throw new ApiError(409, 'This deal is marked Dead. Restore it first.');
   }
+  if ((deal as any).duplicateOf?.at) {
+    if (opts.quietConflict) return null;
+    throw new ApiError(409, 'This deal is closed as a duplicate. Reopen it first.');
+  }
   if (to === FOLLOW_UP_STAGE) {
     try {
       assertCanEnterFollowUp(deal as any);

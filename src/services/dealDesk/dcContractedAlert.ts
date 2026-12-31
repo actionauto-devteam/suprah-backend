@@ -77,9 +77,9 @@ export function isDcContractedOrFunded(row: DcClosedDealRow | null | undefined):
 }
 
 export function dealQualifiesForDcContractedAlert(
-  deal: { stage?: unknown; dead?: { at?: unknown } | null } | null | undefined,
+  deal: { stage?: unknown; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null } | null | undefined,
 ): boolean {
-  if (!deal || deal.dead?.at) return false;
+  if (!deal || deal.dead?.at || deal.duplicateOf?.at) return false;
   return ALERT_STAGES.has(String(deal.stage || ''));
 }
 

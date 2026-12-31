@@ -221,6 +221,26 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : {}),
     closedAs: d.closedAs || null,
     dead: d.dead?.at ? { at: d.dead.at, reason: d.dead.reason, fromStage: d.dead.fromStage, by: personDTO(d.dead.by) } : null,
+    duplicateOf: d.duplicateOf?.at
+      ? {
+          at: d.duplicateOf.at,
+          reason: d.duplicateOf.reason || null,
+          keepDealId: idOf(d.duplicateOf.keepDealId),
+          keepDealNumber: d.duplicateOf.keepDealNumber,
+          fromStage: d.duplicateOf.fromStage,
+          by: personDTO(d.duplicateOf.by),
+          mergedThread: !!d.duplicateOf.mergedThread,
+        }
+      : null,
+    closedDuplicates: Array.isArray(d.closedDuplicates)
+      ? d.closedDuplicates.map((row: any) => ({
+          dealId: idOf(row.dealId),
+          dealNumber: row.dealNumber,
+          at: row.at,
+          by: personDTO(row.by),
+          reason: row.reason || null,
+        }))
+      : [],
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
@@ -493,5 +513,6 @@ export function toMessageDTO(m: any) {
     authorName: m.authorName,
     body: m.body,
     createdAt: m.createdAt,
+    mergedFromDealNumber: m.mergedFromDealNumber || null,
   };
 }

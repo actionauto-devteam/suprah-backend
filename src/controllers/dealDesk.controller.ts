@@ -89,6 +89,15 @@ import {
   reattachFm,
 } from '../services/dealDesk/assignment';
 import { rolesFor } from '../services/dealDesk/access';
+import {
+  assertCanCloseDuplicate,
+  bulkCloseDuplicates,
+  canCloseDuplicate,
+  closeDealAsDuplicate,
+  findLikelyDuplicates,
+  lookupDealsForKeep,
+  reopenDuplicateDeal,
+} from '../services/dealDesk/duplicateDeals';
 import { buildSummaryPdf } from '../services/dealDesk/summaryPdf';
 import { PARTNER_LENDERS } from '../services/dealDesk/partnerLenders';
 import { startDealForLead } from '../services/dealDesk/fromLead';
@@ -526,8 +535,17 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   }
 
   // Dead deals live on their own tab and are left out of everything else.
-  if (scope === 'dead') filter['dead.at'] = { $ne: null };
-  else filter['dead.at'] = null;
+  // Closed duplicates are left out of every default list, including Dead.
+  if (scope === 'duplicates') {
+    if (!roles.isAdmin) throw new ApiError(403, 'Only an admin can list closed duplicate deals.');
+    filter['duplicateOf.at'] = { $ne: null };
+  } else if (scope === 'dead') {
+    filter['dead.at'] = { $ne: null };
+    filter['duplicateOf.at'] = null;
+  } else {
+    filter['dead.at'] = null;
+    filter['duplicateOf.at'] = null;
+  }
 
   const { vehicleSoldGuardEnabled } = await import('../services/dealDesk/flags');
   const { vehicleSoldListFilter, sweepVehicleSold } = await import('../services/dealDesk/vehicleSoldGuard');
@@ -537,7 +555,7 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
     sweepVehicleSold(actor.orgId).catch((err) => console.error('[deal-desk] vehicle sold sweep failed', err));
   }
 
-  if (scope === 'dead') {
+  if (scope === 'dead' || scope === 'duplicates') {
     /* any stage */
   } else if (scope === 'open') filter.stage = { $in: OPEN_STAGES };
   else if (scope === 'closed') filter.stage = { $in: CLOSED_STAGES };
@@ -602,7 +620,7 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   const oldestFirst = scope === 'open' || scope === 'needs_me';
   // When there are more deals than fit, keep the NEWEST ones — sorting oldest-first and
   // cutting at the limit used to drop just-submitted deals off the board.
-  const sort: Record<string, 1 | -1> = oldestFirst ? { stageEnteredAt: -1 } : scope === 'dead' ? { 'dead.at': -1 } : { updatedAt: -1 };
+  const sort: Record<string, 1 | -1> = oldestFirst ? { stageEnteredAt: -1 } : scope === 'dead' ? { 'dead.at': -1 } : scope === 'duplicates' ? { 'duplicateOf.at': -1 } : { updatedAt: -1 };
 
   const [deals, total, grouped] = await Promise.all([
     DealDeskDeal.find(filter)
@@ -735,7 +753,12 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     // A dead deal is frozen: it can be read, talked about and restored — nothing else.
     const frozen: Record<string, any> = {};
     for (const k of Object.keys(base)) frozen[k] = typeof (base as any)[k] === 'boolean' ? false : null;
-    return { ...(frozen as typeof base), message: base.message, downloadSummary: base.downloadSummary, markDead: false, restoreDead: true, followUp: false, leaveFollowUp: false, followUpBackTo: null, followUpExitTo: [] };
+    return { ...(frozen as typeof base), message: base.message, downloadSummary: base.downloadSummary, markDead: false, restoreDead: true, closeAsDuplicate: canCloseDuplicate(roles), reopenDuplicate: false, followUp: false, leaveFollowUp: false, followUpBackTo: null, followUpExitTo: [] };
+  }
+  if (deal.duplicateOf?.at) {
+    const frozen: Record<string, any> = {};
+    for (const k of Object.keys(base)) frozen[k] = typeof (base as any)[k] === 'boolean' ? false : null;
+    return { ...(frozen as typeof base), message: base.message, downloadSummary: base.downloadSummary, markDead: false, restoreDead: false, closeAsDuplicate: false, reopenDuplicate: canCloseDuplicate(roles), followUp: false, leaveFollowUp: false, followUpBackTo: null, followUpExitTo: [] };
   }
   const parked = isFollowUpStage(stage);
   const fromStatus = parked ? String(deal.followUpFromStatus || '') : stage;
@@ -743,6 +766,8 @@ function permissionsFor(deal: any, actor: any, roles: any) {
     ...base,
     markDead: DEAD_FROM.includes(stage) || (parked && DEAD_FROM.includes(fromStatus as DealStage)),
     restoreDead: false,
+    closeAsDuplicate: canCloseDuplicate(roles),
+    reopenDuplicate: false,
     followUp: !parked,
     leaveFollowUp: parked,
     followUpBackTo: parked ? deal.followUpFromStatus || null : null,
@@ -1063,7 +1088,7 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   if (!permissionsFor(deal, actor, roles).markDead) throw new ApiError(409, `A deal can’t be marked Dead while it’s ${STAGE_LABELS[deal.stage as DealStage]}.`);
   const now = new Date();
   const updated = await DealDeskDeal.findOneAndUpdate(
-    { _id: deal._id, organizationId: deal.organizationId, 'dead.at': null, stage: deal.stage },
+    { _id: deal._id, organizationId: deal.organizationId, 'dead.at': null, 'duplicateOf.at': null, stage: deal.stage },
     { $set: { dead: { at: now, by: { id: new Types.ObjectId(actor.id), name: actor.name }, reason, fromStage: deal.stage }, lastActivityAt: now } },
     { new: true },
   );
@@ -1108,6 +1133,58 @@ export const restoreDead = asyncHandler(async (req: Request, res: Response) => {
   }
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: was });
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Restored');
+});
+
+/* ───────────────────────── Duplicate deals ───────────────────────── */
+
+export const closeAsDuplicate = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  assertCanCloseDuplicate(roles);
+  const body = z.object({
+    keepDealNumber: z.coerce.number().int().positive(),
+    reason: z.string().trim().max(500).optional(),
+    mergeThread: z.boolean().optional(),
+  }).parse(req.body || {});
+  const result = await closeDealAsDuplicate(deal, actor, body);
+  ok(res, { deal: toDealDetail(result.deal), permissions: permissionsFor(result.deal, actor, roles), keepDealNumber: result.keep.dealNumber }, `Closed as duplicate of #${result.keep.dealNumber}`);
+});
+
+export const reopenDuplicate = asyncHandler(async (req: Request, res: Response) => {
+  const { deal, actor, roles } = await loadDeal(req);
+  assertCanCloseDuplicate(roles);
+  const { note } = z.object({ note: z.string().trim().max(500).optional() }).parse(req.body || {});
+  const updated = await reopenDuplicateDeal(deal, actor, note);
+  ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles) }, 'Reopened');
+});
+
+export const lookupDealsHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  assertCanCloseDuplicate(roles);
+  const q = String(req.query.q || '');
+  const exclude = String(req.query.excludeDealId || '');
+  ok(res, { deals: await lookupDealsForKeep(actor.orgId, q, exclude || undefined) });
+});
+
+export const likelyDuplicatesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  if (!roles.isAdmin) throw new ApiError(403, 'Only an admin can list likely duplicate deals.');
+  ok(res, await findLikelyDuplicates(actor.orgId));
+});
+
+export const bulkCloseDuplicatesHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { actor, roles } = await contextFromRequest(req);
+  if (!roles.isAdmin) throw new ApiError(403, 'Only an admin can bulk-close duplicate deals.');
+  const body = z.object({
+    pairs: z.array(z.object({
+      dup: z.coerce.number().int().positive(),
+      keep: z.coerce.number().int().positive(),
+      reason: z.string().trim().max(500).optional(),
+      mergeThread: z.boolean().optional(),
+    })).max(100),
+    dryRun: z.boolean().optional(),
+  }).parse(req.body || {});
+  const dryRun = body.dryRun !== false;
+  ok(res, await bulkCloseDuplicates(actor.orgId, actor, body.pairs, dryRun));
 });
 
 export const submitDeal = asyncHandler(async (req: Request, res: Response) => {
