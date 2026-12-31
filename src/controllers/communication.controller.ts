@@ -616,8 +616,15 @@ export async function buildLeadTimeline(
       id: `call:${call._id}`,
       channel: "call",
       direction: call.direction,
-      title: call.direction === "inbound" ? "Inbound call" : "Outbound call",
-      body: call.durationSec ? `${Math.floor(call.durationSec / 60)}m ${call.durationSec % 60}s` : undefined,
+      title: call.placedBy?.userId === "deal-desk-ai"
+        ? "AI call"
+        : call.direction === "inbound" ? "Inbound call" : "Outbound call",
+      body: [
+        call.durationSec ? `${Math.floor(call.durationSec / 60)}m ${call.durationSec % 60}s` : "",
+        call.aiSalesOutcome ? `Outcome: ${call.aiSalesOutcome}` : "",
+        call.aiNextStep ? `Next step: ${call.aiNextStep}` : "",
+        call.aiTranscriptExcerpt ? `Transcript: ${call.aiTranscriptExcerpt}` : "",
+      ].filter(Boolean).join(" · ") || undefined,
       status: call.status,
       actor,
       occurredAt: call.createdAt,
@@ -1113,6 +1120,18 @@ export const telnyxWebhook = asyncHandler(async (req: Request, res: Response) =>
   if (type === "call.initiated") {
     try { await comm.stopRestrictedBrowserCall(payload); }
     catch (err) { console.error("[comm] Do Not Contact check after dialing failed", err); }
+  }
+
+  const aiStoreCall = recording.decodeRecordingState(payload.client_state)?.kind;
+  const maybeAiStoreCall = (typeof aiStoreCall === 'string' && aiStoreCall.startsWith('ai-store'))
+    || (!payload.client_state && ['call.answered', 'call.hangup', 'call.speak.ended', 'call.conversation.ended'].includes(type));
+  if (maybeAiStoreCall) {
+    try {
+      const { handleAiStoreCallEvent } = await import('../services/aiStoreCall.service');
+      if (await handleAiStoreCallEvent(type, payload)) return;
+    } catch (err) {
+      console.error('[AiStoreCall] webhook handler error:', err);
+    }
   }
 
   const callEvent = CALL_EVENT_TYPES.has(type);

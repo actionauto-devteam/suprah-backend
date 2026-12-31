@@ -23,6 +23,9 @@ import { toFmNoteDTO } from '../../src/services/dealDesk/lenderRuleLookup';
 
 const now = new Date('2026-11-20T00:00:00Z');
 
+// These cases cover program rules. Membership ranking is covered in cuMembership.test.ts.
+process.env.DEAL_BUILDER_CU_MEMBERSHIP = 'false';
+
 /**
  * EXAMPLE ONLY — not a real lender's guidelines and not seeded.
  * Shows every field an admin can save. Behavior tests below use one
@@ -268,7 +271,6 @@ describe('analyzeDeal lender rules', () => {
     (outsider.creditApp as any).employer = 'Someone Else';
     const blocked = analyzeDeal(outsider, pair(rule), { now, lenderRules: true });
     const why = blocked.doesntQualify?.[0].eligibility?.reasons.join(' | ') || '';
-    expect(why).toMatch(/requires credit-union membership/);
     expect(why).toMatch(/buyer is in NV/);
     expect(why).toMatch(/doesn't accept this employer/);
 
@@ -280,7 +282,6 @@ describe('analyzeDeal lender rules', () => {
     expect(ask.lenderMatches[0].name).toBe('Alpine');
     expect(ask.lenderMatches[0].eligibility?.status).toBe('unknown');
     const askWhy = ask.lenderMatches[0].eligibility?.reasons.join(' ') || '';
-    expect(askWhy).toMatch(/Confirm credit-union membership/);
     expect(askWhy).toMatch(/Confirm the buyer's state/);
     expect(askWhy).toMatch(/Confirm the employer/);
     expect(askWhy).toMatch(/Confirm this requirement/);

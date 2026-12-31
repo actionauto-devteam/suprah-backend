@@ -425,7 +425,7 @@ async function buildSalesLane(
     LeadHandlingEvent.find({ organizationId: orgId, action: 'email_sent', at: range }).select('actor at leadId').lean(),
     CallLog.find({ orgId: { $in: orgIds }, createdAt: range }).select('direction placedBy answeredBy answeredAt createdAt leadId').lean(),
     CustomerPurchase.find({ organizationId: { $in: orgIds.map(String) }, soldAt: range }).select('leadId salePrice vehicle').lean(),
-    DealDeskDeal.find({ organizationId: orgObjectId, 'customer.leadId': { $exists: true } })
+    DealDeskDeal.find({ organizationId: orgObjectId, 'customer.leadId': { $exists: true }, 'duplicateOf.at': null })
       .select('customer.leadId fourSquare.salePrice fourSquare.backendProducts vehicle.vin vehicle.stockNumber vehicle.dealerCity').lean(),
     CustomerFeedback.find({ organizationId: orgId, status: 'answered', answeredAt: range, rating: { $ne: null } })
       .select('leadId appointmentId rating comment').lean(),
@@ -881,7 +881,8 @@ async function buildFinanceLane(
       organizationId: orgObjectId,
       'dead.at': null,
       stage: { $in: [...FI_STAGES, 'cancelled', 'follow_up'] },
-    }).select('dealNumber stage followUpFromStatus stageEnteredAt stageHistory financeManager signedFinanceManager signedConfirmation salesperson fourSquare customer worksheet vehicle timestamps dead dcDealNumber externalRefs dcHandoff').lean(),
+      'duplicateOf.at': null,
+    }).select('dealNumber stage followUpFromStatus stageEnteredAt stageHistory financeManager signedFinanceManager signedConfirmation salesperson fourSquare customer worksheet vehicle timestamps dead duplicateOf dcDealNumber externalRefs dcHandoff').lean(),
     DealDeskSettings.findOne({ organizationId: orgObjectId }).select('financeManagerIds').lean(),
     DealersCloudClosedDeal.find({ organizationId: orgObjectId })
       .select('dealId stockNumber vin buyerName dealStatusText backendProfit backendGross productProfit financeReserve reserve amPrice vscPrice vtrPrice')

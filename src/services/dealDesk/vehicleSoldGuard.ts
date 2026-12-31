@@ -74,7 +74,7 @@ function soldAtMs(deal: { stage?: string; timestamps?: { fundedAt?: Date | strin
 
 /** Funded beats signed. Otherwise the earliest sold timestamp, then the lowest deal number. */
 export function pickCanonicalSoldDeal<T extends { _id?: unknown; stage?: string; dealNumber?: number; dead?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null }>(deals: T[]): T | null {
-  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at && !(deal as any).heldCarReleased?.at);
+  const live = deals.filter((deal) => deal && SOLD_STAGES.includes(deal.stage as (typeof SOLD_STAGES)[number]) && !(deal as any).dead?.at && !(deal as any).duplicateOf?.at && !(deal as any).heldCarReleased?.at);
   if (!live.length) return null;
   return [...live].sort((a, b) => {
     const funded = (a.stage === 'funded' ? 0 : 1) - (b.stage === 'funded' ? 0 : 1);
@@ -102,6 +102,7 @@ export function dealLineageIds(deal: any): string[] {
 export function isClosedOrDeadDeal(deal: { stage?: string; dead?: { at?: unknown } | null } | null | undefined): boolean {
   if (!deal) return true;
   if (deal.dead?.at) return true;
+  if ((deal as { duplicateOf?: { at?: unknown } | null }).duplicateOf?.at) return true;
   return CLOSED_STAGES.includes(deal.stage as (typeof CLOSED_STAGES)[number]);
 }
 
@@ -198,7 +199,7 @@ export function otherOpenDealFilter(organizationId: unknown, keys: { stock: stri
   const filter: Record<string, unknown> = {
     organizationId,
     stage: { $in: OPEN_OR_DRAFT },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     $or: or.length ? or : [{ _id: null }],
   };
   if (excludeDealId) filter._id = { $ne: excludeDealId };
@@ -458,7 +459,7 @@ async function findCanonicalSoldDeal(organizationId: unknown, keys: { stock: str
   const rows = await DealDeskDeal.find({
     organizationId,
     stage: { $in: [...SOLD_STAGES] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     'heldCarReleased.at': null,
     ...(excludeDealId ? { _id: { $ne: excludeDealId } } : {}),
     $or: [
@@ -525,7 +526,7 @@ export async function flagDealVehicleSold(deal: any, flag: Omit<VehicleSoldFlag,
 
 export async function propagateSoldFromDeal(soldDeal: any) {
   if (!vehicleSoldGuardEnabled()) return 0;
-  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at || soldDeal?.heldCarReleased?.at) return 0;
+  if (!soldDeal || !SOLD_STAGES.includes(soldDeal.stage) || soldDeal?.dead?.at || soldDeal?.duplicateOf?.at || soldDeal?.heldCarReleased?.at) return 0;
   const keys = keysOf(soldDeal);
   if (!keys.stock && !keys.vin) return 0;
   const canonical = (await findCanonicalSoldDeal(soldDeal.organizationId, keys)) || soldDeal;
@@ -560,8 +561,8 @@ export async function resolveVehicleSold(deal: any, actor?: Actor | null) {
 const UNRESOLVED_SOLD = [{ 'vehicleSold.resolvedAt': null }, { 'vehicleSold.resolvedAt': { $exists: false } }];
 
 /** A deal only makes its unit "sold" for other deals while it is Signed or Funded and not Dead. */
-export function dealCountsAsSold(deal: { stage?: string; dead?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null } | null | undefined): boolean {
-  if (!deal || deal.dead?.at || deal.heldCarReleased?.at) return false;
+export function dealCountsAsSold(deal: { stage?: string; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null; heldCarReleased?: { at?: unknown } | null } | null | undefined): boolean {
+  if (!deal || deal.dead?.at || deal.duplicateOf?.at || deal.heldCarReleased?.at) return false;
   return SOLD_STAGES.includes(String(deal.stage || '') as (typeof SOLD_STAGES)[number]);
 }
 
@@ -762,7 +763,7 @@ async function runVehicleSoldSweep(organizationId?: unknown) {
   const soldDeals = await DealDeskDeal.find({
     ...orgFilter,
     stage: { $in: [...SOLD_STAGES] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     'heldCarReleased.at': null,
     $or: [{ 'vehicle.stockNumber': { $type: 'string', $gt: '' } }, { 'vehicle.vin': { $type: 'string', $gt: '' } }],
   })
@@ -784,7 +785,7 @@ async function runVehicleSoldSweep(organizationId?: unknown) {
   const open = await DealDeskDeal.find({
     ...orgFilter,
     stage: { $in: OPEN_OR_DRAFT },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     $or: [{ 'vehicle.stockNumber': { $type: 'string', $gt: '' } }, { 'vehicle.vin': { $type: 'string', $gt: '' } }],
   })
     .select('_id organizationId dealNumber stage vehicle vehicleSold dead salesperson financeManager customer')

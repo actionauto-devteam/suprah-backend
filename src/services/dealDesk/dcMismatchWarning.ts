@@ -161,8 +161,8 @@ function pickClosest(deal: any, rows: DcMismatchRow[]): DcMismatchRow | null {
   })[0];
 }
 
-export function dealQualifiesForDcMismatch(deal: { stage?: unknown; dead?: { at?: unknown } | null } | null | undefined): boolean {
-  if (!deal || deal.dead?.at) return false;
+export function dealQualifiesForDcMismatch(deal: { stage?: unknown; dead?: { at?: unknown } | null; duplicateOf?: { at?: unknown } | null } | null | undefined): boolean {
+  if (!deal || deal.dead?.at || deal.duplicateOf?.at) return false;
   return STAGES.has(String(deal.stage || ''));
 }
 
@@ -428,7 +428,7 @@ async function loadSiblingDeals(organizationId: unknown): Promise<SiblingDeal[]>
     return await DealDeskDeal.find({
       organizationId: orgId,
       stage: { $nin: ['cancelled'] },
-      'dead.at': null,
+      'dead.at': null, 'duplicateOf.at': null,
     })
       .select('customer.firstName customer.lastName customer.leadId vehicle.vin vehicle.stockNumber')
       .limit(2000)

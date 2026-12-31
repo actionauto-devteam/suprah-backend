@@ -37,6 +37,7 @@ import {
 import { enteredNumber } from './completeness';
 import { cashTradeConfirmWarning } from './cashDealChecks';
 import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembership, applyCuMembershipRanking, cuMembershipEnabled, readMembershipFacts } from './cuMembership';
 import { applyAfcuDtiFallback } from './afcuDtiFallback';
 import {
   collectBuilderAssumptions,
@@ -155,6 +156,7 @@ export interface LenderMatch {
   fallbackFor?: string;
   /** Present only when DEAL_BUILDER_LENDER_RULES is on. */
   eligibility?: LenderEligibility;
+  membership?: import('./cuMembership').LenderMembership;
   /** The in-force rule used for this lender, including source and last verification. */
   appliedRules?: AppliedLenderRule[];
   /** Finance-manager notes. Present only when lender rules are on. */
@@ -447,6 +449,11 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
     matches = split.kept;
     doesntQualify = split.doesntQualify;
   }
+  if (cuMembershipEnabled()) {
+    const membership = applyCuMembership(matches, doesntQualify, readMembershipFacts(deal));
+    matches = membership.kept;
+    doesntQualify = membership.doesntQualify.length || doesntQualify ? membership.doesntQualify : undefined;
+  }
   if (rankingV2) {
     const applied = applyDealBuilderRanking({
       matches,
@@ -469,6 +476,7 @@ export function analyzeDeal(deal: DealInput, lenders: LenderInput[], opts: Analy
   }
 
   matches = applyUnverifiedLenderRanking(matches);
+  matches = applyCuMembershipRanking(matches);
   const previewPayment = matches.find((m) => m.fit !== 'fail')?.payment;
   const previewDti = previewPayment != null && dtiInputsKnown ? calcDti(income, previewPayment) : dtiVal;
   const afcuFallback = applyAfcuDtiFallback({ matches, doesntQualify, dealDti: previewDti ?? null });

@@ -147,7 +147,7 @@ function openDealFilter(organizationId: unknown) {
   return {
     organizationId: { $in: orgIdVariants(String(organizationId)) },
     stage: { $nin: [...OPEN_DEAL_STAGES_EXCLUDED] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
   };
 }
 
@@ -373,7 +373,7 @@ export async function findOpenDealForLead(organizationId: unknown, lead: LeadCan
     ...orgFilter,
     'customer.leadId': lead._id,
     stage: { $nin: [...OPEN_DEAL_STAGES_EXCLUDED] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
   });
   const linked = typeof linkedQuery?.sort === 'function' ? await linkedQuery.sort({ createdAt: -1 }) : await linkedQuery;
   if (linked) return linked;

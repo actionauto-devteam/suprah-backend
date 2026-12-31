@@ -102,7 +102,7 @@ export async function refreshLenderHitRates(organizationId: unknown): Promise<st
   try {
     const [predictions, deals, rows] = await Promise.all([
       DealDeskApprovalPrediction.find({ organizationId: org }).sort({ predictedAt: -1 }).limit(400).lean(),
-      DealDeskDeal.find({ organizationId: org, 'lenderMatches.0': { $exists: true } })
+      DealDeskDeal.find({ organizationId: org, 'lenderMatches.0': { $exists: true }, 'duplicateOf.at': null })
         .select('dcDealNumber externalRefs vehicle.vin vehicle.stockNumber lenderMatches')
         .limit(400)
         .lean(),

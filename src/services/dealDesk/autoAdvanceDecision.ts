@@ -296,6 +296,7 @@ function decideAdvanceCore(deal: any, opts?: { minReadiness?: number }): Advance
 export function decideAdvance(deal: any, opts?: { minReadiness?: number; holdContext?: HoldContext }): AdvanceDecision {
   if (deal?.autoAdvance?.paused) return { action: 'stop', reasons: ['Paused by a person'], blockers: [], status: 'paused' };
   if (deal?.dead?.at) return stop('stopped');
+  if (deal?.duplicateOf?.at) return stop('stopped');
   const decision = decideAdvanceCore(deal, opts);
   const stage = String(deal?.stage || '');
   const holds = holdsBlockingAdvance(deal, opts?.holdContext);
