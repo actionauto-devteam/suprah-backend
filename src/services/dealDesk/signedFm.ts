@@ -35,6 +35,22 @@ export function pendingFinanceManagerAssigned(pendingSet?: Record<string, unknow
   return false;
 }
 
+/**
+ * An active Finance Manager who marks Signed on someone else's deal gets the
+ * assignment and the signing credit. Managers who are not FMs do not.
+ * This is a manual signing action. It does not rotate or auto-reassign deals.
+ */
+export function signingFinanceManagerOverride(
+  deal: { financeManager?: { id?: unknown; name?: unknown } | null } | null | undefined,
+  actor: { id: string; name: string } | null | undefined,
+  roles: Pick<Roles, 'isFm'> | null | undefined,
+): { id: Types.ObjectId | string; name: string } | null {
+  if (!actor?.id || !roles?.isFm) return null;
+  const current = String(deal?.financeManager?.id || '');
+  if (!current || current === String(actor.id)) return null;
+  return financeManagerPerson(actor);
+}
+
 /** Person to write when the deal has no FM. Never overwrites an existing assignment. */
 export function financeManagerIfEmpty(
   deal: { financeManager?: { id?: unknown; name?: unknown } | null } | null | undefined,

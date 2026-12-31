@@ -51,7 +51,7 @@ import {
   slaFor,
 } from '../services/dealDesk/access';
 import { transition, postSystemMessage, logEvent } from '../services/dealDesk/queue';
-import { canBeFinanceManager, financeManagerIfEmpty } from '../services/dealDesk/signedFm';
+import { canBeFinanceManager, financeManagerIfEmpty, signingFinanceManagerOverride } from '../services/dealDesk/signedFm';
 import {
   SIGNED_CONFIRM_FM_MESSAGE,
   assertSignedConfirmed,
@@ -1466,6 +1466,15 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       // Signed again from an older page: don't keep a confirmation from an earlier signing.
       signedSet.signedConfirmation = null;
     }
+    const signingOverride = signingFinanceManagerOverride(deal, actor, roles);
+    if (signingOverride) {
+      signedSet.financeManager = signingOverride;
+      confirmedFm = { id: signingOverride.id, name: signingOverride.name };
+      if (fmConfirmed) {
+        confirmation = buildSignedConfirmation({ actor, financeManager: confirmedFm });
+        signedSet.signedConfirmation = confirmation;
+      }
+    }
   }
 
   const liveFrom = parked ? String(deal.followUpFromStatus || '') : deal.stage;
@@ -1503,6 +1512,12 @@ export const changeStage = asyncHandler(async (req: Request, res: Response) => {
       warnings = [...warnings, { code: 'dc_mismatch', message: mismatch.message }];
       warning = warning ? `${warning} ${mismatch.message}` : mismatch.message;
     }
+  }
+  if (to === 'signed' && updated && signingFinanceManagerOverride(deal, actor, roles)) {
+    await logEvent(updated, actor, 'fm_signed_override', {
+      from: deal.financeManager?.id ? String(deal.financeManager.id) : null,
+      to: actor.id,
+    });
   }
   ok(res, { deal: toDealDetail(updated), permissions: permissionsFor(updated, actor, roles), ...(warning ? { warning } : {}), ...(warnings.length ? { warnings } : {}) }, 'Deal updated');
 });
