@@ -112,6 +112,7 @@ import { nudgeOwnerMissingInfo } from '../services/dealDesk/completenessNudge';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { refreshLenderHitRates } from '../services/dealDesk/lenderHitRate';
 import { applyUnverifiedLenderRanking } from '../services/dealDesk/unverifiedLenders';
+import { applyCuMembership, applyCuMembershipRanking, cuMembershipEnabled, membershipUseAnywayAllowed, readMembershipFacts } from '../services/dealDesk/cuMembership';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
 import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes, previewBuilderRun } from '../services/dealDesk/pipeline';
@@ -299,6 +300,31 @@ function dealInputSchema() {
     })
     .partial()
     .optional(),
+  membership: z
+    .object({
+      borrower: z
+        .object({
+          workCounty: str(40),
+          unionOrSchool: str(120),
+          currentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          familyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          willingToJoinAssociation: z.boolean().nullable().optional(),
+        })
+        .partial()
+        .optional(),
+      coBorrower: z
+        .object({
+          workCounty: str(40),
+          unionOrSchool: str(120),
+          currentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          familyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+          willingToJoinAssociation: z.boolean().nullable().optional(),
+        })
+        .partial()
+        .optional(),
+    })
+    .partial()
+    .optional(),
   deposit: z
     .object({
       amount: num,
@@ -323,6 +349,7 @@ type DealInput = {
   trades?: any[];
   fourSquare?: any;
   creditApp?: any;
+  membership?: any;
   deposit?: any;
   salespersonId?: string;
   source?: 'supra' | 'crm';
@@ -336,7 +363,7 @@ export function parseDealInput(body: unknown): DealInput {
 function buildDealSet(input: DealInput, req: Request, existing?: any): { set: Record<string, unknown>; unset: string[] } {
   const set: Record<string, unknown> = {};
   const unset: string[] = [];
-  const sections = ['worksheet', 'customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp'] as const;
+  const sections = ['worksheet', 'customer', 'coBuyer', 'vehicle', 'tradeIn', 'fourSquare', 'creditApp', 'membership'] as const;
   const DATE_FIELDS = new Set(['worksheet.dealDate', 'tradeIn.payoffGoodThrough']);
   for (const section of sections) {
     const obj: any = (input as any)[section];
@@ -498,7 +525,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
     requiredDocuments: REQUIRED_DOCUMENTS,
     requiredDocumentsCash: REQUIRED_DOCUMENTS_CASH,
     documentKinds: DOCUMENT_KINDS,
-    ...(multiTradeEnabled() || purchaseContractEnabled()
+    ...(multiTradeEnabled() || purchaseContractEnabled() || cuMembershipEnabled()
       ? {
           features: {
             ...(multiTradeEnabled() ? { multiTrade: true } : {}),
@@ -509,6 +536,7 @@ export const getBootstrap = asyncHandler(async (req: Request, res: Response) => 
                   purchaseContractDocuments: REQUIRED_DOCUMENTS_CASH,
                 }
               : {}),
+            ...(cuMembershipEnabled() ? { cuMembership: true } : {}),
           },
         }
       : {}),
@@ -2077,6 +2105,22 @@ const quoteSchema = z.object({
   residenceMonths: num,
   creditHistoryMonths: num,
   creditUnionMember: bool,
+  city: str(80),
+  zip: str(12),
+  workCounty: str(40),
+  unionOrSchool: str(120),
+  currentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  familyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  willingToJoinAssociation: z.boolean().nullable().optional(),
+  coCity: str(80),
+  coZip: str(12),
+  coState: str(40),
+  coEmployer: str(120),
+  coWorkCounty: str(40),
+  coUnionOrSchool: str(120),
+  coCurrentCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  coFamilyCreditUnions: z.array(z.string().trim().max(80)).max(12).optional(),
+  coWillingToJoinAssociation: z.boolean().nullable().optional(),
 });
 
 async function activeLenders(orgId: string) {
@@ -2152,6 +2196,37 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     kept = split.kept;
     blocked = split.doesntQualify;
   }
+  if (cuMembershipEnabled()) {
+    const membership = applyCuMembership(
+      kept,
+      blocked,
+      readMembershipFacts({
+        customer: { address: { state: q.state, city: q.city, zip: q.zip } },
+        creditApp: { employer: q.employer, creditUnionMember: q.creditUnionMember },
+        membership: {
+          borrower: {
+            workCounty: q.workCounty,
+            unionOrSchool: q.unionOrSchool,
+            currentCreditUnions: q.currentCreditUnions,
+            familyCreditUnions: q.familyCreditUnions,
+            willingToJoinAssociation: q.willingToJoinAssociation ?? undefined,
+          },
+          coBorrower: {
+            workCounty: q.coWorkCounty,
+            unionOrSchool: q.coUnionOrSchool,
+            currentCreditUnions: q.coCurrentCreditUnions,
+            familyCreditUnions: q.coFamilyCreditUnions,
+            willingToJoinAssociation: q.coWillingToJoinAssociation ?? undefined,
+          },
+        },
+        coBuyer: q.coCity || q.coZip || q.coEmployer || q.coState
+          ? { present: true, address: { city: q.coCity, zip: q.coZip, state: q.coState }, employer: q.coEmployer }
+          : { present: false },
+      }),
+    );
+    kept = membership.kept;
+    blocked = membership.doesntQualify;
+  }
   let warnings: { code: string; message: string }[] = [];
   if (dealBuilderRankingV2Enabled()) {
     const applied = applyDealBuilderRanking({
@@ -2170,7 +2245,7 @@ export const quoteHandler = asyncHandler(async (req: Request, res: Response) => 
     warnings = applied.warnings;
   }
   await refreshLenderHitRates(actor.orgId);
-  const ordered = applyUnverifiedLenderRanking(await orderMatchesByTrackRecord(actor.orgId, kept, ltv));
+  const ordered = applyCuMembershipRanking(applyUnverifiedLenderRanking(await orderMatchesByTrackRecord(actor.orgId, kept, ltv)));
   const orderedBlocked = await orderMatchesByTrackRecord(actor.orgId, blocked, ltv, false);
   const fits = ordered.filter((m) => m.fit !== 'fail');
   const topReasons = fits.length
@@ -2266,7 +2341,7 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   const { deal, actor, roles } = await loadDeal(req);
   if (!permissionsFor(deal, actor, roles).selectLender) throw new ApiError(403, 'You can’t choose the lender at this stage.');
   const body = z
-    .object({ lenderId: z.string().max(40).optional(), name: z.string().max(160).optional(), note: z.string().trim().max(300).optional(), clear: z.boolean().optional() })
+    .object({ lenderId: z.string().max(40).optional(), name: z.string().max(160).optional(), note: z.string().trim().max(300).optional(), clear: z.boolean().optional(), useAnyway: z.boolean().optional() })
     .parse(req.body || {});
 
   if (body.clear) {
@@ -2281,14 +2356,15 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   const plain: any = deal.toObject();
   const sameLender = (m: any) => (body.lenderId && m.lenderId && String(m.lenderId) === body.lenderId) || (!body.lenderId && body.name && m.name === body.name);
   const blocked = (plain.doesntQualify || []).find(sameLender);
-  if (blocked) throw new ApiError(409, `${blocked.name} doesn't qualify for this deal. ${blocked.eligibility?.reasons?.[0] || ''}`.trim());
-  const match = (plain.lenderMatches || []).find(sameLender);
+  const membershipOverride = !!(blocked && body.useAnyway && cuMembershipEnabled() && membershipUseAnywayAllowed(blocked));
+  if (blocked && !membershipOverride) throw new ApiError(409, `${blocked.name} doesn't qualify for this deal. ${blocked.eligibility?.reasons?.[0] || blocked.membership?.path || ''}`.trim());
+  const match = membershipOverride ? blocked : (plain.lenderMatches || []).find(sameLender);
   if (!match) throw new ApiError(404, 'That lender isn’t in this deal’s matches. Re-run the numbers and try again.');
   if (match.fit === 'fail' && !roles.isManager) throw new ApiError(400, `${match.name} doesn’t fit this deal as structured (${(match.reasons || [])[0] || 'see reasons'}). A manager can still choose it.`);
 
   const selected = { ...match, selectedAt: new Date(), selectedBy: { id: new Types.ObjectId(actor.id), name: actor.name }, note: body.note };
   const updated = await DealDeskDeal.findOneAndUpdate({ _id: deal._id }, { $set: { selectedLender: selected, lastActivityAt: new Date() } }, { new: true });
-  await logEvent(deal, actor, 'lender_selected', { lender: match.name, rate: match.rate, term: match.term, payment: match.payment, fit: match.fit });
+  await logEvent(deal, actor, membershipOverride ? 'lender_membership_override' : 'lender_selected', { lender: match.name, rate: match.rate, term: match.term, payment: match.payment, fit: match.fit, membership: match.membership?.path });
   await postSystemMessage(
     deal,
     `${actor.name} chose ${match.name}${match.tierLabel ? ` (${match.tierLabel})` : ''} — ${match.rate}% for ${match.term} mo, about $${Math.round(match.payment || 0).toLocaleString()}/mo${body.note ? ` — ${body.note}` : ''}.`,

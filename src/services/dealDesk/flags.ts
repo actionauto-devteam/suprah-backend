@@ -165,6 +165,11 @@ export function afcuDtiFallbackEnabled(): boolean {
   return envEnabled('DEAL_BUILDER_AFCU_DTI_FALLBACK');
 }
 
+/** Credit-union membership check. On unless DEAL_BUILDER_CU_MEMBERSHIP is false, 0, off, or no. */
+export function cuMembershipEnabled(): boolean {
+  return envEnabled('DEAL_BUILDER_CU_MEMBERSHIP');
+}
+
 /** Price window for reassignment, as a percent either side of the current unit. Default 15. */
 export function reassignPriceBandPercent(): number {
   const raw = process.env.DEAL_DESK_REASSIGN_PRICE_BAND;

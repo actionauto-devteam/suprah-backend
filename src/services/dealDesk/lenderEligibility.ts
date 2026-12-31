@@ -337,7 +337,11 @@ export function evaluateLenderEligibility(
 
   const membershipText = text(rule.membershipRequirement);
   const membershipHow = text(rule.membershipHow);
-  if (rule.membershipRequired === true) {
+  // The membership check owns credit-union join rules while its flag is on.
+  const skipGenericMembership = process.env.DEAL_BUILDER_CU_MEMBERSHIP == null || !['0', 'false', 'no', 'off'].includes(String(process.env.DEAL_BUILDER_CU_MEMBERSHIP).trim().toLowerCase());
+  if (skipGenericMembership) {
+    if (membershipHow) info.push(membershipHow);
+  } else if (rule.membershipRequired === true) {
     if (facts.creditUnionMember === false) hard.push(`${name} requires credit-union membership${membershipText ? ` — ${membershipText}` : ''}`);
     else if (facts.creditUnionMember !== true) unknown.push(`Confirm credit-union membership — ${name} requires it${membershipText ? `: ${membershipText}` : ''}`);
   } else if (rule.membershipRequired === false) {
