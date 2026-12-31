@@ -465,8 +465,8 @@ export function applyStoredCuMembership<T extends RankedMembershipMatch>(deal: {
   creditApp?: unknown;
   membership?: unknown;
 } | null | undefined): { lenderMatches: T[]; doesntQualify: T[] | undefined } {
-  const matches = Array.isArray(deal?.lenderMatches) ? deal!.lenderMatches! : [];
-  const blocked = Array.isArray(deal?.doesntQualify) ? deal!.doesntQualify! : undefined;
+  const matches = (Array.isArray(deal?.lenderMatches) ? deal!.lenderMatches! : []).filter((match) => !!match && typeof match === 'object');
+  const blocked = Array.isArray(deal?.doesntQualify) ? deal!.doesntQualify!.filter((match) => !!match && typeof match === 'object') : undefined;
   if (!cuMembershipEnabled()) return { lenderMatches: matches, doesntQualify: blocked };
   const membershipBlocked = (blocked || []).filter((match) => match?.membership?.status === 'not_eligible' && match.membership.soft);
   const programBlocked = (blocked || []).filter((match) => !(match?.membership?.status === 'not_eligible' && match.membership.soft));
