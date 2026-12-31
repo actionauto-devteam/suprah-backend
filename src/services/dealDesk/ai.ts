@@ -143,7 +143,6 @@ export async function extractFromDocuments(documents: { kind: string; key: strin
           skippedDocuments.push(prepared.skip);
           continue;
         }
-        safeIndex += 1;
         localData = mergeLocalOverAi(localData, prepared.value.data);
         blocks.push({
           type: 'text',
