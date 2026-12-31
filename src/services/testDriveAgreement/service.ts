@@ -74,6 +74,21 @@ async function dealershipName(orgId: string): Promise<string> {
   return String(org?.name || '').trim() || 'Your dealership';
 }
 
+async function dealershipTimeZone(orgId: string): Promise<string> {
+  try {
+    const LeaderboardSettings = (await import('../../models/LeaderboardSettings.model')).default;
+    const settings: any = await LeaderboardSettings.findOne({ organizationId: orgId }).select('timezone').lean();
+    const zone = String(settings?.timezone || '').trim();
+    if (zone) {
+      Intl.DateTimeFormat('en-US', { timeZone: zone }).format(new Date());
+      return zone;
+    }
+  } catch {
+    // Fall through to the dealership default.
+  }
+  return 'America/Denver';
+}
+
 async function sendBlockers(orgId: string, lead: any): Promise<Array<{ code: string; message: string }>> {
   const blockers: Array<{ code: string; message: string }> = [];
   const phoneProblem = manualSmsPhoneProblem(lead.phone);
@@ -139,9 +154,11 @@ async function issueToken(agreement: ITestDriveAgreement): Promise<string> {
 }
 
 async function existingToken(agreement: ITestDriveAgreement): Promise<string | null> {
-  if (!agreement.publicTokenEncrypted || isPublicTokenExpired(agreement.publicTokenExpiresAt)) return null;
+  if (isPublicTokenExpired(agreement.publicTokenExpiresAt)) return null;
+  if (agreement.publicTokenEncrypted) return decryptPublicToken(agreement.publicTokenEncrypted);
   const withSecret = await TestDriveAgreement.findById(agreement._id).select('+publicTokenEncrypted');
-  return decryptPublicToken(withSecret?.publicTokenEncrypted);
+  if (!withSecret?.publicTokenEncrypted) return null;
+  return decryptPublicToken(withSecret.publicTokenEncrypted);
 }
 
 async function decryptSigner(agreement: ITestDriveAgreement): Promise<SignerFields | null> {
@@ -278,7 +295,10 @@ export async function sendLeadAgreement(params: {
 }) {
   const lead = await loadLead(params.orgId, params.leadId);
   const blockers = await sendBlockers(params.orgId, lead);
-  if (blockers.length) throw new ApiError(blockers[0].code === 'NO_PHONE' ? 400 : 403, blockers[0].message, blockers);
+  if (blockers.length) {
+    const status = blockers[0].code === 'NO_PHONE' ? 400 : blockers[0].code === 'LEAD_CLOSED' ? 409 : 403;
+    throw new ApiError(status, blockers[0].message, blockers);
+  }
 
   const clientRequestId = typeof params.body.clientRequestId === 'string' ? params.body.clientRequestId.trim().slice(0, 80) : '';
   const latest = await TestDriveAgreement.findOne({ organizationId: params.orgId, leadId: params.leadId }).sort({ createdAt: -1 });
@@ -331,8 +351,11 @@ export async function sendLeadAgreement(params: {
         actorUserId: String(params.actor.userId || ''),
         actorName: params.actor.name,
       });
+      // A customer who already has the old page open must not sign for a different car.
+      await issueToken(latest);
+    } else if (isPublicTokenExpired(latest.publicTokenExpiresAt) || !latest.publicTokenHash) {
+      await issueToken(latest);
     }
-    if (isPublicTokenExpired(latest.publicTokenExpiresAt) || !latest.publicTokenHash) await issueToken(latest);
     const delivered = await deliverAgreement({
       agreement: latest,
       lead,
@@ -414,6 +437,7 @@ export async function getStaffAgreementPdf(orgId: string, leadId: string, agreem
     agreement,
     signer,
     signaturePng: decodeSignatureDataUrl(agreement.signatureDataUrl),
+    timeZone: await dealershipTimeZone(orgId),
   });
   const label = vehicleLabel(agreement.vehicle).replace(/[^\w]+/g, '-').replace(/^-|-$/g, '') || 'vehicle';
   return { pdf, filename: `test-drive-agreement-${label}.pdf` };
@@ -499,12 +523,13 @@ export async function submitPublicAgreement(token: string, body: Record<string, 
   );
   if (!updated) throw new PublicAgreementError(409, 'This test drive agreement has already been signed.', 'SIGNED');
 
+  // No staff or "Customer" actor: Handled-by counts any note that has a name or user id.
   await addLeadNoteAndNotify({
     organizationId: String(updated.organizationId),
     leadId: String(updated.leadId),
     text: `Test drive agreement signed for ${vehicleLabel(updated.vehicle) || 'the selected vehicle'}.`,
     authorType: 'user',
-    authorName: 'Customer',
+    authorName: '',
     suppressNotification: true,
   }).catch(() => undefined);
 

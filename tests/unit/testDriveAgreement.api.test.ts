@@ -24,14 +24,16 @@ jest.mock('../../src/services/testDriveAgreement/sms', () => {
 jest.mock('../../src/utils/aiAutoPause', () => ({
   recordHumanTakeover: jest.fn(async () => undefined),
 }));
+const mockAddNote = jest.fn(async () => undefined);
 jest.mock('../../src/utils/leadNote', () => ({
-  addLeadNoteAndNotify: jest.fn(async () => undefined),
+  addLeadNoteAndNotify: (...args: any[]) => mockAddNote(...args),
 }));
 
 import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import Lead from '../../src/models/lead.model';
+import LeadIntakeControl from '../../src/models/LeadIntakeControl.model';
 import Organization from '../../src/models/Organization.model';
 import SmsOptOut from '../../src/models/SmsOptOut.model';
 import TestDriveAgreement from '../../src/models/TestDriveAgreement.model';
@@ -136,6 +138,7 @@ describe('test drive agreement API', () => {
     await Lead.deleteMany({ organizationId: { $in: [orgId, otherOrgId] } });
     await Vehicle.deleteMany({ organizationId: { $in: [String(orgId), String(otherOrgId)] } });
     await SmsOptOut.deleteMany({ organizationId: { $in: [String(orgId), String(otherOrgId)] } });
+    await LeadIntakeControl.deleteMany({ organizationId: { $in: [orgId, otherOrgId] } });
     await Organization.deleteMany({ _id: { $in: [orgId, otherOrgId] } });
     if (mongoose.connection.readyState === 1) await mongoose.disconnect();
   });
@@ -171,6 +174,10 @@ describe('test drive agreement API', () => {
     const sent = await request(app()).post(`/api/leads/${lead._id}/test-drive-agreement/send`).send({});
     expect(sent.status).toBe(201);
     expect(mockSendSms).toHaveBeenCalledTimes(1);
+    expect(mockAddNote).toHaveBeenCalledWith(expect.objectContaining({
+      createdBy: String(staffId),
+      authorName: 'Sam Seller',
+    }));
     const smsBody = mockSendSms.mock.calls[0][0].body as string;
     expect(smsBody).toContain('Wasatch Motors');
     expect(smsBody).toContain('/test-drive-agreement/');
@@ -193,6 +200,13 @@ describe('test drive agreement API', () => {
     const signed = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
     expect(signed.status).toBe(200);
     expect(signed.body.data.status).toBe('signed');
+    expect(mockAddNote).toHaveBeenCalledWith(expect.objectContaining({
+      text: expect.stringContaining('Test drive agreement signed'),
+      authorName: '',
+    }));
+    const signedNote = mockAddNote.mock.calls.map((call) => call[0]).find((note) => String(note.text).includes('signed'));
+    expect(signedNote.createdBy).toBeUndefined();
+    expect(signedNote.authorName).not.toBe('Customer');
     expect(JSON.stringify(signed.body)).not.toContain('D1234567');
     expect(JSON.stringify(signed.body)).not.toContain('100 Main');
 
@@ -299,6 +313,85 @@ describe('test drive agreement API', () => {
     const resent = await request(app()).post(`/api/leads/${second._id}/test-drive-agreement/resend`).send({});
     expect(resent.status).toBe(200);
     expect(mockSendSms).toHaveBeenCalledTimes(2);
+  });
+
+  it('issues a new link when the unsigned vehicle changes and keeps the link on a same-vehicle resend', async () => {
+    const walker = await Lead.create({
+      organizationId: orgId,
+      createdBy: staffId,
+      firstName: 'Morgan',
+      phone: '8015550188',
+      status: 'New',
+      source: 'manual',
+      channel: 'phone',
+      vehicle: { year: '2018', make: 'Subaru', model: 'Outback' },
+    });
+    const first = await request(app()).post(`/api/leads/${walker._id}/test-drive-agreement/send`).send({});
+    expect(first.status).toBe(201);
+    const oldToken = tokenFromUrl(first.body.data.signingUrl);
+    const oldPage = await request(app()).get(`/api/public/test-drive-agreements/${oldToken}`);
+    expect(oldPage.body.data.vehicle.model).toBe('Outback');
+
+    await TestDriveAgreement.updateOne({ leadId: walker._id }, { $set: { lastSentAt: new Date(Date.now() - 60_000) } });
+    const changed = await request(app())
+      .post(`/api/leads/${walker._id}/test-drive-agreement/send`)
+      .send({ vehicle: { year: '2020', make: 'Toyota', model: 'Camry' } });
+    expect(changed.status).toBe(201);
+    const newToken = tokenFromUrl(changed.body.data.signingUrl);
+    expect(newToken).not.toBe(oldToken);
+
+    const stale = await request(app()).get(`/api/public/test-drive-agreements/${oldToken}`);
+    expect(stale.status).toBe(404);
+    expect(stale.body.code).toBe('INVALID');
+    const staleSign = await request(app()).post(`/api/public/test-drive-agreements/${oldToken}/submit`).send(submitBody());
+    expect(staleSign.status).toBe(404);
+    expect(staleSign.body.code).toBe('INVALID');
+
+    const fresh = await request(app()).get(`/api/public/test-drive-agreements/${newToken}`);
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.data.vehicle.model).toBe('Camry');
+
+    await TestDriveAgreement.updateOne({ leadId: walker._id }, { $set: { lastSentAt: new Date(Date.now() - 60_000) } });
+    const resent = await request(app()).post(`/api/leads/${walker._id}/test-drive-agreement/resend`).send({});
+    expect(resent.status).toBe(200);
+    expect(tokenFromUrl(resent.body.data.signingUrl)).toBe(newToken);
+  });
+
+  it('lets a rep text a sold or closed lead when a normal manual text would also be allowed', async () => {
+    const sold = await Lead.create({
+      organizationId: orgId,
+      createdBy: staffId,
+      firstName: 'Return',
+      phone: '8015550133',
+      status: 'Sold',
+      source: 'manual',
+      channel: 'phone',
+      vehicle: { year: '2017', make: 'Ford', model: 'Escape' },
+    });
+    const allowed = await request(app()).post(`/api/leads/${sold._id}/test-drive-agreement/send`).send({});
+    expect(allowed.status).toBe(201);
+
+    await LeadIntakeControl.findOneAndUpdate(
+      { organizationId: orgId },
+      { $set: { mode: 'active' } },
+      { upsert: true },
+    );
+    const { clearLeadIntakeModeCache } = await import('../../src/services/leadIntakeControl.service');
+    clearLeadIntakeModeCache(String(orgId));
+    const closed = await Lead.create({
+      organizationId: orgId,
+      createdBy: staffId,
+      firstName: 'Closed',
+      phone: '8015550144',
+      status: 'Closed',
+      source: 'manual',
+      channel: 'phone',
+      vehicle: { year: '2016', make: 'Ford', model: 'Focus' },
+    });
+    const blocked = await request(app()).post(`/api/leads/${closed._id}/test-drive-agreement/send`).send({});
+    expect(blocked.status).toBe(409);
+    await LeadIntakeControl.deleteMany({ organizationId: orgId });
+    clearLeadIntakeModeCache(String(orgId));
   });
 
   it('does not let another organization open the lead agreement', async () => {

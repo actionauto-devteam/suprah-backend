@@ -2,6 +2,8 @@ import { PDFDocument, PDFFont, PDFPage, StandardFonts, rgb } from 'pdf-lib';
 import type { ITestDriveAgreement, TestDriveVehicleSnapshot } from '../../models/TestDriveAgreement.model';
 import type { SignerFields } from './fields';
 
+const DEFAULT_TIME_ZONE = 'America/Denver';
+
 function vehicleLabel(vehicle: Partial<TestDriveVehicleSnapshot> | null | undefined): string {
   if (!vehicle) return '';
   const name = [vehicle.year, vehicle.make, vehicle.model, vehicle.trim].map((part) => String(part || '').trim()).filter(Boolean).join(' ');
@@ -9,8 +11,59 @@ function vehicleLabel(vehicle: Partial<TestDriveVehicleSnapshot> | null | undefi
   return [name, stock ? `#${stock}` : ''].filter(Boolean).join(' ');
 }
 
+/** Helvetica is WinAnsi. Drop anything it cannot draw so a name or emoji cannot fail the PDF. */
+export function pdfSafeText(value: unknown): string {
+  const text = String(value ?? '');
+  let out = '';
+  for (const char of text) {
+    const code = char.codePointAt(0) || 0;
+    if (code === 9 || code === 10 || code === 13) {
+      out += ' ';
+      continue;
+    }
+    if (code >= 32 && code <= 126) {
+      out += char;
+      continue;
+    }
+    if (code >= 160 && code <= 255) {
+      out += char;
+      continue;
+    }
+    out += '?';
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+export function formatAgreementDate(value: unknown): string {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return pdfSafeText(raw);
+  return `${match[2]}/${match[3]}/${match[1]}`;
+}
+
+export function formatSignedAt(value: Date | string | null | undefined, timeZone = DEFAULT_TIME_ZONE): string {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  let zone = timeZone || DEFAULT_TIME_ZONE;
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: zone }).format(date);
+  } catch {
+    zone = DEFAULT_TIME_ZONE;
+  }
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    month: '2-digit',
+    day: '2-digit',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(date);
+}
+
 function wrapParagraph(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
-  const words = String(text || '').split(/\s+/).filter(Boolean);
+  const words = pdfSafeText(text).split(/\s+/).filter(Boolean);
   if (!words.length) return [''];
   const lines: string[] = [];
   let current = '';
@@ -56,8 +109,9 @@ class PdfWriter {
   }
 
   line(text: string, size = 11, useBold = false, gap = 6) {
+    const safe = pdfSafeText(text) || ' ';
     this.ensure(size + gap);
-    this.page.drawText(text, {
+    this.page.drawText(safe, {
       x: this.margin,
       y: this.y,
       size,
@@ -75,7 +129,7 @@ class PdfWriter {
     const lines = wrapParagraph(text, this.font, size, this.width);
     for (const line of lines) {
       this.ensure(size + 4);
-      this.page.drawText(line, { x: this.margin, y: this.y, size, font: this.font, color: rgb(0.15, 0.15, 0.18) });
+      this.page.drawText(line || ' ', { x: this.margin, y: this.y, size, font: this.font, color: rgb(0.15, 0.15, 0.18) });
       this.y -= size + 4;
     }
     this.y -= gapAfter;
@@ -90,11 +144,13 @@ export async function buildSignedAgreementPdf(params: {
   agreement: ITestDriveAgreement;
   signer: SignerFields;
   signaturePng: Buffer;
+  timeZone?: string;
 }): Promise<Buffer> {
   const pdf = await PDFDocument.create();
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   const writer = new PdfWriter(pdf, font, bold);
+  const timeZone = params.timeZone || DEFAULT_TIME_ZONE;
 
   writer.line('Test Drive Agreement', 18, true);
   writer.line(params.agreement.dealershipName, 13, true);
@@ -108,11 +164,12 @@ export async function buildSignedAgreementPdf(params: {
   writer.spacer(8);
 
   const signer = params.signer;
+  const printedName = [signer.firstName, signer.middleName, signer.lastName].filter(Boolean).join(' ');
   writer.line('Driver', 12, true);
-  writer.line([signer.firstName, signer.middleName, signer.lastName].filter(Boolean).join(' '));
+  writer.line(printedName);
   writer.line(`${signer.street}, ${signer.city}, ${signer.state} ${signer.postalCode}`);
-  writer.line(`Date of birth: ${signer.dateOfBirth}`);
-  writer.line(`License: ${signer.licenseNumber} (${signer.licenseState}), expires ${signer.licenseExpiration}`);
+  writer.line(`Date of birth: ${formatAgreementDate(signer.dateOfBirth)}`);
+  writer.line(`License: ${signer.licenseNumber} (${signer.licenseState}), expires ${formatAgreementDate(signer.licenseExpiration)}`);
   writer.line(`Insurance carrier: ${signer.insuranceCarrier}`);
   writer.spacer(8);
 
@@ -137,9 +194,9 @@ export async function buildSignedAgreementPdf(params: {
   } catch {
     writer.line('Signature image could not be rendered.');
   }
+  if (printedName) writer.line(printedName, 11, true);
 
-  const signedAt = params.agreement.signedAt ? params.agreement.signedAt.toISOString() : '';
-  writer.line(`Signed at: ${signedAt}`);
+  writer.line(`Signed at: ${formatSignedAt(params.agreement.signedAt, timeZone)}`);
   if (params.agreement.signatureSha256) writer.line(`Signature SHA-256: ${params.agreement.signatureSha256}`, 8);
   if (params.agreement.signerIp) writer.line(`Signed from IP: ${params.agreement.signerIp}`, 9);
   writer.line('This signed record is stored as submitted and is not edited afterward.', 9);

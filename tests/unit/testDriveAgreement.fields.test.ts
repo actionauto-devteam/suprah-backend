@@ -6,7 +6,7 @@ import {
   TEST_DRIVE_DISCLOSURE_TEMPLATE,
   TEST_DRIVE_DISCLOSURE_VERSION,
 } from '../../src/services/testDriveAgreement/disclosure';
-import { buildSignedAgreementPdf, disclosureParagraphs } from '../../src/services/testDriveAgreement/pdf';
+import { buildSignedAgreementPdf, disclosureParagraphs, formatAgreementDate, formatSignedAt, pdfSafeText } from '../../src/services/testDriveAgreement/pdf';
 import { PDFDocument } from 'pdf-lib';
 import fs from 'fs';
 import path from 'path';
@@ -87,6 +87,39 @@ describe('test drive agreement field rules', () => {
     });
     const doc = await PDFDocument.load(pdf);
     expect(doc.getPageCount()).toBeGreaterThan(1);
+  });
+
+  it('formats PDF dates and survives unusual name and carrier characters', async () => {
+    expect(formatAgreementDate('1990-04-12')).toBe('04/12/1990');
+    expect(formatSignedAt(new Date('2026-12-30T18:15:00.000Z'), 'America/Denver')).toMatch(/12\/30\/2026/);
+    expect(formatSignedAt(new Date('2026-12-30T18:15:00.000Z'), 'America/Denver')).toMatch(/MST|MDT/);
+    expect(pdfSafeText('José 李 🚗')).toContain('Jos');
+    const pdf = await buildSignedAgreementPdf({
+      agreement: {
+        dealershipName: 'Wasatch Motors',
+        disclosureText: 'Short agreement.',
+        disclosureVersion: '2026.12.1',
+        signedAt: new Date('2026-12-30T18:15:00.000Z'),
+        vehicle: { year: '2021', make: 'Honda', model: 'Accord', trim: '', vin: '', stock: '' },
+      } as any,
+      signer: {
+        firstName: 'José',
+        middleName: '',
+        lastName: '李',
+        street: '100 Main St',
+        city: 'Lehi',
+        state: 'UT',
+        postalCode: '84043',
+        dateOfBirth: '1990-04-12',
+        licenseNumber: 'D0000000',
+        licenseState: 'UT',
+        licenseExpiration: '2029-04-12',
+        insuranceCarrier: 'Safe🚗Mutual',
+      },
+      signaturePng: PNG_1X1,
+      timeZone: 'America/Denver',
+    });
+    expect(pdf.subarray(0, 4).toString()).toBe('%PDF');
   });
 
   it('accepts a complete manual or scanned submission', () => {
