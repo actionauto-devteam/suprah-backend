@@ -846,7 +846,10 @@ function basePermissions(deal: any, actor: any, roles: any) {
     backToStructured: !parked && desk && stage === 'ready_for_fi',
     back: !!backTo && !parked,
     backTo: parked ? null : backTo,
-    assignFm: (roles.isReviewer && ['ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) || (roles.isManager && stage === 'structured') || (isMyFi && stage === 'in_fi'),
+    // Desk users with assign rights can set a Finance Manager on any open
+    // past-pickup deal, including unclaimed deals that are still in review.
+    // Assignment never changes stage and never starts a rotation.
+    assignFm: (roles.isReviewer && ['picked_up', 'processing', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) || (isMyFi && stage === 'in_fi'),
     assignFmDirect: roles.isManager && stage === 'structured',
     assignReviewer: roles.isReviewer && ['submitted', 'picked_up', 'processing', 'needs_info', 'structured', 'working', 'ready_for_fi', 'offered', 'in_fi'].includes(stage),
     assignSalesperson: roles.isReviewer && !['funded', 'cancelled'].includes(stage),
@@ -1970,13 +1973,31 @@ export const updateSettingsHandler = asyncHandler(async (req: Request, res: Resp
 
 export const listPeople = asyncHandler(async (req: Request, res: Response) => {
   // everyone can list teammates — the dashboard's member filter needs it
-  const { actor } = await contextFromRequest(req);
+  const { actor, settings } = await contextFromRequest(req);
   const people = await CrmUser.find({ organizationId: actor.orgId, isActive: true, isSystem: { $ne: true } })
     .select('fullName email role avatar department')
     .sort({ fullName: 1 })
     .limit(1000)
     .lean();
-  ok(res, { people: (people as any[]).map((p) => ({ id: String(p._id), name: p.fullName, email: p.email, role: p.role, avatar: p.avatar, department: p.department })) });
+  const fmIds = new Set((settings.financeManagerIds || []).map(String));
+  const managerIds = new Set((settings.managerIds || []).map(String));
+  ok(res, {
+    people: (people as any[]).map((p) => {
+      const id = String(p._id);
+      const isFinanceManager = fmIds.has(id);
+      const isManager = p.role === 'admin' || p.role === 'manager' || managerIds.has(id);
+      return {
+        id,
+        name: p.fullName,
+        email: p.email,
+        role: p.role,
+        avatar: p.avatar,
+        department: p.department,
+        isFinanceManager,
+        canBeFinanceManager: isFinanceManager || isManager,
+      };
+    }),
+  });
 });
 
 /* ───────────────────────── lender matrix ───────────────────────── */
@@ -2320,7 +2341,12 @@ export const assignDealHandler = asyncHandler(async (req: Request, res: Response
     }
   }
 
-  const updated = await assignDeal(String(deal._id), role, target, actor, { note, force: role === 'fm' && deal.stage === 'structured' });
+  if (role === 'fm') {
+    if (!user) throw new ApiError(400, 'That person isn’t an active CRM user in this dealership.');
+    const targetRoles = rolesFor({ id: target.id, name: target.name, role: user.role === 'admin' || user.role === 'manager' ? user.role : 'employee', orgId: actor.orgId }, settings);
+    if (!canBeFinanceManager(targetRoles)) throw new ApiError(400, `${target.name} isn’t an active Finance Manager.`);
+  }
+  const updated = await assignDeal(String(deal._id), role, target, actor, { note, force: role === 'fm' && (deal.stage === 'structured' || (deal.stage === 'follow_up' && deal.followUpFromStatus === 'structured')) });
   const fresh = (await DealDeskDeal.findById(deal._id)) || updated;
   if (role === 'fm' && fresh) await startFmClock(fresh);
   ok(res, { deal: toDealDetail(fresh), permissions: permissionsFor(fresh, actor, roles) }, `Assigned to ${target.name}`);

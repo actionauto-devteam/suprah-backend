@@ -167,7 +167,8 @@ async function bumpFm(orgId: string, fm: AssignTarget, now = new Date()) {
  *  fm          sets or swaps the Finance Manager and leaves stage,
  *              stageEnteredAt, and stage history unchanged
  *              working / in_fi also move the active-deal counts
- *              (*structured needs `force` — managers only, enforced by caller)
+ *              picked_up / processing / needs_info can take an FM without leaving the desk stage
+ *              (*structured needs `force` — desk assign rights, enforced by caller)
  *  reviewer    submitted → picked_up; any other open stage just changes owner
  *  salesperson changes the salesperson on record
  */
@@ -190,8 +191,8 @@ export async function assignDeal(
   let updated: any = null;
 
   if (role === 'fm') {
-    if (!['structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) {
-      throw new ApiError(400, 'A Finance Manager can be assigned once the deal is structured.');
+    if (!['picked_up', 'processing', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) {
+      throw new ApiError(400, 'A Finance Manager can be assigned once the deal is picked up.');
     }
     if (stage === 'structured' && !opts.force) throw new ApiError(400, 'Approve the deal for F&I first, or have a manager assign it directly.');
     const prev = String(deal.financeManager?.id || '');
