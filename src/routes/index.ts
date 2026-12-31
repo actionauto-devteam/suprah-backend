@@ -118,7 +118,7 @@ import customerFeedbackRoute from "./customerFeedback.routes";
 import crmDealRoute from "./crmDeal.routes";
 import youtubeRoute from "./youtube.route";
 import suprahMeetRoute from "./suprahMeet.route";
-// ➕ DEAL DESK — AI Deal Builder, Supra New Deal channel, Deal Queue, F&I rotation
+// ➕ DEAL DESK — AI Deal Builder, Supra New Deal channel, Deal Queue, F&I assignment
 import dealDeskRoute from "./dealDesk.routes";
 import dealersCloudClosedDealsRoute from "./dealersCloudClosedDeals.routes";
 import dealDeskPublicRoute from "./dealDeskPublic.routes";

@@ -1,15 +1,8 @@
 /**
- * Finance Manager assignment — the 5-minute rotation.
+ * Finance Manager assignment — manual claim and manual assign only.
  *
- *  - Eligible pool: FMs listed in settings, marked available, under their
- *    active-deal cap. Ordered round-robin by last assignment time.
- *  - Each offer lasts settings.acceptWindowSeconds (default 300). The timer
- *    lives in the database (offer.expiresAt) and is enforced by the
- *    scheduler, so it survives restarts and refreshes — never a browser timer.
- *  - Accept is atomic: only the offered FM, only before expiry, only once.
- *  - Decline or expiry moves to the next FM. After every eligible FM has
- *    passed in a round, a new round starts; past maxRoundsBeforeEscalation
- *    the deal is escalated to managers (and keeps rotating).
+ * A deal stays with whoever claimed it or was assigned until a person
+ * changes that. Nothing offers, times out, or rotates a deal to the next FM.
  */
 import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
@@ -23,66 +16,7 @@ import { toDealSummary } from './serialize';
 
 const oid = (v: string | Types.ObjectId) => (typeof v === 'string' ? new Types.ObjectId(v) : v);
 
-export async function offerNext(dealId: string | Types.ObjectId): Promise<'offered' | 'waiting' | 'skipped'> {
-  const deal = await DealDeskDeal.findById(dealId);
-  if (!deal || deal.stage !== 'ready_for_fi') return 'skipped';
-
-  const orgId = String(deal.organizationId);
-  const settings = await getSettings(orgId);
-  // Manual mode: no rotation — the deal waits in "Ready for F&I" for someone to claim it.
-  if ((settings.assignmentMode || 'manual') === 'manual') return 'skipped';
-  const fmIds = (settings.financeManagerIds || []).map((x) => String(x));
-  if (!fmIds.length) return 'waiting';
-
-  const eligible = await DealDeskFmPresence.find({
-    organizationId: deal.organizationId,
-    userId: { $in: fmIds.map((id) => oid(id)) },
-    available: true,
-    activeDealCount: { $lt: settings.maxActiveDealsPerFm || 3 },
-  })
-    .sort({ lastAssignedAt: 1, updatedAt: 1 })
-    .lean();
-
-  if (!eligible.length) return 'waiting';
-
-  let round = deal.offer?.round || 1;
-  const triedThisRound = new Set(
-    (deal.offerAttempts || []).filter((a) => (a.round || 1) === round).map((a) => String(a.fmId)),
-  );
-  let candidates = eligible.filter((p) => !triedThisRound.has(String(p.userId)));
-
-  if (!candidates.length) {
-    round += 1;
-    candidates = eligible;
-    if (round > (settings.maxRoundsBeforeEscalation || 1) && !deal.escalatedAt) {
-      await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { escalatedAt: new Date() } });
-      deal.escalatedAt = new Date();
-      await postSystemMessage(deal, `No Finance Manager accepted after a full rotation. Escalated to managers.`);
-      await logEvent(deal, null, 'escalated', { round });
-      emitToStaff(orgId, 'deal:escalated', toDealSummary(deal));
-    }
-  }
-
-  const pick = candidates[0];
-  const now = new Date();
-  const expiresAt = new Date(now.getTime() + (settings.acceptWindowSeconds || 300) * 1000);
-
-  const updated = await transition(deal, 'offered', null, {
-    set: { offer: { fmId: pick.userId, fmName: pick.name, offeredAt: now, expiresAt, round } },
-    action: 'offered',
-    meta: { fmId: String(pick.userId), fmName: pick.name, round, expiresAt },
-    quietConflict: true,
-  });
-  if (!updated) return 'skipped';
-
-  emitToUser(String(pick.userId), 'offer:new', {
-    deal: toDealSummary(updated),
-    expiresAt,
-    windowSeconds: settings.acceptWindowSeconds || 300,
-  });
-  return 'offered';
-}
-
+/** Leftover offered deals from before rotation was removed. Accept is a manual take. */
 export async function acceptOffer(dealId: string, actor: Actor) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
@@ -90,13 +24,9 @@ export async function acceptOffer(dealId: string, actor: Actor) {
     throw new ApiError(409, 'This offer is no longer yours.');
   }
   const now = new Date();
-  if (deal.offer?.expiresAt && deal.offer.expiresAt.getTime() <= now.getTime()) {
-    throw new ApiError(409, 'This offer has expired and moved to the next Finance Manager.');
-  }
 
-  // accepted → Working / Deposit (the FM presses Start F&I once the deposit is in)
   const updated = await transition(deal, 'working', actor, {
-    match: { 'offer.fmId': oid(actor.id), 'offer.expiresAt': { $gt: now } },
+    match: { 'offer.fmId': oid(actor.id) },
     set: {
       financeManager: { id: oid(actor.id), name: actor.name },
       offer: { round: deal.offer?.round || 1 },
@@ -126,44 +56,31 @@ export async function acceptOffer(dealId: string, actor: Actor) {
   return updated;
 }
 
-async function moveOn(dealId: string, fmId: string, outcome: 'declined' | 'expired' | 'withdrawn', actor: Actor | null, offeredAt?: Date) {
+/** Pass a leftover offer. The deal waits in Ready for F&I for a person to claim it. */
+export async function declineOffer(dealId: string, actor: Actor) {
   const deal = await DealDeskDeal.findById(dealId);
-  if (!deal || deal.stage !== 'offered' || String(deal.offer?.fmId) !== fmId) return null;
-  if (offeredAt && deal.offer?.offeredAt && deal.offer.offeredAt.getTime() !== offeredAt.getTime()) return null;
-
+  if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
+  if (deal.stage !== 'offered' || String(deal.offer?.fmId) !== actor.id) {
+    throw new ApiError(409, 'This offer is no longer yours.');
+  }
   const now = new Date();
-  const name = deal.offer?.fmName || 'Finance Manager';
+  const name = deal.offer?.fmName || actor.name;
   const updated = await transition(deal, 'ready_for_fi', actor, {
-    match: { 'offer.fmId': oid(fmId), 'offer.offeredAt': deal.offer?.offeredAt },
+    match: { 'offer.fmId': oid(actor.id), 'offer.offeredAt': deal.offer?.offeredAt },
     set: { offer: { round: deal.offer?.round || 1 } },
     push: {
-      offerAttempts: { fmId: oid(fmId), fmName: name, offeredAt: deal.offer?.offeredAt, outcome, at: now, round: deal.offer?.round || 1 },
+      offerAttempts: { fmId: oid(actor.id), fmName: name, offeredAt: deal.offer?.offeredAt, outcome: 'declined', at: now, round: deal.offer?.round || 1 },
     },
-    action: `offer_${outcome}`,
-    systemMessage:
-      outcome === 'expired'
-        ? `${name} didn't accept in time. Moving to the next Finance Manager.`
-        : outcome === 'declined'
-          ? `${name} passed. Moving to the next Finance Manager.`
-          : undefined,
-    quietConflict: outcome === 'expired',
+    action: 'offer_declined',
+    systemMessage: `${name} passed. The deal is waiting for a Finance Manager to claim it.`,
   });
-  emitToUser(fmId, 'offer:cleared', { dealId, reason: outcome });
-  if (updated) await offerNext(updated._id as Types.ObjectId);
+  if (!updated) throw new ApiError(409, 'This offer is no longer yours.');
+  emitToUser(actor.id, 'offer:cleared', { dealId, reason: 'declined' });
+  await announceReadyForFi(updated);
   return updated;
 }
 
-export async function declineOffer(dealId: string, actor: Actor) {
-  const res = await moveOn(dealId, actor.id, 'declined', actor);
-  if (!res) throw new ApiError(409, 'This offer is no longer yours.');
-  return res;
-}
-
-export async function expireOffer(dealId: string, fmId: string, offeredAt?: Date) {
-  return moveOn(dealId, fmId, 'expired', null, offeredAt);
-}
-
-/** FM hands a deal back (Working / Deposit or In F&I → ready_for_fi) — it goes back into rotation. */
+/** FM hands a deal back (Working / Deposit or In F&I → ready_for_fi) for someone to claim. */
 export async function releaseDeal(dealId: string, actor: Actor, reason?: string) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
@@ -176,10 +93,7 @@ export async function releaseDeal(dealId: string, actor: Actor, reason?: string)
     systemMessage: `${actor.name} released the deal back to the F&I queue${reason ? `: ${reason}` : '.'}`,
   });
   if (fmId) await decrementFm(String(deal.organizationId), fmId);
-  if (updated) {
-    await offerNext(updated._id as Types.ObjectId);
-    await announceReadyForFi(updated);
-  }
+  if (updated) await announceReadyForFi(updated);
   return updated;
 }
 
@@ -198,21 +112,7 @@ export async function setAvailability(actor: Actor, available: boolean) {
     { upsert: true, new: true, setDefaultsOnInsert: true },
   );
   await emitPresence(actor.orgId);
-  if (available) await offerWaitingDeals(actor.orgId);
   return presence;
-}
-
-/** Try to place every ready_for_fi deal in an org (oldest first). */
-export async function offerWaitingDeals(orgId: string) {
-  const waiting = await DealDeskDeal.find({ organizationId: oid(orgId), stage: 'ready_for_fi', 'dead.at': null, 'duplicateOf.at': null })
-    .sort({ stageEnteredAt: 1 })
-    .select('_id')
-    .limit(50)
-    .lean();
-  for (const d of waiting) {
-    const r = await offerNext(d._id as Types.ObjectId);
-    if (r === 'waiting') break; // nobody free — stop early
-  }
 }
 
 export async function listPresence(orgId: string) {
@@ -262,12 +162,13 @@ async function bumpFm(orgId: string, fm: AssignTarget, now = new Date()) {
 /**
  * Hand a deal to a specific person — used when someone is already working
  * it (an FM who has the customer in their office, a desk manager who took
- * the call). Skips the rotation; every change is audited and broadcast.
+ * the call). Every change is audited and broadcast.
  *
  *  fm          sets or swaps the Finance Manager and leaves stage,
  *              stageEnteredAt, and stage history unchanged
  *              working / in_fi also move the active-deal counts
- *              (*structured needs `force` — managers only, enforced by caller)
+ *              picked_up / processing / needs_info can take an FM without leaving the desk stage
+ *              (*structured needs `force` — desk assign rights, enforced by caller)
  *  reviewer    submitted → picked_up; any other open stage just changes owner
  *  salesperson changes the salesperson on record
  */
@@ -290,8 +191,8 @@ export async function assignDeal(
   let updated: any = null;
 
   if (role === 'fm') {
-    if (!['structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) {
-      throw new ApiError(400, 'A Finance Manager can be assigned once the deal is structured.');
+    if (!['picked_up', 'processing', 'needs_info', 'structured', 'ready_for_fi', 'offered', 'working', 'in_fi', 'signed', 'funded'].includes(stage)) {
+      throw new ApiError(400, 'A Finance Manager can be assigned once the deal is picked up.');
     }
     if (stage === 'structured' && !opts.force) throw new ApiError(400, 'Approve the deal for F&I first, or have a manager assign it directly.');
     const prev = String(deal.financeManager?.id || '');
@@ -388,16 +289,14 @@ export async function reattachFm(deal: any) {
 /* ───────────────────────── claim ───────────────────────── */
 
 /**
- * A Finance Manager takes a deal themselves ("Claim"). Works in both modes:
- * from Ready for F&I, or from an offer that is still open. Respects the
+ * A Finance Manager takes a deal themselves ("Claim").
+ * from Ready for F&I, or from a leftover offer that is still open. Respects the
  * per-FM active-deal limit unless the person is a manager.
  */
 export async function claimDeal(dealId: string, actor: Actor, opts: { isManager?: boolean } = {}) {
   const deal = await DealDeskDeal.findById(dealId);
   if (!deal || String(deal.organizationId) !== actor.orgId) throw new ApiError(404, 'Deal not found');
   if (!['ready_for_fi', 'offered'].includes(deal.stage)) throw new ApiError(409, 'This deal isn’t waiting for a Finance Manager any more.');
-  const { assertFmMayTakeDeal } = await import('./fmResponseClock');
-  await assertFmMayTakeDeal(deal, actor.id);
   if (deal.stage === 'offered' && String(deal.offer?.fmId) === actor.id) return acceptOffer(dealId, actor);
   // Claiming fills an empty FM. An existing FM is left in place unless this claim replaces them through assignDeal.
   if (financeManagerAssigned(deal) && String(deal.financeManager?.id) !== actor.id && !opts.isManager) {
@@ -413,9 +312,8 @@ export async function claimDeal(dealId: string, actor: Actor, opts: { isManager?
   return assignDeal(dealId, 'fm', { id: actor.id, name: actor.name }, actor, { note: 'claimed' });
 }
 
-/** In manual mode, let every Finance Manager know a deal is ready to claim. */
+/** Let every Finance Manager know a deal is ready to claim. */
 export async function announceReadyForFi(deal: any) {
   const settings = await getSettings(String(deal.organizationId));
-  if ((settings.assignmentMode || 'manual') !== 'manual') return;
   for (const id of (settings.financeManagerIds || []).map(String)) emitToUser(id, 'deal:claimable', toDealSummary(deal));
 }

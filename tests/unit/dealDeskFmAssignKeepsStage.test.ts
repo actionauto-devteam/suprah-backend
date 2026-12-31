@@ -74,8 +74,9 @@ jest.mock('../../src/services/dealDesk/serialize', () => ({
 jest.mock('../../src/utils/crmStaff', () => ({ orgIdVariants: (orgId: string) => [orgId] }));
 
 import mongoose from 'mongoose';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { assignDeal } from '../../src/services/dealDesk/assignment';
-import { reassignOverdueDeal } from '../../src/services/dealDesk/fmResponseClock';
 import type { Actor } from '../../src/services/dealDesk/access';
 
 const orgId = new mongoose.Types.ObjectId().toHexString();
@@ -151,29 +152,9 @@ describe('manual FM change on a Structured deal', () => {
 });
 
 describe('clock reassignment on a Structured deal', () => {
-  it('moves the Finance Manager without changing stage or the stage timer', async () => {
-    const deal = structuredDeal();
-    mockPresenceFind.mockReturnValue({
-      lean: async () => [{ userId: dakotaId, name: 'Dakota', available: true }],
-    });
-    mockUserFind.mockReturnValue({
-      select: () => ({ lean: async () => [{ _id: dakotaId, isActive: true, fullName: 'Dakota', email: 'dakota@example.com' }] }),
-    });
-    mockFindOneAndUpdate.mockImplementation(async (_filter: unknown, update: any) => ({
-      ...deal,
-      financeManager: update.$set.financeManager,
-      fmClock: update.$set.fmClock,
-    }));
-
-    const result = await reassignOverdueDeal(deal, new Date('2026-12-30T18:00:00.000Z'));
-
-    expect(result).toBe('reassigned');
-    expect(mockTransition).not.toHaveBeenCalled();
-    const [filter, update] = mockFindOneAndUpdate.mock.calls[0];
-    expect(filter).toEqual(expect.objectContaining({ stage: 'structured' }));
-    expect(update.$set.stage).toBeUndefined();
-    expect(update.$set.stageEnteredAt).toBeUndefined();
-    expect(update.$set.stageHistory).toBeUndefined();
-    expect(String(update.$set.financeManager.id)).toBe(dakotaId);
+  it('does not auto-move the Finance Manager', () => {
+    const clock = readFileSync(join(__dirname, '../../src/services/dealDesk/fmResponseClock.ts'), 'utf8');
+    expect(clock).not.toContain('reassignOverdueDeal');
+    expect(clock).toContain('Overdue clocks stay with the assigned Finance Manager');
   });
 });
