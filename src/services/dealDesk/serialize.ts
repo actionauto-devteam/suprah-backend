@@ -17,7 +17,7 @@ import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
 import { applyUnverifiedLenderRanking } from './unverifiedLenders';
-import { applyCuMembershipRanking } from './cuMembership';
+import { applyCuMembershipRanking, applyStoredCuMembership } from './cuMembership';
 import { publicFmClock } from './fmResponseClock';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
@@ -185,7 +185,8 @@ function exposedFourSquare(fourSquare: any) {
 }
 
 export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean }) {
-  const rankedMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking<any>(d.lenderMatches || []));
+  const membershipLists = applyStoredCuMembership(d);
+  const rankedMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking<any>(membershipLists.lenderMatches || []));
   const best = rankedMatches.find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
@@ -445,11 +446,14 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
           ...plain.analysis,
           extraction: undefined,
           hasExtraction: !!plain.analysis.extraction,
-          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyCuMembershipRanking(applyUnverifiedLenderRanking(plain.lenderMatches || []))),
+          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyCuMembershipRanking(applyUnverifiedLenderRanking(applyStoredCuMembership(plain).lenderMatches || []))),
         }
       : null,
-    lenderMatches: applyCuMembershipRanking(applyUnverifiedLenderRanking(plain.lenderMatches || [])).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
-    doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
+    lenderMatches: applyCuMembershipRanking(applyUnverifiedLenderRanking(applyStoredCuMembership(plain).lenderMatches || [])).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    doesntQualify: (() => {
+      const blocked = applyStoredCuMembership(plain).doesntQualify;
+      return Array.isArray(blocked) ? blocked.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined;
+    })(),
     selectedLender: plain.selectedLender
       ? {
           ...plain.selectedLender,

@@ -451,6 +451,32 @@ export function applyCuMembershipRanking<T extends { membership?: LenderMembersh
     .map((row) => row.match);
 }
 
+/**
+ * Deals priced before this check have stored lender matches with no membership.
+ * Opening the deal has to evaluate those stored lists, or Numbers & lenders
+ * shows only the fit badges. Soft membership misses already stored in
+ * doesntQualify are checked again so a later fact can put the lender back.
+ */
+export function applyStoredCuMembership<T extends RankedMembershipMatch>(deal: {
+  lenderMatches?: T[] | null;
+  doesntQualify?: T[] | null;
+  customer?: unknown;
+  coBuyer?: unknown;
+  creditApp?: unknown;
+  membership?: unknown;
+} | null | undefined): { lenderMatches: T[]; doesntQualify: T[] | undefined } {
+  const matches = Array.isArray(deal?.lenderMatches) ? deal!.lenderMatches! : [];
+  const blocked = Array.isArray(deal?.doesntQualify) ? deal!.doesntQualify! : undefined;
+  if (!cuMembershipEnabled()) return { lenderMatches: matches, doesntQualify: blocked };
+  const membershipBlocked = (blocked || []).filter((match) => match?.membership?.status === 'not_eligible' && match.membership.soft);
+  const programBlocked = (blocked || []).filter((match) => !(match?.membership?.status === 'not_eligible' && match.membership.soft));
+  const split = applyCuMembership([...matches, ...membershipBlocked], programBlocked, readMembershipFacts(deal as any));
+  return {
+    lenderMatches: applyCuMembershipRanking(split.kept),
+    doesntQualify: blocked || split.doesntQualify.length ? split.doesntQualify : blocked,
+  };
+}
+
 export function membershipUseAnywayAllowed(match: { membership?: LenderMembership | null; eligibility?: { status?: string } | null } | null | undefined): boolean {
   if (!match?.membership?.soft || match.membership.status !== 'not_eligible') return false;
   return match.eligibility?.status !== 'ineligible';

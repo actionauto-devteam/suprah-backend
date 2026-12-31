@@ -112,7 +112,7 @@ import { nudgeOwnerMissingInfo } from '../services/dealDesk/completenessNudge';
 import { rankLenders } from '../services/dealDesk/lenderEngine';
 import { refreshLenderHitRates } from '../services/dealDesk/lenderHitRate';
 import { applyUnverifiedLenderRanking } from '../services/dealDesk/unverifiedLenders';
-import { applyCuMembership, applyCuMembershipRanking, cuMembershipEnabled, membershipUseAnywayAllowed, readMembershipFacts } from '../services/dealDesk/cuMembership';
+import { applyCuMembership, applyCuMembershipRanking, applyStoredCuMembership, cuMembershipEnabled, membershipUseAnywayAllowed, readMembershipFacts } from '../services/dealDesk/cuMembership';
 import { applyLenderEligibility, lenderEligibilityEnabled, mirrorFirstTimeBuyer, readDealFacts } from '../services/dealDesk/lenderEligibility';
 import { attachStoredEligibilityRules } from '../services/dealDesk/lenderRuleLookup';
 import { startAnalysis, recomputeNumbers, refreshStoredFundingNotes, previewBuilderRun } from '../services/dealDesk/pipeline';
@@ -2354,11 +2354,12 @@ export const selectLenderHandler = asyncHandler(async (req: Request, res: Respon
   }
 
   const plain: any = deal.toObject();
+  const membershipLists = applyStoredCuMembership<any>(plain);
   const sameLender = (m: any) => (body.lenderId && m.lenderId && String(m.lenderId) === body.lenderId) || (!body.lenderId && body.name && m.name === body.name);
-  const blocked = (plain.doesntQualify || []).find(sameLender);
+  const blocked = (membershipLists.doesntQualify || []).find(sameLender);
   const membershipOverride = !!(blocked && body.useAnyway && cuMembershipEnabled() && membershipUseAnywayAllowed(blocked));
   if (blocked && !membershipOverride) throw new ApiError(409, `${blocked.name} doesn't qualify for this deal. ${blocked.eligibility?.reasons?.[0] || blocked.membership?.path || ''}`.trim());
-  const match = membershipOverride ? blocked : (plain.lenderMatches || []).find(sameLender);
+  const match = membershipOverride ? blocked : (membershipLists.lenderMatches || []).find(sameLender);
   if (!match) throw new ApiError(404, 'That lender isn’t in this deal’s matches. Re-run the numbers and try again.');
   if (match.fit === 'fail' && !roles.isManager) throw new ApiError(400, `${match.name} doesn’t fit this deal as structured (${(match.reasons || [])[0] || 'see reasons'}). A manager can still choose it.`);
 
