@@ -33,6 +33,8 @@ function loadGetConversations(dependencies: Record<string, unknown>) {
     getConversationNotificationPref: () => 'all',
     idIn: () => false,
     mentionContentQueryForUser: () => [{ content: /@tester/i }],
+    mentionGroupContentQueries: () => [],
+    loadMentionGroupsForMember: async () => [],
     ...dependencies,
   };
   vm.runInNewContext(compiled, sandbox);

@@ -31,6 +31,11 @@ import { createPushAvatarFallback } from '../utils/pushPayload';
 import { resolveNextEmployeeId } from '../utils/employeeId.util';
 import sharp from 'sharp';
 import { assertDirectMessageAllowed, filterBlockedMessages, viewerIdsForCrm } from '../services/userBlock.service';
+import {
+  loadMentionGroupsForMember,
+  mentionGroupContentQueries,
+  resolveGroupMentionedMemberIds,
+} from '../services/supraspaceMentionGroups.service';
 
 
 const idIn = (arr: any[], id: any) => (arr || []).map(String).includes(id.toString());
@@ -523,11 +528,21 @@ export async function pushToConversationMembers(conv: any, senderId: string, tit
     const recipients = await CrmUser.find({ _id: { $in: recipientIds } })
       .select('_id fullName username notificationPreferences pushSubscriptions organizationId')
       .lean();
+    const organizationId = (recipients.find((user: any) => user.organizationId) as any)?.organizationId
+      || conv.organizationId
+      || '';
+    const groupMentionedIds = await resolveGroupMentionedMemberIds({
+      text: textForMention,
+      organizationId,
+      conversationMemberIds: recipientIds,
+    });
 
     await Promise.allSettled(recipientIds.map(async (memberId: string) => {
       const recipient = recipients.find((user: any) => user._id.toString() === memberId);
       const pref = getConversationNotificationPref(conv, memberId);
-      const mentioned = recipient ? isUserMentioned(textForMention, recipient as any) : /(^|[^\w@])@all(?=$|[^\w])/i.test(textForMention);
+      const mentioned = recipient
+        ? (isUserMentioned(textForMention, recipient as any) || groupMentionedIds.has(memberId))
+        : /(^|[^\w@])@all(?=$|[^\w])/i.test(textForMention);
       const notifPrefs = (recipient as any)?.notificationPreferences;
 
       const isPrioritySender = Array.isArray(notifPrefs?.prioritySenders) && notifPrefs.prioritySenders.includes(senderIdStr);
@@ -724,10 +739,17 @@ export async function notifyMentionedMembers(params: {
     const members = await CrmUser.find({ _id: { $in: memberIds } })
       .select('_id fullName username notificationPreferences pushSubscriptions organizationId')
       .lean();
+    const groupMentionedIds = hasAll
+      ? new Set<string>()
+      : await resolveGroupMentionedMemberIds({
+        text,
+        organizationId: params.organizationId,
+        conversationMemberIds: memberIds,
+      });
     const toNotify = hasAll
       ? members.map((x: any) => x._id.toString())
       : members
-          .filter((member: any) => isUserMentioned(text, member))
+          .filter((member: any) => isUserMentioned(text, member) || groupMentionedIds.has(member._id.toString()))
           .map((x: any) => x._id.toString());
 
     const isPrioritySender = (memberId: string) => {
@@ -1291,7 +1313,10 @@ async function withFreshAvatar<T extends { avatarKey?: string | null; avatar?: s
 const getConversations = asyncHandler(async (req: Request, res: Response) => {
   const userId = req.crmUser!._id;
   const archivedOnly = String(req.query.archived || '').toLowerCase() === 'true';
-  const mentionContentQuery = mentionContentQueryForUser(req.crmUser as any);
+  const mentionContentQuery = [
+    ...mentionContentQueryForUser(req.crmUser as any),
+    ...mentionGroupContentQueries(await loadMentionGroupsForMember(req.crmUser!.organizationId, userId)),
+  ];
   const requestedLimit = parseInt(String(req.query.limit || ''), 10);
   const requestedOffset = parseInt(String(req.query.offset || ''), 10);
   const hasPagination = Number.isFinite(requestedLimit) && requestedLimit > 0;

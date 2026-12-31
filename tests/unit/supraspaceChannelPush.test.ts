@@ -9,6 +9,7 @@ const mockMsgCount = jest.fn();
 const mockNotifCreate = jest.fn();
 const mockEmitNotif = jest.fn();
 const mockCreateNotification = jest.fn();
+const mockMentionGroupFind = jest.fn();
 
 jest.mock('web-push', () => ({
   __esModule: true,
@@ -25,6 +26,12 @@ jest.mock('../../src/config', () => ({
     aws: {},
     r2: {},
     redis: { enabled: false },
+  },
+}));
+jest.mock('../../src/models/SupraSpaceMentionGroup.model', () => ({
+  __esModule: true,
+  default: {
+    find: (...args: unknown[]) => mockMentionGroupFind(...args),
   },
 }));
 jest.mock('../../src/models/CrmUser.model', () => ({
@@ -230,6 +237,11 @@ describe('SupraSpace channel push & @mention delivery', () => {
     mockMsgFind.mockReturnValue(chainLean([]));
     mockMsgCount.mockResolvedValue(1);
     mockNotifCreate.mockResolvedValue({ _id: 'notif1' });
+    mockMentionGroupFind.mockReturnValue({
+      select: () => ({
+        lean: async () => [],
+      }),
+    });
   });
 
   function memberWithBothApps(overrides: Record<string, unknown> = {}) {
@@ -348,6 +360,54 @@ describe('SupraSpace channel push & @mention delivery', () => {
       'https://push.example.test/main-only',
       'https://push.example.test/supraspace-pwa',
     ]);
+  });
+
+  it('expands a group mention into the same mention push as an individual @mention', async () => {
+    const organizationId = '665f0a0a0a0a0a0a0a0a0a0a';
+    const memberId = '665f0b0b0b0b0b0b0b0b0b0b';
+    const senderId = '665f0d0d0d0d0d0d0d0d0d0d';
+    const groupId = '665f0c0c0c0c0c0c0c0c0c0c';
+    const recipient = memberWithBothApps({
+      _id: memberId,
+      organizationId,
+      notificationPreferences: { crm: true, mutedTypes: [], prioritySenders: [] },
+    });
+
+    mockMentionGroupFind.mockReturnValue({
+      select: () => ({
+        lean: async () => [{
+          _id: groupId,
+          name: 'Lehi FMs',
+          handle: 'lehi-fms',
+          members: [memberId, senderId],
+        }],
+      }),
+    });
+    mockCrmFindById.mockReturnValue(chainLean({ _id: senderId, fullName: 'Jason Berry' }));
+    mockCrmFind.mockReturnValue(chainLean([recipient]));
+
+    await notifyMentionedMembers({
+      text: 'Need eyes on this @Lehi FMs',
+      conversation: {
+        _id: 'conv1',
+        type: 'group',
+        name: 'Sales Floor',
+        members: [senderId, memberId],
+        archivedBy: [],
+        notificationPrefs: {},
+      },
+      senderId,
+      organizationId,
+      messageId: 'msg-group',
+    });
+
+    expect(mockSendNotification).toHaveBeenCalledTimes(2);
+    expect(mockNotifCreate).toHaveBeenCalledWith(expect.objectContaining({
+      userId: memberId,
+      type: 'crm_message',
+      metadata: expect.objectContaining({ kind: 'mention' }),
+    }));
+    expect(mockNotifCreate.mock.calls.some((call) => call[0].userId === senderId)).toBe(false);
   });
 
   it('delivers channel message pushes when conv.members contains populated objects', async () => {
