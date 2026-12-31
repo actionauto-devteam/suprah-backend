@@ -21,6 +21,24 @@ function testRoot(): string {
   return path.join('/tmp', 'suprah-test-drive-license');
 }
 
+export function decodeLicenseDataUrl(value: unknown): { buffer: Buffer; mimetype: string; size: number } | null {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) return null;
+  const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+  if (!buffer.length) return null;
+  return { buffer, mimetype: match[1].toLowerCase(), size: buffer.length };
+}
+
+export async function staffLicenseImageUrl(key: string | undefined, leadId: string, side: 'front' | 'back'): Promise<string | null> {
+  if (!key) return null;
+  if (!key.startsWith('test-license:')) {
+    const signed = await storageService.getSignedUrl(key, 15 * 60);
+    if (signed) return signed;
+  }
+  return `/api/leads/${leadId}/license-images/${side}`;
+}
+
 export async function prepareLicenseImage(file: { buffer: Buffer; mimetype?: string; size?: number }): Promise<PreparedLicenseImage> {
   const size = file.size ?? file.buffer.length;
   if (!file.buffer?.length) throw new ApiError(400, 'Take a photo of the license.');

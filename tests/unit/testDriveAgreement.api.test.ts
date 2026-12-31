@@ -249,6 +249,8 @@ describe('test drive agreement API', () => {
     const staffView = await request(app()).get(`/api/leads/${lead._id}/test-drive-agreement/${stored!._id}`);
     expect(staffView.status).toBe(200);
     expect(staffView.body.data.signer.licenseNumber).toBe('D1234567');
+    expect(staffView.body.data.licenseFrontUrl).toContain('/license-images/front');
+    expect(staffView.body.data.licenseBackUrl).toContain('/license-images/back');
     expect(staffView.body.data.signer.insuranceCarrier).toBe('Example Mutual');
     expect(staffView.body.data.signatureSha256).toHaveLength(64);
     expect(staffView.body.data.disclosureText).toBe(renderTestDriveDisclosure('Wasatch Motors'));
@@ -278,11 +280,40 @@ describe('test drive agreement API', () => {
     expect(byDeal.status).toBe(200);
     expect(byDeal.body.data.leadId).toBe(String(lead._id));
     expect(byDeal.body.data.dealId).toBe(String(deal._id));
+    expect(byDeal.body.data.licenseFrontUrl).toContain('/license-images/front');
+    expect(byDeal.body.data.licenseBackUrl).toContain('/license-images/back');
     await DealDeskDeal.deleteMany({ organizationId: orgId });
 
     const encrypted = await TestDriveAgreement.findById(stored!._id).select('+signerEncrypted');
     expect(encrypted?.signerEncrypted).toBeTruthy();
     expect(encrypted?.signerEncrypted).not.toContain('D1234567');
+  });
+
+  it('accepts licenseFrontDataUrl and licenseBackDataUrl on submit', async () => {
+    const photoLead = await Lead.create({
+      organizationId: orgId,
+      createdBy: staffId,
+      firstName: 'Dana',
+      phone: '8015550155',
+      status: 'New',
+      source: 'manual',
+      channel: 'phone',
+      vehicleId: vehicle._id,
+      vehicle: { year: '2021', make: 'Honda', model: 'Accord', trim: 'Sport', vin: '1HGCM82633A004352', stock: 'W2101' },
+    });
+    const sent = await request(app()).post(`/api/leads/${photoLead._id}/test-drive-agreement/send`).send({});
+    expect(sent.status).toBe(201);
+    const token = tokenFromUrl(sent.body.data.signingUrl);
+    const photo = await fakeLicenseJpeg();
+    const dataUrl = `data:image/jpeg;base64,${photo.toString('base64')}`;
+    const signed = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody({
+      licenseFrontDataUrl: dataUrl,
+      licenseBackDataUrl: dataUrl,
+    }));
+    expect(signed.status).toBe(200);
+    const detail = await request(app()).get(`/api/leads/${photoLead._id}/test-drive-agreement/${sent.body.data.agreement.id}`);
+    expect(detail.body.data.licenseFrontUrl).toBeTruthy();
+    expect(detail.body.data.licenseBackUrl).toBeTruthy();
   });
 
   it('blocks send when the lead has no phone or the customer opted out', async () => {

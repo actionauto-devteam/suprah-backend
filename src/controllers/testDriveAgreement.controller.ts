@@ -115,7 +115,8 @@ export const sendLeadTestDriveAddendum = asyncHandler(async (req: Request, res: 
 
 export const getLeadTestDriveAgreementDetail = asyncHandler(async (req: Request, res: Response) => {
   requireStaff(req);
-  const data = await getStaffAgreement(orgOf(req), String(req.params.id), String(req.params.agreementId));
+  const staff = requireStaff(req);
+  const data = await getStaffAgreement(orgOf(req), String(req.params.id), String(req.params.agreementId), staff);
   res.json(new ApiResponse(200, data, 'Test drive agreement'));
 });
 

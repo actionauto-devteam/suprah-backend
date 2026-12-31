@@ -18,7 +18,7 @@ import { decryptPii, encryptPii, ensurePiiKeysReady, piiEncryptionAvailable } fr
 import { parseAamvaBarcode } from './aamva';
 import { currentTestDriveDisclosure } from './disclosure';
 import { readSignerSubmission, type SignerFields } from './fields';
-import { deleteLicenseImage, prepareLicenseImage, storeLicenseImage, streamLicenseImage } from './licenseImages';
+import { decodeLicenseDataUrl, deleteLicenseImage, prepareLicenseImage, staffLicenseImageUrl, storeLicenseImage, streamLicenseImage } from './licenseImages';
 import { enrichVehicleMedia } from './listing';
 import { locationPublic, locationsMatch, resolveDefaultStore, snapshotForLocationId } from './location';
 import { buildSignedAddendumPdf, buildSignedAgreementPdf } from './pdf';
@@ -748,11 +748,11 @@ export async function sendSignedAddendum(params: {
   };
 }
 
-export async function getStaffAgreement(orgId: string, leadId: string, agreementId: string) {
+export async function getStaffAgreement(orgId: string, leadId: string, agreementId: string, actor: StaffActor = {}) {
   await loadLead(orgId, leadId);
   if (!mongoose.isValidObjectId(agreementId)) throw new ApiError(404, 'Agreement not found');
   const agreement = await TestDriveAgreement.findOne({ _id: agreementId, organizationId: orgId, leadId }).select(
-    '+signerEncrypted +signatureDataUrl +copyTokenEncrypted',
+    '+signerEncrypted +signatureDataUrl +copyTokenEncrypted +licenseImages.frontKey +licenseImages.backKey',
   );
   if (!agreement) throw new ApiError(404, 'Agreement not found');
   if (agreement.status === 'signed') {
@@ -763,6 +763,11 @@ export async function getStaffAgreement(orgId: string, leadId: string, agreement
     return { ...summary, disclosureText: agreement.disclosureText, dealershipName: agreement.dealershipName };
   }
   const signer = await decryptSigner(agreement);
+  const licenseFrontUrl = await staffLicenseImageUrl(agreement.licenseImages?.frontKey, leadId, 'front');
+  const licenseBackUrl = await staffLicenseImageUrl(agreement.licenseImages?.backKey, leadId, 'back');
+  if (licenseFrontUrl || licenseBackUrl) {
+    await logLicenseImageView(agreement, actor, 'signed_detail');
+  }
   return {
     ...summary,
     dealershipName: agreement.dealershipName,
@@ -774,6 +779,8 @@ export async function getStaffAgreement(orgId: string, leadId: string, agreement
     signatureSha256: agreement.signatureSha256 || null,
     signerIp: agreement.signerIp || null,
     signerUserAgent: agreement.signerUserAgent || null,
+    licenseFrontUrl,
+    licenseBackUrl,
     audit: agreement.audit,
   };
 }
@@ -921,6 +928,11 @@ export async function submitPublicAgreement(token: string, body: Record<string, 
     throw new ApiError(409, 'This agreement was updated. Refresh the page and review the disclosure again.');
   }
 
+  const frontData = decodeLicenseDataUrl(body.licenseFrontDataUrl);
+  const backData = decodeLicenseDataUrl(body.licenseBackDataUrl);
+  if (frontData && backData) {
+    await uploadPublicLicensePhotos(token, { front: frontData, back: backData }, body);
+  }
   const withImages = await TestDriveAgreement.findById(agreement._id).select('+licenseImages.frontKey +licenseImages.backKey');
   if (!withImages?.licenseImages?.frontKey || !withImages?.licenseImages?.backKey) {
     throw new ApiError(400, 'Take a photo of the front and the back of the license before signing.');
@@ -1144,6 +1156,16 @@ function licenseImageSummary(agreement: ITestDriveAgreement, leadId: string) {
     hasBack: uploaded,
     frontPath: uploaded ? `/api/leads/${leadId}/license-images/front` : null,
     backPath: uploaded ? `/api/leads/${leadId}/license-images/back` : null,
+    licenseFrontUrl: null as string | null,
+    licenseBackUrl: null as string | null,
+  };
+}
+
+async function withStaffLicenseUrls(summary: ReturnType<typeof licenseImageSummary>, agreement: ITestDriveAgreement, leadId: string) {
+  return {
+    ...summary,
+    licenseFrontUrl: await staffLicenseImageUrl(agreement.licenseImages?.frontKey, leadId, 'front'),
+    licenseBackUrl: await staffLicenseImageUrl(agreement.licenseImages?.backKey, leadId, 'back'),
   };
 }
 
@@ -1176,7 +1198,7 @@ export async function getLeadLicenseImages(orgId: string, leadId: string, actor:
   if (!agreement) throw new ApiError(404, 'No signed test drive license photos were found for this lead.');
   await logLicenseImageView(agreement, actor, 'lead');
   return {
-    ...licenseImageSummary(agreement, String(lead._id)),
+    ...(await withStaffLicenseUrls(licenseImageSummary(agreement, String(lead._id)), agreement, String(lead._id))),
     customerId: lead.customerId ? String(lead.customerId) : (agreement.customerId ? String(agreement.customerId) : null),
   };
 }

@@ -93,6 +93,19 @@ Register more specific paths first:
 
 The customer takes a photo of the front and the back of the license. Live barcode scanning is no longer required.
 
+Frontend PR #138 currently sends `licenseFrontDataUrl` and `licenseBackDataUrl` on submit, and reads `licenseFrontUrl` and `licenseBackUrl` on the staff signed agreement. Those names are supported.
+
+**Submit shape used by frontend PR #138**
+
+`POST /api/public/test-drive-agreements/:token/submit` accepts optional:
+
+- `licenseFrontDataUrl`
+- `licenseBackDataUrl`
+
+Each value is a `data:image/...;base64,...` URL. The API-wide JSON body limit is **512kb**. Two compressed photos plus the signature can exceed that limit. If submit returns 413, use the upload endpoint below, then submit without the data URLs.
+
+**Separate upload endpoint, for size**
+
 `POST /api/public/test-drive-agreements/:token/license-photos`
 
 Multipart fields: `front`, `back`. Optional `aamvaText` or `barcodeText` if the phone already decoded the PDF417 barcode on the back.
@@ -121,15 +134,17 @@ Unsigned and signed payloads include `vehicles` (array) and keep `vehicle` as th
 
 ### Changed public POST `/:token/submit`
 
-Same required signer fields. Both license photos must already be uploaded. Success still `{ status, dealershipName, vehicle, signedAt }` plus `vehicles`. Signing is saved even if the follow-up text fails.
+Same required signer fields. The customer must provide both license photos, either as `licenseFrontDataUrl` and `licenseBackDataUrl` on this request, or by uploading them first. Success still `{ status, dealershipName, vehicle, signedAt }` plus `vehicles`. Signing is saved even if the follow-up text fails.
 
 ### Staff license photo reads
 
+`GET /api/leads/:id/test-drive-agreement/:agreementId` now includes `licenseFrontUrl` and `licenseBackUrl` when photos were saved. Those URLs are short-lived signed URLs when private storage is configured, otherwise the authenticated proxy paths below. Frontend PR #138 puts these URLs in `<img src>`, so signed URLs are the ones that work across the frontend and API origins.
+
 Any authenticated CRM staff who can open leads and deals:
 
-- `GET /api/leads/:id/license-images` — metadata and staff proxy paths for the latest signed agreement on that lead
+- `GET /api/leads/:id/license-images` — metadata plus `licenseFrontUrl` and `licenseBackUrl` for the latest signed agreement on that lead
 - `GET /api/leads/:id/license-images/front` and `.../back` — authenticated image stream
-- `GET /api/leads/license-images/deal/:dealId` — same payload for the deal's `customer.leadId`
+- `GET /api/leads/license-images/deal/:dealId` — same payload for the deal's `customer.leadId`, including `licenseFrontUrl` and `licenseBackUrl`
 
 Each read appends `license_images_viewed` to the agreement audit. Addendums reuse the original photos; there is no second upload.
 
