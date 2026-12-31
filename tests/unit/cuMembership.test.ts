@@ -12,7 +12,7 @@ import {
   readMembershipFacts,
   type MembershipDealFacts,
 } from '../../src/services/dealDesk/cuMembership';
-import { toDealDetail } from '../../src/services/dealDesk/serialize';
+import { toDealDetail, toDealSummary } from '../../src/services/dealDesk/serialize';
 import { utahCountyFromAddress } from '../../src/services/dealDesk/utahCounty';
 
 const lender = (name: string, partnerKey?: string, type = 'credit_union') => ({ name, partnerKey, type });
@@ -249,5 +249,36 @@ describe('ranking and use anyway', () => {
     expect(split.lenderMatches).toHaveLength(0);
     expect(split.doesntQualify?.[0]?.membership).toMatchObject({ status: 'not_eligible', soft: true });
     expect(membershipUseAnywayAllowed(split.doesntQualify?.[0])).toBe(true);
+  });
+
+  test('the board summary does not evaluate membership and survives a deal with no customer fields', () => {
+    const stored = {
+      _id: 'd473',
+      dealNumber: 473,
+      stage: 'structured',
+      fourSquare: { purchaseType: 'finance' },
+      lenderMatches: [
+        { name: 'Cyprus Credit Union', partnerKey: 'cyprus-cu', type: 'credit_union', fit: 'good', rate: 5.9 },
+      ],
+    };
+    const summary = toDealSummary(stored);
+    expect(summary.bestLender?.name).toBe('Cyprus Credit Union');
+    expect((summary as { lenderMatches?: unknown }).lenderMatches).toBeUndefined();
+    expect(stored.lenderMatches[0]).not.toHaveProperty('membership');
+  });
+
+  test('opening the deal still labels a stored match when the summary skips that work', () => {
+    const detail = toDealDetail({
+      _id: 'd473',
+      dealNumber: 473,
+      stage: 'structured',
+      fourSquare: { purchaseType: 'finance' },
+      customer: { address: { city: 'Denver', state: 'CO', zip: '80202' } },
+      lenderMatches: [
+        { name: 'Cyprus Credit Union', partnerKey: 'cyprus-cu', type: 'credit_union', fit: 'good', rate: 5.9 },
+      ],
+    });
+    expect(detail.lenderMatches[0].membership?.path).toBe('Membership: confirm');
+    expect(detail.bestLender?.name).toBe('Cyprus Credit Union');
   });
 });
