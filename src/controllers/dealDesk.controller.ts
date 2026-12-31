@@ -1132,6 +1132,9 @@ export const markDead = asyncHandler(async (req: Request, res: Response) => {
   await postSystemMessage(updated, `${actor.name} marked the deal Dead. Reason: ${reason}`);
   emitDealChanged(updated, 'dead');
   noteCustomerStatusChange(updated, { stage: deal.stage, dead: null });
+  import('../services/financeOfficeHandoff.service')
+    .then(({ revokePendingHandoffsForDealSafe }) => revokePendingHandoffsForDealSafe(updated, 'deal_dead'))
+    .catch((err) => console.error('[deal-desk] finance-office invite revoke failed', err));
   // A Dead deal no longer sells its unit: clear "sold on deal #N" flags it left on other deals.
   import('../services/dealDesk/vehicleSoldGuard')
     .then(({ releaseSoldFlagsFromDeal }) => releaseSoldFlagsFromDeal(updated))

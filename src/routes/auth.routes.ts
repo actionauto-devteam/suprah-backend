@@ -6,6 +6,7 @@ import config from '../config';
 import authMiddleware from '../middleware/auth.middleware';
 import { isDbOutageError } from '../utils/dbOutage';
 import { validateInviteLink, registerViaInvite } from '../controllers/customerInvite.controller';
+import { acceptInvite } from '../controllers/financeOfficeHandoff.controller';
 import { submitDealershipInquiry } from '../controllers/dealershipInquiry.controller';
 import { inviteLinkSignupLimiter } from '../middleware/inviteLinkSignupLimit.middleware';
 import passkeyController from '../controllers/passkey.controller';
@@ -104,6 +105,7 @@ router.post('/passkey/login/verify', authLimiter, passkeyController.loginVerify)
 // Customer invite link (public — no auth required)
 router.get('/invite/:shortCode', validateInviteLink);
 router.post('/invite/:shortCode/register', authLimiter, inviteLinkSignupLimiter, registerViaInvite);
+router.post('/invite/:shortCode/accept', authMiddleware(), acceptInvite);
 
 // Dealership inquiry (public — no auth required)
 router.post('/dealership-inquiries', authLimiter, submitDealershipInquiry);
