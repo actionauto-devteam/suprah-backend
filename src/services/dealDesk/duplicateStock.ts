@@ -65,7 +65,7 @@ export function updateChangesStock(beforeStock: unknown, set: Record<string, unk
 /** An open deal for this warning: not funded, not cancelled, and not dead. */
 export function holdsStock(deal: { stage?: string | null; dead?: { at?: Date | string | null } | null } | null | undefined): boolean {
   if (!deal?.stage || !HOLDING.has(deal.stage)) return false;
-  return !deal.dead?.at;
+  return !deal.dead?.at && !(deal as { duplicateOf?: { at?: unknown } | null }).duplicateOf?.at;
 }
 
 export function customerLabel(customer: { firstName?: string | null; lastName?: string | null } | null | undefined, fallback?: string | null): string {
@@ -106,7 +106,7 @@ export function openStockCountPipeline(organizationId: unknown, stockKeys: strin
       $match: {
         organizationId,
         stage: { $in: STOCK_HOLDING_STAGES },
-        'dead.at': null,
+        'dead.at': null, 'duplicateOf.at': null,
         $or: [
           { 'vehicle.stockKey': { $in: stockKeys } },
           { 'vehicle.stockKey': { $exists: false }, 'vehicle.stockNumber': { $type: 'string', $gt: '' } },
@@ -127,7 +127,7 @@ export function openDuplicateFilter(input: {
   const filter: Record<string, unknown> = {
     organizationId: input.organizationId,
     stage: { $in: STOCK_HOLDING_STAGES },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     $or: [
       { 'vehicle.stockKey': input.stockKey },
       {
@@ -153,7 +153,7 @@ export function openDuplicateFilter(input: {
 export function openStockReportFilter(): Record<string, unknown> {
   return {
     stage: { $in: [...STOCK_HOLDING_STAGES] },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
     'vehicle.stockNumber': { $type: 'string', $gt: '' },
   };
 }

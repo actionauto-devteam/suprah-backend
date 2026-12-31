@@ -101,6 +101,42 @@ function asString(value: unknown): string | null {
   return text ? text : null;
 }
 
+function buyerNameOf(row: Record<string, unknown>, keys: string[]): string | null {
+  const wanted = new Set(keys.map((key) => key.toLowerCase()));
+  for (const [key, value] of Object.entries(row || {})) {
+    if (!wanted.has(key.toLowerCase())) continue;
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const nested = value as Record<string, unknown>;
+      const joined = [nested.FirstName || nested.firstName || nested.First, nested.LastName || nested.lastName || nested.Last]
+        .map((part) => asString(part))
+        .filter(Boolean)
+        .join(' ');
+      if (joined) return joined;
+      const named = asString(nested.Name || nested.name || nested.FullName || nested.CustomerName);
+      if (named && named !== '[object Object]') return named;
+      continue;
+    }
+    const name = asString(value);
+    if (name && name !== '[object Object]') return name;
+  }
+  return null;
+}
+
+function joinedName(row: Record<string, unknown>, firstKeys: string[], lastKeys: string[]): string | null {
+  const read = (keys: string[]) => {
+    const wanted = new Set(keys.map((key) => key.toLowerCase()));
+    for (const [key, value] of Object.entries(row || {})) {
+      if (wanted.has(key.toLowerCase())) {
+        const text = asString(value);
+        if (text) return text;
+      }
+    }
+    return '';
+  };
+  const joined = [read(firstKeys), read(lastKeys)].filter(Boolean).join(' ');
+  return joined || null;
+}
+
 function asNumber(value: unknown): number | null {
   if (value == null || value === '') return null;
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -115,7 +151,14 @@ export function parseDealRow(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { deal: null, strippedKeys: [], error: 'Deal row was not an object.' };
   }
-  const { clean, strippedKeys } = stripDealPii(raw as Record<string, unknown>);
+  const rawRow = raw as Record<string, unknown>;
+  const buyerName =
+    buyerNameOf(rawRow, ['Customer', 'CustomerName', 'BuyerName', 'Buyer', 'FullName']) ||
+    joinedName(rawRow, ['CustomerFirstName', 'BuyerFirstName', 'FirstName'], ['CustomerLastName', 'BuyerLastName', 'LastName']);
+  const coBuyerName =
+    buyerNameOf(rawRow, ['CoBuyer', 'CoBuyerName', 'CobuyerName', 'CoBuyerFullName']) ||
+    joinedName(rawRow, ['CoBuyerFirstName', 'CobuyerFirstName'], ['CoBuyerLastName', 'CobuyerLastName']);
+  const { clean, strippedKeys } = stripDealPii(rawRow);
   const dealId = asString(clean.DealID);
   if (!dealId) return { deal: null, strippedKeys, error: 'Deal row missing DealID.' };
   return {
@@ -143,6 +186,8 @@ export function parseDealRow(
       sellerName: asString(clean.SellerName),
       secondSellerName: asString(clean.SecondSellerName),
       signerName: asString(clean.SignerName),
+      buyerName,
+      coBuyerName,
       lienHolderName: asString(clean.LienHolderName),
       leadSourceName: asString(clean.LeadSourceName),
       paymentModeText: asString(clean.PaymentModeText),

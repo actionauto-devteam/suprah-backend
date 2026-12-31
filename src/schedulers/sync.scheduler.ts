@@ -4,12 +4,14 @@ import syncService from '../services/sync.service';
 import orgGmailService from '../services/orgGmail.service';
 import OrgLeadConfig from '../models/OrgLeadConfig.model';
 import { notifyOrgAdmins, notifyAllOrganizations } from '../utils/safeNotification';
+import logger from '../utils/logger';
 
 // Org-scoped inventory sync (ACTION_AUTO_ORG_ID); constant duplicated here
 // to avoid reaching into sync.service.ts internals
 const ACTION_AUTO_ORG_ID = process.env.ACTION_AUTO_ORG_ID || '69d6a26499bee4596c1ea94c';
 const LEAD_SYNC_CRON = cron.validate(process.env.LEAD_SYNC_CRON || '') ? String(process.env.LEAD_SYNC_CRON) : '*/15 * * * * *';
 let leadSyncRunning = false;
+let leadSyncSkippedTicks = 0;
 
 export const initSyncScheduler = () => {
     const inventorySchedule = config.sync.schedule || '0 0 * * *';
@@ -34,8 +36,15 @@ export const initSyncScheduler = () => {
 
     console.log(`[Scheduler] Lead Sync: ${LEAD_SYNC_CRON}`);
     cron.schedule(LEAD_SYNC_CRON, async () => {
-        if (leadSyncRunning) return;
+        if (leadSyncRunning) {
+            leadSyncSkippedTicks++;
+            return;
+        }
         leadSyncRunning = true;
+        const cycleStartedAt = Date.now();
+        let cycleOrgs = 0;
+        let cycleSynced = 0;
+        let cycleFailedOrgs = 0;
 
         try {
             const configs = await OrgLeadConfig.find({
@@ -53,8 +62,11 @@ export const initSyncScheduler = () => {
                 );
                 for (const result of results) {
                     if (result.status === 'fulfilled') synced += result.value.synced;
+                    else cycleFailedOrgs++;
                 }
             }
+            cycleOrgs = configs.length;
+            cycleSynced = synced;
 
             if (synced > 0) console.log(`[Scheduler] Lead sync added ${synced} new lead(s).`);
         } catch (error: any) {
@@ -67,6 +79,14 @@ export const initSyncScheduler = () => {
             `The scheduled multi-tenant lead sync failed to run: ${error.message}`,
           ).catch(() => {});
         } finally {
+            logger.info({
+                durationMs: Date.now() - cycleStartedAt,
+                orgs: cycleOrgs,
+                failedOrgs: cycleFailedOrgs,
+                synced: cycleSynced,
+                skippedTicks: leadSyncSkippedTicks,
+            }, '[LeadSync] Cycle finished');
+            leadSyncSkippedTicks = 0;
             leadSyncRunning = false;
         }
     });

@@ -103,6 +103,7 @@ export async function flushPendingCustomerStatusTexts(deps: StatusTextDeps = crm
     );
     if (!claimed) continue;
     if (String((claimed as any).stage || '') === 'follow_up') continue;
+    if ((claimed as any).duplicateOf?.at || (claimed as any).dead?.at) continue;
     await deliverCustomerStatusUpdate(claimed, deps, now);
   }
 }

@@ -38,6 +38,7 @@ router.post('/assignments/:id/countersign', c.countersignAssignment);
 router.post('/assignments/:id/void', c.voidAssignment);
 router.post('/assignments/:id/remind', c.remindAssignment);
 router.post('/assignments/:id/send-sms', c.sendAssignmentSms);
+router.post('/assignments/:id/send-email', c.sendAssignmentEmail);
 router.get('/assignments/:id/signing-link', c.getSigningLink);
 router.get('/assignments/:id/pdf', c.streamAssignmentPdf);
 

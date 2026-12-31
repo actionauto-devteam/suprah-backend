@@ -715,6 +715,7 @@ export async function listOrgHandoffs(orgId: string, status: DcHandoffStatus) {
   const rows = await DealDeskDeal.find({
     organizationId: new Types.ObjectId(orgId),
     'dcHandoff.status': status,
+    'duplicateOf.at': null,
   })
     .select('dealNumber dcHandoff.status dcHandoff.requestedAt dcHandoff.snapshot dcHandoff.entrySheet customer.firstName customer.lastName vehicle.stockNumber')
     .sort({ 'dcHandoff.requestedAt': 1, _id: 1 })

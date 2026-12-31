@@ -30,7 +30,7 @@ jest.mock('../../src/models/User.model', () => ({ __esModule: true, default: { f
 jest.mock('../../src/models/CrmUser.model', () => ({ __esModule: true, default: { findOne: mockCrmFindOne } }));
 jest.mock('../../src/services/appointment.service', () => ({ __esModule: true, default: mockService }));
 jest.mock('../../src/services/googleCalendar.service', () => ({ __esModule: true, default: {} }));
-jest.mock('../../src/services/appointmentTexts.service', () => ({ sendBookedText: jest.fn(), sendStaffCancelText: jest.fn() }));
+jest.mock('../../src/services/appointmentTexts.service', () => ({ sendBookedText: jest.fn(), sendStaffCancelText: jest.fn().mockResolvedValue(true) }));
 jest.mock('../../src/services/appointmentPlace.service', () => ({ refreshAppointmentMeetRoom: jest.fn() }));
 jest.mock('../../src/services/appointmentBookedToday.service', () => ({ bookedToday: jest.fn() }));
 jest.mock('../../src/services/leaderboardAccess.service', () => ({ leaderboardViewer: mockViewer, leaderboardRole: mockRole }));
@@ -40,6 +40,7 @@ jest.mock('../../src/services/appointmentHistory.service', () => ({
 }));
 jest.mock('../../src/utils/socketEmitter', () => ({ emitToOrg: jest.fn(), emitToUser: jest.fn() }));
 
+import { sendStaffCancelText } from '../../src/services/appointmentTexts.service';
 import { crmCalendarController } from '../../src/controllers/crmCalendar.controller';
 import { getAppointmentAccess, getAppointmentCars, getAppointmentStaff } from '../../src/controllers/appointmentAccess.controller';
 import { NOT_YOURS_MESSAGE, canCancelAppointment, canChangeAppointment, canRemoveAppointment, isOpenWebsiteBooking } from '../../src/services/appointmentAccess.service';
@@ -295,6 +296,94 @@ describe('who can change an appointment', () => {
     expect((await call(getAppointmentAccess, {})).data.canRemove).toBe(false);
     mockViewer.mockRejectedValueOnce(new Error('database down'));
     await expect(call(getAppointmentAccess, {})).rejects.toThrow('database down');
+  });
+});
+
+describe('cancelling from the Status list (2026-12-22)', () => {
+  const put = (body: Record<string, unknown>) => call(crmCalendarController.updateAppointment, { body });
+  const options = () => mockService.updateAppointment.mock.calls[0][4];
+
+  it('follows the cancel rule, and an already cancelled one is just an edit', async () => {
+    const meeting = { customerBooking: undefined, participants: [STRANGER, ME_CRM] };
+    stored(booking({ ...meeting, status: 'scheduled' }));
+    await expect(put({ status: 'cancelled' })).rejects.toMatchObject({ statusCode: 403 });
+    expect(mockService.updateAppointment).not.toHaveBeenCalled();
+    await put({ status: 'completed', outcomeNotes: 'Done' });
+    stored(booking({ ...meeting, status: 'cancelled' }));
+    await put({ status: 'cancelled', notes: 'Why' });
+    expect(mockService.updateAppointment).toHaveBeenCalledTimes(2);
+    expect(sendStaffCancelText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['the box is ticked', { textCustomer: true }, 'scheduled', undefined, true, true],
+    ['the box is ticked while messages are off', { textCustomer: true }, 'confirmed', true, true, true],
+    ['the box is not ticked', { textCustomer: false }, 'scheduled', undefined, false, undefined],
+    ['an older page sends it', {}, 'scheduled', undefined, true, true],
+    ['an older page keeps it quiet', { notifyCustomer: false }, 'scheduled', undefined, false, false],
+    ['messages are off', {}, 'scheduled', true, false, undefined],
+    ['messages are turned off in the same edit', { customerMessagesOff: true }, 'scheduled', undefined, false, undefined],
+  ])('texts the customer or not when %s', async (_when, body, status, customerMessagesOff, texts, told) => {
+    stored(booking({ status, customerMessagesOff }));
+    await put({ status: 'cancelled', ...body });
+    expect(sendStaffCancelText).toHaveBeenCalledTimes(texts ? 1 : 0);
+    expect(options().notifyCustomer).toBe(told);
+  });
+
+  it('a visit that was over gets no cancel text', async () => {
+    stored(booking({ status: 'completed' }));
+    await put({ status: 'cancelled', textCustomer: true });
+    expect(sendStaffCancelText).not.toHaveBeenCalled();
+  });
+
+  it('the quick status buttons cancel the same way', async () => {
+    stored(booking({ customerBooking: undefined, participants: [ME_CRM], status: 'scheduled' }));
+    await expect(call(crmCalendarController.updateStatus, { body: { status: 'cancelled' } })).rejects.toMatchObject({ statusCode: 403 });
+    stored(booking({ status: 'scheduled' }));
+    mockService.cancelAppointment.mockResolvedValue({ _id: APT, createdBy: { _id: STRANGER } });
+    await call(crmCalendarController.updateStatus, { body: { status: 'cancelled', textCustomer: true } });
+    expect(mockService.cancelAppointment).toHaveBeenCalledTimes(1);
+    expect(mockAppointment.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(sendStaffCancelText).toHaveBeenCalledTimes(1);
+  });
+
+  it('a visit from an earlier day is closed quietly, still under the cancel rule (2026-12-28)', async () => {
+    const earlier = new Date(Date.now() - 3 * 86_400_000);
+    stored(booking({ customerBooking: undefined, participants: [ME_CRM], status: 'scheduled', startTime: earlier }));
+    await expect(call(crmCalendarController.updateStatus, { body: { status: 'cancelled' } })).rejects.toMatchObject({ statusCode: 403 });
+    stored(booking({ status: 'scheduled', startTime: earlier }));
+    await call(crmCalendarController.updateStatus, { body: { status: 'cancelled', textCustomer: true } });
+    expect(mockService.cancelAppointment).not.toHaveBeenCalled();
+    expect(mockAppointment.findOneAndUpdate.mock.calls[0][1].$set).toMatchObject({ status: 'cancelled', customerMessagesOff: true });
+    expect(sendStaffCancelText).not.toHaveBeenCalled();
+  });
+
+  it('a silent close tells the customer nothing, even with the box ticked', async () => {
+    stored(booking({ status: 'scheduled', startTime: new Date(Date.now() + 3 * 86_400_000) }));
+    mockService.cancelAppointment.mockResolvedValue({ _id: APT, createdBy: { _id: STRANGER } });
+    await call(crmCalendarController.updateStatus, { body: { status: 'cancelled', textCustomer: true, customerMessagesOff: true } });
+    expect(mockService.cancelAppointment.mock.calls[0][3]).toMatchObject({ notifyCustomer: false });
+    expect(sendStaffCancelText).not.toHaveBeenCalled();
+  });
+
+  it('the quick status buttons put a cancelled one back on like the edit window does', async () => {
+    mockService.updateAppointment.mockResolvedValue({ _id: APT, status: 'scheduled', createdBy: { _id: STRANGER } });
+    stored(booking({ status: 'cancelled' }));
+    await call(crmCalendarController.updateStatus, { body: { status: 'scheduled' } });
+    expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ status: 'scheduled', outcomeNotes: undefined });
+    expect(options()).toMatchObject({ staffEditor: true, accessChecked: true });
+    expect(mockAppointment.findOneAndUpdate).not.toHaveBeenCalled();
+    stored(booking({ status: 'scheduled' }));
+    await call(crmCalendarController.updateStatus, { body: { status: 'confirmed' } });
+    expect(mockService.updateAppointment).toHaveBeenCalledTimes(1);
+    expect(mockAppointment.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes on what the window was showing, and keeps it out of the saved details', async () => {
+    stored(booking());
+    await put({ title: 'New', seenHistoryId: 'h1', seenParticipants: [ME_CRM], seenGuests: ['a@b.co'] });
+    expect(mockService.updateAppointment.mock.calls[0][3]).toEqual({ title: 'New' });
+    expect(options().seen).toEqual({ historyId: 'h1', participants: [ME_CRM], guestEmails: ['a@b.co'] });
   });
 });
 

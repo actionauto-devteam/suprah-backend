@@ -268,7 +268,43 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
     return;
   }
   const timing = startSalesRepTiming('webchat', session.leadId ? String(session.leadId) : undefined);
+  const repHold = await import('../services/repActiveHold.service');
+  const needsReplyBefore = session.leadId ? await repHold.captureNeedsReply(session.leadId) : null;
+  const needsReplyStartedAt = new Date();
   try {
+    if (session.leadId) {
+      const heldForRep = await repHold.holdAiForActiveRep({
+        organizationId: session.organizationId,
+        lead: { _id: session.leadId },
+        channel: 'webchat',
+        customerWaiting: true,
+        sendOneLiner: async (text: string) => {
+          const paused: any = await WebChatSession.findById(session._id).select('aiPausedAt aiHumanAttention').lean();
+          if (paused?.aiPausedAt || paused?.aiHumanAttention) return false;
+          // Only speak when the AI is actually live for webchat.
+          const { decideAiDelivery: decideHoldDelivery } = await import('../services/aiOperatingMode.service');
+          const holdDelivery = await decideHoldDelivery({ organizationId: session.organizationId, channel: 'webchat', workflow: 'webchat_reply', leadId: session.leadId });
+          if (holdDelivery.action !== 'send') return false;
+          const notice = await WebChatMessage.create({
+            organizationId: session.organizationId,
+            sessionId: session._id,
+            leadId: session.leadId,
+            direction: 'outbound',
+            body: text,
+            sentBy: { userId: AI_AGENT_ACTOR_ID, name: (await resolveAiAgentSettings(session.organizationId)).agentName },
+          });
+          const now = new Date();
+          await WebChatSession.updateOne({ _id: session._id }, { $set: { lastMessageAt: now } });
+          emitToOrg(String(session.organizationId), 'webchat:message', { leadId: String(session.leadId), message: serializeForStaff(notice) });
+          return true;
+        },
+      }).catch(() => false);
+      if (heldForRep) {
+        await finishAiAttentionCheck(check).catch(() => undefined);
+        await repHold.restoreNeedsReplyAfterAutomation(session.leadId, session.organizationId, needsReplyBefore, needsReplyStartedAt);
+        return;
+      }
+    }
     const salesRep = await resolveSalesRepSettings(session.organizationId);
     const [{ agentName }, { mode: webchatMode, source: webchatSource }] = await Promise.all([
       resolveAiAgentSettings(session.organizationId),
@@ -530,6 +566,7 @@ async function triggerWebchatAiReply(session: any, check: AttentionCheck, body: 
       await WebChatSession.updateOne({ _id: session._id, organizationId: session.organizationId,
         aiGeneratingAt: claimed.aiGeneratingAt }, { $unset: { aiGeneratingAt: '' } });
     }
+    if (session.leadId) await repHold.restoreNeedsReplyAfterAutomation(session.leadId, session.organizationId, needsReplyBefore, needsReplyStartedAt);
   } catch (err) {
     logger.error({ err }, '[Webchat] Alex trigger failed');
   }

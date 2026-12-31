@@ -1,0 +1,84 @@
+import { Request, Response } from 'express';
+import { asyncHandler } from '../utils/asyncHandler';
+import { ApiError } from '../utils/ApiError';
+import { ApiResponse } from '../utils/ApiResponse';
+import {
+  getLeadAgreementState,
+  getStaffAgreement,
+  getStaffAgreementPdf,
+  sendLeadAgreement,
+} from '../services/testDriveAgreement/service';
+
+function actor(req: Request) {
+  const u: any = (req as any).user || (req as any).crmUser || {};
+  const fromParts = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();
+  const name =
+    (typeof u.name === 'string' && u.name.trim()) ||
+    (typeof u.fullName === 'string' && u.fullName.trim()) ||
+    fromParts ||
+    (typeof u.email === 'string' && u.email.trim()) ||
+    'Team member';
+  return {
+    userId: u._id || u.id || u.userId,
+    name,
+    email: u.email,
+  };
+}
+
+function orgOf(req: Request): string {
+  const orgId = String((req as any).orgId || '');
+  if (!orgId) throw new ApiError(400, 'Organization context missing');
+  return orgId;
+}
+
+function requireStaff(req: Request) {
+  const user = (req as any).user || (req as any).crmUser;
+  if (!user) throw new ApiError(401, 'Please authenticate');
+  return actor(req);
+}
+
+export const getLeadTestDriveAgreement = asyncHandler(async (req: Request, res: Response) => {
+  requireStaff(req);
+  const data = await getLeadAgreementState(orgOf(req), String(req.params.id));
+  res.json(new ApiResponse(200, data, 'Test drive agreement'));
+});
+
+export const sendLeadTestDriveAgreement = asyncHandler(async (req: Request, res: Response) => {
+  const staff = requireStaff(req);
+  const data = await sendLeadAgreement({
+    orgId: orgOf(req),
+    leadId: String(req.params.id),
+    actor: staff,
+    body: req.body || {},
+    ipAddress: req.ip,
+  });
+  res.status(data.duplicate ? 200 : 201).json(new ApiResponse(data.duplicate ? 200 : 201, data, data.duplicate ? 'Agreement already sent' : 'Test drive agreement sent'));
+});
+
+export const resendLeadTestDriveAgreement = asyncHandler(async (req: Request, res: Response) => {
+  const staff = requireStaff(req);
+  const data = await sendLeadAgreement({
+    orgId: orgOf(req),
+    leadId: String(req.params.id),
+    actor: staff,
+    body: req.body || {},
+    ipAddress: req.ip,
+    resendOnly: true,
+  });
+  res.json(new ApiResponse(200, data, data.duplicate ? 'Agreement already sent' : 'Test drive agreement resent'));
+});
+
+export const getLeadTestDriveAgreementDetail = asyncHandler(async (req: Request, res: Response) => {
+  requireStaff(req);
+  const data = await getStaffAgreement(orgOf(req), String(req.params.id), String(req.params.agreementId));
+  res.json(new ApiResponse(200, data, 'Test drive agreement'));
+});
+
+export const downloadLeadTestDriveAgreementPdf = asyncHandler(async (req: Request, res: Response) => {
+  requireStaff(req);
+  const { pdf, filename } = await getStaffAgreementPdf(orgOf(req), String(req.params.id), String(req.params.agreementId));
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(pdf);
+});

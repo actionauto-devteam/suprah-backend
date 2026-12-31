@@ -15,6 +15,7 @@ import { randomUUID } from 'crypto';
 import logger from '../utils/logger';
 import Notification from '../models/Notification.model';
 import { emitToCrmUser, emitToUser } from '../utils/socketEmitter';
+import { appointmentSnapshot, diffAppointment, historyEntry, recordAppointmentHistory } from './appointmentHistory.service';
 
 interface GoogleTokens {
   access_token: string;
@@ -26,6 +27,18 @@ interface GoogleTokens {
 
 const MAX_PAGES = 100;
 export const GOOGLE_MEET_SYNC_VERSION = 2;
+
+/** Whose name the change history shows for an edit made in Google Calendar (2026-12-22). */
+const GOOGLE_ACTOR = { userId: null, name: 'Google Calendar' };
+
+const BREAK = String.raw`(?:\s|&nbsp;|<br\s*/?>){0,20}`;
+const DETAILS_BLOCK = new RegExp(
+  `${BREAK}--- Appointment Details ---${BREAK}Type: [\\w-]*${BREAK}Meeting Type: [\\w-]*(?:${BREAK}Join Meeting: (?:<a [^>]*>[^<]*</a>|[^\\s<]+))?`,
+  'gi',
+);
+
+/** The description without the details added for Google, so they don't come back as the staff's own words (2026-12-22). */
+export const ownDescription = (description: string | null | undefined): string => (description || '').replace(DETAILS_BLOCK, '').trim();
 
 /** One-time cleanup of invitation bursts from the original calendar backfill. */
 async function clearLegacyCalendarInvitations(organizationId: string, roomIds: string[]) {
@@ -61,6 +74,28 @@ export const SHIPMENT_EVENT_PROPERTY = 'suprahShipment';
 
 export const isShipmentEvent = (event: calendar_v3.Schema$Event | null | undefined): boolean =>
   Boolean(event?.extendedProperties?.private?.[SHIPMENT_EVENT_PROPERTY]);
+
+/**
+ * Appointments Suprah sends to Google carry this private property (2026-12-29),
+ * so the pull below knows them: a customer's visit never becomes a second
+ * Suprah Meet room just because its title says "call" or "meeting". Events,
+ * tasks and reminders aren't marked and work as before.
+ */
+export const SUPRAH_APPOINTMENT_PROPERTY = 'suprahAppointment';
+
+export const isSuprahAppointmentEvent = (event: calendar_v3.Schema$Event | null | undefined): boolean =>
+  Boolean(event?.extendedProperties?.private?.[SUPRAH_APPOINTMENT_PROPERTY]);
+
+/**
+ * Deleting its Google copy leaves these as they are (2026-12-29): a cancelled
+ * one already is, and a visit marked Completed or No-show keeps its outcome,
+ * so tidying old events in Google never changes Suprah's records.
+ */
+const KEPT_WHEN_DELETED_IN_GOOGLE = ['cancelled', 'completed', 'no-show'];
+
+/** An entry saved without a kind is an appointment, the same as on the page. */
+const isAppointmentEntry = (appointment: { entryType?: string | null }): boolean =>
+  (appointment.entryType || 'appointment') === 'appointment';
 
 class GoogleCalendarService {
 
@@ -351,17 +386,23 @@ class GoogleCalendarService {
     const existingDocs = await Appointment.find({ 
       googleCalendarEventId: { $in: allIds },
       createdBy: userIdForAttribution // Important: Isolation
-    }).select('_id googleCalendarEventId').lean();
+    }).select('_id googleCalendarEventId organizationId leadId type customTypeDetails salesperson.name title description startTime endTime location meetingLink status').lean();
     
     const existingMap = new Map(existingDocs.map(d => [d.googleCalendarEventId, d]));
+    // What the change history says about this pull; the customer isn't messaged (2026-12-22).
+    const recorded: Array<{ appointment: any; action: 'updated' | 'cancelled'; changes: ReturnType<typeof diffAppointment> }> = [];
 
     // Bulk Cancel/Remove Deletions
     if (cancelledIds.length > 0) {
       // SENIOR: We perform a hard status update to 'cancelled' for deleted events
       await Appointment.updateMany(
-        { googleCalendarEventId: { $in: cancelledIds }, createdBy: userIdForAttribution },
-        { $set: { status: 'cancelled' } }
+        { googleCalendarEventId: { $in: cancelledIds }, createdBy: userIdForAttribution, status: { $nin: KEPT_WHEN_DELETED_IN_GOOGLE } },
+        { $set: { status: 'cancelled' }, $push: { changeHistory: historyEntry(GOOGLE_ACTOR, 'cancelled') } }
       );
+      for (const id of cancelledIds) {
+        const doc = existingMap.get(id);
+        if (doc && !KEPT_WHEN_DELETED_IN_GOOGLE.includes(String(doc.status))) recorded.push({ appointment: doc, action: 'cancelled', changes: [] });
+      }
       if (target.type === 'crmUser') {
         await Meeting.deleteMany({ organizationId,
           calendarSourceId: { $in: cancelledIds.map(id => `google:${target.id}:${id}`) }, status: 'scheduled' });
@@ -386,21 +427,33 @@ class GoogleCalendarService {
 
       const meetingLink = event.hangoutLink ?? event.conferenceData?.entryPoints?.[0]?.uri ?? '';
 
-      if (existingMap.has(event.id!)) {
+      const saved = existingMap.get(event.id!);
+      if (saved) {
+        const incoming = {
+          title:       event.summary || saved.title,
+          description: event.description ? ownDescription(event.description) : saved.description,
+          startTime,
+          endTime,
+          location:    event.location || saved.location,
+          meetingLink: meetingLink || saved.meetingLink,
+        };
+        const changes = diffAppointment(
+          appointmentSnapshot({ ...saved, description: ownDescription(saved.description) }),
+          appointmentSnapshot({ ...saved, ...incoming, description: ownDescription(incoming.description) }),
+        );
+        const entry = historyEntry(GOOGLE_ACTOR, 'updated', changes);
+        // Only what's different is written, so a pull that started before a staff edit doesn't undo it.
+        const different = Object.fromEntries(Object.entries(incoming).filter(([field, value]) => {
+          const was = (saved as Record<string, unknown>)[field];
+          return value instanceof Date ? value.getTime() !== new Date(was as Date).getTime() : value !== was;
+        }));
+        if (entry) recorded.push({ appointment: { ...saved, ...incoming }, action: 'updated', changes });
         ops.push({
           updateOne: {
             filter: { googleCalendarEventId: event.id, createdBy: userIdForAttribution },
             update: {
-              $set: {
-                title:        event.summary || undefined,
-                description:  event.description || undefined,
-                startTime,
-                endTime,
-                location:     event.location || undefined,
-                meetingLink:  meetingLink || undefined,
-                transparency,
-                lastSyncedAt: new Date(),
-              },
+              $set: { ...different, transparency, lastSyncedAt: new Date() },
+              ...(entry ? { $push: { changeHistory: entry } } : {}),
             },
           },
         });
@@ -445,6 +498,11 @@ class GoogleCalendarService {
       console.log(`⚠️  No operations to write (ops.length=${ops.length})`);
     }
 
+    // The lead's notes say it too, like any other edit.
+    for (const { appointment, action, changes } of recorded) {
+      if (appointment.leadId) await recordAppointmentHistory(appointment, GOOGLE_ACTOR, action, changes, { saved: true });
+    }
+
     // Google imports previously stopped at Appointment documents, so the Meet
     // lobby never saw them. Materialize private rooms for the user's timed
     // meetings, retaining the original Google event and conference link.
@@ -467,7 +525,9 @@ class GoogleCalendarService {
         const isAvailabilityBlock = event.eventType && event.eventType !== 'default';
         // Google omits false optional booleans. Missing `self` is an attendee
         // copy, not proof that this connected account owns the meeting.
-        if (!times || !event.start?.dateTime || !isMeeting || isAvailabilityBlock || event.organizer?.self !== true) {
+        // A Suprah appointment keeps only the room it has in Suprah, never a second one (2026-12-29).
+        if (!times || !event.start?.dateTime || !isMeeting || isAvailabilityBlock || event.organizer?.self !== true
+          || isSuprahAppointmentEvent(event)) {
           await Meeting.deleteMany({ organizationId, calendarSourceId: sourceKey, status: 'scheduled',
             participants: { $size: 0 }, startedAt: null, endedAt: null, chimeMeetingId: null,
             'recording.status': { $in: ['idle', null] }, 'recording.videoKey': null,
@@ -564,7 +624,12 @@ class GoogleCalendarService {
 
   // ─── Outbound Sync ──────────────────────────────────────────────────────────
   
-  async syncAppointmentToGoogleCalendar(appointment: IAppointment, target: { type: 'org' | 'crmUser'; id: string }): Promise<string | null> {
+  /** `reopened`: cancelling removed its event, so it's brought back, or added again when Google no longer has it (2026-12-22). */
+  async syncAppointmentToGoogleCalendar(
+    appointment: IAppointment,
+    target: { type: 'org' | 'crmUser'; id: string },
+    { reopened = false }: { reopened?: boolean } = {},
+  ): Promise<string | null> {
     try {
       const calendar = await this.getCalendarClient(target);
       const eventData: calendar_v3.Schema$Event = {
@@ -573,6 +638,10 @@ class GoogleCalendarService {
         start: { dateTime: appointment.startTime.toISOString() },
         end:   { dateTime: appointment.endTime.toISOString() },
         location: appointment.location || undefined,
+        ...(reopened ? { status: 'confirmed' } : {}),
+        // Marks a Suprah appointment for the pull (2026-12-29); events, tasks and reminders stay unmarked.
+        ...(isAppointmentEntry(appointment)
+          ? { extendedProperties: { private: { [SUPRAH_APPOINTMENT_PROPERTY]: String(appointment._id) } } } : {}),
       };
 
       let response;
@@ -581,23 +650,55 @@ class GoogleCalendarService {
           calendarId: 'primary',
           eventId: appointment.googleCalendarEventId,
           requestBody: eventData,
+        }).catch((error: any) => {
+          if (reopened && [404, 410].includes(Number(error?.code))) return null;
+          throw error;
         });
-      } else {
+      }
+      if (!response) {
         response = await calendar.events.insert({
           calendarId: 'primary',
           requestBody: eventData,
         });
-        await Appointment.findByIdAndUpdate(appointment._id, {
+        // Linked only while it still has the id this call started from and isn't cancelled, so an
+        // edit and a send at the same moment never leave two copies in Google (2026-12-29).
+        const linked = await Appointment.findOneAndUpdate({ _id: appointment._id, status: { $ne: 'cancelled' },
+          googleCalendarEventId: appointment.googleCalendarEventId || { $in: [null, ''] } }, {
           googleCalendarEventId: response.data.id,
           syncedWithGoogleCalendar: true,
           lastSyncedAt: new Date(),
         });
+        if (!linked) return await this.keepOneCopy(calendar, appointment, target, response.data.id);
       }
       return response.data.id ?? null;
     } catch (error: any) {
       console.error('Failed to sync to Google Calendar:', error.message);
       return null;
     }
+  }
+
+  /**
+   * Someone linked this appointment to Google first, or it was cancelled or
+   * deleted meanwhile (2026-12-29): this call's copy comes out of Google again,
+   * and the copy Suprah keeps gets the appointment as it's saved now, so the
+   * change that came last is the one Google shows. Returns that copy's id, or
+   * null when the appointment is cancelled or gone.
+   */
+  private async keepOneCopy(
+    calendar: calendar_v3.Calendar,
+    appointment: IAppointment,
+    target: { type: 'org' | 'crmUser'; id: string },
+    extraEventId: string | null | undefined,
+  ): Promise<string | null> {
+    if (extraEventId) {
+      await calendar.events.delete({ calendarId: 'primary', eventId: extraEventId }).catch((error: any) => {
+        logger.warn({ appointmentId: String(appointment._id), code: error?.code }, '[CalendarSync] Extra Google copy not removed');
+      });
+    }
+    const current = await Appointment.findById(appointment._id);
+    if (!current || current.status === 'cancelled' || !current.googleCalendarEventId) return null;
+    // Its saved Google id makes this an update of the kept copy; it never adds another.
+    return this.syncAppointmentToGoogleCalendar(current, target);
   }
 
   async deleteFromGoogleCalendar(eventId: string, target: { type: 'org' | 'crmUser'; id: string }): Promise<void> {
@@ -696,7 +797,7 @@ class GoogleCalendarService {
   }
 
   private buildEventDescription(appointment: IAppointment): string {
-    let d = appointment.description || '';
+    let d = ownDescription(appointment.description);
     d += `\n\n--- Appointment Details ---`;
     d += `\nType: ${appointment.entryType}`;
     d += `\nMeeting Type: ${appointment.type}`;

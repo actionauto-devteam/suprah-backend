@@ -175,6 +175,8 @@ export interface ILead extends Document {
     lastAttemptAt?: Date;
     lastAnsweredAt?: Date;
     awaitingReplySince?: Date;
+    /** Last human reply that started the rep-active stretch the AI already sent its one-line notice for. */
+    repActiveNoticeStretchAt?: Date;
     lastActivityAt?: Date;
     lastEngagementAt?: Date;
     lastReminderSentAt?: Date;
@@ -679,6 +681,10 @@ const LeadSchema: Schema<ILead> = new Schema<ILead>(
       },
 
       awaitingReplySince: {
+        type: Date,
+      },
+
+      repActiveNoticeStretchAt: {
         type: Date,
       },
 

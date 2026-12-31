@@ -556,7 +556,8 @@ async function buildShadowResult(input: ShadowGenerationInput, observer: AiCallO
     }
     throw new ShadowGenerationError(generation.error || 'The draft could not be generated');
   }
-  const draftText = generation.text;
+  const { guardAuctionReportOffer } = await import('../utils/aiCustomerOutboundGuard');
+  const draftText = guardAuctionReportOffer(generation.text).text;
 
   if (appliedRules.length) {
     observer.phase = 'coaching_compliance';

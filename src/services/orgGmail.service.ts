@@ -26,6 +26,7 @@ import { crmStaffRoom } from '../utils/crmStaffRoom';
 import { cacheService } from './cache.service';
 import { notificationTemplates } from '../utils/notificationTemplates';
 import { forgetRevokedPreviousMailbox, isPreviousMailboxReadable, previousMailboxClient } from './previousMailbox.service';
+import logger from '../utils/logger';
 
 const RECHECK_SKIPPED_MESSAGE_MS = 10 * 60 * 1000;
 const SKIPPED_NON_LEAD_RECHECK_MS = 25 * 60 * 60 * 1000;
@@ -170,6 +171,7 @@ class OrgGmailService {
             return { total: 0, synced: 0 };
         }
 
+        const startedAt = Date.now();
         let result = { total: 0, synced: 0 };
         let failure: unknown = null;
         const previous = config.previousMailbox;
@@ -183,8 +185,35 @@ class OrgGmailService {
         } catch (error) {
             failure = error;
         }
+        logger.info({
+            orgId,
+            durationMs: Date.now() - startedAt,
+            checked: result.total,
+            created: result.synced,
+            failed: Boolean(failure),
+        }, '[OrgSync] Mailbox check finished');
         if (failure) throw failure;
         return result;
+    }
+
+    private async logNewLeadDelay(orgId: string, leadId: unknown, message: any, createdAt?: Date | null): Promise<void> {
+        try {
+            const receivedAt = Number(message?.internalDate) || 0;
+            if (!receivedAt || !leadId) return;
+            let createdMs = createdAt ? new Date(createdAt).getTime() : 0;
+            if (!createdMs) {
+                const lead: any = await Lead.findById(leadId).select('createdAt').lean();
+                createdMs = lead?.createdAt ? new Date(lead.createdAt).getTime() : Date.now();
+            }
+            logger.info({
+                orgId,
+                leadId: String(leadId),
+                gmailMessageId: String(message?.id || ''),
+                delayMs: createdMs - receivedAt,
+            }, '[OrgSync] New lead delay');
+        } catch {
+            return;
+        }
     }
 
     private mainMailboxClient(orgId: string, config: IOrgLeadConfig): OAuth2Client {
@@ -257,7 +286,79 @@ class OrgGmailService {
 
             if ((await getLeadIntakeMode(orgId)) !== 'off') {
                 const newInquiryIds = new Set(messages.map((m) => m.id));
+                let intakeCreated = 0;
+                let intakeChecked = 0;
+                const ownAddresses = [config.gmailAddress, config.previousMailbox?.gmailAddress]
+                    .map((address) => normalizeIdentityEmail(address))
+                    .filter(Boolean) as string[];
+                const staffEmails = fromPrevious ? new Set<string>() : await staffEmailsFor(orgId);
+                const processBatch = async (batch: any[]) => {
+                    const unique = [...new Map(batch.map((m) => [m.id, m])).values()];
+                    const details: any[] = [];
+                    for (const msg of unique) {
+                        if (wasMessageCheckedRecently(orgId, msg.id!)) continue;
+                        try {
+                            const detail = await withRetry(() => gmail.users.messages.get({ userId: 'me', id: msg.id! }));
+                            details.push(detail.data);
+                        } catch (err) {
+                            console.error(`[OrgSync] Could not read message ${msg.id} for org ${orgId}:`, err);
+                        }
+                    }
+                    details.sort((a, b) => Number(a.internalDate || 0) - Number(b.internalDate || 0));
+                    intakeChecked += details.length;
+                    for (const message of details) {
+                        try {
+                            const rawBody = this.extractBody(message);
+                            if (!rawBody || !rawBody.trim()) {
+                                rememberCheckedMessage(orgId, message.id);
+                                continue;
+                            }
+                            const result = await processGmailMessageThroughIntake({
+                                organizationId: orgId,
+                                message,
+                                rawBody,
+                                leadSourceEmail: config.leadSourceEmail,
+                                systemUserId,
+                                allowNewInquiry: !config.leadSourceEmail || newInquiryIds.has(message.id),
+                                mailbox: fromPrevious ? config.previousMailbox?.gmailAddress : config.gmailAddress,
+                                plainEmailLeads: !fromPrevious,
+                                ownAddresses,
+                                staffEmails,
+                                notLeadSenders: config.notLeadSenders || [],
+                            });
+                            if (result.status === 'skipped') {
+                                const reason = (result as { reason?: string }).reason;
+                                rememberCheckedMessage(orgId, message.id, reason === 'not_a_lead_email' ? SKIPPED_NON_LEAD_RECHECK_MS : undefined);
+                                if (reason === 'lead_source_notice' || reason === 'own_mailbox') {
+                                    await this.markLeadSourceNoticeRead(gmail, orgId, message, reason);
+                                }
+                            }
+                            if (result.status === 'inactive' || result.status === 'skipped') continue;
+                            if (result.status === 'sorted' || result.status === 'dismissed') {
+                                await gmail.users.messages.batchModify({
+                                    userId: 'me',
+                                    requestBody: { ids: [message.id], removeLabelIds: ['UNREAD'] },
+                                });
+                                continue;
+                            }
+                            if (result.status === 'associated' && result.created) {
+                                intakeCreated++;
+                                await this.logNewLeadDelay(orgId, result.leadId, message);
+                            }
+                            await notifyCustomerEmailReply(orgId, message, config.leadSourceEmail, true);
+                            await gmail.users.messages.batchModify({
+                                userId: 'me',
+                                requestBody: { ids: [message.id], removeLabelIds: ['UNREAD'] },
+                            });
+                        } catch (err) {
+                            rememberCheckedMessage(orgId, message.id);
+                            console.error(`[OrgSync] Lead intake failed for message ${message.id} for org ${orgId}:`, err);
+                        }
+                    }
+                };
+                await processBatch(messages);
                 if (config.leadSourceEmail) {
+                    const replyMessages: any[] = [];
                     let replyToken: string | undefined = undefined;
                     do {
                         const replies: any = await withRetry(() => gmail.users.messages.list({
@@ -266,75 +367,13 @@ class OrgGmailService {
                             maxResults: 100,
                             pageToken: replyToken,
                         }));
-                        if (replies.data.messages) messages.push(...replies.data.messages);
+                        if (replies.data.messages) replyMessages.push(...replies.data.messages);
                         replyToken = replies.data.nextPageToken as string | undefined;
-                    } while (replyToken && messages.length < 4000);
-                }
-                const unique = [...new Map(messages.map((m) => [m.id, m])).values()];
-                const details: any[] = [];
-                for (const msg of unique) {
-                    if (wasMessageCheckedRecently(orgId, msg.id!)) continue;
-                    try {
-                        const detail = await withRetry(() => gmail.users.messages.get({ userId: 'me', id: msg.id! }));
-                        details.push(detail.data);
-                    } catch (err) {
-                        console.error(`[OrgSync] Could not read message ${msg.id} for org ${orgId}:`, err);
-                    }
-                }
-                details.sort((a, b) => Number(a.internalDate || 0) - Number(b.internalDate || 0));
-                let intakeCreated = 0;
-                const ownAddresses = [config.gmailAddress, config.previousMailbox?.gmailAddress]
-                    .map((address) => normalizeIdentityEmail(address))
-                    .filter(Boolean) as string[];
-                const staffEmails = fromPrevious ? new Set<string>() : await staffEmailsFor(orgId);
-                for (const message of details) {
-                    try {
-                        const rawBody = this.extractBody(message);
-                        if (!rawBody || !rawBody.trim()) {
-                            rememberCheckedMessage(orgId, message.id);
-                            continue;
-                        }
-                        const result = await processGmailMessageThroughIntake({
-                            organizationId: orgId,
-                            message,
-                            rawBody,
-                            leadSourceEmail: config.leadSourceEmail,
-                            systemUserId,
-                            allowNewInquiry: !config.leadSourceEmail || newInquiryIds.has(message.id),
-                            mailbox: fromPrevious ? config.previousMailbox?.gmailAddress : config.gmailAddress,
-                            plainEmailLeads: !fromPrevious,
-                            ownAddresses,
-                            staffEmails,
-                            notLeadSenders: config.notLeadSenders || [],
-                        });
-                        if (result.status === 'skipped') {
-                            const reason = (result as { reason?: string }).reason;
-                            rememberCheckedMessage(orgId, message.id, reason === 'not_a_lead_email' ? SKIPPED_NON_LEAD_RECHECK_MS : undefined);
-                            if (reason === 'lead_source_notice' || reason === 'own_mailbox') {
-                                await this.markLeadSourceNoticeRead(gmail, orgId, message, reason);
-                            }
-                        }
-                        if (result.status === 'inactive' || result.status === 'skipped') continue;
-                        if (result.status === 'sorted' || result.status === 'dismissed') {
-                            await gmail.users.messages.batchModify({
-                                userId: 'me',
-                                requestBody: { ids: [message.id], removeLabelIds: ['UNREAD'] },
-                            });
-                            continue;
-                        }
-                        if (result.status === 'associated' && result.created) intakeCreated++;
-                        await notifyCustomerEmailReply(orgId, message, config.leadSourceEmail, true);
-                        await gmail.users.messages.batchModify({
-                            userId: 'me',
-                            requestBody: { ids: [message.id], removeLabelIds: ['UNREAD'] },
-                        });
-                    } catch (err) {
-                        rememberCheckedMessage(orgId, message.id);
-                        console.error(`[OrgSync] Lead intake failed for message ${message.id} for org ${orgId}:`, err);
-                    }
+                    } while (replyToken && messages.length + replyMessages.length < 4000);
+                    await processBatch(replyMessages.filter((m) => !newInquiryIds.has(m.id)));
                 }
                 if (!fromPrevious) await OrgLeadConfig.updateOne({ organizationId: orgId }, { $set: { lastSyncAt: new Date() } });
-                return { total: details.length, synced: intakeCreated };
+                return { total: intakeChecked, synced: intakeCreated };
             }
 
             for (const msg of messages) {
@@ -432,6 +471,7 @@ class OrgGmailService {
                     syncedCount++;
 
                     if (newLead) {
+                        await this.logNewLeadDelay(orgId, newLead._id, detail.data, (newLead as any).createdAt || new Date());
                         const customerName = [newLead.firstName, newLead.lastName].filter(Boolean).join(' ').trim() || newLead.email || 'A new customer';
                         const notice = notificationTemplates.new_lead({ customerName, source: newLead.sourceProvider || newLead.source });
                         import('./leadNoticeRouting.service')

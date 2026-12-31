@@ -12,10 +12,26 @@ import { soldVehicleDto, unresolvedVehicleSold } from './vehicleSoldFlag';
 import { maskSsn } from './pii';
 import { tradeCredit, tradeTotals, type DealTrade } from './trades';
 import { duplicateStockWarningEnabled } from './duplicateStock';
+import { signedConfirmationDTO } from './signedConfirmation';
 import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
+import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
+import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembershipRanking, applyStoredCuMembership } from './cuMembership';
+import { publicFmClock } from './fmResponseClock';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
+
+/** Stored F&I summaries keep the pre-rank best fit. Rewrite that sentence from the re-ranked list. */
+export function summaryWithRankedBestFit(summary: unknown, matches: Array<{ fit?: string; name?: string; rate?: number; term?: number; payment?: number; ratesUnverified?: boolean }>): string | null {
+  const text = typeof summary === 'string' ? summary : '';
+  if (!text) return text || null;
+  const best = (matches || []).filter((match) => match.fit !== 'fail' && match.ratesUnverified !== true).slice(0, 2);
+  if (!best.length || !/Best fit:/i.test(text)) return text;
+  const money = (value?: number) => (value != null ? `$${Math.round(value).toLocaleString()}` : '—');
+  const sentence = `Best fit: ${best.map((lender) => `${lender.name} at ~${lender.rate}% for ${lender.term} mo (${money(lender.payment)}/mo)`).join('; ')}.`;
+  return text.replace(/Best fit:\s*[\s\S]*?(?=(?:\sNeeds attention:)|$)/i, sentence);
+}
 
 export function personDTO(p: any) {
   if (!p || (!p.id && !p.name)) return null;
@@ -169,7 +185,9 @@ function exposedFourSquare(fourSquare: any) {
 }
 
 export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean }) {
-  const best = (d.lenderMatches || []).find((m: any) => m.fit !== 'fail');
+  const membershipLists = applyStoredCuMembership(d);
+  const rankedMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking<any>(membershipLists.lenderMatches || []));
+  const best = rankedMatches.find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
   return {
@@ -194,6 +212,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : null,
     stage: d.stage,
     stageLabel: stageLabelOf(d.stage, d.closedAs),
+    fmClock: publicFmClock(d),
     ...(d.stage === 'follow_up'
       ? {
           followUpFromStatus: d.followUpFromStatus || null,
@@ -204,6 +223,26 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       : {}),
     closedAs: d.closedAs || null,
     dead: d.dead?.at ? { at: d.dead.at, reason: d.dead.reason, fromStage: d.dead.fromStage, by: personDTO(d.dead.by) } : null,
+    duplicateOf: d.duplicateOf?.at
+      ? {
+          at: d.duplicateOf.at,
+          reason: d.duplicateOf.reason || null,
+          keepDealId: idOf(d.duplicateOf.keepDealId),
+          keepDealNumber: d.duplicateOf.keepDealNumber,
+          fromStage: d.duplicateOf.fromStage,
+          by: personDTO(d.duplicateOf.by),
+          mergedThread: !!d.duplicateOf.mergedThread,
+        }
+      : null,
+    closedDuplicates: Array.isArray(d.closedDuplicates)
+      ? d.closedDuplicates.map((row: any) => ({
+          dealId: idOf(row.dealId),
+          dealNumber: row.dealNumber,
+          at: row.at,
+          by: personDTO(row.by),
+          reason: row.reason || null,
+        }))
+      : [],
     stageEnteredAt: d.stageEnteredAt,
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
@@ -244,7 +283,23 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
       ? { hasDuplicateStock: !!options.hasDuplicateStock }
       : {}),
     ...cashDealWarningFields(d),
+    ...dcContractedAlertFields(d),
+    ...dcMismatchWarningFields(d),
   };
+}
+
+/** Amber DealersCloud contracted alert, attached by attachDcContractedAlerts. Null when nothing matches or the flag is off. */
+function dcContractedAlertFields(d: any): Record<string, unknown> {
+  if (!dcContractedAlertEnabled()) return {};
+  if (!d || !('dcContractedAlert' in d)) return {};
+  return { dcContractedAlert: d.dcContractedAlert ?? null };
+}
+
+/** Amber DealersCloud mismatch warning, attached by attachDcMismatchWarnings. */
+function dcMismatchWarningFields(d: any): Record<string, unknown> {
+  if (!dcMismatchWarnEnabled()) return {};
+  if (!d || !('dcMismatchWarning' in d)) return {};
+  return { dcMismatchWarning: d.dcMismatchWarning ?? null };
 }
 
 function cashDealWarningFields(d: any): Record<string, unknown> {
@@ -340,9 +395,15 @@ function alternativesFields(d: any): Record<string, unknown> {
 export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStockHit[]; approval?: { currentPrediction?: unknown; outcome?: unknown } | null }) {
   const attachedWarnings = d?.cashDealWarnings;
   const attachedClosedDeal = d?.dcClosedDeal;
+  const hasDcAlert = !!d && 'dcContractedAlert' in d;
+  const attachedDcAlert = d?.dcContractedAlert ?? null;
+  const hasDcMismatch = !!d && 'dcMismatchWarning' in d;
+  const attachedDcMismatch = d?.dcMismatchWarning ?? null;
   const plain = typeof d.toObject === 'function' ? d.toObject() : d;
   if (attachedWarnings) plain.cashDealWarnings = attachedWarnings;
   if (attachedClosedDeal) plain.dcClosedDeal = attachedClosedDeal;
+  if (hasDcAlert) plain.dcContractedAlert = attachedDcAlert;
+  if (hasDcMismatch) plain.dcMismatchWarning = attachedDcMismatch;
   const { ssnEncrypted: _drop, ...creditApp } = plain.creditApp || {};
   const showDuplicates = duplicateStockWarningEnabled() && !!options && Array.isArray(options.duplicateStock);
   return {
@@ -369,6 +430,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     tradeIn: exposedTradeIn(plain.tradeIn),
     fourSquare: exposedFourSquare(plain.fourSquare),
     creditApp: { ...creditApp, ssnMasked: maskSsn(creditApp.ssnLast4), hasFullSsn: !!_drop },
+    membership: plain.membership || undefined,
     documents: (plain.documents || []).map((doc: any) => ({
       id: String(doc._id),
       kind: doc.kind,
@@ -380,10 +442,18 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
       hasExtraction: !!doc.extracted,
     })),
     analysis: plain.analysis
-      ? { ...plain.analysis, extraction: undefined, hasExtraction: !!plain.analysis.extraction }
+      ? {
+          ...plain.analysis,
+          extraction: undefined,
+          hasExtraction: !!plain.analysis.extraction,
+          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyCuMembershipRanking(applyUnverifiedLenderRanking(applyStoredCuMembership(plain).lenderMatches || []))),
+        }
       : null,
-    lenderMatches: (plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
-    doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
+    lenderMatches: applyCuMembershipRanking(applyUnverifiedLenderRanking(applyStoredCuMembership(plain).lenderMatches || [])).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    doesntQualify: (() => {
+      const blocked = applyStoredCuMembership(plain).doesntQualify;
+      return Array.isArray(blocked) ? blocked.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined;
+    })(),
     selectedLender: plain.selectedLender
       ? {
           ...plain.selectedLender,
@@ -409,6 +479,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     needsInfoItems: plain.needsInfoItems || [],
     priceRequest: plain.priceRequest || null,
     dcDealNumber: plain.dcDealNumber ?? (plain.externalRefs?.dealersCloud?.dealId && /^\d+$/.test(String(plain.externalRefs.dealersCloud.dealId)) ? Number(plain.externalRefs.dealersCloud.dealId) : null),
+    signedConfirmation: signedConfirmationDTO(plain.signedConfirmation),
     autoAdvanceHold: visibleHold(plain),
     cancelReason: plain.cancelReason,
     declineReason: plain.declineReason || undefined,
@@ -448,5 +519,6 @@ export function toMessageDTO(m: any) {
     authorName: m.authorName,
     body: m.body,
     createdAt: m.createdAt,
+    mergedFromDealNumber: m.mergedFromDealNumber || null,
   };
 }
