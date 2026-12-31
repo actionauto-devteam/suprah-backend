@@ -114,16 +114,12 @@ jobs:
           DEALERSCLOUD_BOT_URL: ${{ vars.DEALERSCLOUD_BOT_URL || 'https://actionauto.autodealerscloud.com' }}
           DEALERSCLOUD_BOT_USERNAME: ${{ secrets.DEALERSCLOUD_BOT_USERNAME }}
           DEALERSCLOUD_BOT_PASSWORD: ${{ secrets.DEALERSCLOUD_BOT_PASSWORD }}
-          # Closed-deal sync reads DealersCloud and writes only Suprah.
-          # The upsert writes these flags only when DEALERSCLOUD_DEALS_SYNC_ORG_ID is already on the VPS.
-          DEALERSCLOUD_DEALS_SYNC_ENABLED: "true"
-          DEALERSCLOUD_DEALS_SYNC_APPLY_SUPRAH: "true"
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_SSH_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           command_timeout: 10m
-          envs: DEALERSCLOUD_BOT_URL,DEALERSCLOUD_BOT_USERNAME,DEALERSCLOUD_BOT_PASSWORD,DEALERSCLOUD_DEALS_SYNC_ENABLED,DEALERSCLOUD_DEALS_SYNC_APPLY_SUPRAH
+          envs: DEALERSCLOUD_BOT_URL,DEALERSCLOUD_BOT_USERNAME,DEALERSCLOUD_BOT_PASSWORD
           script: |
             set -e
 

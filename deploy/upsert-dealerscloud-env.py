@@ -5,9 +5,8 @@ Reads values from the process environment. Never prints secret values.
 Empty or missing values are skipped so an unset GitHub secret leaves the
 existing key unchanged. Other keys in the file are preserved.
 
-The hourly sync flags are written only when DEALERSCLOUD_DEALS_SYNC_ORG_ID
-is already present. Apply mode requires that org id. On-read sync does not:
-it uses the deal's organization and the bot credentials alone.
+This script writes bot credentials only. It does not turn on the closed-deal
+scheduler or Suprah apply. Those flags stay whatever the VPS already has.
 """
 
 from __future__ import annotations
@@ -21,26 +20,10 @@ CREDENTIAL_KEYS = (
     "DEALERSCLOUD_BOT_USERNAME",
     "DEALERSCLOUD_BOT_PASSWORD",
 )
-SYNC_FLAG_KEYS = (
-    "DEALERSCLOUD_DEALS_SYNC_ENABLED",
-    "DEALERSCLOUD_DEALS_SYNC_APPLY_SUPRAH",
-)
 
 
 def quote(value: str) -> str:
     return "'" + value.replace("'", "'\"'\"'") + "'"
-
-
-def file_value(lines: list[str], key: str) -> str:
-    found = ""
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        name, raw = stripped.split("=", 1)
-        if name == key:
-            found = raw.strip().strip("'").strip('"')
-    return found
 
 
 def main() -> None:
@@ -55,15 +38,6 @@ def main() -> None:
             raise SystemExit(f"DealersCloud env upsert failed: {key} contains a newline")
         if value.strip():
             updates[key] = value
-
-    org_id = os.environ.get("DEALERSCLOUD_DEALS_SYNC_ORG_ID", "").strip() or file_value(lines, "DEALERSCLOUD_DEALS_SYNC_ORG_ID")
-    if org_id:
-        for key in SYNC_FLAG_KEYS:
-            value = os.environ.get(key, "")
-            if value.strip():
-                updates[key] = value
-    else:
-        print("DealersCloud sync flags skipped: DEALERSCLOUD_DEALS_SYNC_ORG_ID is unset")
 
     if not updates:
         print("DealersCloud env upsert skipped: no values were provided")
