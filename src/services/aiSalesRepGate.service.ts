@@ -66,7 +66,7 @@ export async function leadHasOpenDealDeskDeal(organizationId: any, leadId: any):
     organizationId,
     'customer.leadId': leadKey,
     stage: { $in: ACTIVE_STAGES },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
   });
   return Boolean(found);
 }

@@ -204,7 +204,7 @@ export async function setAvailability(actor: Actor, available: boolean) {
 
 /** Try to place every ready_for_fi deal in an org (oldest first). */
 export async function offerWaitingDeals(orgId: string) {
-  const waiting = await DealDeskDeal.find({ organizationId: oid(orgId), stage: 'ready_for_fi', 'dead.at': null })
+  const waiting = await DealDeskDeal.find({ organizationId: oid(orgId), stage: 'ready_for_fi', 'dead.at': null, 'duplicateOf.at': null })
     .sort({ stageEnteredAt: 1 })
     .select('_id')
     .limit(50)

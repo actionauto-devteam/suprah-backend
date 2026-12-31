@@ -192,7 +192,7 @@ export async function ensureDealersCloudCreditDeal(input: {
     organizationId,
     'customer.leadId': leadId,
     stage: { $nin: CLOSED_DEAL_STAGES },
-    'dead.at': null,
+    'dead.at': null, 'duplicateOf.at': null,
   }).select('_id').lean();
   if (open) return { status: 'skipped', reason: 'open_deal_exists', dealId: String(open._id) };
 
