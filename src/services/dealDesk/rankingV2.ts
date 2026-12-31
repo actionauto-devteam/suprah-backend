@@ -37,8 +37,9 @@ const TRACK_MAX_APR = 0.25;
 export const NEAR_TIE_HEADROOM = 250;
 
 export const BOOK_VALUE_MISSING_CODE = 'book_value_missing';
-export const BOOK_VALUE_MISSING_MESSAGE =
-  "No book value on this vehicle, so LTV can't be calculated. Add a KBB/NADA/Carketa value.";
+export const BOOK_VALUE_MISSING_MESSAGE = 'Book value missing, LTV estimated from selling price';
+export const BOOK_VALUE_MISSING_NO_PRICE_MESSAGE =
+  "No book value on this vehicle, so LTV can't be calculated. Add a KBB/NADA/JD Power value.";
 export const DTI_UNKNOWN_CODE = 'dti_unknown';
 export const DTI_UNKNOWN_MESSAGE = 'DTI unknown, income/debt missing';
 export const DTI_CAP_UNKNOWN_CODE = 'dti_cap_unknown';
@@ -91,7 +92,7 @@ interface CapLender {
   maxLtv?: number | null;
   maxDti?: number | null;
   dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none' | null;
-  tiers?: { label?: string; maxLtv?: number | null; maxDti?: number | null }[];
+  tiers?: { label?: string; minScore?: number | null; maxScore?: number | null; maxLtv?: number | null; maxDti?: number | null }[];
   eligibilityRule?: { maxDti?: number | null; dtiCapMode?: 'hard' | 'soft' | 'guide' | 'none' | null } | null;
 }
 
@@ -220,11 +221,45 @@ export function effectiveRankRate(match: Pick<RankingMatch, 'rate' | 'trackRecor
   return round2((match.rate ?? 99) - trackRecordRateDelta(match.trackRecord));
 }
 
-export function structuralDealWarnings(input: { bookKnown: boolean; dtiInputsKnown: boolean }): DealWarning[] {
+export function structuralDealWarnings(input: {
+  bookKnown: boolean;
+  dtiInputsKnown: boolean;
+  /** True when LTV was computed from selling price because book value was blank. */
+  ltvEstimatedFromSellingPrice?: boolean;
+}): DealWarning[] {
   const warnings: DealWarning[] = [];
-  if (!input.bookKnown) warnings.push({ code: BOOK_VALUE_MISSING_CODE, message: BOOK_VALUE_MISSING_MESSAGE });
+  if (!input.bookKnown) {
+    warnings.push({
+      code: BOOK_VALUE_MISSING_CODE,
+      message: input.ltvEstimatedFromSellingPrice ? BOOK_VALUE_MISSING_MESSAGE : BOOK_VALUE_MISSING_NO_PRICE_MESSAGE,
+    });
+  }
   if (!input.dtiInputsKnown) warnings.push({ code: DTI_UNKNOWN_CODE, message: DTI_UNKNOWN_MESSAGE });
   return warnings;
+}
+
+export function ltvOverMaxReason(ltv: number, maxLtv: number, lenderName: string): string {
+  return `${lenderName}'s max LTV is ${formatPct(maxLtv)}% (this deal is ${formatPct(ltv)}%)`;
+}
+
+/** Mark a match ineligible when this deal's LTV is over the lender/tier cap. */
+export function markOverMaxLtv<T extends RankingMatch>(match: T, dealLtv: number, maxLtv: number): T {
+  const reason = ltvOverMaxReason(dealLtv, maxLtv, match.name);
+  const reasons = [reason, ...(match.reasons || []).filter((line) => line !== reason && !/max LTV is /.test(line) && !/^LTV .+ over /.test(line))];
+  const prev = match.eligibility;
+  const priorReasons = (prev?.reasons || []).filter((line) => line !== reason);
+  return {
+    ...match,
+    fit: 'fail',
+    score: 0,
+    reasons,
+    eligibility: {
+      status: 'ineligible',
+      reasons: [reason, ...priorReasons],
+      ...(prev?.rankingAdjustment != null ? { rankingAdjustment: prev.rankingAdjustment } : {}),
+      ...(prev?.info?.length ? { info: prev.info } : {}),
+    },
+  };
 }
 
 function formatPct(value: number): string {
@@ -244,14 +279,30 @@ function findLender(lenders: CapLender[], match: RankingMatch): CapLender | unde
   return lenders.find((lender) => lender.name === match.name);
 }
 
-function resolvedMaxLtv(match: RankingMatch, lender: CapLender | undefined): number | null {
+function tierForScore(lender: CapLender | undefined, score: number | null | undefined) {
+  if (score == null || !Number.isFinite(score)) return undefined;
+  return (lender?.tiers || []).find((row) => {
+    const min = finite(row.minScore);
+    const max = finite(row.maxScore);
+    if (min != null && score < min) return false;
+    if (max != null && score > max) return false;
+    return true;
+  });
+}
+
+export function resolvedMaxLtv(match: RankingMatch, lender: CapLender | undefined, score?: number | null): number | null {
   const onMatch = finite(match.maxLtv);
   if (onMatch != null && onMatch > 0) return onMatch;
-  const tier = match.tierLabel ? (lender?.tiers || []).find((row) => row.label === match.tierLabel) : undefined;
-  const fromTier = finite(tier?.maxLtv);
-  if (fromTier != null && fromTier > 0) return fromTier;
+  const labeled = match.tierLabel ? (lender?.tiers || []).find((row) => row.label === match.tierLabel) : undefined;
+  const fromLabeled = finite(labeled?.maxLtv);
+  if (fromLabeled != null && fromLabeled > 0) return fromLabeled;
+  const scored = tierForScore(lender, score);
+  const fromScore = finite(scored?.maxLtv);
+  if (fromScore != null && fromScore > 0) return fromScore;
   const fromLender = finite(lender?.maxLtv);
-  return fromLender != null && fromLender > 0 ? fromLender : null;
+  if (fromLender != null && fromLender > 0) return fromLender;
+  const caps = (lender?.tiers || []).map((row) => finite(row.maxLtv)).filter((value): value is number => value != null && value > 0);
+  return caps.length ? Math.min(...caps) : null;
 }
 
 function dtiOnlyFail(match: RankingMatch): boolean {
@@ -382,9 +433,12 @@ export interface RankingInput<T extends RankingMatch> {
   doesntQualify?: T[];
   lenders: CapLender[];
   bookValue?: number;
+  /** Value used as the LTV denominator. Book value when known, otherwise selling price. */
+  ltvBasis?: number;
   dealLtv: number | null;
   amountBeforeBackend: number;
   dtiInputsKnown: boolean;
+  ltvEstimatedFromSellingPrice?: boolean;
   /** When false, a cap stored only on the eligibility rule is ignored. */
   useLenderRules?: boolean;
   target?: number;
@@ -403,19 +457,25 @@ export function applyDealBuilderRanking<T extends RankingMatch>(input: RankingIn
 } {
   const target = input.target ?? backendTargetFromEnv();
   const bookKnown = finite(input.bookValue) != null && (input.bookValue as number) > 0;
-  const bookValue = bookKnown ? (input.bookValue as number) : undefined;
-  const warnings = structuralDealWarnings({ bookKnown, dtiInputsKnown: input.dtiInputsKnown });
+  const basisKnown = finite(input.ltvBasis) != null && (input.ltvBasis as number) > 0;
+  const ltvBasis = basisKnown ? (input.ltvBasis as number) : bookKnown ? (input.bookValue as number) : undefined;
+  const ltvKnown = finite(input.dealLtv) != null;
+  const warnings = structuralDealWarnings({
+    bookKnown,
+    dtiInputsKnown: input.dtiInputsKnown,
+    ltvEstimatedFromSellingPrice: input.ltvEstimatedFromSellingPrice === true || (!bookKnown && !!ltvBasis),
+  });
   const useRules = input.useLenderRules !== false;
 
   const stamp = (match: T): T => {
     const lender = findLender(input.lenders, match);
-    const maxLtv = resolvedMaxLtv(match, lender);
+    const maxLtv = resolvedMaxLtv(match, lender, input.creditScore);
     const policy = resolveDtiPolicy(lender, match.tierLabel, useRules);
     const maxDti = policy.cap;
-    const ltv = bookKnown ? input.dealLtv : null;
-    const backendHeadroom = dollarBackendHeadroom(maxLtv, bookValue, input.amountBeforeBackend);
+    const ltv = ltvKnown ? input.dealLtv : null;
+    const backendHeadroom = dollarBackendHeadroom(maxLtv, ltvBasis, input.amountBeforeBackend);
     const reasons = [...(match.reasons || [])];
-    if (!bookKnown && !reasons.some((line) => /book value|LTV unknown|LTV not checked/i.test(line))) {
+    if (!ltvKnown && !reasons.some((line) => /book value|LTV unknown|LTV not checked/i.test(line))) {
       reasons.push('LTV unknown (no book value)');
     }
     const dti = input.dtiInputsKnown && finite(match.dti) != null ? (match.dti as number) : null;
@@ -439,13 +499,23 @@ export function applyDealBuilderRanking<T extends RankingMatch>(input: RankingIn
     }
     return { match, blocked: alreadyBlocked };
   };
+  const applyLtv = (match: T, alreadyBlocked: boolean): { match: T; blocked: boolean } => {
+    const ltv = finite(match.ltv);
+    const maxLtv = finite(match.maxLtv);
+    if (ltv == null || maxLtv == null || maxLtv <= 0 || ltv <= maxLtv) return { match, blocked: alreadyBlocked };
+    return { match: markOverMaxLtv(match, ltv, maxLtv), blocked: true };
+  };
   for (const match of input.matches) {
-    const decided = applyDti(stamp(match), false);
+    const stamped = stamp(match);
+    const ltvDecided = applyLtv(stamped, false);
+    const decided = applyDti(ltvDecided.match, ltvDecided.blocked);
     if (decided.blocked) blocked.push(decided.match);
     else kept.push(decided.match);
   }
   for (const match of input.doesntQualify || []) {
-    const decided = applyDti(stamp(match), true);
+    const stamped = stamp(match);
+    const ltvDecided = applyLtv(stamped, true);
+    const decided = applyDti(ltvDecided.match, true);
     blocked.push(decided.match);
   }
 

@@ -303,28 +303,28 @@ describe('DTI caps', () => {
 });
 
 describe('missing book value', () => {
-  test('warns, marks LTV unknown, and does not treat a high max LTV as room', () => {
+  test('falls back to selling price, warns, and still applies max LTV', () => {
     const high = lender({ _id: 'high', name: 'High LTV', maxLtv: 180, rateTiers: [{ minScore: 0, rate: 8 }] });
-    const low = lender({ _id: 'low', name: 'Low LTV', maxLtv: 110, rateTiers: [{ minScore: 0, rate: 5 }] });
+    const low = lender({ _id: 'low', name: 'Low LTV', maxLtv: 90, rateTiers: [{ minScore: 0, rate: 5 }] });
     const result = analyzeDeal(
       deal({ vehicle: { year: 2022, mileage: 20000, condition: 'used', price: 18000 } }),
       [high, low] as any,
       { now, rankingV2: true, lenderRules: false },
     );
-    expect(result.ltv).toBeUndefined();
+    // deal() sale price is 15000, amount financed 15000 → 100% of selling price
     expect(result.bookValueUsed).toBeUndefined();
+    expect(result.ltvBasis).toBe(15000);
+    expect(result.ltvBasisSource).toBe('selling_price');
+    expect(result.ltv).toBe(100);
     const warning = result.warnings?.find((item) => item.code === 'book_value_missing');
     expect(warning).toEqual({ code: 'book_value_missing', message: BOOK_VALUE_MISSING_MESSAGE });
     expect(result.flags.find((flag) => flag.code === 'book_value_missing')?.message).toBe(BOOK_VALUE_MISSING_MESSAGE);
     expect(result.flags.find((flag) => flag.code === 'no_book')).toBeUndefined();
-    for (const match of result.lenderMatches) {
-      expect(match.ltv).toBeNull();
-      expect(match.ltv).not.toBe(0);
-      expect(match.backendHeadroom).toBeNull();
-      expect(match.hasBackendRoom).toBe(false);
-      expect(match.reasons.join(' ')).toMatch(/LTV unknown/);
-    }
-    expect(result.lenderMatches.map((match) => match.name)).toEqual(['Low LTV', 'High LTV']);
+    expect(result.lenderMatches.map((match) => match.name)).toEqual(['High LTV']);
+    expect(result.lenderMatches[0].ltv).toBe(100);
+    expect(result.doesntQualify?.map((match) => match.name)).toEqual(['Low LTV']);
+    expect(result.doesntQualify?.[0].fit).toBe('fail');
+    expect(result.doesntQualify?.[0].eligibility?.status).toBe('ineligible');
   });
 });
 
