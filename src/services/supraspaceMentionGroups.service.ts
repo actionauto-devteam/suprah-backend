@@ -3,6 +3,7 @@ import CrmUser from '../models/CrmUser.model';
 import CrmLocation from '../models/CrmLocation.model';
 import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
 import SupraSpaceMentionGroup from '../models/SupraSpaceMentionGroup.model';
+import SupraSpaceMessage from '../models/SupraSpaceMessage.model';
 import { ApiError } from '../utils/ApiError';
 
 export const MENTION_GROUP_NAME_MIN = 2;
@@ -164,17 +165,149 @@ export function matchMentionedGroups(text: string, groups: MentionGroupRecord[])
 export function expandMentionedGroupMemberIds(
   text: string,
   groups: MentionGroupRecord[],
-  conversationMemberIds: Iterable<string>,
+  conversationMemberIds?: Iterable<string>,
 ): Set<string> {
-  const allowed = new Set([...conversationMemberIds].map(String));
+  const allowed = conversationMemberIds
+    ? new Set([...conversationMemberIds].map(String))
+    : null;
   const ids = new Set<string>();
   for (const group of matchMentionedGroups(text, groups)) {
     for (const member of group.members || []) {
       const memberId = String(member);
-      if (allowed.has(memberId)) ids.add(memberId);
+      if (!allowed || allowed.has(memberId)) ids.add(memberId);
     }
   }
   return ids;
+}
+
+const READ_ONLY_CHANNEL_NAMES = /^(DayPulse Reports|Shift Alerts)$/i;
+
+export function conversationAllowsGroupMentionAccess(conversation: {
+  type?: string | null;
+  name?: string | null;
+  metadata?: { type?: string | null } | null;
+} | null | undefined): boolean {
+  if (!conversation) return false;
+  const metadataType = conversation.metadata?.type;
+  if (metadataType === 'customer_concern' || metadataType === 'customer_call') return false;
+  if (READ_ONLY_CHANNEL_NAMES.test(String(conversation.name || ''))) return false;
+  return conversation.type === 'group' || conversation.type === 'direct';
+}
+
+function memberIdOf(member: unknown): string {
+  if (!member) return '';
+  if (typeof member === 'string') return member;
+  if (typeof member === 'object' && member && '_id' in member && (member as any)._id) {
+    return String((member as any)._id);
+  }
+  return String(member);
+}
+
+export interface GroupMentionAccessResult {
+  addedMemberIds: string[];
+  convertedFromDirect: boolean;
+  conversation: any | null;
+}
+
+/**
+ * Give every mentioned group member a way to open and reply.
+ * Group/channel chats: add anyone who is not already a member.
+ * 1:1 DMs: keep the same conversation id, convert it to a group chat, then add them.
+ * A later DM between the original two people creates a new direct conversation.
+ */
+export async function grantGroupMentionAccess(params: {
+  text: string;
+  conversation: any;
+  senderId: unknown;
+  organizationId: unknown;
+}): Promise<GroupMentionAccessResult> {
+  const empty: GroupMentionAccessResult = { addedMemberIds: [], convertedFromDirect: false, conversation: params.conversation || null };
+  const conversationId = params.conversation?._id;
+  if (!conversationId || !params.text?.trim()) return empty;
+  if (!conversationAllowsGroupMentionAccess(params.conversation)) return empty;
+
+  const groups = await loadActiveMentionGroups(params.organizationId);
+  const mentionedIds = [...expandMentionedGroupMemberIds(params.text, groups)];
+  if (!mentionedIds.length) return empty;
+
+  const senderId = String(params.senderId || '');
+  const organizationId = String(params.organizationId || '');
+  if (!mongoose.isValidObjectId(organizationId)) return empty;
+
+  const activeMembers = await CrmUser.find({
+    _id: { $in: mentionedIds },
+    organizationId,
+    isActive: true,
+    isBot: { $ne: true },
+  }).select('_id').lean();
+  const eligible = new Set(activeMembers.map((user: any) => String(user._id)));
+
+  const conversation = await SupraSpaceConversation.findById(conversationId);
+  if (!conversation || !conversationAllowsGroupMentionAccess(conversation)) return empty;
+
+  const currentIds = new Set((conversation.members || []).map(memberIdOf).filter(Boolean));
+  const leftIds = new Set((conversation.leftBy || []).map(memberIdOf).filter(Boolean));
+  const toAdd = [...eligible].filter((memberId) => memberId !== senderId && (!currentIds.has(memberId) || leftIds.has(memberId)));
+  if (!toAdd.length) return { addedMemberIds: [], convertedFromDirect: false, conversation };
+
+  const convertedFromDirect = conversation.type === 'direct';
+  if (convertedFromDirect) {
+    const originalIds = [...currentIds];
+    const names = await CrmUser.find({ _id: { $in: originalIds } }).select('fullName').lean();
+    const label = originalIds
+      .map((id) => names.find((user: any) => String(user._id) === id)?.fullName || '')
+      .filter(Boolean)
+      .join(', ')
+      .slice(0, 80);
+    conversation.type = 'group';
+    conversation.name = conversation.name || label || 'Group chat';
+    conversation.admins = originalIds.map((id) => new mongoose.Types.ObjectId(id)) as any;
+  }
+
+  for (const memberId of toAdd) {
+    if (!currentIds.has(memberId)) conversation.members.push(new mongoose.Types.ObjectId(memberId) as any);
+  }
+  conversation.archivedBy = (conversation.archivedBy || []).filter((member: any) => !toAdd.includes(memberIdOf(member))) as any;
+  conversation.leftBy = (conversation.leftBy || []).filter((member: any) => !toAdd.includes(memberIdOf(member))) as any;
+  const leftAt = { ...((conversation.leftAt as any) || {}) };
+  toAdd.forEach((memberId) => delete leftAt[memberId]);
+  conversation.leftAt = leftAt;
+  conversation.markModified?.('leftAt');
+  await conversation.save();
+
+  const addedNames = await CrmUser.find({ _id: { $in: toAdd } }).select('fullName').lean();
+  const nameById = new Map(addedNames.map((user: any) => [String(user._id), user.fullName || 'Someone']));
+  const sender = senderId && mongoose.isValidObjectId(senderId)
+    ? await CrmUser.findById(senderId).select('fullName').lean()
+    : null;
+  const senderName = (sender as any)?.fullName || 'Someone';
+  const addedLabel = toAdd.map((id) => nameById.get(id) || 'Someone').join(', ');
+  const activity = await SupraSpaceMessage.create({
+    conversationId: conversation._id,
+    sender: senderId || conversation.createdBy,
+    content: convertedFromDirect
+      ? `${senderName} added ${addedLabel} after a group mention. This chat is now a group.`
+      : `${senderName} added ${addedLabel} after a group mention.`,
+    type: 'system',
+    readBy: senderId ? [senderId] : [],
+  });
+  conversation.lastMessage = activity._id as any;
+  conversation.lastMessageAt = activity.createdAt;
+  await conversation.save();
+
+  if (params.conversation && typeof params.conversation === 'object') {
+    params.conversation.type = conversation.type;
+    params.conversation.name = conversation.name;
+    params.conversation.members = conversation.members;
+    params.conversation.admins = conversation.admins;
+    params.conversation.archivedBy = conversation.archivedBy;
+    params.conversation.leftBy = conversation.leftBy;
+    params.conversation.leftAt = conversation.leftAt;
+    params.conversation.lastMessage = conversation.lastMessage;
+    params.conversation.lastMessageAt = conversation.lastMessageAt;
+  }
+
+  return { addedMemberIds: toAdd, convertedFromDirect, conversation };
 }
 
 export function mentionGroupContentQueries(groups: Array<{ name?: string | null; handle?: string | null; _id?: unknown }>): Array<{ content: RegExp }> {
@@ -223,7 +356,7 @@ export async function loadMentionGroupsForMember(organizationId: unknown, userId
 export async function resolveGroupMentionedMemberIds(params: {
   text: string;
   organizationId: unknown;
-  conversationMemberIds: Iterable<string>;
+  conversationMemberIds?: Iterable<string>;
 }): Promise<Set<string>> {
   const groups = await loadActiveMentionGroups(params.organizationId);
   return expandMentionedGroupMemberIds(params.text, groups, params.conversationMemberIds);

@@ -32,6 +32,7 @@ import { resolveNextEmployeeId } from '../utils/employeeId.util';
 import sharp from 'sharp';
 import { assertDirectMessageAllowed, filterBlockedMessages, viewerIdsForCrm } from '../services/userBlock.service';
 import {
+  grantGroupMentionAccess,
   loadMentionGroupsForMember,
   mentionGroupContentQueries,
   resolveGroupMentionedMemberIds,
@@ -531,10 +532,16 @@ export async function pushToConversationMembers(conv: any, senderId: string, tit
     const organizationId = (recipients.find((user: any) => user.organizationId) as any)?.organizationId
       || conv.organizationId
       || '';
+    await grantGroupMentionAccess({
+      text: textForMention,
+      conversation: conv,
+      senderId: senderIdStr,
+      organizationId,
+    });
     const groupMentionedIds = await resolveGroupMentionedMemberIds({
       text: textForMention,
       organizationId,
-      conversationMemberIds: recipientIds,
+      conversationMemberIds: (conv.members || []).map(extractMemberId),
     });
 
     await Promise.allSettled(recipientIds.map(async (memberId: string) => {
@@ -731,6 +738,14 @@ export async function notifyMentionedMembers(params: {
 
     const senderIdStr = params.senderId?.toString?.() ? params.senderId.toString() : String(params.senderId ?? '');
     const hasAll = /(^|[^\p{L}\p{N}_@])@\s*all(?=$|[^\p{L}\p{N}_])/iu.test(text);
+    if (!hasAll) {
+      await grantGroupMentionAccess({
+        text,
+        conversation: params.conversation,
+        senderId: senderIdStr,
+        organizationId: params.organizationId,
+      });
+    }
     const memberIds = (params.conversation.members as any[])
       .map(extractMemberId)
       .filter((x: string) => !!x && x !== senderIdStr && !idIn(params.conversation.archivedBy as any, x));
@@ -1250,6 +1265,29 @@ export async function broadcastDeliveredSupraSpaceMessage(params: {
     .filter(memberId => memberId !== senderId);
 
   await updateDeliveredConversationSummary(params.conversation, params.message, senderId);
+
+  try {
+    const access = await grantGroupMentionAccess({
+      text: params.mentionText || '',
+      conversation: params.conversation,
+      senderId,
+      organizationId: String(params.organizationId || ''),
+    });
+    if (access.addedMemberIds.length) {
+      const convForClient = await SupraSpaceConversation.findById(conversationId)
+        .populate('members', 'fullName username avatar role')
+        .lean();
+      if (convForClient) {
+        emitToConversation(convForClient, 'conversation:updated', convForClient);
+        const io = getIO();
+        access.addedMemberIds.forEach((memberId) => {
+          io.to(`user:${memberId}`).emit('conversation:new', convForClient);
+        });
+      }
+    }
+  } catch (error) {
+    logger.warn({ error, conversationId }, '[SupraSpace] Group mention access grant failed');
+  }
 
   const messageForClient = await serializeDeliveredMessage(params.message, params.sender, params.replyTo || undefined);
   emitToConversation(params.conversation, 'message:new', { conversationId, message: messageForClient });

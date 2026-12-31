@@ -1,5 +1,6 @@
 import {
   canManageMentionGroups,
+  conversationAllowsGroupMentionAccess,
   expandMentionedGroupMemberIds,
   extractGroupMentionIds,
   matchMentionedGroups,
@@ -51,13 +52,26 @@ describe('SupraSpace mention groups', () => {
     expect(matched.map((item) => item.handle)).toEqual(['lehi-fms']);
   });
 
-  it('expands group members who are in the conversation and skips everyone else', () => {
+  it('expands every member of a mentioned group', () => {
+    const ids = expandMentionedGroupMemberIds('@lehi-fms please review', [group]);
+    expect([...ids].sort()).toEqual(['member-a', 'member-b', 'sender-1']);
+  });
+
+  it('still allows callers to limit expansion to a conversation', () => {
     const ids = expandMentionedGroupMemberIds(
       '@lehi-fms please review',
       [group],
       ['member-a', 'outsider', 'sender-1'],
     );
     expect([...ids].sort()).toEqual(['member-a', 'sender-1']);
+  });
+
+  it('does not pull outsiders into customer or read-only system chats', () => {
+    expect(conversationAllowsGroupMentionAccess({ type: 'group', name: 'Sales Floor' })).toBe(true);
+    expect(conversationAllowsGroupMentionAccess({ type: 'direct' })).toBe(true);
+    expect(conversationAllowsGroupMentionAccess({ type: 'group', name: 'DayPulse Reports' })).toBe(false);
+    expect(conversationAllowsGroupMentionAccess({ type: 'group', name: 'Shift Alerts' })).toBe(false);
+    expect(conversationAllowsGroupMentionAccess({ type: 'group', metadata: { type: 'customer_concern' } })).toBe(false);
   });
 
   it('builds unread-mention queries for a member\'s groups', () => {

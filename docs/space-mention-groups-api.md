@@ -46,17 +46,22 @@ Visible rendering: `normalizeMentionText` already strips `@[Name](id)` down to t
 
 ### Who gets notified
 
-A group mention notifies each **active group member who is also a member of that conversation**, except:
+A group mention notifies **every active member of that group**, except:
 
 - the sender
-- anyone who archived the conversation
 - anyone whose conversation notification preference suppresses mentions (same rules as a direct `@mention`)
 
 If someone is `@mentioned` by name and also belongs to a mentioned group, they get **one** mention notification.
 
-Group members who are not in the conversation are not notified, same as tagging a person who is not in the chat.
+Before the notification is sent, the server gives each tagged group member access to that same conversation so the existing notification deep link can open, read, and reply:
 
-In-app notification and push use the existing Space mention pipeline (`kind: 'mention'`, same title/body/deep link as an individual `@mention`).
+- **Group or channel chat:** anyone in the mentioned group who is not already a member is added. People who previously left or archived the chat are restored, same as a manual add.
+- **1:1 DM:** a direct chat stays two people. If the group mention includes anyone who is not one of those two, the server keeps the same conversation id, converts that chat to a group chat, names it from the two original people if it had no name, and adds the missing group members. Opening the notification lands on that conversation. A later DM between the original two people starts a new direct chat, because the old one is now a group.
+- **Customer concern / customer call chats, DayPulse Reports, and Shift Alerts:** outsiders are not added. Those threads stay limited to their existing members.
+
+The server emits `conversation:updated` to current members and `conversation:new` to newly added members, then sends the usual mention notification (`kind: 'mention'`, same title/body/deep link as an individual `@mention`). Notification reply uses `POST /conversations/:id/messages`, which succeeds because the recipient is now a member.
+
+A system message records who was added.
 
 Unread mention badges on `GET /conversations` also count messages that mention a group the viewer belongs to.
 
@@ -199,7 +204,7 @@ Insert either `mentionText` or `token`. The send path accepts both.
 
 ## Sending a message
 
-No change to `POST /api/supraspace/conversations/:id/messages` or upload. Put the mention in `content` as today. The server expands groups when it dispatches mention notifications.
+No change to the request body of `POST /api/supraspace/conversations/:id/messages` or upload. Put the mention in `content` as today. The server expands groups, grants conversation access, then dispatches mention notifications.
 
 Scheduled messages expand groups when they are released.
 
@@ -218,5 +223,5 @@ Editing a message still does not send new mention notifications (same as individ
 
 1. Deploy this backend first. Existing clients keep working: `@Name` and `@all` are unchanged, and group tokens are ignored until groups exist.
 2. Create groups through the API or the new UI. Do not seed employee names.
-3. Frontend: mention picker should call `GET /mentions`; chat-list search should put a matching person's direct chat first.
+3. Frontend: mention picker should call `GET /mentions`; chat-list search should put a matching person's direct chat first. Opening a mention notification already uses `conversationId`. After this backend change, tagged group members are members of that conversation before the notification is sent, so existing open and reply handling works without a frontend change. Clients that already handle `conversation:new` and `conversation:updated` will show the chat, including a DM that became a group.
 4. Mongo creates the `supraspacementiongroups` collection and indexes on first write. No data migration.

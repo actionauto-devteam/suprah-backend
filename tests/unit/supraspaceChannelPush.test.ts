@@ -28,6 +28,20 @@ jest.mock('../../src/config', () => ({
     redis: { enabled: false },
   },
 }));
+jest.mock('../../src/models/SupraSpaceConversation.model', () => ({
+  __esModule: true,
+  default: {
+    findById: async () => null,
+  },
+}));
+jest.mock('../../src/models/SupraSpaceMessage.model', () => ({
+  __esModule: true,
+  default: {
+    find: (...args: unknown[]) => mockMsgFind(...args),
+    countDocuments: (...args: unknown[]) => mockMsgCount(...args),
+    create: jest.fn(),
+  },
+}));
 jest.mock('../../src/models/SupraSpaceMentionGroup.model', () => ({
   __esModule: true,
   default: {
@@ -47,13 +61,6 @@ jest.mock('../../src/models/User.model', () => ({
   default: {
     find: (...args: unknown[]) => mockUserFind(...args),
     updateOne: (...args: unknown[]) => mockUserUpdateOne(...args),
-  },
-}));
-jest.mock('../../src/models/SupraSpaceMessage.model', () => ({
-  __esModule: true,
-  default: {
-    find: (...args: unknown[]) => mockMsgFind(...args),
-    countDocuments: (...args: unknown[]) => mockMsgCount(...args),
   },
 }));
 jest.mock('../../src/models/Notification.model', () => ({
