@@ -251,6 +251,8 @@ export const convertLead = asyncHandler(async (req: Request, res: Response) => {
   lead.status          = 'converted';
   lead.convertedUserId = newUser._id as any;
   await lead.save();
+  const { hookAccountCreated } = await import('../services/lifetimeValue/hooks');
+  hookAccountCreated({ organizationId: orgId, userId: newUser._id, via: 'referral' });
 
   // Resolve the tenant dealership's display name for the outgoing email copy
   const org        = await Organization.findById(orgId).select('name').lean();

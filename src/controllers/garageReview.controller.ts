@@ -284,6 +284,9 @@ const transferVehicle = asyncHandler(async (req: Request, res: Response) => {
     status: record.status,
   });
 
+  const { hookGarageTransfer } = await import('../services/lifetimeValue/hooks');
+  hookGarageTransfer({ organizationId: orgId, userId: customer._id, garageTransferId: record._id, vin: vehicle.vin });
+
   res.status(201).json(
     new ApiResponse(
       201,

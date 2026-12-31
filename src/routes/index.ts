@@ -96,6 +96,8 @@ import crmDemoRoute from "./crmDemo.routes";
 import smsCampaignRoute from "./smsCampaign.routes";
 import emailCampaignRoute from "./emailCampaign.routes";
 import crmReportsRoute from "./crmReports.routes";
+import lifetimeValueRoute from "./lifetimeValue.routes";
+import customerActivityRoute from "./customerActivity.routes";
 import crmAutomationRoute from "./crmAutomation.routes";
 import marketingContactRoute from "./marketingContact.routes";
 import aiAgentTaskRoute from "./aiAgentTask.routes";
@@ -476,6 +478,10 @@ const defaultRoutes = [
     route: crmReportsRoute,
   },
   {
+    path: "/crm/lifetime-value",
+    route: lifetimeValueRoute,
+  },
+  {
     path: "/crm/automations",
     route: crmAutomationRoute,
   },
@@ -651,6 +657,10 @@ const defaultRoutes = [
   {
     path: "/customer/saved-vehicles",
     route: savedVehicleRoute,
+  },
+  {
+    path: "/customer/activity",
+    route: customerActivityRoute,
   },
   {
     path: "/customer/dealership-chat",

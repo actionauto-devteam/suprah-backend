@@ -73,7 +73,7 @@ export const generateInviteLinks = asyncHandler(async (req: Request, res: Respon
       attempts++;
     }
 
-    await CustomerInviteToken.create({
+    const invite = await CustomerInviteToken.create({
       shortCode,
       organizationId: actor.organizationId,
       createdBy: actor._id,
@@ -81,6 +81,8 @@ export const generateInviteLinks = asyncHandler(async (req: Request, res: Respon
       multiUse,
       accountType,
     });
+    const { hookInviteIssued } = await import('../services/lifetimeValue/hooks');
+    hookInviteIssued(actor.organizationId, invite._id, multiUse);
 
     invites.push({
       shortCode,
@@ -141,7 +143,7 @@ export const bulkCreateCustomerAccounts = asyncHandler(async (req: Request, res:
       // NOTE: pass the PLAIN temp password — the User pre-save hook hashes
       // `password` itself. (Previously a bcrypt hash was passed in and then
       // hashed again by the hook, which double-hashed and broke first login.)
-      await User.create({
+      const createdUser = await User.create({
         name,
         email,
         password: BULK_TEMP_PASSWORD,
@@ -151,6 +153,8 @@ export const bulkCreateCustomerAccounts = asyncHandler(async (req: Request, res:
         isApproved: true,
         onboardingCompleted: true,
       });
+      const { hookAccountCreated } = await import('../services/lifetimeValue/hooks');
+      hookAccountCreated({ organizationId: actor.organizationId, userId: createdUser._id, via: 'bulk' });
 
       // Send credentials email
       await emailService.sendEmail({
@@ -363,6 +367,8 @@ export const registerViaInvite = asyncHandler(async (req: Request, res: Response
     isApproved: true,
     onboardingCompleted: true,
   });
+  const { hookAccountCreated } = await import('../services/lifetimeValue/hooks');
+  hookAccountCreated({ organizationId: token.organizationId, userId: user._id, inviteTokenId: token._id, via: 'invite' });
 
   // For single-use tokens, mark as used; multi-use tokens stay active until expiry
   if (!token.multiUse) {

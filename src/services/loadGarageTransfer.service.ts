@@ -203,6 +203,13 @@ export async function addLoadCarToGarage(
     performedByName: String(crmUser?.fullName || actor.name || "Staff").trim(),
     status: existed ? "already_in_garage" : "transferred",
   });
+  const { hookGarageTransfer } = await import("./lifetimeValue/hooks");
+  hookGarageTransfer({
+    organizationId,
+    userId: context.customer._id,
+    garageTransferId: record._id,
+    vin: vehicle.vin,
+  });
 
   // No dealership-wide live announcement (removed 2026-11-14): nothing used
   // it, and it sent the customer's ID and the car's VIN to everyone connected

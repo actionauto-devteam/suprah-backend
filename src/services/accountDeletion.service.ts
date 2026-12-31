@@ -293,6 +293,7 @@ async function removeRoleData(
       ShopAssistantChat.deleteMany({ userId }),
       MembershipPoints.deleteMany({ userId: id }),
       PointTransaction.deleteMany({ userId: id }),
+      import('./lifetimeValue/deletion').then(({ forgetDeletedCustomerAccount }) => forgetDeletedCustomerAccount(String(id))),
     );
   }
 }

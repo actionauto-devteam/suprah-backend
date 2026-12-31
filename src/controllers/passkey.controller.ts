@@ -49,6 +49,8 @@ class PasskeyController {
             req.ip,
             req.get('user-agent'),
         );
+        const { hookCustomerLogin } = await import('../services/lifetimeValue/hooks');
+        hookCustomerLogin(result.user);
         logger.info({ userId: result.user._id, email: result.user.email }, 'User passkey login successful');
 
         await sendPersistentLogin(res, result, 'Login successful');
