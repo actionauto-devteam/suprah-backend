@@ -81,7 +81,10 @@ jest.mock('../../src/services/cache.service', () => ({
 }));
 jest.mock('../../src/config', () => ({
   __esModule: true,
-  default: { frontendUrl: 'https://www.suprah-app.com' },
+  default: {
+    frontendUrl: 'https://www.suprah-app.com',
+    push: { vapidSubject: 'mailto:unit-tests@example.test', vapidPublicKey: '', vapidPrivateKey: '' },
+  },
 }));
 
 import {
