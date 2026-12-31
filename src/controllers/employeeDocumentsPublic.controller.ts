@@ -78,6 +78,26 @@ export const streamPublicPdf = asyncHandler(async (req: Request, res: Response, 
   }
 });
 
+export const savePublicLicense = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const image = req.file ? { buffer: req.file.buffer, mimetype: req.file.mimetype } : undefined;
+    const data = await publicDocs.savePublicLicense(req.params.token, req.body || {}, image);
+    res.json({ success: true, data, ...data });
+  } catch (error) {
+    sendPublicError(error, res, next);
+  }
+});
+
+export const streamPublicTemplatePage = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const page = await publicDocs.streamPublicTemplatePage(req.params.token, Number(req.params.page));
+    applyPublicPdfHeaders(req, res, page.filename);
+    res.send(page.buffer);
+  } catch (error) {
+    sendPublicError(error, res, next);
+  }
+});
+
 export const streamPublicTemplatePdf = asyncHandler(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { stream, filename } = await publicDocs.streamPublicTemplatePdf(req.params.token);

@@ -85,6 +85,22 @@ export interface IEmployeeDocumentAssignment extends Document {
   lastViewedAt?: Date;
   remindedAt?: Date;
   voidReason?: string;
+  requiresCountersign?: boolean;
+  approvingManagerId?: mongoose.Types.ObjectId;
+  approvingManagerName?: string;
+  approvingManagerPhone?: string;
+  managerApprovalTokenHash?: string;
+  managerApprovalTokenEncrypted?: string;
+  managerApprovalTokenExpiresAt?: Date;
+  managerApprovalSms?: SmsDeliveryRecord;
+  licenseEncrypted?: string;
+  licenseImageStorageKey?: string;
+  licenseImageContentType?: string;
+  licenseEntryMethod?: 'scan' | 'manual';
+  licenseCapturedAt?: Date;
+  taxAnswers?: Record<string, unknown>;
+  employeeFileFiledAt?: Date;
+  onboardingChecklistId?: mongoose.Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -159,6 +175,29 @@ const EmployeeDocumentAssignmentSchema = new Schema<IEmployeeDocumentAssignment>
     lastViewedAt: { type: Date },
     remindedAt: { type: Date },
     voidReason: { type: String },
+    requiresCountersign: { type: Boolean },
+    approvingManagerId: { type: Schema.Types.ObjectId, ref: 'CrmUser', index: true },
+    approvingManagerName: { type: String },
+    approvingManagerPhone: { type: String },
+    managerApprovalTokenHash: { type: String },
+    managerApprovalTokenEncrypted: { type: String },
+    managerApprovalTokenExpiresAt: { type: Date },
+    managerApprovalSms: {
+      status: { type: String, enum: SMS_DELIVERY_STATUSES, default: 'not_sent' },
+      lastSentAt: { type: Date },
+      sendCount: { type: Number, default: 0 },
+      lastError: { type: String },
+      providerMessageId: { type: String },
+      toPhone: { type: String },
+    },
+    licenseEncrypted: { type: String },
+    licenseImageStorageKey: { type: String },
+    licenseImageContentType: { type: String },
+    licenseEntryMethod: { type: String, enum: ['scan', 'manual'] },
+    licenseCapturedAt: { type: Date },
+    taxAnswers: { type: Schema.Types.Mixed },
+    employeeFileFiledAt: { type: Date },
+    onboardingChecklistId: { type: Schema.Types.ObjectId, ref: 'EmployeeOnboardingChecklist' },
   },
   { timestamps: true },
 );
@@ -172,6 +211,7 @@ EmployeeDocumentAssignmentSchema.index({ publicTokenHash: 1 }, { unique: true, s
 EmployeeDocumentAssignmentSchema.index({ packetGroupId: 1, createdAt: 1 });
 EmployeeDocumentAssignmentSchema.index({ dealershipId: 1, recipientPhone: 1 });
 EmployeeDocumentAssignmentSchema.index({ dealershipId: 1, recipientName: 1 });
+EmployeeDocumentAssignmentSchema.index({ managerApprovalTokenHash: 1 }, { unique: true, sparse: true });
 
 const EmployeeDocumentAssignment = (mongoose.models.EmployeeDocumentAssignment
   || mongoose.model<IEmployeeDocumentAssignment>('EmployeeDocumentAssignment', EmployeeDocumentAssignmentSchema)) as mongoose.Model<IEmployeeDocumentAssignment>;

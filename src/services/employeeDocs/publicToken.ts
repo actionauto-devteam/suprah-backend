@@ -41,6 +41,10 @@ export function signingUrlForToken(token: string): string {
   return `${frontendBaseUrl()}/sign-document/${encodeURIComponent(token)}`;
 }
 
+export function managerApprovalUrlForToken(token: string): string {
+  return `${frontendBaseUrl()}/manager-approval/${encodeURIComponent(token)}`;
+}
+
 export function publicTokenExpiry(days = DEFAULT_PUBLIC_TOKEN_DAYS, from = new Date()): Date {
   return new Date(from.getTime() + clampExpiresInDays(days) * 24 * 60 * 60 * 1000);
 }

@@ -67,6 +67,20 @@ export function isHrDocumentManager(user?: AccessUser | null): boolean {
   return isHrStaff(user);
 }
 
+/** Admin, dealership owner, or a manager in HR. Regular managers cannot assign approvers or view licenses. */
+export function isHrManagerOrAdmin(user?: AccessUser | null): boolean {
+  if (!user) return false;
+  if (user.role === 'admin') return true;
+  if (user.role === 'manager' && isHrStaff(user)) return true;
+  return false;
+}
+
+export async function requireHrManagerOrAdmin(user?: ICrmUser | null): Promise<ICrmUser> {
+  const actor = requireCrmUser(user);
+  if (isHrManagerOrAdmin(actor) || await isDealershipOwnerOrAdmin(actor)) return actor;
+  throw new ApiError(403, 'Only HR managers and admins can do this.');
+}
+
 export async function isDealershipOwnerOrAdmin(user?: AccessUser | null): Promise<boolean> {
   if (!user?.organizationId) return false;
   if (user.role === 'admin') return true;

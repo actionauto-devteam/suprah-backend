@@ -264,7 +264,7 @@ function labelKnownField(field: EmployeeDocumentField): Partial<EmployeeDocument
     return { label: 'First name', canonicalKey: 'firstName', required: name === 'First Name Given Name', stepGroup: 'personal' };
   }
   if (/middle initial/i.test(name)) return { label: 'Middle initial', stepGroup: 'personal' };
-  if (/other last names/i.test(name)) return { label: 'Other last names used', stepGroup: 'personal' };
+  if (/other last names/i.test(name)) return { label: 'Other Last Names Used (If Any)', required: false, stepGroup: 'personal' };
   if (name === 'Address Street Number and Name' || name === 'Home Address') {
     return { label: 'Street address', canonicalKey: 'streetAddress', required: true, stepGroup: 'personal' };
   }

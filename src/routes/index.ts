@@ -130,6 +130,7 @@ import onlineBookingPublicRoute from "./onlineBookingPublic.routes";
 import repoUpdateRoute from "./repoUpdate.route";
 import employeeDocumentsRoute from "./employeeDocuments.routes";
 import employeeDocumentsPublicRoute from "./employeeDocumentsPublic.routes";
+import onboardingChecklistRoute from "./onboardingChecklist.routes";
 import testDriveAgreementPublicRoute from "./testDriveAgreementPublic.routes";
 import teamShiftsRoute from "./teamShifts.routes";
 import timeOffRoute from "./timeOff.routes";
@@ -424,6 +425,10 @@ const defaultRoutes = [
   {
     path: "/crm/hr/documents",
     route: employeeDocumentsRoute,
+  },
+  {
+    path: "/crm/hr/onboarding-checklists",
+    route: onboardingChecklistRoute,
   },
   // Team shifts, days off, and time-off requests. Must stay ABOVE "/crm".
   {

@@ -74,6 +74,8 @@ export const NOTIFICATION_TYPES = [
   'employee_document_reminder',
   'employee_document_submitted',
   'employee_document_completed',
+  'employee_document_manager_approval',
+  'employee_onboarding_checklist',
   'time_off_requested',
   'time_off_approved',
   'time_off_denied',

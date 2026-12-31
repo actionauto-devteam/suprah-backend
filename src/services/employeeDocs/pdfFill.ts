@@ -223,7 +223,7 @@ async function appendCertificate(
     ['Employee user agent', certificate.employeeUserAgent || '—'],
     ['Consent accepted', certificate.consentAccepted ? 'Yes' : 'No'],
     ['Employee signature SHA-256', certificate.employeeSignatureSha256 || '—'],
-    ['Countersign required', certificate.requiresCountersign ? 'Yes' : 'No'],
+    ['Manager approval required', certificate.requiresCountersign ? 'Yes' : 'No'],
   ];
   if (certificate.managerName) {
     rows.push(['Manager / HR', certificate.managerName]);
@@ -254,7 +254,7 @@ async function appendCertificate(
 
   if (managerSignaturePng || certificate.managerName) {
     y -= 36;
-    page.drawText('Manager / HR countersignature', { x: margin, y, size: 10, font: bold });
+    page.drawText('Manager approval', { x: margin, y, size: 10, font: bold });
     y -= 70;
     if (managerSignaturePng) {
       const image = await pdf.embedPng(managerSignaturePng);

@@ -64,6 +64,7 @@ const TYPE_CATEGORY_MAP: Record<string, NotificationCategory> = {
   reminder: 'crm', location_share_requested: 'crm',
   employee_document_assigned: 'crm', employee_document_reminder: 'crm',
   employee_document_submitted: 'crm', employee_document_completed: 'crm',
+  employee_document_manager_approval: 'crm', employee_onboarding_checklist: 'crm',
   aftermarket_inquiry: 'crm', aftermarket_invoice: 'crm', aftermarket_order: 'crm',
   customer_call_requested: 'crm', sms_opt_out: 'crm', vehicle_reengagement_blocked: 'crm',
   ai_agent_handoff_needed: 'crm',
