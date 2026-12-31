@@ -90,6 +90,16 @@ export interface IDealLenderMatch {
     message: string;
   };
   eligibility?: { status: 'eligible' | 'ineligible' | 'unknown'; reasons: string[]; rankingAdjustment?: number; info?: string[] };
+  membership?: {
+    status: 'qualifies' | 'association' | 'unknown' | 'not_eligible';
+    path: string;
+    associationName?: string;
+    associationFee?: number;
+    viaCoBorrower?: boolean;
+    soft?: boolean;
+    ruleId?: string;
+    coverage?: 'full' | 'partial' | 'unknown';
+  };
   fmNotes?: { id?: Types.ObjectId; authorName?: string; text: string; createdAt?: Date; tags?: string[] }[];
   appliedRules?: {
     id?: Types.ObjectId;
@@ -304,6 +314,23 @@ export interface IDealDeskDeal extends Document {
     ssnLast4?: string;
     ssnEncrypted?: string;
     consent?: { granted: boolean; at?: Date; ip?: string; text?: string };
+  };
+  /** Optional membership intake. Blank fields never mean no. */
+  membership?: {
+    borrower?: {
+      workCounty?: string;
+      unionOrSchool?: string;
+      currentCreditUnions?: string[];
+      familyCreditUnions?: string[];
+      willingToJoinAssociation?: boolean;
+    };
+    coBorrower?: {
+      workCounty?: string;
+      unionOrSchool?: string;
+      currentCreditUnions?: string[];
+      familyCreditUnions?: string[];
+      willingToJoinAssociation?: boolean;
+    };
   };
   documents: Types.DocumentArray<IDealDocument & Document>;
 
@@ -658,6 +685,22 @@ const LenderMatchSchema = new Schema<IDealLenderMatch>(
       ),
       default: undefined,
     },
+    membership: {
+      type: new Schema(
+        {
+          status: { type: String, enum: ['qualifies', 'association', 'unknown', 'not_eligible'] },
+          path: String,
+          associationName: String,
+          associationFee: Number,
+          viaCoBorrower: Boolean,
+          soft: Boolean,
+          ruleId: String,
+          coverage: { type: String, enum: ['full', 'partial', 'unknown'] },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     fmNotes: {
       type: [{ id: Schema.Types.ObjectId, authorName: String, text: String, createdAt: Date, tags: [String], _id: false }],
       default: undefined,
@@ -874,6 +917,22 @@ const DealDeskDealSchema = new Schema<IDealDeskDeal>(
       // AES-256-GCM ciphertext — never returned by default (see serialize.ts)
       ssnEncrypted: { type: String, select: false },
       consent: { granted: Boolean, at: Date, ip: String, text: String },
+    },
+    membership: {
+      borrower: {
+        workCounty: String,
+        unionOrSchool: String,
+        currentCreditUnions: [String],
+        familyCreditUnions: [String],
+        willingToJoinAssociation: Boolean,
+      },
+      coBorrower: {
+        workCounty: String,
+        unionOrSchool: String,
+        currentCreditUnions: [String],
+        familyCreditUnions: [String],
+        willingToJoinAssociation: Boolean,
+      },
     },
     documents: { type: [DocumentSchema], default: [] },
 

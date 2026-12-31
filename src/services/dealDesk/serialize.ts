@@ -17,6 +17,7 @@ import type { DuplicateStockHit } from './duplicateStock';
 import { cashDealWarnings, cashTradeConfirmWarning } from './cashDealChecks';
 import { dcContractedAlertEnabled, dcMismatchWarnEnabled } from './flags';
 import { applyUnverifiedLenderRanking } from './unverifiedLenders';
+import { applyCuMembershipRanking } from './cuMembership';
 import { publicFmClock } from './fmResponseClock';
 
 const idOf = (v: any) => (v ? String(v) : undefined);
@@ -184,7 +185,7 @@ function exposedFourSquare(fourSquare: any) {
 }
 
 export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean }) {
-  const rankedMatches = applyUnverifiedLenderRanking<any>(d.lenderMatches || []);
+  const rankedMatches = applyCuMembershipRanking(applyUnverifiedLenderRanking<any>(d.lenderMatches || []));
   const best = rankedMatches.find((m: any) => m.fit !== 'fail');
   const cash = d.fourSquare?.purchaseType === 'cash';
   const flags = d.analysis?.flags || [];
@@ -408,6 +409,7 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
     tradeIn: exposedTradeIn(plain.tradeIn),
     fourSquare: exposedFourSquare(plain.fourSquare),
     creditApp: { ...creditApp, ssnMasked: maskSsn(creditApp.ssnLast4), hasFullSsn: !!_drop },
+    membership: plain.membership || undefined,
     documents: (plain.documents || []).map((doc: any) => ({
       id: String(doc._id),
       kind: doc.kind,
@@ -423,10 +425,10 @@ export function toDealDetail(d: any, options?: { duplicateStock?: DuplicateStock
           ...plain.analysis,
           extraction: undefined,
           hasExtraction: !!plain.analysis.extraction,
-          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyUnverifiedLenderRanking(plain.lenderMatches || [])),
+          aiSummary: summaryWithRankedBestFit(plain.analysis.aiSummary, applyCuMembershipRanking(applyUnverifiedLenderRanking(plain.lenderMatches || []))),
         }
       : null,
-    lenderMatches: applyUnverifiedLenderRanking(plain.lenderMatches || []).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
+    lenderMatches: applyCuMembershipRanking(applyUnverifiedLenderRanking(plain.lenderMatches || [])).map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })),
     doesntQualify: Array.isArray(plain.doesntQualify) ? plain.doesntQualify.map((m: any) => ({ ...m, lenderId: idOf(m.lenderId) })) : undefined,
     selectedLender: plain.selectedLender
       ? {
