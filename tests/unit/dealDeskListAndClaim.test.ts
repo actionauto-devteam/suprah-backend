@@ -101,15 +101,17 @@ function invoke(handler: Function, req: any) {
 }
 
 function chain(rows: unknown[]) {
+  const lean = async () => rows;
+  const afterSort: any = {
+    skip: () => ({
+      limit: () => ({ lean }),
+    }),
+    limit: () => ({ lean }),
+    lean,
+  };
   return {
     select: () => ({
-      sort: () => ({
-        skip: () => ({
-          limit: () => ({
-            lean: async () => rows,
-          }),
-        }),
-      }),
+      sort: () => afterSort,
     }),
   };
 }
@@ -153,6 +155,25 @@ describe('listDeals salesperson drafts', () => {
       data: expect.objectContaining({
         counts: expect.objectContaining({ follow_up: 2, submitted: 1 }),
       }),
+    }));
+  });
+
+  it('searches closed deals by stock number and skips the newest-N cap', async () => {
+    mockContext.mockResolvedValue({ actor, roles: salesRoles, settings: {} });
+    mockFind.mockReturnValue(chain([{ dealNumber: 1842, stage: 'funded', vehicle: { stockNumber: 'L23374' } }]));
+    mockCount.mockResolvedValue(1);
+    const req: any = { query: { scope: 'closed', q: 'L23374', limit: '500' }, crmUser: { _id: salesId }, orgId };
+    const { res, err } = await invoke(listDeals, req);
+    expect(err).toBeNull();
+    const filter = mockFind.mock.calls[0][0];
+    expect(filter.stage.$in).toEqual(expect.arrayContaining(['signed', 'funded', 'cancelled']));
+    const searchClause = (filter.$and || []).find((clause: any) => Array.isArray(clause.$or));
+    expect(searchClause.$or).toEqual(expect.arrayContaining([
+      { 'vehicle.stockNumber': expect.objectContaining({ $regex: 'L23374', $options: 'i' }) },
+      { 'vehicle.vin': expect.objectContaining({ $regex: 'L23374', $options: 'i' }) },
+    ]));
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ total: 1, limit: 0 }),
     }));
   });
 

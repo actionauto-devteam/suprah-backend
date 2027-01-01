@@ -643,20 +643,23 @@ export const listDeals = asyncHandler(async (req: Request, res: Response) => {
   }
   if (stages.length) filter.stage = { $in: stages };
 
-  const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+  // Unfiltered tabs keep the newest-500 window. An active search returns every match,
+  // including closed / cancelled / funded deals of any age.
+  const searching = q.length > 0;
+  const limit = searching ? 0 : Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
   const page = Math.max(Number(req.query.page) || 1, 1);
   const oldestFirst = scope === 'open' || scope === 'needs_me';
   // When there are more deals than fit, keep the NEWEST ones — sorting oldest-first and
   // cutting at the limit used to drop just-submitted deals off the board.
   const sort: Record<string, 1 | -1> = oldestFirst ? { stageEnteredAt: -1 } : scope === 'dead' ? { 'dead.at': -1 } : scope === 'duplicates' ? { 'duplicateOf.at': -1 } : { updatedAt: -1 };
 
+  let findQuery = DealDeskDeal.find(filter)
+    .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
+    .sort(sort);
+  if (!searching) findQuery = findQuery.skip((page - 1) * limit).limit(limit);
+
   const [deals, total, grouped] = await Promise.all([
-    DealDeskDeal.find(filter)
-      .select('-stageHistory -creditApp.ssnEncrypted -analysis.extraction -analysis.aiSummary')
-      .sort(sort)
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .lean(),
+    findQuery.lean(),
     DealDeskDeal.countDocuments(filter),
     DealDeskDeal.aggregate([{ $match: countFilter }, { $group: { _id: '$stage', count: { $sum: 1 } } }]),
   ]);
