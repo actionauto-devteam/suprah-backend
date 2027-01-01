@@ -247,6 +247,7 @@ export function toDealSummary(d: any, options?: { hasDuplicateStock?: boolean })
     customerName: customerName(d.customer),
     vehicleLabel: vehicleLabel(d.vehicle),
     stockNumber: d.vehicle?.stockNumber || null,
+    vin: d.vehicle?.vin || null,
     purchaseType: d.fourSquare?.purchaseType || 'finance',
     outOfState: !!d.worksheet?.outOfState,
     salesperson: personDTO(d.salesperson),
