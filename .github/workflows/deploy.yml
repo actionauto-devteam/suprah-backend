@@ -7,7 +7,9 @@ on:
 
 concurrency:
   group: production_deploy
-  cancel-in-progress: true
+  # A cancelled swap can leave a candidate container behind. Queue the next
+  # deploy instead of aborting an in-progress cutover.
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -69,7 +71,9 @@ jobs:
           context: .
           file: ./Dockerfile
           push: true
-          tags: ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-api:latest
+          tags: |
+            ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-api:latest
+            ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-api:${{ github.sha }}
 
       - name: Build and push FTP image
         uses: docker/build-push-action@v5
@@ -77,12 +81,14 @@ jobs:
           context: .
           file: ./Dockerfile.ftp
           push: true
-          tags: ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-ftp:latest
+          tags: |
+            ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-ftp:latest
+            ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-ftp:${{ github.sha }}
 
   deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -93,40 +99,34 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_SSH_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          source: "deploy/*"
-          target: "/opt/actionauto/deploy/"
+          source: "deploy"
+          target: "/opt/actionauto"
+          overwrite: true
           timeout: 30s
           command_timeout: 2m
 
-      - name: Execute deployment commands via SSH
+      - name: Health-gated blue-green API deploy
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          API_IMAGE: ${{ secrets.DOCKER_HUB_USERNAME }}/actionauto-api:${{ github.sha }}
+          GIT_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_SSH_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          command_timeout: 10m
+          command_timeout: 20m
+          envs: API_IMAGE,GIT_SHA
           script: |
-            set -e
+            set -euo pipefail
 
-            cd /opt/actionauto/deploy
+            # Optional env-file updates belong here, before any container changes.
+            # Keep using /opt/actionauto/.env and never print secret values.
 
-            # Free disk space BEFORE pulling — the old prune-after-deploy-only order meant
-            # a disk that was already full from a prior deploy's leftovers had no chance to
-            # recover before the next pull, so the pull itself failed with "no space left on
-            # device" (2026-08-27 incident) and the cleanup step below never even ran.
-            sudo docker image prune -a -f
+            chmod +x /opt/actionauto/deploy/scripts/*.sh
 
-            # Pull latest images for all services defined in prod manifest
-            sudo docker compose --env-file /opt/actionauto/.env -f docker-compose.prod.yml pull
+            # Reclaim dangling layers only. Do not prune tagged API images:
+            # rollback keeps the last few commit-SHA tags on the VPS.
+            sudo docker image prune -f
 
-            # Restart the entire stack atomically
-            sudo docker compose --env-file /opt/actionauto/.env -f docker-compose.prod.yml up -d --remove-orphans
-
-            # Force Nginx to re-resolve the API's internal IP (Stale IP Prevention)
-            sudo docker compose --env-file /opt/actionauto/.env -f docker-compose.prod.yml restart nginx
-
-            # Cleanup old images to prevent EBS volume saturation
-            sudo docker image prune -a -f
-
-            # Verification
-            sudo docker ps
+            export API_IMAGE GIT_SHA
+            bash /opt/actionauto/deploy/scripts/blue-green-deploy.sh

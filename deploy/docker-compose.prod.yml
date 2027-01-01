@@ -28,6 +28,9 @@ services:
         max-file: "3"
 
   # 2. Main API Service
+  # Production traffic is served by actionauto-api-blue or actionauto-api-green.
+  # deploy/scripts/blue-green-deploy.sh starts those containers and switches nginx.
+  # This legacy service remains for bootstrap and emergency `compose up`.
   api:
     image: devteamaau/actionauto-api:latest
     container_name: actionauto-api
