@@ -1,6 +1,7 @@
 import express, { RequestHandler } from 'express';
 import multer from 'multer';
 import supraSpaceController from '../controllers/supraspace.controller';
+import supraSpaceMentionGroupController from '../controllers/supraspaceMentionGroup.controller';
 import crmAuth from '../middleware/crmAuth.middleware';
 import mainAuth from '../middleware/auth.middleware';
 import { ApiError } from '../utils/ApiError';
@@ -97,6 +98,15 @@ router.use(crmAuth());
 router.get('/users',  supraSpaceController.getCrmUsers);
 router.get('/active', supraSpaceController.getActiveUsers);
 router.patch('/me/status', supraSpaceController.updateMyStatus);
+
+// ─── Mention groups / autocomplete ───────────────────────────────────────────
+
+router.get('/mentions', supraSpaceMentionGroupController.searchMentions);
+router.get('/mention-groups', supraSpaceMentionGroupController.listGroups);
+router.post('/mention-groups', supraSpaceMentionGroupController.createGroup);
+router.get('/mention-groups/:id', supraSpaceMentionGroupController.getGroup);
+router.patch('/mention-groups/:id', supraSpaceMentionGroupController.updateGroup);
+router.delete('/mention-groups/:id', supraSpaceMentionGroupController.removeGroup);
 
 // ─── Global message search ───────────────────────────────────────────────────
 

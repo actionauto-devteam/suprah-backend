@@ -3,6 +3,7 @@ import SupraSpaceConversation from '../models/SupraSpaceConversation.model';
 import SupraSpaceMessage from '../models/SupraSpaceMessage.model';
 import { getIO } from '../socket/supraspace.socket';
 import { notifyMentionedMembers, pushToConversationMembers } from '../controllers/supraspace.controller';
+import { grantGroupMentionAccess } from '../services/supraspaceMentionGroups.service';
 import { queueAgentWebhookForMessage } from '../services/supraspaceAgentWebhook.service';
 import { stripMessageFormatting, truncateWithEllipsis } from '../utils/messagePreview';
 import logger from '../utils/logger';
@@ -61,6 +62,29 @@ async function emitScheduledMessage(messageId: string) {
   const senderIdStr = (sender?._id ?? message.sender).toString();
   const messageIdStr = (message._id as any).toString();
   const mentionText = content?.trim() || "";
+  if (mentionText) {
+    try {
+      const access = await grantGroupMentionAccess({
+        text: mentionText,
+        conversation,
+        senderId: senderIdStr,
+        organizationId: sender?.organizationId ? String(sender.organizationId) : "",
+      });
+      if (access.addedMemberIds.length) {
+        const convForClient = await SupraSpaceConversation.findById(conversation._id)
+          .populate("members", "fullName username avatar role")
+          .lean();
+        if (convForClient) {
+          const io = getIO();
+          access.addedMemberIds.forEach((memberId) => {
+            io.to(`user:${memberId}`).emit("conversation:new", convForClient);
+          });
+        }
+      }
+    } catch (error) {
+      logger.warn({ error }, "[SupraSpaceSchedule] Group mention access grant failed");
+    }
+  }
   pushToConversationMembers(
     conversation,
     senderIdStr,
