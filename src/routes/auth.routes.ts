@@ -10,8 +10,10 @@ import { submitDealershipInquiry } from '../controllers/dealershipInquiry.contro
 import { inviteLinkSignupLimiter } from '../middleware/inviteLinkSignupLimit.middleware';
 import passkeyController from '../controllers/passkey.controller';
 import { refreshCookieSetOptions } from '../utils/authCookies';
+import { authRequestContextMiddleware } from '../utils/authSessionLog';
 
 const router = express.Router();
+router.use(authRequestContextMiddleware);
 
 router.post('/register', authLimiter, authController.register);
 router.post('/register-dealership', authLimiter, authController.registerDealership);
