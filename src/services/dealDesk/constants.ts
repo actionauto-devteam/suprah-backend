@@ -57,7 +57,7 @@ export const STAGE_TRANSITIONS: Record<DealStage, DealStage[]> = {
   processing: ['structured', 'needs_info', 'picked_up', 'follow_up'],
   needs_info: ['submitted', 'cancelled', 'follow_up'],
   structured: ['processing', 'ready_for_fi', 'needs_info', 'picked_up', 'cancelled', 'follow_up'],
-  // ready_for_fi → in_fi: a manager assigns an FM directly (skips the rotation)
+  // ready_for_fi → in_fi: a manager assigns an FM directly
   // a Finance Manager taking the deal puts it in Working / Deposit
   ready_for_fi: ['offered', 'working', 'in_fi', 'structured', 'cancelled', 'follow_up'],
   offered: ['working', 'in_fi', 'ready_for_fi', 'structured', 'cancelled', 'follow_up'],
@@ -175,7 +175,6 @@ export function requiredDocsFor(d: { fourSquare?: { purchaseType?: string } | nu
   return REQUIRED_DOCUMENTS;
 }
 
-export const DEFAULT_ACCEPT_WINDOW_SECONDS = 300;
 
 /** How often the desk looks for deals that can move themselves forward. */
 export const AUTO_ADVANCE_SWEEP_MS = 10 * 60 * 1000;

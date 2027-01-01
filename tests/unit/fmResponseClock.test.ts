@@ -7,7 +7,6 @@ import {
   currentFmActionAt,
   customerSuppressesChannel,
   existingDealDeadline,
-  fmClockAutoReassignOn,
   isBusinessOpen,
   isExistingFmDeal,
   fmEligibleForClock,
@@ -15,9 +14,7 @@ import {
   isUneditedNineAmDefault,
   pushDeadlineByGap,
   shouldExtendExistingDeadline,
-  pickLightestOnDutyFm,
   publicFmClock,
-  shouldEscalate,
   sweepGapIsDowntime,
   sweepGapMs,
 } from '../../src/services/dealDesk/fmResponseClock';
@@ -64,37 +61,10 @@ describe('FM response clock business hours', () => {
 });
 
 describe('FM response clock reassignment', () => {
-  test('picks the on-duty FM with the lightest open-deal load', () => {
-    const pick = pickLightestOnDutyFm(
-      [
-        { id: 'a', name: 'Ann', available: true, openDealCount: 4 },
-        { id: 'b', name: 'Bea', available: false, openDealCount: 0 },
-        { id: 'c', name: 'Cam', available: true, openDealCount: 1 },
-      ],
-      new Set(),
-      'z',
-    );
-    expect(pick?.id).toBe('c');
-  });
-
-  test('the original FM cannot reclaim the deal for the rest of the local day', () => {
+  test('blocked FM ids are still readable from stored clock history', () => {
     const blocked = blockedFmIds({ blocked: [{ fmId: 'orig', day: '2026-12-28' }] }, '2026-12-28');
     expect(blocked.has('orig')).toBe(true);
-    const pick = pickLightestOnDutyFm(
-      [
-        { id: 'orig', name: 'Original', available: true, openDealCount: 0 },
-        { id: 'next', name: 'Next', available: true, openDealCount: 2 },
-      ],
-      blocked,
-      'other',
-    );
-    expect(pick?.id).toBe('next');
     expect(blockedFmIds({ blocked: [{ fmId: 'orig', day: '2026-12-28' }] }, '2026-12-29').has('orig')).toBe(false);
-  });
-
-  test('escalates after 2 reassignments and does not choose another FM', () => {
-    expect(shouldEscalate(1)).toBe(false);
-    expect(shouldEscalate(2)).toBe(true);
   });
 
   test('existing deals get 15 business minutes from go-live, and a pre-open go-live lands at 10:15', () => {
@@ -129,7 +99,7 @@ describe('FM response clock reassignment', () => {
     expect(customerSuppressesChannel({ customer: { firstName: 'Travis', lastName: 'Dyson' } })).toBe(false);
   });
 
-  test('Jason Berry and non-FM accounts are not clock FMs or reassignment targets', () => {
+  test('Jason Berry and non-FM accounts are not clock FMs', () => {
     expect(isJasonBerryAccount({ name: 'Jason Berry' })).toBe(true);
     expect(fmEligibleForClock({ id: 'jason', active: true, isFinanceManager: true, ignoredIds: ['jason'] })).toBe(false);
     expect(fmEligibleForClock({ id: 'owner', active: true, isFinanceManager: false, ignoredIds: [] })).toBe(false);
@@ -139,15 +109,6 @@ describe('FM response clock reassignment', () => {
       financeManager: { id: 'jason', name: 'Jason Berry' },
       fmClock: { deadlineAt: new Date().toISOString(), hours },
     })).toBeNull();
-    const pick = pickLightestOnDutyFm(
-      [
-        { id: 'jason', name: 'Jason Berry', available: true, openDealCount: 0 },
-        { id: 'fm1', name: 'Ann', available: true, openDealCount: 2 },
-      ].filter((row) => fmEligibleForClock({ id: row.id, active: true, isFinanceManager: row.id !== 'jason', ignoredIds: ['jason'] })),
-      new Set(),
-      'other',
-    );
-    expect(pick?.id).toBe('fm1');
   });
 
   test('a signed deal has no clock chip', () => {
@@ -173,16 +134,22 @@ describe('FM clock kill switch, downtime, cooldown, and real inactivity', () => 
     },
   };
 
-  test('auto-reassign defaults on and turns off only when the setting is false', () => {
-    expect(fmClockAutoReassignOn(undefined)).toBe(true);
-    expect(fmClockAutoReassignOn({})).toBe(true);
-    expect(fmClockAutoReassignOn({ fmClockAutoReassign: true })).toBe(true);
-    expect(fmClockAutoReassignOn({ fmClockAutoReassign: false })).toBe(false);
+  test('the clock never auto-reassigns a deal, and the rotation settings are gone', () => {
+    const clock = readFileSync(join(__dirname, '../../src/services/dealDesk/fmResponseClock.ts'), 'utf8');
+    const assignment = readFileSync(join(__dirname, '../../src/services/dealDesk/assignment.ts'), 'utf8');
+    const scheduler = readFileSync(join(__dirname, '../../src/services/dealDesk/scheduler.ts'), 'utf8');
     const model = readFileSync(join(__dirname, '../../src/models/DealDeskSupport.model.ts'), 'utf8');
     const controller = readFileSync(join(__dirname, '../../src/controllers/dealDesk.controller.ts'), 'utf8');
-    expect(model).toContain('fmClockAutoReassign: { type: Boolean, default: true }');
-    expect(controller).toContain('fmClockAutoReassign: z.boolean()');
-    expect(controller).toContain('fmClockAutoReassign: s.fmClockAutoReassign !== false');
+    expect(clock).not.toContain('reassignOverdueDeal');
+    expect(clock).not.toContain('fmClockAutoReassign');
+    expect(assignment).not.toContain('offerNext');
+    expect(assignment).not.toContain('expireOffer');
+    expect(scheduler).not.toContain('expireTick');
+    expect(scheduler).not.toContain('waitingTick');
+    expect(model).not.toContain('assignmentMode');
+    expect(model).not.toContain('fmClockAutoReassign');
+    expect(controller).not.toContain('offerNext');
+    expect(controller).not.toContain('assignmentMode');
   });
 
   test('a sweep gap over 3 minutes is downtime and deadlines move forward by that gap', () => {

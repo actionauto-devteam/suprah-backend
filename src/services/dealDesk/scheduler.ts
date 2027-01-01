@@ -1,18 +1,14 @@
 /**
  * Deal Desk background loop.
- *   every 3s   expire Finance Manager offers past their 5-minute window
- *   every 15s  place deals waiting in ready_for_fi with an available FM
  *   every 30s  SLA breach alerts (a deal turning red in its stage)
  *   every 60s  rescue deals stuck in "AI processing" (server restarted mid-run, AI hung)
  *   every 10m  auto-advance deals that are ready for the next stage
  *
  * Safe with several API instances: every write is an atomic conditional
- * update, so two instances can never expire or offer the same deal twice.
+ * update, so two instances can never apply the same sweep twice.
  */
-import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
 import { AUTO_ADVANCE_SWEEP_MS, SLA_WATCH_STAGES, STAGE_LABELS, DealStage } from './constants';
-import { expireOffer, offerNext } from './assignment';
 import { getSettings, slaFor } from './access';
 import { slaStatus, postSystemMessage, transition } from './queue';
 import { emitToStaff, emitToUser } from './realtime';
@@ -22,7 +18,7 @@ import { customerStatusAutoTextEnabled, customerStatusEnabled, missingItemAutoTe
 import { isWithinSendingHours } from '../../utils/sendingWindow';
 
 let started = false;
-const busy = { expire: false, waiting: false, sla: false, stuck: false, advance: false, statusText: false, missingItems: false, sold: false };
+const busy = { sla: false, stuck: false, advance: false, statusText: false, missingItems: false, sold: false };
 
 export { AUTO_ADVANCE_SWEEP_MS };
 
@@ -39,27 +35,6 @@ async function guarded(key: keyof typeof busy, fn: () => Promise<void>) {
     if (!/buffering timed out|ECONNREFUSED|topology/i.test(String(err?.message))) console.error(`[deal-desk] scheduler ${key} failed`, err);
   } finally {
     busy[key] = false;
-  }
-}
-
-async function expireTick() {
-  const due = await DealDeskDeal.find({ stage: 'offered', 'offer.expiresAt': { $lte: new Date() }, 'duplicateOf.at': null })
-    .select('_id offer')
-    .limit(50)
-    .lean();
-  for (const d of due as any[]) {
-    await expireOffer(String(d._id), String(d.offer?.fmId), d.offer?.offeredAt ? new Date(d.offer.offeredAt) : undefined);
-  }
-}
-
-async function waitingTick() {
-  const waiting = await DealDeskDeal.find({ stage: 'ready_for_fi', 'dead.at': null, 'duplicateOf.at': null }).sort({ stageEnteredAt: 1 }).select('_id organizationId').limit(100).lean();
-  const stalledOrgs = new Set<string>();
-  for (const d of waiting as any[]) {
-    const org = String(d.organizationId);
-    if (stalledOrgs.has(org)) continue;
-    const r = await offerNext(d._id as Types.ObjectId);
-    if (r === 'waiting') stalledOrgs.add(org);
   }
 }
 
@@ -133,8 +108,6 @@ export function startDealDeskScheduler() {
   if (started || process.env.DEAL_DESK_SCHEDULER === 'off') return;
   started = true;
   const timers = [
-    setInterval(() => guarded('expire', expireTick), 3000),
-    setInterval(() => guarded('waiting', waitingTick), 15000),
     setInterval(() => guarded('sla', slaTick), 30000),
     setInterval(() => guarded('stuck', stuckProcessingTick), 60000),
     setInterval(() => guarded('advance', advanceTick), AUTO_ADVANCE_SWEEP_MS),

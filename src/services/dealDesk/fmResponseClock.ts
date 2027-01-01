@@ -2,7 +2,8 @@
  * Finance Manager response clock.
  *
  * DEAL_DESK_FM_RESPONSE_CLOCK defaults ON. Set it to false, 0, off, or no to
- * turn the clock, the chips, reassignment, and the scoreboard off.
+ * turn the clock, the chips, and the scoreboard off. The clock never moves a
+ * deal to another Finance Manager.
  *
  * First action: 15 business minutes. After that, 30 business minutes between
  * steps. The clock pauses outside business hours. Defaults: Mon–Sat
@@ -13,26 +14,18 @@
  */
 import { Types } from 'mongoose';
 import DealDeskDeal from '../../models/DealDeskDeal.model';
-import { DealDeskEvent, DealDeskFmPresence, DealDeskSettings } from '../../models/DealDeskSupport.model';
+import { DealDeskEvent, DealDeskSettings } from '../../models/DealDeskSupport.model';
 import DealersCloudClosedDeal from '../../models/DealersCloudClosedDeal.model';
 import CrmUser from '../../models/CrmUser.model';
-import Notification from '../../models/Notification.model';
-import SupraSpaceConversation from '../../models/SupraSpaceConversation.model';
 import { envEnabled } from '../../utils/envFlag';
-import { ApiError } from '../../utils/ApiError';
 import { OPEN_STAGES } from './constants';
 async function clockQueue() {
   return import('./queue');
 }
 
-async function clockRealtime() {
-  return import('./realtime');
-}
-
 export const FM_CLOCK_FIRST_MINUTES = 15;
 export const FM_CLOCK_STEP_MINUTES = 30;
 export const FM_CLOCK_WARN_MINUTES = 10;
-export const FM_CLOCK_MAX_REASSIGNMENTS = 2;
 export const FM_CLOCK_EXISTING_GRACE_MINUTES = 15;
 
 export const DEFAULT_FM_CLOCK_HOURS = {
@@ -214,21 +207,6 @@ export function isHardDeal(deal: any): boolean {
 
 export function blockedFmIds(clock: FmClockState | null | undefined, day: string): Set<string> {
   return new Set((clock?.blocked || []).filter((row) => row.day === day).map((row) => String(row.fmId)));
-}
-
-export function pickLightestOnDutyFm(
-  candidates: Array<{ id: string; name: string; available: boolean; openDealCount: number }>,
-  blocked: Set<string>,
-  currentFmId?: string | null,
-): { id: string; name: string } | null {
-  const eligible = candidates
-    .filter((row) => row.available && !blocked.has(row.id) && row.id !== currentFmId)
-    .sort((a, b) => a.openDealCount - b.openDealCount || a.name.localeCompare(b.name));
-  return eligible[0] ? { id: eligible[0].id, name: eligible[0].name } : null;
-}
-
-export function shouldEscalate(reassignmentCount: number): boolean {
-  return reassignmentCount >= FM_CLOCK_MAX_REASSIGNMENTS;
 }
 
 /** Existing when the current FM was assigned before go-live. */
@@ -414,160 +392,6 @@ async function dcActivitySince(deal: any, since: Date): Promise<boolean> {
   }
 }
 
-async function openDealCounts(orgId: unknown): Promise<Map<string, number>> {
-  const rows = await DealDeskDeal.aggregate([
-    { $match: { organizationId: orgId, stage: { $in: [...OPEN_STAGES, 'follow_up'] }, 'dead.at': null, 'duplicateOf.at': null, 'financeManager.id': { $ne: null } } },
-    { $group: { _id: '$financeManager.id', n: { $sum: 1 } } },
-  ]);
-  return new Map(rows.map((row: any) => [String(row._id), Number(row.n) || 0]));
-}
-
-async function findJason(orgId: unknown, managerIds: unknown[]): Promise<{ id: string; name: string } | null> {
-  const users: any[] = await CrmUser.find({
-    organizationId: orgId,
-    isActive: { $ne: false },
-    $or: [{ fullName: /^jason\b/i }, { _id: { $in: managerIds || [] } }],
-  }).select('fullName').lean();
-  const named = users.find((user) => /^jason\b/i.test(String(user.fullName || '')));
-  const pick = named || users[0];
-  return pick ? { id: String(pick._id), name: pick.fullName || 'Jason' } : null;
-}
-
-async function postDealDeskChannel(orgId: unknown, text: string, deal?: any): Promise<boolean> {
-  if (deal && customerSuppressesChannel(deal)) return false;
-  try {
-    const matches: any[] = await SupraSpaceConversation.find({ name: /^deal desk$/i, type: 'group' }).limit(3).lean();
-    if (matches.length !== 1) return false;
-    const conversation = matches[0];
-    const sender = conversation.createdBy || conversation.ownerId || conversation.members?.[0];
-    if (!sender) return false;
-    const { createSupraSpaceMessageOnce } = await import('../supraspaceDelivery.service');
-    await createSupraSpaceMessageOnce({
-      conversationId: conversation._id,
-      sender,
-      content: text,
-      type: 'text',
-    });
-    return true;
-  } catch (err) {
-    console.error('[deal-desk] FM clock channel post skipped', err);
-    return false;
-  }
-}
-
-async function escalateToJason(deal: any, reason: string): Promise<void> {
-  const settings: any = await DealDeskSettings.findOne({ organizationId: deal.organizationId }).select('managerIds').lean();
-  const jason = await findJason(deal.organizationId, settings?.managerIds || []);
-  await DealDeskDeal.updateOne({ _id: deal._id }, { $set: { 'fmClock.escalatedAt': new Date(), 'fmClock.jasonFlag': true, 'fmClock.forceExpiredAt': null } });
-  const { logEvent, postSystemMessage } = await clockQueue();
-  await logEvent(deal, null, 'fm_clock_escalated', { reason, jasonId: jason?.id || null });
-  await postSystemMessage(deal, `FM response clock: ${reason}. Flagged for Jason. Reassignment stopped.`);
-  if (jason) {
-    const notification = await Notification.create({
-      userId: jason.id,
-      organizationId: String(deal.organizationId),
-      type: 'deal_desk_fm_clock',
-      category: 'crm',
-      title: `Deal #${deal.dealNumber}: FM clock escalated`,
-      message: reason,
-      metadata: { dealId: String(deal._id), route: `/crm/deal-desk/${deal._id}` },
-    });
-    try {
-      const { emitToUser } = await clockRealtime();
-      emitToUser(jason.id, 'notification:new', notification);
-    } catch { /* optional */ }
-  }
-  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}. Flagged for Jason.`, deal);
-  const { emitDealChanged } = await clockRealtime();
-  emitDealChanged(deal, 'fm_clock');
-}
-
-export async function reassignOverdueDeal(deal: any, now = new Date()): Promise<'reassigned' | 'escalated' | 'skipped'> {
-  if (!clockApplies(deal) || deal.fmClock?.jasonFlag) return 'skipped';
-  if (!(await autoReassignEnabled(deal.organizationId))) return 'skipped';
-  if (clockReassignCooldownActive(deal, now)) return 'skipped';
-  const hours = normalizeHours(deal.fmClock?.hours);
-  const day = localDayKey(now, hours.timezone);
-  const count = Number(deal.fmClock?.reassignmentCount || 0);
-  if (shouldEscalate(count)) {
-    await escalateToJason(deal, `No FM action after ${count} reassignments`);
-    return 'escalated';
-  }
-  const currentId = String(deal.financeManager?.id || '');
-  const blocked = blockedFmIds(deal.fmClock, day);
-  if (currentId) blocked.add(currentId);
-  const presence = await DealDeskFmPresence.find({ organizationId: deal.organizationId, available: true }).lean();
-  const counts = await openDealCounts(deal.organizationId);
-  const settings: any = await DealDeskSettings.findOne({ organizationId: deal.organizationId }).select('financeManagerIds').lean();
-  const fmIds = new Set((settings?.financeManagerIds || []).map((id: unknown) => String(id)));
-  const ignored = await ignoredFmIds(deal.organizationId);
-  const users: any[] = await CrmUser.find({ _id: { $in: presence.map((row: any) => row.userId) } }).select('isActive fullName email').lean();
-  const userById = new Map(users.map((user) => [String(user._id), user]));
-  const pick = pickLightestOnDutyFm(
-    presence
-      .filter((row: any) => {
-        const user = userById.get(String(row.userId));
-        return fmEligibleForClock({
-          id: String(row.userId),
-          active: user?.isActive !== false,
-          isFinanceManager: fmIds.has(String(row.userId)),
-          ignoredIds: ignored,
-        }) && !isJasonBerryAccount({ name: user?.fullName || row.name, email: user?.email });
-      })
-      .map((row: any) => ({ id: String(row.userId), name: row.name || 'Finance Manager', available: row.available === true, openDealCount: counts.get(String(row.userId)) || 0 })),
-    blocked,
-    currentId,
-  );
-  if (!pick) {
-    await escalateToJason(deal, 'No on-duty Finance Manager was available to take the overdue deal');
-    return 'escalated';
-  }
-  const blockedNext = [...(deal.fmClock?.blocked || []).filter((row: any) => row.day === day), { fmId: currentId, day }];
-  // Reassignment changes the Finance Manager and the clock only. Stage,
-  // stageEnteredAt, and stage history stay on the deal, including Structured.
-  const updated = await DealDeskDeal.findOneAndUpdate(
-    { _id: deal._id, stage: deal.stage, 'financeManager.id': deal.financeManager.id },
-    {
-      $set: {
-        financeManager: { id: new Types.ObjectId(pick.id), name: pick.name },
-        lastActivityAt: now,
-        fmClock: {
-          fmId: pick.id,
-          fmName: pick.name,
-          startedAt: now,
-          lastActionAt: null,
-          deadlineAt: addBusinessMinutes(now, FM_CLOCK_FIRST_MINUTES, hours),
-          phase: 'first',
-          reassignmentCount: count + 1,
-          blocked: blockedNext,
-          previousFmId: currentId,
-          previousFmName: deal.financeManager?.name || '',
-          escalatedAt: null,
-          jasonFlag: false,
-          firstResponseMs: deal.fmClock?.firstResponseMs ?? null,
-          forceExpiredAt: null,
-          hours,
-          day,
-          assignedAt: now,
-          lastReassignedAt: now,
-        },
-      },
-    },
-    { new: true },
-  );
-  if (!updated) return 'skipped';
-  const reason = `FM response clock expired with no action. Moved from ${deal.financeManager?.name || 'the assigned FM'} to ${pick.name}.`;
-  const { logEvent, postSystemMessage } = await clockQueue();
-  const { emitDealChanged, emitToUser } = await clockRealtime();
-  await logEvent(updated, null, 'fm_clock_reassigned', { from: currentId, to: pick.id, reason, reassignmentCount: count + 1 });
-  await postSystemMessage(updated, reason);
-  await postDealDeskChannel(deal.organizationId, `Deal #${deal.dealNumber}: ${reason}`, deal);
-  emitDealChanged(updated, 'fm_clock');
-  emitToUser(pick.id, 'deal:assigned', { dealId: String(deal._id), role: 'fm', by: 'FM response clock' });
-  if (currentId) emitToUser(currentId, 'deal:unassigned', { dealId: String(deal._id), role: 'fm' });
-  return 'reassigned';
-}
-
 export async function extendExistingDealClock(deal: any, now = new Date()): Promise<any> {
   if (!clockApplies(deal) || !deal.fmClock?.deadlineAt || deal.fmClock?.lastActionAt) return deal;
   const live = await ensureFmClockGoLive(deal.organizationId, now);
@@ -586,10 +410,6 @@ export async function extendExistingDealClock(deal: any, now = new Date()): Prom
     { $set: { 'fmClock.deadlineAt': graceDeadline, 'fmClock.startedAt': live.goLiveAt, 'fmClock.existingDeal': true, 'fmClock.existingGraceApplied': true, 'fmClock.assignedAt': assignedAt, 'fmClock.hours': hours, 'fmClock.forceExpiredAt': null } },
   );
   return (await DealDeskDeal.findById(deal._id)) || deal;
-}
-
-export function fmClockAutoReassignOn(settings?: { fmClockAutoReassign?: boolean | null } | null): boolean {
-  return settings?.fmClockAutoReassign !== false;
 }
 
 export function sweepGapMs(lastSweepAt: Date | string | null | undefined, now = new Date()): number {
@@ -630,11 +450,6 @@ export function clockOverdueFromRealInactivity(deal: any, now = new Date()): boo
   return view.overdue;
 }
 
-async function autoReassignEnabled(orgId: unknown): Promise<boolean> {
-  const settings: any = await DealDeskSettings.findOne({ organizationId: orgId }).select('fmClockAutoReassign').lean();
-  return fmClockAutoReassignOn(settings);
-}
-
 async function readSweepHeartbeat(): Promise<Date | null> {
   const rows: any[] = await DealDeskSettings.find({ fmClockLastSweepAt: { $ne: null } }).select('fmClockLastSweepAt').lean();
   let latest = 0;
@@ -665,7 +480,7 @@ async function pushOpenClockDeadlines(gapMs: number): Promise<void> {
   }
 }
 
-export async function evaluateDealClock(deal: any, now = new Date(), opts?: { skipReassign?: boolean }): Promise<any> {
+export async function evaluateDealClock(deal: any, now = new Date()): Promise<any> {
   if (!fmResponseClockEnabled() || !deal) return deal;
   if (deal.financeManager?.id && !(await fmClockEligibility(deal.organizationId, String(deal.financeManager.id)))) {
     if (deal.fmClock) await DealDeskDeal.updateOne({ _id: deal._id }, { $unset: { fmClock: 1 } });
@@ -685,11 +500,7 @@ export async function evaluateDealClock(deal: any, now = new Date(), opts?: { sk
     await noteFmAction(deal, 'dealerscloud', now);
     return (await DealDeskDeal.findById(deal._id)) || deal;
   }
-  const canMove = !opts?.skipReassign
-    && (await autoReassignEnabled(deal.organizationId))
-    && !clockReassignCooldownActive(deal, now)
-    && clockOverdueFromRealInactivity(deal, now);
-  if (canMove) await reassignOverdueDeal(deal, now);
+  // Overdue clocks stay with the assigned Finance Manager. A person reassigns.
   return (await DealDeskDeal.findById(deal._id)) || deal;
 }
 
@@ -720,8 +531,8 @@ export async function sweepFmClocks(now = new Date()): Promise<number> {
     let changed = 0;
     for (const deal of deals) {
       const before = String((deal as any).financeManager?.id || '');
-      const next = await evaluateDealClock(deal, now, { skipReassign: downtime });
-      if (String(next?.financeManager?.id || '') !== before || next?.fmClock?.jasonFlag) changed += 1;
+      const next = await evaluateDealClock(deal, now);
+      if (String(next?.financeManager?.id || '') !== before) changed += 1;
     }
     succeeded = true;
     return changed;
@@ -803,15 +614,6 @@ export async function restoreFmClockMoves(input: {
     });
   }
   return rows;
-}
-
-export async function assertFmMayTakeDeal(deal: any, fmId: string, now = new Date()): Promise<void> {
-  if (!fmResponseClockEnabled() || !deal?.fmClock) return;
-  const hours = normalizeHours(deal.fmClock.hours);
-  const day = localDayKey(now, hours.timezone);
-  if (blockedFmIds(deal.fmClock, day).has(String(fmId))) {
-    throw new ApiError(409, 'You were moved off this deal today and can’t take it back until tomorrow.');
-  }
 }
 
 export async function fmClockScoreboard(orgId: string, now = new Date()) {
