@@ -12,7 +12,7 @@ import { clearLeadAwaitingReply } from '../utils/leadActivity';
 import { orgIdVariants } from '../utils/crmStaff';
 import logger from '../utils/logger';
 import { entersSoldGroup, saveSoldCredit } from './leadSoldCredit.service';
-import { NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadStatus';
+import { isContactRestrictedStatus, isNonCustomerLeadStatus } from '../constants/leadStatus';
 
 export function statusHistoryEntry(from: string, to: string, userId: any, reason?: string) {
   if (from === to) return null;
@@ -119,7 +119,7 @@ export async function markLeadSoldFromDealDesk(input: {
   if (fromStatus === 'Sold') return 'already_sold';
   // Only an organization admin may remove Do Not Contact, with a reason.
   if (isContactRestrictedStatus(fromStatus)) return 'do_not_contact';
-  if (fromStatus === NOT_A_LEAD_STATUS) return 'not_a_lead';
+  if (isNonCustomerLeadStatus(fromStatus)) return 'not_a_lead';
   if (current.combinedInto?.leadId) return 'conflict';
 
   const actorId = input.actorId ? String(input.actorId) : '';

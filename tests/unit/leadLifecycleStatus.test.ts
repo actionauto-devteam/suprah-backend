@@ -10,7 +10,7 @@ import {
 } from '../../src/constants/leadStatus';
 
 describe('lead lifecycle status classification', () => {
-  it.each(['Closed', 'Sold', 'Bought Elsewhere', 'Bad Lead', 'Missed Opportunity', 'Declined', 'No Longer Interested'])(
+  it.each(['Closed', 'Sold', 'Bought Elsewhere', 'Bad Lead', 'Missed Opportunity', 'Declined', 'No Longer Interested', 'Not a Lead', 'Test Lead'])(
     'treats %p as a finished lead',
     (status) => {
       expect(classifyLeadLifecycle(status)).toBe('terminal');
@@ -60,6 +60,7 @@ describe('lead lifecycle status classification', () => {
       'Online Financing',
       'Closed',
       'Not a Lead',
+      'Test Lead',
     ]);
     expect(NURTURE_ELIGIBLE_STATUSES).toContain('Declined');
     expect(NURTURE_ELIGIBLE_STATUSES).toContain('No Longer Interested');

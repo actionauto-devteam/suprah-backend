@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import Lead from '../models/lead.model';
 import Appointment from '../models/Appointment.model';
-import { NOT_A_LEAD_STATUS, countedLeadFilter } from '../constants/leadStatus';
+import { NON_CUSTOMER_LEAD_STATUSES, countedLeadFilter } from '../constants/leadStatus';
 import { isGenuineDemoLead } from '../constants/leadSource';
 
 const APPOINTMENT_SET = 'Appointment Set';
@@ -55,7 +55,7 @@ export async function buildLeadStatusChanges(orgId: string, from: Date, to: Date
                       $and: [
                         { $gte: ['$$entry.changedAt', from] },
                         { $lte: ['$$entry.changedAt', to] },
-                        { $ne: ['$$entry.to', NOT_A_LEAD_STATUS] },
+                        { $not: [{ $in: ['$$entry.to', NON_CUSTOMER_LEAD_STATUSES] }] },
                         { $ne: ['$$entry.to', '$$entry.from'] },
                       ],
                     },

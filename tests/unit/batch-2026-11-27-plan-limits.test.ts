@@ -437,7 +437,7 @@ describe('Phase 2b: counted caps (2026-11-28)', () => {
       'combinedInto.leadId': { $exists: false },
       source: { $ne: 'Demo' },
     });
-    for (const closed of ['Sold', 'Bought Elsewhere', 'Closed', 'Not a Lead', 'Do Not Contact']) expect(LIFECYCLE_ACTIVE_STATUSES).not.toContain(closed);
+    for (const closed of ['Sold', 'Bought Elsewhere', 'Closed', 'Not a Lead', 'Test Lead', 'Do Not Contact']) expect(LIFECYCLE_ACTIVE_STATUSES).not.toContain(closed);
     expect(LIFECYCLE_ACTIVE_STATUSES).toEqual(expect.arrayContaining(['New', 'Contacted', 'Appointment Set']));
 
     // Leads from email, texts and the website never pass through these, and other lead work isn't counted.

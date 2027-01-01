@@ -49,7 +49,7 @@ import { recordPurchaseFromSoldLeadSafely } from './customerPurchase.service';
 import CrmLeadGroup from '../models/CrmLeadGroup.model';
 import CrmUser from '../models/CrmUser.model';
 import { resolveOrgSystemUserId } from '../utils/orgSystemUser';
-import { NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadStatus';
+import { NON_CUSTOMER_LEAD_STATUSES, isContactRestrictedStatus, isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { LEAD_SOURCE } from '../constants/leadSource';
 import { ApiError } from '../utils/ApiError';
 import logger from '../utils/logger';
@@ -145,7 +145,7 @@ function leadEvent(lead: any, eventKey: string, triggerAt: Date): EngineEvent {
 }
 
 function leadMatches(event: string, lead: any): boolean {
-  if (lead.source === 'Demo' || lead.intakeIdentity === 'unverified' || lead.status === NOT_A_LEAD_STATUS) return false;
+  if (lead.source === 'Demo' || lead.intakeIdentity === 'unverified' || isNonCustomerLeadStatus(lead.status)) return false;
   if (event === 'website_form_lead') return ['Website Inquiry', 'Website Booking'].includes(lead.source) || lead.channel === 'web';
   if (event === 'adf_lead_received') return lead.channel === 'adf' || lead.source === 'Third-Party Lead';
   if (event === 'email_lead_received') return lead.channel === 'email' || lead.source === 'Email Inquiry';
@@ -172,7 +172,7 @@ async function collectEvents(orgId: string, event: string, since: Date, now: Dat
   }
   if (event === 'lead_status_changed' || event === 'lead_assigned') {
     const path = event === 'lead_status_changed' ? 'statusHistory' : 'assignmentHistory';
-    const leads = await Lead.find({ organizationId: { $in: orgIds }, updatedAt: { $gt: since }, status: { $ne: NOT_A_LEAD_STATUS }, [`${path}.changedAt`]: { $gt: since, $lte: now } })
+    const leads = await Lead.find({ organizationId: { $in: orgIds }, updatedAt: { $gt: since }, status: { $nin: NON_CUSTOMER_LEAD_STATUSES }, [`${path}.changedAt`]: { $gt: since, $lte: now } })
       .select(`${LEAD_FIELDS} ${path}`)
       .limit(RECORD_LIMIT)
       .lean();
@@ -959,7 +959,7 @@ async function processRun(run: ICrmAutomationRun, now: Date) {
     const fresh = await CrmAutomationRun.findById(run._id).select('status stopAfterMessage').lean();
     if (fresh?.status === 'stopped') return;
     if (fresh?.stopAfterMessage) run.stopAfterMessage = true;
-    if (mongoose.isValidObjectId(run.contact?.leadId) && await Lead.exists({ _id: run.contact.leadId, status: NOT_A_LEAD_STATUS })) {
+    if (mongoose.isValidObjectId(run.contact?.leadId) && await Lead.exists({ _id: run.contact.leadId, status: { $in: NON_CUSTOMER_LEAD_STATUSES } })) {
       run.status = 'stopped';
       run.reason = 'Marked as not a lead';
       run.nextRunAt = null;

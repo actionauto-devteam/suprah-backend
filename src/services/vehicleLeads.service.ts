@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import Lead from '../models/lead.model';
 import Vehicle from '../models/Vehicle.model';
 import User from '../models/User.model';
-import { countedLeadFilter, LEAD_STATUS_VALUES, MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { countedLeadFilter, LEAD_STATUS_VALUES, MY_LEADS_CLOSED_STATUSES, NON_CUSTOMER_LEAD_STATUSES } from '../constants/leadStatus';
 import { normalizeLeadSourceForDisplay } from '../constants/leadSource';
 import { orgIdVariants, staffName } from '../utils/crmStaff';
 import { ApiError } from '../utils/ApiError';
@@ -205,7 +205,7 @@ export function visibleLeadFilter(options: { includeClosed: boolean; status?: st
     return filter;
   }
   if (!options.includeClosed) {
-    filter.status = { $nin: [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS] };
+    filter.status = { $nin: [...MY_LEADS_CLOSED_STATUSES, ...NON_CUSTOMER_LEAD_STATUSES] };
   }
   return filter;
 }

@@ -5,7 +5,7 @@ import LeadInquiry, { ILeadInquiry } from '../models/LeadInquiry.model';
 import LeadIntakeControl from '../models/LeadIntakeControl.model';
 import LeadIntakeAudit from '../models/LeadIntakeAudit.model';
 import CrmUser from '../models/CrmUser.model';
-import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, isContactRestrictedStatus } from '../constants/leadStatus';
+import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, isContactRestrictedStatus, isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { CLOSED_LEAD_COPY_WINDOW_MS, SAME_REQUEST_WINDOW_MS, inquiryNamesUnit, inquiryNamesVehicle, isSameRequest, sameInquiryUnit } from '../utils/inquiryKeys';
 import {
   RecordInquiryInput,
@@ -365,7 +365,7 @@ async function recentlyClosedLeadId(
   const at = new Date(event.receivedAt).getTime();
   if (!Number.isFinite(at)) return null;
   const closed = candidates.filter((candidate) => decided.previousLeadIds.includes(candidate.leadId)
-    && candidate.status !== NOT_A_LEAD_STATUS
+    && !isNonCustomerLeadStatus(candidate.status)
     && candidate.terminalAt
     && candidate.terminalMarker !== 'legacy'
     && at >= candidate.terminalAt.getTime());
@@ -800,7 +800,7 @@ async function sendIntakeNotification(event: any): Promise<void> {
   if (association.state !== 'associated' || !association.leadId) return;
   const lead: any = await Lead.findOne({ _id: association.leadId, organizationId }).select('assignedTo firstName lastName source status').lean();
   if (!lead) return;
-  if (lead.status === NOT_A_LEAD_STATUS) {
+  if (isNonCustomerLeadStatus(lead.status)) {
     emitToOrg(organizationId, 'lead:update', { _id: String(lead._id), leadId: String(lead._id) });
     return;
   }

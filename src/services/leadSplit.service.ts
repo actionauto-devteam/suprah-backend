@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import Lead from '../models/lead.model';
 import User from '../models/User.model';
 import activityService from './activity.service';
-import { LEAD_STATUS_CATEGORIES, NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { LEAD_STATUS_CATEGORIES, isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { orgIdVariants, requireTeamMember, staffName } from '../utils/crmStaff';
 import { crmNotificationRecipients } from '../utils/crmNotificationRecipients';
 import { safeCreateNotification } from '../utils/safeNotification';
@@ -125,7 +125,7 @@ export async function setLeadSplit(input: { orgId: string; leadId: string; partn
   const lead: any = await Lead.findOne({ _id: leadId, organizationId: orgId }).select(`${LEAD_FIELDS} soldCredit`).lean();
   if (!lead) throw new ApiError(404, 'Lead not found');
   if (lead.combinedInto?.leadId) throw new ApiError(409, 'This card was combined into another lead. Split the main lead instead.');
-  if (lead.status === NOT_A_LEAD_STATUS) throw new ApiError(400, "A lead marked Not a Lead can't be split.");
+  if (isNonCustomerLeadStatus(lead.status)) throw new ApiError(400, "A lead marked Not a Lead or Test Lead can't be split.");
   const ownerId = idOf(lead.assignedTo);
   const isOwner = Boolean(actor.userId) && actor.userId === ownerId;
   if (!actor.canManage && !isOwner) throw new ApiError(403, "Only the lead's main rep, a manager or an admin can split this deal.");

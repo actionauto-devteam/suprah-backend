@@ -2,6 +2,12 @@ export type LeadStatusCategory = 'None' | 'Active' | 'MissedOpportunity' | 'Dead
 
 export const NOT_A_LEAD_STATUS = 'Not a Lead';
 
+/** Fake or internal test record. Exact stored value and UI label. */
+export const TEST_LEAD_STATUS = 'Test Lead';
+
+/** Not a real customer lead: vendor/junk cards and internal test records. */
+export const NON_CUSTOMER_LEAD_STATUSES: string[] = [NOT_A_LEAD_STATUS, TEST_LEAD_STATUS];
+
 export const LEAD_STATUS_CATEGORY_ORDER: LeadStatusCategory[] = [
   'None',
   'Active',
@@ -39,7 +45,7 @@ export const LEAD_STATUS_CATEGORIES: Record<LeadStatusCategory, string[]> = {
   DeadLead: ['Bought Elsewhere', 'Bad Lead', 'Do Not Contact'],
   Sold: ['Sold', 'In Finance', 'Online Financing'],
   ClosedLegacy: ['Closed'],
-  NotALead: [NOT_A_LEAD_STATUS],
+  NotALead: [NOT_A_LEAD_STATUS, TEST_LEAD_STATUS],
 };
 
 export const LEAD_STATUS_VALUES: string[] = LEAD_STATUS_CATEGORY_ORDER.flatMap(
@@ -91,6 +97,7 @@ export const LIFECYCLE_TERMINAL_STATUSES: string[] = [
   'Declined',
   'No Longer Interested',
   NOT_A_LEAD_STATUS,
+  TEST_LEAD_STATUS,
   ...CONTACT_RESTRICTED_STATUSES,
 ];
 
@@ -106,7 +113,7 @@ export const MY_LEADS_CLOSED_STATUSES: string[] = [
 export type LeadStatusBucket = 'open' | 'closed';
 
 export function leadStatusBucketCondition(bucket: unknown): Record<string, unknown> | null {
-  if (bucket === 'open') return { $nin: [...MY_LEADS_CLOSED_STATUSES, NOT_A_LEAD_STATUS] };
+  if (bucket === 'open') return { $nin: [...MY_LEADS_CLOSED_STATUSES, ...NON_CUSTOMER_LEAD_STATUSES] };
   if (bucket === 'closed') return { $in: MY_LEADS_CLOSED_STATUSES };
   return null;
 }
@@ -131,11 +138,15 @@ export function leadInboxStatusCondition(input: {
   }
   const bucket = leadStatusBucketCondition(group);
   if (bucket) return bucket;
-  return { $ne: NOT_A_LEAD_STATUS };
+  return { $nin: NON_CUSTOMER_LEAD_STATUSES };
 }
 
 export function countedLeadFilter(): Record<string, unknown> {
-  return { 'combinedInto.leadId': { $exists: false }, status: { $ne: NOT_A_LEAD_STATUS } };
+  return { 'combinedInto.leadId': { $exists: false }, status: { $nin: NON_CUSTOMER_LEAD_STATUSES } };
+}
+
+export function isNonCustomerLeadStatus(status: unknown): boolean {
+  return typeof status === 'string' && NON_CUSTOMER_LEAD_STATUSES.includes(status.trim());
 }
 
 export const LIFECYCLE_ACTIVE_STATUSES: string[] = LEAD_STATUS_VALUES.filter(

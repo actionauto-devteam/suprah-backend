@@ -8,7 +8,7 @@ import Appointment from '../models/Appointment.model';
 import LeadFollowUpTask from '../models/LeadFollowUpTask.model';
 import { CallLog, CommunicationMessage, Conversation } from '../models/communication.model';
 import { moveConversationToLead } from '../utils/conversationOwnership';
-import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { LIFECYCLE_TERMINAL_STATUSES, NOT_A_LEAD_STATUS, isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { ApiError } from '../utils/ApiError';
 import { emitToOrg } from '../utils/socketEmitter';
 import { clearLeadAwaitingReply, moveLeadAwaitingReply } from '../utils/leadActivity';
@@ -168,7 +168,7 @@ async function canKeepOnClosedLead(organizationId: string, current: any, leadId:
     .lean();
   return Boolean(lead
     && lead.intakeIdentity !== 'unverified'
-    && lead.status !== NOT_A_LEAD_STATUS
+    && !isNonCustomerLeadStatus(lead.status)
     && LIFECYCLE_TERMINAL_STATUSES.includes(lead.status));
 }
 

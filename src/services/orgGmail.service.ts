@@ -12,7 +12,7 @@ import { parseEmailBody, extractADFFromBody, parseADF, detectChannel, isADFConte
 import { getSocketIO } from '../utils/socketEmitter';
 import { withRetry } from '../utils/withRetry';
 import { LEAD_SOURCE } from '../constants/leadSource';
-import { NOT_A_LEAD_STATUS } from '../constants/leadStatus';
+import { NON_CUSTOMER_LEAD_STATUSES } from '../constants/leadStatus';
 import { resolveLeadStore } from '../utils/leadStore';
 import { isLocalUiAcceptanceMode } from '../utils/aiOutboundSafety';
 import { triggerAiReplyForNewInquiry } from './communication.service';
@@ -88,7 +88,7 @@ function isCustomerWrittenEmail(message: any, leadSourceEmail?: string | null): 
 
 export async function notifyCustomerEmailReply(orgId: string, message: any, leadSourceEmail?: string | null, intakeHandled = false): Promise<boolean> {
     if (!message?.threadId) return false;
-    const lead: any = await Lead.findOne({ organizationId: orgId, $or: [{ threadId: message.threadId }, { previousThreadIds: message.threadId }], 'combinedInto.leadId': { $exists: false }, status: { $ne: NOT_A_LEAD_STATUS } }).select('_id firstName lastName phone email assignedTo createdAt messageId').lean();
+    const lead: any = await Lead.findOne({ organizationId: orgId, $or: [{ threadId: message.threadId }, { previousThreadIds: message.threadId }], 'combinedInto.leadId': { $exists: false }, status: { $nin: NON_CUSTOMER_LEAD_STATUSES } }).select('_id firstName lastName phone email assignedTo createdAt messageId').lean();
     if (!lead) return false;
     const at = new Date(Number(message.internalDate) || Date.now());
     const touched = await Lead.updateOne(

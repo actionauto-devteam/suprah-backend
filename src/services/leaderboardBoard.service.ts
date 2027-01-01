@@ -12,7 +12,7 @@ import LeadHandlingEvent from '../models/LeadHandlingEvent.model';
 import SmsCampaignRecipient from '../models/SmsCampaignRecipient.model';
 import LeaderboardSettings from '../models/LeaderboardSettings.model';
 import { CallLog, CommunicationMessage } from '../models/communication.model';
-import { LEAD_STATUS_CATEGORIES, NOT_A_LEAD_STATUS, countedLeadFilter } from '../constants/leadStatus';
+import { LEAD_STATUS_CATEGORIES, countedLeadFilter, isNonCustomerLeadStatus } from '../constants/leadStatus';
 import { isGenuineDemoLead } from '../constants/leadSource';
 import { COMPANY_TZ, addDaysToDateStr, isValidTimeZone, zoneDateStr, zoneDayRange } from '../utils/companyTimezone';
 import { normalizeLocationKey } from '../utils/locationKey';
@@ -457,7 +457,7 @@ async function loadLeadInfo(orgId: string, ids: string[]): Promise<Map<string, L
 function countedLead(byId: Map<string, LeadInfo>, id: unknown): LeadInfo | null {
   let lead = byId.get(String(id || ''));
   if (lead?.combinedInto) lead = byId.get(lead.combinedInto);
-  if (!lead || lead.combinedInto || lead.status === NOT_A_LEAD_STATUS) return null;
+  if (!lead || lead.combinedInto || isNonCustomerLeadStatus(lead.status)) return null;
   if (isGenuineDemoLead(lead.source, lead.phone)) return null;
   return lead;
 }

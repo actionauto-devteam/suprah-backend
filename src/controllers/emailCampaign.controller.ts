@@ -10,7 +10,7 @@ import MarketingContact from '../models/MarketingContact.model';
 import { buildMarketingContactQuery } from './marketingContact.controller';
 import EmailOptOut from '../models/EmailOptOut.model';
 import Organization from '../models/Organization.model';
-import { LEAD_STATUS_VALUES, NOT_A_LEAD_STATUS, countedLeadFilter } from '../constants/leadStatus';
+import { LEAD_STATUS_VALUES, NON_CUSTOMER_LEAD_STATUSES, countedLeadFilter } from '../constants/leadStatus';
 import { hasSendPermission } from '../services/marketingContact.service';
 import { sanitizeEmailHtml, htmlToPlainText } from '../utils/emailHtmlSanitizer';
 import emailService, { campaignGreetingNameFor } from '../services/email.service';
@@ -29,7 +29,7 @@ import {
 import { uniqueAudienceSize } from '../services/campaignBatches.service';
 
 const MAX_RECIPIENTS = 500;
-const VALID_STATUSES = LEAD_STATUS_VALUES.filter((status) => status !== NOT_A_LEAD_STATUS);
+const VALID_STATUSES = LEAD_STATUS_VALUES.filter((status) => !NON_CUSTOMER_LEAD_STATUSES.includes(status));
 
 function parseStatuses(raw: unknown): string[] {
   const list = Array.isArray(raw) ? raw : typeof raw === 'string' ? raw.split(',') : [];
