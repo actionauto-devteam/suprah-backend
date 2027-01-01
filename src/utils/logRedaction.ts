@@ -20,11 +20,12 @@ const SENSITIVE_KEY_PATTERNS: RegExp[] = [
   /\botp\b|otpcode/i,
   /ssn/i,
   /^(dob|dateofbirth|birthdate|birthday)$/i,
-  /drivers?licen[cs]e|licen[cs]enumber|dlnumber/i,
+  /drivers?licen[cs]e|licen[cs]enumber|dlnumber|licenseimage|rawbarcode|aamva/i,
   /bank(account|name|routing)?|routingnumber/i,
   /^(lat|lng|lon|latitude|longitude|coords|coordinates|accuracy)$/i,
   /^(content|message|note|notes|text|body|reason|decisionreason)$/i,
   /(card|cvv|iban|routing|accountnumber)/i,
+  /^(ein|employeridentificationnumber|taxid)$/i,
 ];
 
 export function isSensitiveLogKey(key: string) {

@@ -113,3 +113,74 @@ export const streamAssignmentPdf = asyncHandler(async (req: Request, res: Respon
   res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
   stream.pipe(res);
 });
+
+export const approveAssignment = countersignAssignment;
+
+export const listApprovingManagers = asyncHandler(async (req: Request, res: Response) => {
+  const managers = await docs.listApprovingManagers(actor(req));
+  res.json({ success: true, data: { managers } });
+});
+
+export const updateApprovingManager = asyncHandler(async (req: Request, res: Response) => {
+  const assignment = await docs.updateApprovingManager(actor(req), req.params.id, req.body || {});
+  res.json({ success: true, data: { assignment } });
+});
+
+export const resendManagerApprovalSms = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.resendManagerApprovalSms(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
+export const getEmployeeLicense = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.getEmployeeLicenseFile(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
+export const streamEmployeeLicenseImage = asyncHandler(async (req: Request, res: Response) => {
+  const file = await docs.streamEmployeeLicenseImage(actor(req), req.params.id);
+  res.setHeader('Content-Type', file.contentType || 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, no-store');
+  file.stream.pipe(res);
+});
+
+export const saveAssignmentLicense = asyncHandler(async (req: Request, res: Response) => {
+  const image = req.file ? { buffer: req.file.buffer, mimetype: req.file.mimetype } : undefined;
+  const data = await docs.saveSignedInLicense(actor(req), req.params.id, req.body || {}, image);
+  res.json({ success: true, data });
+});
+
+export const getEmployeeFile = asyncHandler(async (req: Request, res: Response) => {
+  const data = await docs.getEmployeeFile(actor(req), req.params.employeeId);
+  res.json({ success: true, data });
+});
+
+export const getEmployerSettings = asyncHandler(async (req: Request, res: Response) => {
+  const { getEmployerSettings } = await import('../services/employeeDocs/employerSettings');
+  const data = await getEmployerSettings(actor(req));
+  res.json({ success: true, data });
+});
+
+export const saveEmployerSettings = asyncHandler(async (req: Request, res: Response) => {
+  const { saveEmployerSettings } = await import('../services/employeeDocs/employerSettings');
+  const data = await saveEmployerSettings(actor(req), req.body || {});
+  res.json({ success: true, data });
+});
+
+export const getI9Section2 = asyncHandler(async (req: Request, res: Response) => {
+  const { getI9Section2Draft } = await import('../services/employeeDocs/i9Section2');
+  const data = await getI9Section2Draft(actor(req), req.params.id);
+  res.json({ success: true, data });
+});
+
+export const completeI9Section2 = asyncHandler(async (req: Request, res: Response) => {
+  const { completeI9Section2 } = await import('../services/employeeDocs/i9Section2');
+  const data = await completeI9Section2(actor(req), req.params.id, req.body || {}, req);
+  res.json({ success: true, data });
+});
+
+export const streamTemplatePagePdf = asyncHandler(async (req: Request, res: Response) => {
+  const page = await docs.streamTemplatePagePdf(actor(req), req.params.id, Number(req.params.page));
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${page.filename}"`);
+  res.send(page.buffer);
+});

@@ -223,7 +223,7 @@ async function appendCertificate(
     ['Employee user agent', certificate.employeeUserAgent || '—'],
     ['Consent accepted', certificate.consentAccepted ? 'Yes' : 'No'],
     ['Employee signature SHA-256', certificate.employeeSignatureSha256 || '—'],
-    ['Countersign required', certificate.requiresCountersign ? 'Yes' : 'No'],
+    ['Manager approval required', certificate.requiresCountersign ? 'Yes' : 'No'],
   ];
   if (certificate.managerName) {
     rows.push(['Manager / HR', certificate.managerName]);
@@ -254,7 +254,7 @@ async function appendCertificate(
 
   if (managerSignaturePng || certificate.managerName) {
     y -= 36;
-    page.drawText('Manager / HR countersignature', { x: margin, y, size: 10, font: bold });
+    page.drawText('Manager approval', { x: margin, y, size: 10, font: bold });
     y -= 70;
     if (managerSignaturePng) {
       const image = await pdf.embedPng(managerSignaturePng);
@@ -341,8 +341,25 @@ export async function fillAndCertifyPdf(input: FillPdfInput): Promise<{ bytes: B
       await drawSignature(pdf, employeeSignaturePng, field);
     }
   }
+  const examinerSignaturePng = input.examinerSignaturePng
+    ? await trimSignaturePng(input.examinerSignaturePng)
+    : undefined;
+  const isI9EmployerSignature = (item: EmployeeDocumentField) => (
+    item.type === 'signature'
+    && item.role === 'manager'
+    && /i-9|employer|authorized representative|emp or auth/i.test(`${item.name} ${item.pdfName} ${item.label}`)
+  );
   if (managerSignaturePng) {
-    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager')) {
+    for (const field of input.fields.filter((item) => item.type === 'signature' && item.role === 'manager' && !isI9EmployerSignature(item))) {
+      await drawSignature(pdf, managerSignaturePng, field);
+    }
+  }
+  if (examinerSignaturePng) {
+    for (const field of input.fields.filter(isI9EmployerSignature)) {
+      await drawSignature(pdf, examinerSignaturePng, field);
+    }
+  } else if (managerSignaturePng) {
+    for (const field of input.fields.filter(isI9EmployerSignature)) {
       await drawSignature(pdf, managerSignaturePng, field);
     }
   }

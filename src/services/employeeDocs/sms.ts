@@ -41,6 +41,17 @@ export function buildOnboardingSmsBody(params: {
   return `Hi ${firstNameOf(params.recipientName)}, ${dealership} sent you onboarding documents to fill out and sign: ${params.signingUrl}`;
 }
 
+export function buildManagerApprovalSmsBody(params: {
+  managerName: string;
+  employeeName: string;
+  dealershipName: string;
+  approvalUrl: string;
+}): string {
+  const dealership = String(params.dealershipName || 'Your dealership').trim() || 'Your dealership';
+  const employee = String(params.employeeName || 'A new hire').trim() || 'A new hire';
+  return `Hi ${firstNameOf(params.managerName)}, ${employee} finished their onboarding packet for ${dealership}. Review and complete Manager Approval: ${params.approvalUrl}`;
+}
+
 export async function sendOnboardingDocumentSms(params: {
   organizationId: string;
   toPhone: string;

@@ -316,11 +316,16 @@ describe('SMS onboarding documents and public fill-and-sign', () => {
         .post(`/api/crm/hr/documents/assignments/${first._id}/countersign`)
         .send({ signatureDataUrl: PNG_DATA_URL, signerName: 'Manager A' });
       expect(countersigned.status).toBe(200);
-      expect(countersigned.body.data.assignment.status).toBe('completed');
+      expect(['completed', 'awaiting_i9_section2']).toContain(countersigned.body.data.assignment.status);
     }
 
     const summary = await request(app()).get('/api/crm/hr/documents/assignments');
-    expect(summary.body.data.summary.completed + summary.body.data.summary.awaitingCountersign).toBeGreaterThan(0);
+    expect(
+      summary.body.data.summary.completed
+      + summary.body.data.summary.awaitingCountersign
+      + (summary.body.data.summary.awaitingI9Section2 || 0)
+      + (summary.body.data.stats.awaiting_i9_section2 || 0),
+    ).toBeGreaterThan(0);
   });
 
   it('rejects invalid, expired, and voided public tokens and blocks unsigned PDF download', async () => {

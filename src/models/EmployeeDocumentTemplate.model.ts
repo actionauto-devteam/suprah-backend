@@ -28,6 +28,13 @@ export interface IEmployeeDocumentTemplate extends Document {
   createdBy?: mongoose.Types.ObjectId;
   fields: EmployeeDocumentField[];
   policySections: PolicySection[];
+  packetLayout?: {
+    pageCount: number;
+    pages: Array<{ page: number; width: number; height: number; kind: string; title: string }>;
+    policyPages: number[];
+    formPages: number[];
+    acknowledgePages: number[];
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -87,6 +94,7 @@ const EmployeeDocumentTemplateSchema = new Schema<IEmployeeDocumentTemplate>(
     createdBy: { type: Schema.Types.ObjectId, ref: 'CrmUser' },
     fields: { type: [FieldSchema], default: [] },
     policySections: { type: [PolicySectionSchema], default: [] },
+    packetLayout: { type: Schema.Types.Mixed },
   },
   { timestamps: true },
 );

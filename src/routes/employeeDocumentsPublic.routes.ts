@@ -3,9 +3,16 @@
  * Mounted at /api/public/employee-documents. No login; the URL token is the credential.
  */
 import express from 'express';
+import multer from 'multer';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { ApiError } from '../utils/ApiError';
 import * as c from '../controllers/employeeDocumentsPublic.controller';
+import * as manager from '../controllers/employeeDocumentsManagerPublic.controller';
+
+const licenseUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 8 * 1024 * 1024, files: 1 },
+});
 
 const publicDocumentLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,
@@ -24,10 +31,16 @@ const publicDocumentLimiter = rateLimit({
 const router = express.Router();
 router.use(publicDocumentLimiter);
 
+router.get('/manager-approval/:token/pdf', manager.streamManagerApprovalPdf);
+router.get('/manager-approval/:token', manager.getManagerApproval);
+router.post('/manager-approval/:token/approve', manager.submitManagerApproval);
+
 router.get('/:token/pdf', c.streamPublicPdf);
 router.get('/:token/template-pdf', c.streamPublicTemplatePdf);
+router.get('/:token/pages/:page', c.streamPublicTemplatePage);
 router.get('/:token', c.getPublicDocument);
 router.patch('/:token/draft', c.savePublicDraft);
+router.post('/:token/license', licenseUpload.single('licenseImage'), c.savePublicLicense);
 router.post('/:token/submit', c.submitPublicDocument);
 
 export default router;

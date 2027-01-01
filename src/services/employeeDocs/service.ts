@@ -3,15 +3,41 @@ import mongoose from 'mongoose';
 import CrmUser, { ICrmUser } from '../../models/CrmUser.model';
 import EmployeeDocumentAssignment, { IEmployeeDocumentAssignment } from '../../models/EmployeeDocumentAssignment.model';
 import EmployeeDocumentTemplate, { IEmployeeDocumentTemplate } from '../../models/EmployeeDocumentTemplate.model';
+import EmployeeOnboardingChecklist from '../../models/EmployeeOnboardingChecklist.model';
+import EmployeePersonnelRecord from '../../models/EmployeePersonnelRecord.model';
 import { ApiError } from '../../utils/ApiError';
 import {
   canAccessAssignment,
   canManageAssignment,
   hasFullDealershipDocumentAccess,
+  isHrManagerOrAdmin,
   requireCrmUser,
   requireDealershipOwnerOrAdmin,
   requireFullDealershipDocumentAccess,
+  requireHrManagerOrAdmin,
 } from './access';
+import { autofillEmployerFields, packetNeedsI9Section2 } from './employerAutofill';
+import { loadEmployerSettings, publicWorkLocations, resolveWorkLocation } from './employerSettings';
+import { i9DueDateFromStart } from './i9Section2';
+import { startOnboardingChecklist } from './onboardingCompletion';
+import {
+  applyLicenseFieldHints,
+  decryptLicensePayload,
+  encryptLicensePayload,
+  isAllowedLicenseImage,
+  licenseAutofill,
+  licenseSummary,
+  readLicenseCapture,
+} from './licenseCapture';
+import {
+  actorCanApproveAssignment,
+  resolveApprovingManager,
+  sendManagerApprovalSms,
+} from './managerApproval';
+import { assignmentRequiresApproval, fileCompletedPacket } from './onboardingCompletion';
+import { presentPacketFields } from './packetFields';
+import { buildPacketLayout, policySectionsFromLayout } from './packetLayout';
+import { applyTaxAnswers, i9Questionnaire, readTaxAnswers, taxQuestionnaire } from './taxQuestionnaire';
 import { writeEmployeeDocAudit } from './audit';
 import { canonicalFieldCatalog, labelExtractedFields } from './labeling';
 import { notifyEmployeeDocument } from './notify';
@@ -31,6 +57,7 @@ import {
   assignmentStorageOwnerId,
   getEmployeeDocBuffer,
   getEmployeeDocStream,
+  licenseImageKey,
   putEmployeeDocAtKey,
   sha256Hex,
   signatureObjectKey,
@@ -96,6 +123,10 @@ function clientIp(req: Request): string {
 
 export function serializeTemplate(template: IEmployeeDocumentTemplate) {
   const obj = template.toObject();
+  const fields = presentPacketFields(template.fields || []);
+  const policySections = (template.policySections && template.policySections.length)
+    ? template.policySections
+    : (template.packetLayout ? policySectionsFromLayout(template.packetLayout as any) : []);
   return {
     ...obj,
     id: String(template._id),
@@ -103,8 +134,21 @@ export function serializeTemplate(template: IEmployeeDocumentTemplate) {
     dealershipId: String(template.dealershipId || template.organizationId),
     ownerId: template.ownerId ? String(template.ownerId) : undefined,
     defaultReviewerIds: (template.defaultReviewerIds || []).map((id) => String(id)),
-    canonicalFields: canonicalFieldCatalog(template.fields || []),
+    fields,
+    policySections,
+    packetLayout: template.packetLayout,
+    canonicalFields: canonicalFieldCatalog(fields),
+    taxQuestionnaire: taxQuestionnaire(),
+    i9Questionnaire: i9Questionnaire(),
+    readAndAcknowledge: {
+      policiesOnly: true,
+      pages: template.packetLayout?.acknowledgePages || policySections.flatMap((section) => section.pages),
+    },
   };
+}
+
+export function runtimePacketFields(template: IEmployeeDocumentTemplate) {
+  return presentPacketFields(template.fields || []);
 }
 
 async function loadReviewerProfiles(ids: Array<mongoose.Types.ObjectId | string>) {
@@ -147,6 +191,12 @@ export async function serializeAssignment(
   delete obj.managerSignatureStorageKey;
   delete obj.publicTokenHash;
   delete obj.publicTokenEncrypted;
+  delete obj.managerApprovalTokenHash;
+  delete obj.managerApprovalTokenEncrypted;
+  delete obj.licenseEncrypted;
+  delete obj.licenseImageStorageKey;
+  delete obj.approvingManagerPhone;
+  delete obj.i9ExaminerSignatureStorageKey;
   // Keep SSN and bank numbers out of API responses. Signed PDFs are built
   // server-side from stored field values, so HR download does not need these
   // keys on canonicalValues. The fill form still receives them on fieldValues
@@ -204,6 +254,23 @@ export async function serializeAssignment(
     authorizedReviewers: await loadReviewerProfiles(authorizedReviewerIds),
     fieldValues: options.includeSensitive || options.maskSensitive ? values : assignment.fieldValues,
     values: options.includeSensitive ? values : undefined,
+    requiresCountersign: assignment.requiresCountersign,
+    requiresManagerApproval: assignment.requiresCountersign,
+    approvingManagerId: assignment.approvingManagerId ? String(assignment.approvingManagerId) : undefined,
+    approvingManagerName: assignment.approvingManagerName,
+    managerApprovalSms: assignment.managerApprovalSms || { status: 'not_sent', sendCount: 0 },
+    license: licenseSummary(decryptLicensePayload(assignment.licenseEncrypted)),
+    licenseEntryMethod: assignment.licenseEntryMethod,
+    taxAnswers: assignment.taxAnswers,
+    employeeFileFiledAt: assignment.employeeFileFiledAt,
+    onboardingChecklistId: assignment.onboardingChecklistId ? String(assignment.onboardingChecklistId) : undefined,
+    managerApproval: assignment.managerCountersign,
+    approvalLabel: 'Manager Approval',
+    workLocationId: assignment.workLocationId,
+    workLocationName: assignment.workLocationName,
+    startDate: assignment.startDate,
+    i9Section2DueDate: assignment.i9Section2DueDate,
+    i9Section2Complete: Boolean(assignment.i9Section2),
     overdue: Boolean(
       assignment.dueDate
       && assignment.dueDate.getTime() < Date.now()
@@ -380,6 +447,7 @@ export async function createTemplate(user: ICrmUser, file: Express.Multer.File |
     n += 1;
   }
   const fields = labelExtractedFields(extracted.fields, { builtIn: false });
+  const packetLayout = await buildPacketLayout(file.buffer, fields);
   const defaultReviewerIds = await resolveSameDealershipReviewerIds(scope, parseIdList(body.defaultReviewerIds));
   const templateId = new mongoose.Types.ObjectId();
   const storageKey = await putEmployeeDocAtKey(templatePdfKey(scope, String(templateId)), {
@@ -407,7 +475,8 @@ export async function createTemplate(user: ICrmUser, file: Express.Multer.File |
     sha256: sha256Hex(file.buffer),
     createdBy: actor._id,
     fields,
-    policySections: [],
+    policySections: policySectionsFromLayout(packetLayout),
+    packetLayout,
   });
   await writeEmployeeDocAudit({
     entityId: String(template._id),
@@ -531,6 +600,7 @@ export async function listAssignments(user: ICrmUser, query: Record<string, any>
     in_progress: all.filter((item) => item.status === 'in_progress').length,
     submitted: all.filter((item) => item.status === 'submitted').length,
     awaiting_countersign: awaitingCountersign,
+    awaiting_i9_section2: all.filter((item) => item.status === 'awaiting_i9_section2').length,
     completed: all.filter((item) => item.status === 'completed').length,
     overdue: all.filter((item) => item.dueDate && item.dueDate.getTime() < Date.now() && !['completed', 'voided'].includes(item.status)).length,
   };
@@ -538,6 +608,7 @@ export async function listAssignments(user: ICrmUser, query: Record<string, any>
     totalAssigned: all.length,
     inProgress: stats.in_progress,
     awaitingCountersign,
+    awaitingI9Section2: stats.awaiting_i9_section2,
     completed: stats.completed,
     overdue: stats.overdue,
   };
@@ -673,6 +744,17 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
   const recipientPhone = normalizeRecipientPhone(body.recipientPhone) || (body.recipientPhone ? String(body.recipientPhone).trim() : undefined);
   const recipientEmail = typeof body.recipientEmail === 'string' ? body.recipientEmail.trim() : undefined;
   const requestedReviewers = await resolveSameDealershipReviewerIds(scope, parseIdList(body.authorizedReviewerIds));
+  const rawRequiresApproval = body.requiresCountersign ?? body.requireCountersign;
+  const assignmentRequiresCountersign = rawRequiresApproval === true || rawRequiresApproval === 'true'
+    ? true
+    : rawRequiresApproval === false || rawRequiresApproval === 'false'
+      ? false
+      : undefined;
+  const wantsApprovingManager = body.approvingManagerId || body.approvingManagerPhone;
+  if (wantsApprovingManager) await requireHrManagerOrAdmin(actor);
+  const approving = body.approvingManagerId
+    ? await resolveApprovingManager(orgIdOf(actor), body.approvingManagerId, body.approvingManagerPhone)
+    : null;
 
   const created: IEmployeeDocumentAssignment[] = [];
   let signingUrl: string | undefined;
@@ -706,6 +788,13 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
         status: 'assigned',
         smsDelivery: { status: 'not_sent', sendCount: 0 },
         emailDelivery: { status: 'not_sent', sendCount: 0 },
+        requiresCountersign: typeof assignmentRequiresCountersign === 'boolean'
+          ? assignmentRequiresCountersign
+          : template.requiresCountersign,
+        approvingManagerId: approving?.manager._id,
+        approvingManagerName: approving?.manager.fullName,
+        approvingManagerPhone: approving?.phone,
+        managerApprovalSms: { status: 'not_sent', sendCount: 0 },
       });
       created.push(assignment);
     }
@@ -782,6 +871,13 @@ export async function createAssignments(user: ICrmUser, body: Record<string, any
           status: 'assigned',
           smsDelivery: { status: 'not_sent', sendCount: 0 },
           emailDelivery: { status: 'not_sent', sendCount: 0 },
+          requiresCountersign: typeof assignmentRequiresCountersign === 'boolean'
+            ? assignmentRequiresCountersign
+            : template.requiresCountersign,
+          approvingManagerId: approving?.manager._id,
+          approvingManagerName: approving?.manager.fullName,
+          approvingManagerPhone: approving?.phone,
+          managerApprovalSms: { status: 'not_sent', sendCount: 0 },
         });
         created.push(assignment);
         employeeAssignments.push(assignment);
@@ -963,14 +1059,32 @@ export async function getAssignmentDetail(user: ICrmUser, id: string) {
   const { actor, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
   assertCanViewAssignment(actor, assignment, template, fullDealershipAccess);
   if (!template) throw new ApiError(404, 'Template not found');
+  await ensureTemplatePacketLayout(template);
   assignment.lastViewedAt = new Date();
   await assignment.save();
   const employee = assignment.employeeId ? await CrmUser.findById(assignment.employeeId) : null;
   const recipientName = assignment.recipientName || assignment.employeeName || '';
   const parts = recipientName.trim().split(/\s+/);
+  const fields = runtimePacketFields(template);
+  const storedValues = decryptAssignmentValues(fields, assignment.fieldValues, assignment.encryptedFieldValues);
+  const employer = await autofillEmployerFields({
+    organizationId: String(assignment.organizationId),
+    fields,
+    values: storedValues,
+    license: assignment.licenseEncrypted ? {
+      entryMethod: assignment.licenseEntryMethod || 'manual',
+      encryptedPayload: assignment.licenseEncrypted,
+      capturedAt: assignment.licenseCapturedAt || new Date(),
+    } : null,
+    workLocation: (await loadEmployerSettings(String(assignment.organizationId))).locations.find((item) => item.id === assignment.workLocationId) || null,
+  });
+  const employerSettings = await loadEmployerSettings(String(assignment.organizationId));
   return {
-    assignment: await serializeAssignment(assignment, { includeSensitive: true, fields: template.fields }),
+    assignment: await serializeAssignment(assignment, { includeSensitive: true, fields }),
     template: serializeTemplate(template),
+    remainingEmployerFields: employer.remaining,
+    workLocations: publicWorkLocations(employerSettings.locations),
+    canViewLicense: isHrManagerOrAdmin(actor),
     prefill: employee ? prefillFor(employee) : {
       fullName: recipientName,
       firstName: parts[0] || '',
@@ -999,21 +1113,27 @@ async function saveDraftInternal(
   const rawIncoming = (body.values && typeof body.values === 'object')
     ? body.values
     : ((body.fieldValues && typeof body.fieldValues === 'object') ? body.fieldValues : {});
-  const incomingValues = stripRoleFieldWrites(
-    template.fields,
-    resolveIncomingFieldValues(template.fields, rawIncoming),
-    'employee',
-  );
+  const fields = runtimePacketFields(template);
+  const taxValues = applyTaxAnswers(fields, readTaxAnswers(body));
+  const incomingValues = {
+    ...stripRoleFieldWrites(
+      fields,
+      resolveIncomingFieldValues(fields, rawIncoming),
+      'employee',
+    ),
+    ...taxValues,
+  };
   const incomingCanonical = (body.canonicalValues && typeof body.canonicalValues === 'object') ? { ...body.canonicalValues } : {};
-  const merged = propagateCanonicalValues(template.fields, incomingValues, incomingCanonical, {
+  const merged = propagateCanonicalValues(fields, incomingValues, incomingCanonical, {
     fillSignedDate,
     signedDate: formatSignedDate(),
   });
-  const encrypted = await splitAndEncryptValues(template.fields, merged);
+  if (body.taxAnswers) assignment.taxAnswers = readTaxAnswers(body) as Record<string, unknown>;
+  const encrypted = await splitAndEncryptValues(fields, merged);
   assignment.fieldValues = encrypted.fieldValues;
   assignment.encryptedFieldValues = encrypted.encryptedFieldValues;
   assignment.maskedSensitiveSummary = encrypted.maskedSensitiveSummary;
-  assignment.canonicalValues = collectCanonicalValues(template.fields, merged, incomingCanonical);
+  assignment.canonicalValues = collectCanonicalValues(fields, merged, incomingCanonical);
   assignment.markModified('fieldValues');
   assignment.markModified('encryptedFieldValues');
   assignment.markModified('maskedSensitiveSummary');
@@ -1030,7 +1150,7 @@ export async function saveDraft(user: ICrmUser, id: string, body: Record<string,
   const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
   if (!template) throw new ApiError(404, 'Template not found');
   await saveDraftInternal(actor, assignment, template, body, false);
-  return serializeAssignment(assignment, { includeSensitive: true, fields: template.fields });
+  return serializeAssignment(assignment, { includeSensitive: true, fields: runtimePacketFields(template) });
 }
 
 async function rebuildSignedPdf(
@@ -1063,9 +1183,25 @@ async function rebuildSignedPdf(
       managerIp: assignment.managerCountersign?.ipAddress,
       managerUserAgent: assignment.managerCountersign?.userAgent,
       managerNote: assignment.managerCountersign?.note,
-      requiresCountersign: template.requiresCountersign,
+      requiresCountersign: assignmentRequiresApproval(assignment, template.requiresCountersign),
     },
   });
+}
+
+export async function ensureTemplatePacketLayout(template: IEmployeeDocumentTemplate) {
+  if (template.packetLayout?.pageCount) return template;
+  try {
+    const bytes = await getEmployeeDocBuffer(template.storageKey);
+    const layout = await buildPacketLayout(bytes, template.fields || []);
+    template.packetLayout = layout;
+    if (!template.policySections?.length && !template.isBuiltIn) {
+      template.policySections = policySectionsFromLayout(layout);
+    }
+    await template.save();
+  } catch {
+    // Layout is a rendering aid. Signing still works if the PDF cannot be measured.
+  }
+  return template;
 }
 
 export async function submitAssignment(user: ICrmUser, id: string, body: Record<string, any>, req: Request) {
@@ -1091,7 +1227,7 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
   const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
   if (!template) throw new ApiError(404, 'Template not found');
   const merged = await saveDraftInternal(actor, assignment, template, body, true);
-  const missing = missingRequiredFields(template.fields, merged);
+  const missing = missingRequiredFields(runtimePacketFields(template), merged);
   if (missing.length) {
     throw new ApiError(400, `Fill required fields: ${missing.slice(0, 8).map((field) => field.label).join(', ')}`);
   }
@@ -1116,8 +1252,16 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
-  assignment.status = template.requiresCountersign ? 'submitted' : 'completed';
+  const needsApproval = assignmentRequiresApproval(assignment, template.requiresCountersign);
+  const needsI9 = packetNeedsI9Section2(runtimePacketFields(template));
+  assignment.status = needsApproval ? 'submitted' : (needsI9 ? 'awaiting_i9_section2' : 'completed');
+  if (!needsApproval && needsI9) {
+    assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate);
+  }
   await assignment.save();
+  if (needsApproval) await sendManagerApprovalSms(assignment);
+  else if (needsI9) await startOnboardingChecklist(assignment);
+  else await fileCompletedPacket(assignment);
 
   await writeEmployeeDocAudit({
     entityId: String(assignment._id),
@@ -1128,7 +1272,7 @@ export async function submitAssignment(user: ICrmUser, id: string, body: Record<
     changes: { status: assignment.status, signedPdfSha256: assignment.signedPdfSha256 },
   });
 
-  return serializeAssignment(assignment, { includeSensitive: true, fields: template.fields });
+  return serializeAssignment(assignment, { includeSensitive: true, fields: runtimePacketFields(template) });
 }
 
 function readManagerCountersignValues(
@@ -1256,8 +1400,14 @@ async function deliverAssignmentEmail(params: {
 
 export async function countersignAssignment(user: ICrmUser, id: string, body: Record<string, any>, req: Request) {
   const { actor, scope, fullDealershipAccess, assignment, template } = await loadAssignmentForActor(user, id);
-  assertCanManageAssignment(actor, assignment, template, fullDealershipAccess);
-  if (!isAwaitingCountersign(assignment.status)) throw new ApiError(400, 'Only submitted documents can be countersigned.');
+  const canManage = canManageAssignment(actor, assignment, {
+    fullDealershipAccess,
+    templateDefaultReviewerIds: template?.defaultReviewerIds || [],
+  });
+  if (!(await actorCanApproveAssignment(actor, assignment, canManage))) {
+    throw new ApiError(403, 'Only the assigned approving manager, an HR manager, or an admin can complete Manager Approval.');
+  }
+  if (!isAwaitingCountersign(assignment.status)) throw new ApiError(400, 'Only submitted documents can receive Manager Approval.');
   if (!template) throw new ApiError(404, 'Template not found');
   let png: Buffer;
   try {
@@ -1278,11 +1428,35 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     note: body.note,
   };
 
-  const storedValues = decryptAssignmentValues(template.fields, assignment.fieldValues, assignment.encryptedFieldValues);
-  const managerValues = readManagerCountersignValues(template.fields, body);
-  const values = { ...storedValues, ...managerValues };
-  if (Object.keys(managerValues).length) {
-    const encrypted = await splitAndEncryptValues(template.fields, values);
+  const fields = runtimePacketFields(template);
+  const storedValues = decryptAssignmentValues(fields, assignment.fieldValues, assignment.encryptedFieldValues);
+  const managerValues = readManagerCountersignValues(fields, body);
+  const startDate = String(
+    managerValues[fields.find((field) => /official start date|start date|first day of employment/i.test(`${field.name} ${field.label}`))?.name || '']
+    || body.startDate
+    || '',
+  );
+  const { location } = await resolveWorkLocation(orgIdOf(actor), body.workLocationId || body.workLocation);
+  if (location) {
+    assignment.workLocationId = location.id;
+    assignment.workLocationName = location.name;
+  }
+  if (startDate) assignment.startDate = startDate;
+  const autofilled = await autofillEmployerFields({
+    organizationId: orgIdOf(actor),
+    fields,
+    values: { ...storedValues, ...managerValues },
+    startDate: startDate || undefined,
+    workLocation: location,
+    license: assignment.licenseEncrypted ? {
+      entryMethod: assignment.licenseEntryMethod || 'manual',
+      encryptedPayload: assignment.licenseEncrypted,
+      capturedAt: assignment.licenseCapturedAt || new Date(),
+    } : null,
+  });
+  const values = autofilled.values;
+  if (Object.keys(managerValues).length || Object.keys(values).length) {
+    const encrypted = await splitAndEncryptValues(fields, values);
     assignment.fieldValues = encrypted.fieldValues;
     assignment.encryptedFieldValues = encrypted.encryptedFieldValues;
     assignment.maskedSensitiveSummary = encrypted.maskedSensitiveSummary;
@@ -1299,13 +1473,15 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
-  assignment.status = 'completed';
+  const needsI9 = packetNeedsI9Section2(fields);
+  assignment.status = needsI9 ? 'awaiting_i9_section2' : 'completed';
+  if (needsI9) assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate || startDate);
   await assignment.save();
 
   await writeEmployeeDocAudit({
     entityId: String(assignment._id),
     action: 'UPDATE',
-    reason: `${actor.fullName} countersigned ${template.title} for ${assignment.employeeName}`,
+    reason: `${actor.fullName} completed Manager Approval for ${template.title} (${assignment.employeeName})`,
     performedBy: String(actor._id),
     organizationId: orgIdOf(actor),
     changes: { status: 'completed', signedPdfSha256: assignment.signedPdfSha256 },
@@ -1316,11 +1492,15 @@ export async function countersignAssignment(user: ICrmUser, id: string, body: Re
       orgIdOf(actor),
       'employee_document_completed',
       'Document completed',
-      `${template.title} was countersigned and is complete.`,
+      needsI9
+        ? `${template.title} received Manager Approval and is waiting for I-9 Section 2.`
+        : `${template.title} received Manager Approval and is complete.`,
       String(assignment._id),
     );
   }
-  return serializeAssignment(assignment, { includeSensitive: true, fields: template.fields });
+  if (needsI9) await startOnboardingChecklist(assignment);
+  else await fileCompletedPacket(assignment);
+  return serializeAssignment(assignment, { includeSensitive: true, fields: runtimePacketFields(template) });
 }
 
 export async function voidAssignment(user: ICrmUser, id: string, reason?: string) {
@@ -1387,4 +1567,219 @@ export async function streamAssignmentPdf(user: ICrmUser, id: string, kind: stri
     organizationId: orgIdOf(actor),
   });
   return { assignment, template, ...streamed, filename: `${template.slug}-${wantSigned ? 'signed' : 'template'}.pdf` };
+}
+
+export async function listApprovingManagers(user: ICrmUser) {
+  const actor = await requireHrManagerOrAdmin(user);
+  const managers = await CrmUser.find({
+    organizationId: actor.organizationId,
+    isActive: true,
+    isOffboarded: { $ne: true },
+    role: { $in: ['manager', 'admin'] },
+  }).select('fullName email role department').sort({ fullName: 1 });
+  const { resolveStaffPhone } = await import('./managerApproval');
+  return Promise.all(managers.map(async (manager) => ({
+    id: String(manager._id),
+    name: manager.fullName,
+    email: manager.email,
+    role: manager.role,
+    department: manager.department || '',
+    hasPhone: Boolean(await resolveStaffPhone(manager)),
+  })));
+}
+
+export async function updateApprovingManager(user: ICrmUser, id: string, body: Record<string, any>) {
+  const actor = await requireHrManagerOrAdmin(user);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, id);
+  if (['completed', 'voided'].includes(assignment.status)) {
+    throw new ApiError(400, 'The approving manager cannot be changed after the packet is completed or voided.');
+  }
+  const approving = await resolveApprovingManager(orgIdOf(actor), body.approvingManagerId, body.approvingManagerPhone);
+  assignment.approvingManagerId = approving.manager._id;
+  assignment.approvingManagerName = approving.manager.fullName;
+  assignment.approvingManagerPhone = approving.phone;
+  assignment.managerApprovalTokenHash = undefined;
+  assignment.managerApprovalTokenEncrypted = undefined;
+  assignment.managerApprovalTokenExpiresAt = undefined;
+  await assignment.save();
+  if (isAwaitingCountersign(assignment.status)) await sendManagerApprovalSms(assignment);
+  return serializeAssignment(assignment);
+}
+
+export async function resendManagerApprovalSms(user: ICrmUser, id: string) {
+  const { actor, assignment } = await loadAssignmentForActor(user, id);
+  await requireHrManagerOrAdmin(actor);
+  if (!isAwaitingCountersign(assignment.status)) {
+    throw new ApiError(400, 'Manager Approval texts can be sent after the employee submits the packet.');
+  }
+  const sms = await sendManagerApprovalSms(assignment);
+  return { assignment: await serializeAssignment(assignment), managerApprovalSms: sms };
+}
+
+export async function saveAssignmentLicense(
+  assignment: IEmployeeDocumentAssignment,
+  template: IEmployeeDocumentTemplate,
+  body: Record<string, any>,
+  image?: { buffer: Buffer; mimetype: string },
+) {
+  if (!['assigned', 'in_progress'].includes(assignment.status)) {
+    throw new ApiError(400, 'This document can no longer be edited.');
+  }
+  const license = readLicenseCapture(body);
+  assignment.licenseEncrypted = await encryptLicensePayload(license);
+  assignment.licenseEntryMethod = license.entryMethod;
+  assignment.licenseCapturedAt = new Date();
+  if (image?.buffer) {
+    if (!isAllowedLicenseImage(image.buffer, image.mimetype)) {
+      throw new ApiError(400, 'Upload a JPEG, PNG, or WebP photo of the license.');
+    }
+    const scope = await resolveDealershipScope(String(assignment.organizationId));
+    const ext = image.mimetype.includes('png') ? 'png' : image.mimetype.includes('webp') ? 'webp' : 'jpg';
+    assignment.licenseImageStorageKey = await putEmployeeDocAtKey(
+      licenseImageKey(scope, assignmentStorageOwnerId(assignment), String(assignment._id), ext),
+      { buffer: image.buffer, originalname: `license.${ext}`, mimetype: image.mimetype },
+    );
+    assignment.licenseImageContentType = image.mimetype;
+  }
+  const autofill = licenseAutofill(license);
+  const fields = runtimePacketFields(template);
+  const hinted = applyLicenseFieldHints(fields, autofill.fieldHints);
+  const existing = decryptAssignmentValues(fields, assignment.fieldValues, assignment.encryptedFieldValues);
+  const merged = propagateCanonicalValues(fields, { ...existing, ...hinted }, {
+    ...(assignment.canonicalValues || {}),
+    ...autofill.canonicalValues,
+  });
+  const encrypted = await splitAndEncryptValues(fields, merged);
+  assignment.fieldValues = encrypted.fieldValues;
+  assignment.encryptedFieldValues = encrypted.encryptedFieldValues;
+  assignment.maskedSensitiveSummary = encrypted.maskedSensitiveSummary;
+  assignment.canonicalValues = collectCanonicalValues(fields, merged, autofill.canonicalValues);
+  assignment.markModified('fieldValues');
+  assignment.markModified('encryptedFieldValues');
+  assignment.markModified('maskedSensitiveSummary');
+  assignment.markModified('canonicalValues');
+  if (assignment.status === 'assigned') assignment.status = 'in_progress';
+  await assignment.save();
+  return {
+    assignment: await serializeAssignment(assignment, { includeSensitive: true, fields }),
+    autofill: autofill.canonicalValues,
+  };
+}
+
+export async function saveSignedInLicense(
+  user: ICrmUser,
+  assignmentId: string,
+  body: Record<string, any>,
+  image?: { buffer: Buffer; mimetype: string },
+) {
+  const actor = requireCrmUser(user);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, assignmentId);
+  const isAssignee = assignment.employeeId && String(assignment.employeeId) === String(actor._id);
+  if (!isAssignee) await requireHrManagerOrAdmin(actor);
+  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
+  if (!template) throw new ApiError(404, 'Template not found');
+  return saveAssignmentLicense(assignment, template, body, image);
+}
+
+export async function getEmployeeFile(user: ICrmUser, employeeId: string) {
+  const actor = await requireHrManagerOrAdmin(user);
+  if (!mongoose.isValidObjectId(employeeId)) throw new ApiError(400, 'employeeId must be a valid employee id.');
+  const scope = await scopeFor(actor);
+  const employee = await CrmUser.findOne({ _id: employeeId, organizationId: actor.organizationId }).select('fullName department');
+  if (!employee) throw new ApiError(404, 'Employee not found');
+
+  const records = await EmployeePersonnelRecord.find({
+    ...dealershipScopeFilter(scope),
+    employeeId: employee._id,
+  }).sort({ filedAt: -1, createdAt: -1 });
+  const assignments = await EmployeeDocumentAssignment.find({
+    ...dealershipScopeFilter(scope),
+    employeeId: employee._id,
+    status: 'completed',
+  }).sort({ updatedAt: -1 });
+  const checklists = await EmployeeOnboardingChecklist.find({
+    ...dealershipScopeFilter(scope),
+    employeeId: employee._id,
+  }).sort({ createdAt: -1 });
+
+  const latestLicenseAssignment = assignments.find((assignment) => assignment.licenseEncrypted)
+    || (records[0]?.assignmentId
+      ? await EmployeeDocumentAssignment.findById(records[0].assignmentId)
+      : null);
+  const license = licenseSummary(decryptLicensePayload(latestLicenseAssignment?.licenseEncrypted || records[0]?.licenseEncrypted));
+
+  return {
+    employeeId: String(employee._id),
+    employeeName: employee.fullName,
+    department: employee.department || '',
+    packets: assignments.map((assignment) => ({
+      assignmentId: String(assignment._id),
+      templateTitle: assignment.templateTitle,
+      status: assignment.status,
+      filedAt: assignment.employeeFileFiledAt || assignment.updatedAt,
+      signedPdfAvailable: Boolean(assignment.signedPdfStorageKey),
+    })),
+    license: license
+      ? {
+        ...license,
+        assignmentId: latestLicenseAssignment ? String(latestLicenseAssignment._id) : String(records[0]?.assignmentId || ''),
+        hasImage: Boolean(latestLicenseAssignment?.licenseImageStorageKey || records[0]?.licenseImageStorageKey),
+      }
+      : null,
+    checklists: checklists.map((checklist) => ({
+      id: String(checklist._id),
+      assignmentId: String(checklist.assignmentId),
+      status: checklist.status,
+      department: checklist.department,
+      sections: checklist.sections || [],
+      reviewItemCount: (checklist.items || []).filter((item) => item.needsReview).length,
+      itemCount: (checklist.items || []).length,
+      doneCount: (checklist.items || []).filter((item) => item.done).length,
+    })),
+  };
+}
+
+export async function savePublicLicenseByAssignment(
+  assignment: IEmployeeDocumentAssignment,
+  body: Record<string, any>,
+  image?: { buffer: Buffer; mimetype: string },
+) {
+  const template = await EmployeeDocumentTemplate.findById(assignment.templateId);
+  if (!template) throw new ApiError(404, 'Template not found');
+  return saveAssignmentLicense(assignment, template, body, image);
+}
+
+export async function getEmployeeLicenseFile(user: ICrmUser, assignmentId: string) {
+  const actor = await requireHrManagerOrAdmin(user);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, assignmentId);
+  const license = decryptLicensePayload(assignment.licenseEncrypted);
+  if (!license) throw new ApiError(404, 'No driver license is stored for this packet.');
+  return {
+    assignmentId: String(assignment._id),
+    employeeName: assignment.recipientName || assignment.employeeName,
+    license,
+    hasImage: Boolean(assignment.licenseImageStorageKey),
+  };
+}
+
+export async function streamEmployeeLicenseImage(user: ICrmUser, assignmentId: string) {
+  const actor = await requireHrManagerOrAdmin(user);
+  const scope = await scopeFor(actor);
+  const assignment = await loadScopedAssignment(scope, assignmentId);
+  const key = assertStorageKey(scope, assignment.licenseImageStorageKey, 'License image not found');
+  const streamed = await getEmployeeDocStream(key);
+  if (!streamed) throw new ApiError(404, 'License image not found');
+  return { ...streamed, contentType: assignment.licenseImageContentType || streamed.contentType };
+}
+
+export async function streamTemplatePagePdf(user: ICrmUser, templateId: string, pageNumber: number) {
+  const { template } = await loadTemplateForActor(user, templateId);
+  await ensureTemplatePacketLayout(template);
+  const bytes = await getEmployeeDocBuffer(template.storageKey);
+  const { extractPdfPage } = await import('./packetLayout');
+  const page = await extractPdfPage(bytes, pageNumber);
+  return { buffer: page, filename: `${template.slug}-page-${pageNumber}.pdf` };
 }

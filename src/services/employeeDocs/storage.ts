@@ -41,11 +41,21 @@ export function signedPdfKey(scope: DealershipScope | string, employeeId: string
   return `employee-docs/${dealershipStorageScope(scope)}/${employeeId}/${assignmentId}.pdf`;
 }
 
+export function licenseImageKey(
+  scope: DealershipScope | string,
+  employeeId: string,
+  assignmentId: string,
+  extension: string,
+): string {
+  const safeExt = extension.replace(/[^a-z0-9]/gi, '').slice(0, 5) || 'jpg';
+  return `employee-docs/${dealershipStorageScope(scope)}/${employeeId}/${assignmentId}-license.${safeExt}`;
+}
+
 export function signatureObjectKey(
   scope: DealershipScope | string,
   employeeId: string,
   assignmentId: string,
-  who: 'employee' | 'manager',
+  who: 'employee' | 'manager' | 'examiner',
 ): string {
   return `employee-docs/${dealershipStorageScope(scope)}/${employeeId}/${assignmentId}-${who}-signature.png`;
 }

@@ -1,0 +1,1047 @@
+{
+  "title": "Action Auto Utah employee onboarding checklist",
+  "provenanceDefinitions": {
+    "found": "Directly supported by the cited source. Titles are shortened into checklist wording and are not necessarily literal quotations.",
+    "inferred": "Added, generalized to more employees, or derived indirectly from the cited sources; confirm before use."
+  },
+  "sections": [
+    {
+      "id": "general",
+      "title": "General — all employees",
+      "description": "Every new employee gets this section plus the sections for their department. Conditional items apply only when the stated condition is met.",
+      "items": [
+        {
+          "id": "general-01",
+          "title": "Confirm department, role, start date, and approved day off",
+          "description": "Manager enters department or role, official start date, and approved day off.",
+          "owner": "manager",
+          "system": "Suprah",
+          "provenance": "found"
+        },
+        {
+          "id": "general-02",
+          "title": "Confirm completed onboarding packet and Manager Approval",
+          "description": "Use the role-appropriate packet in English or Spanish. Confirm the employee signed and the assigned manager completed Manager Approval.",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found"
+        },
+        {
+          "id": "general-03",
+          "title": "Save completed packet to employee file",
+          "description": "The completed packet should automatically go into the employee file and start onboarding.",
+          "owner": null,
+          "system": "Suprah employee file",
+          "provenance": "found"
+        },
+        {
+          "id": "general-04",
+          "title": "Store driver's license in employee file",
+          "description": "Access to the driver's license should be limited to admins and the HR manager. Mark not applicable if the employee has no driver's license.",
+          "owner": "Aloiza/HR",
+          "system": "Suprah employee file",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-05",
+          "title": "Complete background check",
+          "description": "Run a background check for every Utah in-person employee.",
+          "owner": null,
+          "system": "Background check",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-06",
+          "title": "Create company email",
+          "description": "Create the company email address before creating other accounts, including Carketa. HR requests the corporate email from the COO.",
+          "owner": null,
+          "system": "Google Workspace / Gmail",
+          "provenance": "found"
+        },
+        {
+          "id": "general-07",
+          "title": "Set up payroll",
+          "description": "Enter personal and emergency contact information, start date, department, W-4 information, and direct deposit or check preference.",
+          "owner": "Aloiza/HR",
+          "system": "ADP RUN",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-08",
+          "title": "Verify employee's W-4 and I-9 Section 1",
+          "description": "Confirm the employee completed the W-4 and I-9 Section 1.",
+          "owner": null,
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-33",
+          "title": "Examine original I-9 document(s) in person and complete/sign Section 2 within 3 business days of start date",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-09",
+          "title": "Set up time clock",
+          "description": "Orem recon employees use the physical time clock; Lehi employees use the app. For a physical time clock, arrange biometric registration and notify the manager of the badge number. Applies to Utah employees who track time.",
+          "owner": "Aloiza/HR",
+          "system": "ADP RUN / Suprah",
+          "provenance": "found",
+          "condition": "location:utah",
+          "review": "As of August 2026, time tracking was transitioning to Suprah but still using ADP. Confirm the current time clock."
+        },
+        {
+          "id": "general-10",
+          "title": "Add employee to payroll sheet and notify COO",
+          "owner": null,
+          "system": "Action Auto Payroll Google Sheet",
+          "provenance": "found",
+          "review": "Possibly redundant with ADP RUN. Confirm whether this separate sheet is still maintained.",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-11",
+          "title": "Add to approved drivers insurance",
+          "description": "Check insurability with Federated Insurance and add eligible employees to the approved drivers list. Applies to employees who drive; mandatory for Utah sales representatives and lot technicians.",
+          "owner": "Aloiza/HR",
+          "system": "Federated Insurance",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-12",
+          "title": "Pull and save motor vehicle record",
+          "description": "Pull and save a motor vehicle record for every Utah in-person employee. Use the Utah MVR service, or the issuing state's DMV for an out-of-state license.",
+          "owner": null,
+          "system": "Utah DMV or other state DMV; employee file",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-13",
+          "title": "Set up Carketa",
+          "description": "Create only after the company email exists. The HR training notes show enabling all locations.",
+          "owner": "Aloiza/HR",
+          "system": "Carketa",
+          "provenance": "found"
+        },
+        {
+          "id": "general-14",
+          "title": "Set up 1Micro",
+          "description": "Remote desktop access. Review the remote desktop and logout instructions with the employee.",
+          "owner": "Aloiza/HR",
+          "system": "1Micro",
+          "provenance": "found"
+        },
+        {
+          "id": "general-15",
+          "title": "Set up Suprah account",
+          "description": "Invite the employee through Suprah organization settings and have them set up their profile.",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found"
+        },
+        {
+          "id": "general-16",
+          "title": "Send account setup welcome email",
+          "description": "Send instructions for accessing Suprah and other assigned systems.",
+          "owner": "Aloiza/HR",
+          "system": "Gmail",
+          "provenance": "found"
+        },
+        {
+          "id": "general-17",
+          "title": "Add to company chats",
+          "description": "Have the employee install Google Chat and explain the purpose of each company chat.",
+          "owner": null,
+          "system": "Google Chat / Suprah Space",
+          "provenance": "found",
+          "review": "Older documents say all company communication happens in Google Chat. Suprah Space is also used now."
+        },
+        {
+          "id": "general-18",
+          "title": "Set up Ramp",
+          "owner": null,
+          "system": "Ramp",
+          "provenance": "found",
+          "review": "Confirm every employee still needs Ramp access."
+        },
+        {
+          "id": "general-19",
+          "title": "Share process documents",
+          "description": "Share the Recon Process Managers document and other role documents as viewer only.",
+          "owner": "Aloiza/HR",
+          "system": "Google Drive",
+          "provenance": "found"
+        },
+        {
+          "id": "general-20",
+          "title": "Set up Life360",
+          "description": "Onboarding specialist provides the code for the company Circle. Approved off-lot drivers enable location and drive detection only while clocked in. Applies to Utah employees approved to drive vehicles off the lot.",
+          "owner": "Aloiza/HR",
+          "system": "Life360",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "general-21",
+          "title": "Add to employee directory and phone list",
+          "description": "Add the employee to the current employee list.",
+          "owner": "Aloiza/HR",
+          "system": "Employee directory / Employee Phone Numbers",
+          "provenance": "found"
+        },
+        {
+          "id": "general-22",
+          "title": "Add birthday and work anniversary to calendar",
+          "description": "Do not send invitation emails for these calendar notices.",
+          "owner": "Aloiza/HR",
+          "system": "Google Calendar",
+          "provenance": "found"
+        },
+        {
+          "id": "general-23",
+          "title": "Subscribe to Out of Office calendar",
+          "description": "Required for all employees according to the HR training notes.",
+          "owner": null,
+          "system": "Google Calendar",
+          "provenance": "found"
+        },
+        {
+          "id": "general-24",
+          "title": "Share anonymous feedback form",
+          "description": "Send the employee an invitation or the anonymous feedback form.",
+          "owner": "Aloiza/HR",
+          "system": "Anonymous Feedback",
+          "provenance": "found"
+        },
+        {
+          "id": "general-25",
+          "title": "Program key machine access",
+          "description": "Set up the employee in the key machine. Applies to Utah employees who need vehicle keys.",
+          "owner": null,
+          "system": "Key machine",
+          "provenance": "inferred",
+          "condition": "location:utah",
+          "review": "The source packets contain a field for a key machine code; they do not list programming the key machine as a separate step."
+        },
+        {
+          "id": "general-27",
+          "title": "Confirm company policy acknowledgments",
+          "description": "Attendance, Performance Vehicle, confidentiality/non-disclosure, and No Harassment and Discrimination policies.",
+          "owner": "employee",
+          "system": "Suprah",
+          "provenance": "found"
+        },
+        {
+          "id": "general-28",
+          "title": "Confirm overtime and lunch policy",
+          "owner": "employee",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "Hourly employees"
+        },
+        {
+          "id": "general-29",
+          "title": "Confirm dealer plate policy",
+          "owner": "employee",
+          "system": "Suprah / dealer plates",
+          "provenance": "found",
+          "condition": "location:utah",
+          "description": "Applies to Utah employees insurable to drive."
+        },
+        {
+          "id": "general-30",
+          "title": "Complete and certify manager tool training",
+          "description": "Manager reviews the tools relevant to the role, answers questions, and certifies training. The original form is signed by both manager and new hire.",
+          "owner": "manager",
+          "system": "Suprah",
+          "provenance": "found"
+        },
+        {
+          "id": "general-31",
+          "title": "Welcome new employee to the team",
+          "description": "Post a welcome in the general Google Chat and Suprah general chat.",
+          "owner": "Aloiza/HR",
+          "system": "Google Chat / Suprah Space",
+          "provenance": "found"
+        },
+        {
+          "id": "general-32",
+          "title": "Verify employee can access assigned systems",
+          "owner": "Aloiza/HR",
+          "system": "All assigned systems",
+          "provenance": "found"
+        }
+      ]
+    },
+    {
+      "id": "sales",
+      "title": "Sales",
+      "description": "Includes retail sales representatives. Also use the manager training items below where applicable.",
+      "items": [
+        {
+          "id": "sales-01",
+          "title": "Check driver insurability",
+          "description": "Verify the driver's license and insurability before proceeding with the onboarding packet.",
+          "owner": "Aloiza/HR",
+          "system": "Federated Insurance",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "sales-02",
+          "title": "Collect sales licensing forms",
+          "description": "Motor Vehicle Salesperson Application (TC-303) and criminal background release waiver (TC-465).",
+          "owner": null,
+          "system": "Utah TC-303 and TC-465",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "sales-03",
+          "title": "Collect fingerprints and reimbursement receipt",
+          "owner": "employee",
+          "system": "Sales licensing",
+          "provenance": "found",
+          "condition": "location:utah"
+        },
+        {
+          "id": "sales-04",
+          "title": "Obtain headshot for sales license",
+          "description": "The older packet requires an unedited headshot for the license application.",
+          "owner": null,
+          "system": "Sales licensing",
+          "provenance": "found",
+          "review": "From 2023 documentation; confirm this is still required.",
+          "condition": "location:utah"
+        },
+        {
+          "id": "sales-05",
+          "title": "Set up DealersCloud",
+          "description": "Create the sales user, assign locations and role permissions, set CRM access, and keep billing access limited to admins. Help the employee complete first-login two-factor authentication.",
+          "owner": "Aloiza/HR",
+          "system": "DealersCloud",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-06",
+          "title": "Set up Podium",
+          "description": "Invite as a Team Member and add to the sales call group.",
+          "owner": "Aloiza/HR",
+          "system": "Podium",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-07",
+          "title": "Set up Carfax",
+          "description": "Invite the salesperson as a basic user.",
+          "owner": "Aloiza/HR",
+          "system": "Carfax for Dealers",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-08",
+          "title": "Set up Crisp",
+          "description": "Live chat with customers shopping on the company website.",
+          "owner": null,
+          "system": "Crisp",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-09",
+          "title": "Set up Aircall",
+          "description": "Invite by email and use Sign in with Google. Register the number for SMS and turn on call recording.",
+          "owner": null,
+          "system": "Aircall",
+          "provenance": "found",
+          "review": "More recent documents list Podium for customer calls and texts. Confirm whether Aircall is still needed."
+        },
+        {
+          "id": "sales-10",
+          "title": "Set up Tap to Sign",
+          "description": "Send an email invite. Use Tap to Sign before every test drive.",
+          "owner": null,
+          "system": "Tap to Sign",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-11",
+          "title": "Set up LocalShift",
+          "description": "Enable Facebook Marketplace posting for users who post inventory.",
+          "owner": "Aloiza/HR",
+          "system": "LocalShift",
+          "provenance": "found",
+          "condition": "Sales employees who post inventory"
+        },
+        {
+          "id": "sales-12",
+          "title": "Share sales expectations and CRM definitions",
+          "description": "Daily Expectations/Non-Negotiables and CRM Status Definitions.",
+          "owner": null,
+          "system": "Google Drive",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-13",
+          "title": "Add to daily sales standup",
+          "owner": null,
+          "system": "Sales meetings",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-14",
+          "title": "Order business cards",
+          "description": "Collect the employee's name, phone number, and signature for the business card order.",
+          "owner": null,
+          "system": "Business cards",
+          "provenance": "found"
+        },
+        {
+          "id": "sales-15",
+          "title": "Collect shirt size",
+          "owner": null,
+          "system": "Uniforms",
+          "provenance": "found"
+        }
+      ]
+    },
+    {
+      "id": "finance",
+      "title": "Finance / F&I",
+      "description": "Finance managers and finance/funding staff. Apply the sales licensing items if the finance employee also needs a sales license.",
+      "items": [
+        {
+          "id": "finance-01",
+          "title": "Set up Alpha Warranties",
+          "description": "Send the vendor the employee's name, company email, and required access. Default to standard user access.",
+          "owner": null,
+          "system": "Alpha Warranties Zoom",
+          "provenance": "found"
+        },
+        {
+          "id": "finance-02",
+          "title": "Set up Capital One Dealer Navigator",
+          "description": "Add the user so Capital One sends an activation email. Used to view Capital One funding and approvals.",
+          "owner": null,
+          "system": "Capital One Dealer Navigator",
+          "provenance": "found"
+        },
+        {
+          "id": "finance-03",
+          "title": "Set up RouteOne",
+          "description": "Submit deals to Capital One and other subprime lenders.",
+          "owner": null,
+          "system": "RouteOne",
+          "provenance": "found"
+        },
+        {
+          "id": "finance-04",
+          "title": "Set up CUDL",
+          "description": "Submit finance applications to local credit unions.",
+          "owner": null,
+          "system": "CUDL",
+          "provenance": "found"
+        },
+        {
+          "id": "finance-05",
+          "title": "Set up Stripe",
+          "description": "Take card payments for deposits or down payments.",
+          "owner": null,
+          "system": "Stripe",
+          "provenance": "found"
+        },
+        {
+          "id": "finance-06",
+          "title": "Set up CarGurus",
+          "description": "The HR packet does not describe how to grant this access.",
+          "owner": null,
+          "system": "CarGurus",
+          "provenance": "found",
+          "review": "Access procedure is undocumented."
+        },
+        {
+          "id": "finance-07",
+          "title": "Set up Carfax and Tap to Sign",
+          "owner": null,
+          "system": "Carfax / Tap to Sign",
+          "provenance": "inferred",
+          "review": "Carfax access comes from a 2024 record of online finance/funding access; confirm it is still needed. Erik confirmed Tap to Sign is still used."
+        },
+        {
+          "id": "finance-08",
+          "title": "Verify finance licensing requirements",
+          "description": "The 2023 packet combined sales and finance licensing steps.",
+          "owner": null,
+          "system": "Sales licensing",
+          "provenance": "inferred",
+          "review": "Confirm whether current finance managers need TC-303, TC-465, and fingerprints.",
+          "condition": "location:utah"
+        },
+        {
+          "id": "finance-09",
+          "title": "Add to finance company chat",
+          "description": "Add the employee to the finance team chat.",
+          "owner": null,
+          "system": "Google Chat / Suprah Space",
+          "provenance": "found"
+        },
+        {
+          "id": "finance-10",
+          "title": "Collect shirt size",
+          "owner": null,
+          "system": "Uniforms",
+          "provenance": "found"
+        }
+      ]
+    },
+    {
+      "id": "recon",
+      "title": "Recon, Detail, and Service",
+      "description": "Recon runners, porters/lot technicians, detailers, mechanics, emissions technicians, and shop staff.",
+      "items": [
+        {
+          "id": "recon-01",
+          "title": "Choose the correct language packet",
+          "description": "Use the recon packet for recon runners, detailers, and lot technicians; provide English or Spanish as needed.",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found"
+        },
+        {
+          "id": "recon-02",
+          "title": "Set up location-specific time clock",
+          "owner": null,
+          "system": "ADP RUN",
+          "provenance": "found",
+          "condition": "location:utah",
+          "review": "Confirm current time-tracking system.",
+          "description": "Orem recon team uses the physical time clock; Lehi recon team uses the app."
+        },
+        {
+          "id": "recon-03",
+          "title": "Review recon process",
+          "description": "Review the recon workflow and process documents with the employee.",
+          "owner": "manager",
+          "system": "Carketa / Recon Process Managers",
+          "provenance": "inferred"
+        },
+        {
+          "id": "recon-04",
+          "title": "Add mechanic to device management",
+          "description": "Add mechanics to the technician list with email, contact information, and location.",
+          "owner": "Aloiza/HR",
+          "system": "Device management",
+          "provenance": "found",
+          "condition": "Mechanics"
+        },
+        {
+          "id": "recon-05",
+          "title": "Set up DealersCloud for recon manager",
+          "description": "Do not give DealersCloud access to lot technicians, detailers, or mechanics under the documented recon process.",
+          "owner": null,
+          "system": "DealersCloud",
+          "provenance": "found",
+          "condition": "Recon managers"
+        },
+        {
+          "id": "recon-06",
+          "title": "Set up Aircall for shop or parts manager",
+          "owner": null,
+          "system": "Aircall",
+          "provenance": "found",
+          "condition": "Shop manager or parts manager",
+          "review": "Confirm whether Aircall or Podium is current."
+        },
+        {
+          "id": "recon-07",
+          "title": "Take and share welcome photo",
+          "description": "The 2023 shop checklist asks Marketing to take a photo and post it to Instagram Stories.",
+          "owner": null,
+          "system": "Instagram / Marketing",
+          "provenance": "found",
+          "review": "Legacy item; include only if still used.",
+          "condition": "location:utah"
+        }
+      ]
+    },
+    {
+      "id": "online",
+      "title": "Online / remote team — Philippines",
+      "description": "Applies to remote online employees in addition to their functional department. Based on Aloiza's online onboarding packet; remote account and time-tracking setup steps are retained from other HR sources. Utah-only items do not apply.",
+      "items": [
+        {
+          "id": "online-01",
+          "title": "Send online job offer letter",
+          "description": "Online team uses a formal job offer letter covering time clock and other policies.",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-07",
+          "title": "Send Philippines online onboarding packet",
+          "description": "Send the remote online onboarding packet, which contains the Suprah location sharing consent and the Philippine Online Team professional conduct and solicitation policy.",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-08",
+          "title": "Collect employee's Suprah location sharing consent",
+          "description": "Confirm the employee signed the Suprah Location Sharing Acknowledgment & Consent.",
+          "owner": "employee",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-09",
+          "title": "Set up Suprah time tracking and location permissions",
+          "description": "Confirm Suprah tracks the employee's work hours and has mobile location permissions. Enable location services while clocked in; the employee may disable them after clocking out. Report technical issues immediately to the supervisor or HR.",
+          "owner": "employee",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-10",
+          "title": "Collect company representative signature on location consent",
+          "owner": null,
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-11",
+          "title": "Collect employee's professional conduct and solicitation acknowledgment",
+          "description": "The employee must obtain prior approval from the designated HR representative before making personal requests for money, donations, fundraising, or other material assistance to Utah team members. Remote employees must follow the same company policies and professional boundaries.",
+          "owner": "employee",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-12",
+          "title": "Collect HR representative sign-off on professional conduct policy",
+          "owner": "Aloiza/HR",
+          "system": "Suprah",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-02",
+          "title": "Set up OnlineJobs.ph employment status",
+          "description": "Confirm the employee has an account and mark them as hired, specifying full-time or part-time.",
+          "owner": "Aloiza/HR",
+          "system": "OnlineJobs.ph",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-03",
+          "title": "Install remote time tracking",
+          "description": "Install TimeProof on the remote employee's computer and confirm they can log hours.",
+          "owner": "employee",
+          "system": "TimeProof",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-04",
+          "title": "Set up VPN",
+          "description": "Applies to online representatives who need VPN access. Used by online team members to access management tools.",
+          "owner": null,
+          "system": "ExpressVPN",
+          "provenance": "found",
+          "condition": "location:online"
+        },
+        {
+          "id": "online-05",
+          "title": "Complete remote orientation",
+          "description": "Cover company overview, policies, schedule, and team communication.",
+          "owner": "Aloiza/HR",
+          "system": "Online orientation",
+          "provenance": "found",
+          "condition": "location:online"
+        }
+      ]
+    },
+    {
+      "id": "marketing",
+      "title": "Marketing",
+      "description": "Mostly reconstructed from a 2024 access record and the 2026 HR packet. Confirm the current list.",
+      "items": [
+        {
+          "id": "marketing-01",
+          "title": "Set up DealersCloud",
+          "description": "Grant only the access needed for the role.",
+          "owner": null,
+          "system": "DealersCloud",
+          "provenance": "found"
+        },
+        {
+          "id": "marketing-02",
+          "title": "Set up CallRail",
+          "owner": null,
+          "system": "CallRail",
+          "provenance": "found",
+          "review": "The HR packet lists a shared CallRail account. Prefer an individual account."
+        },
+        {
+          "id": "marketing-03",
+          "title": "Set up social media and advertising accounts",
+          "owner": null,
+          "system": "Facebook / Facebook Ads Manager / Google Ads",
+          "provenance": "found"
+        },
+        {
+          "id": "marketing-04",
+          "title": "Set up vehicle listing accounts",
+          "owner": null,
+          "system": "KSL / CarGurus / Cars.com / AutoTrader / AutoSweet / Carsforsale.com",
+          "provenance": "found",
+          "review": "Confirm which listing services the dealership still uses."
+        },
+        {
+          "id": "marketing-05",
+          "title": "Set up vehicle history and valuation tools",
+          "owner": null,
+          "system": "Carfax / CarMax / Kelley Blue Book / Edmunds",
+          "provenance": "found",
+          "review": "Based on a 2024 marketing access record."
+        },
+        {
+          "id": "marketing-06",
+          "title": "Set up web analytics",
+          "owner": null,
+          "system": "Google Analytics / Google Search Console",
+          "provenance": "inferred",
+          "review": "The HR packet lists these tools without specifying roles."
+        }
+      ]
+    },
+    {
+      "id": "accounting",
+      "title": "Accounting",
+      "description": "Accounting and bookkeeping. The Admin department receives every section; see the department mapping.",
+      "items": [
+        {
+          "id": "accounting-01",
+          "title": "Set up Chase access",
+          "description": "Accounting only.",
+          "owner": null,
+          "system": "Chase",
+          "provenance": "found",
+          "condition": "Accountants who need Chase access"
+        },
+        {
+          "id": "accounting-02",
+          "title": "Set up DealersCloud",
+          "owner": null,
+          "system": "DealersCloud",
+          "provenance": "found",
+          "condition": "Accountants who need DealersCloud"
+        },
+        {
+          "id": "accounting-03",
+          "title": "Set up QuickBooks Online",
+          "description": "QuickBooks Online is the accounting system referenced in the current dealership process map.",
+          "owner": null,
+          "system": "QuickBooks Online",
+          "provenance": "inferred",
+          "condition": "Accountants and bookkeepers",
+          "review": "The process map establishes that the system is used, but does not specify an onboarding step."
+        },
+        {
+          "id": "accounting-04",
+          "title": "Set up restricted administrative accounts",
+          "description": "Grant only to approved roles: CEO, COO, online operations assistant, and HR; finance managers also use Indeed.",
+          "owner": null,
+          "system": "Indeed / OnlineJobs.ph / Out of Office Calendar",
+          "provenance": "found",
+          "condition": "HR and approved administrative roles",
+          "review": "The source stores shared login credentials. Prefer individual access."
+        }
+      ]
+    },
+    {
+      "id": "management",
+      "title": "Management",
+      "description": "Additional section for managers. Finance managers also receive the Finance section.",
+      "items": [
+        {
+          "id": "management-01",
+          "title": "Set up management DealersCloud access",
+          "description": "Grant management access appropriate to the department.",
+          "owner": null,
+          "system": "DealersCloud",
+          "provenance": "found"
+        },
+        {
+          "id": "management-02",
+          "title": "Review new-hire training responsibilities",
+          "description": "Review how to train new hires on their tools and certify completion.",
+          "owner": null,
+          "system": "Suprah",
+          "provenance": "inferred"
+        }
+      ]
+    }
+  ],
+  "software": [
+    {
+      "name": "Google Workspace / Gmail",
+      "status": "current",
+      "note": "Create the company email before other accounts."
+    },
+    {
+      "name": "Suprah (CRM, Space, HR documents)",
+      "status": "current",
+      "note": "Erik confirmed Suprah is still used for internal chat, CRM, deal desk, time off, and HR documents."
+    },
+    {
+      "name": "ADP RUN",
+      "status": "current",
+      "note": "Payroll remains in ADP RUN. Older shop instructions refer to the 2020 W-4."
+    },
+    {
+      "name": "Action Auto Payroll Google Sheet",
+      "status": "review",
+      "note": "Older checklists require a separate payroll sheet and a reminder to the COO."
+    },
+    {
+      "name": "DealersCloud (DC)",
+      "status": "current",
+      "note": "Still the primary DMS in the December 2026 process map. Older checklists abbreviate it as DC."
+    },
+    {
+      "name": "Carketa",
+      "status": "current",
+      "note": "HR packet links to carketa.com; December 2026 process map lists next.carketa.app. Verify onboarding links."
+    },
+    {
+      "name": "1Micro",
+      "status": "current",
+      "note": "Referenced by the October 2026 HR packet for US-based employees."
+    },
+    {
+      "name": "Federated Insurance / My Shield",
+      "status": "current",
+      "note": "Driver insurability and approved drivers list."
+    },
+    {
+      "name": "Life360",
+      "status": "review",
+      "note": "Used for approved drivers while clocked in."
+    },
+    {
+      "name": "Google Chat",
+      "status": "review",
+      "note": "2025 documents say all company communication is in Google Chat; Suprah Space is now also used."
+    },
+    {
+      "name": "Aircall",
+      "status": "review",
+      "note": "Erik did not mention Aircall. Keep its checklist items and confirm whether Aircall is still used. Podium is also used for customer calls and SMS."
+    },
+    {
+      "name": "Podium",
+      "status": "current",
+      "note": "Erik confirmed Podium is still used for customer calls and text messaging."
+    },
+    {
+      "name": "Crisp",
+      "status": "review",
+      "note": "Still listed in the October 2026 HR packet for website live chat."
+    },
+    {
+      "name": "Tap to Sign",
+      "status": "current",
+      "note": "Erik confirmed Tap to Sign is still used. Suprah also supports test drive agreements."
+    },
+    {
+      "name": "Carfax for Dealers",
+      "status": "current",
+      "note": "Vehicle history reports."
+    },
+    {
+      "name": "LocalShift",
+      "status": "current",
+      "note": "Facebook Marketplace management."
+    },
+    {
+      "name": "Ramp",
+      "status": "review",
+      "note": "Still referenced as a payment tool in the December 2026 process map; confirm which employees need access."
+    },
+    {
+      "name": "ExpressVPN",
+      "status": "current",
+      "note": "Online team. The HR packet stores shared credentials."
+    },
+    {
+      "name": "OnlineJobs.ph / TimeProof",
+      "status": "current",
+      "note": "Remote team hiring and time tracking. TimeProof replaced manual screenshots."
+    },
+    {
+      "name": "Time tracking in Suprah vs ADP",
+      "status": "review",
+      "note": "August 2026 notes describe a transition from ADP time cards to Suprah time tracking, with ADP still in use because of technical issues."
+    },
+    {
+      "name": "Alpha Warranties Zoom / Capital One Dealer Navigator / RouteOne / CUDL / Stripe",
+      "status": "review",
+      "note": "Listed in the October 2026 HR packet for finance. CarGurus access procedure is blank; RouteOne and CUDL instructions are also blank."
+    },
+    {
+      "name": "CarGurus / KSL / Cars.com / AutoTrader / AutoSweet / Carsforsale.com",
+      "status": "review",
+      "note": "Listing platforms. Confirm current subscriptions."
+    },
+    {
+      "name": "CallRail / Facebook / Facebook Ads Manager / Google Ads / Google Analytics / Google Search Console",
+      "status": "review",
+      "note": "Marketing tools; the HR packet does not assign most of these to specific roles."
+    },
+    {
+      "name": "MenuMetric / VIN Decoder / CarMax / Kelley Blue Book / Edmunds",
+      "status": "review",
+      "note": "Found in the 2024 employee access record."
+    },
+    {
+      "name": "Podio",
+      "status": "review",
+      "note": "Mentioned once in August 2026 HR training notes; may be a transcription error for Podium."
+    },
+    {
+      "name": "Indeed / OnlineJobs.ph / Out of Office Calendar",
+      "status": "current",
+      "note": "Restricted administrative accounts."
+    },
+    {
+      "name": "Chase / QuickBooks Online",
+      "status": "current",
+      "note": "Accounting systems."
+    },
+    {
+      "name": "Google Calendar / Google Drive / employee directory and phone list",
+      "status": "review",
+      "note": "Several separate directories and documents are maintained outside Suprah."
+    },
+    {
+      "name": "Anonymous Feedback",
+      "status": "current",
+      "note": "Included in sales, recon, and manager training checklists."
+    },
+    {
+      "name": "Key machine, business cards",
+      "status": "review",
+      "note": "Physical onboarding items."
+    }
+  ],
+  "departmentMapping": {
+    "rules": [
+      {
+        "departments": [
+          "admin"
+        ],
+        "sections": [
+          "general",
+          "sales",
+          "finance",
+          "recon",
+          "online",
+          "marketing",
+          "accounting",
+          "management"
+        ],
+        "description": "Admin department gets all access and every checklist section."
+      },
+      {
+        "departments": [
+          "accounting"
+        ],
+        "sections": [
+          "general",
+          "accounting"
+        ]
+      },
+      {
+        "departments": [
+          "sales",
+          "bdc"
+        ],
+        "sections": [
+          "general",
+          "sales"
+        ]
+      },
+      {
+        "departments": [
+          "finance"
+        ],
+        "sections": [
+          "general",
+          "finance"
+        ]
+      },
+      {
+        "departments": [
+          "finance manager"
+        ],
+        "sections": [
+          "general",
+          "finance",
+          "management"
+        ]
+      },
+      {
+        "departments": [
+          "recon",
+          "detail",
+          "service",
+          "porter",
+          "lot",
+          "shop"
+        ],
+        "sections": [
+          "general",
+          "recon"
+        ]
+      },
+      {
+        "departments": [
+          "marketing"
+        ],
+        "sections": [
+          "general",
+          "marketing"
+        ]
+      },
+      {
+        "departments": [
+          "management",
+          "manager"
+        ],
+        "sections": [
+          "general",
+          "management"
+        ]
+      }
+    ],
+    "locationRules": {
+      "location:utah": "Utah in-person employees work at the Orem or Lehi store.",
+      "location:online": "Remote online employees, including Philippines-based employees, receive their department sections plus online. Utah-only items are excluded."
+    }
+  }
+}

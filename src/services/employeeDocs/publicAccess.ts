@@ -14,11 +14,19 @@ import {
 } from './publicToken';
 import { resolveDealershipScope, storageKeyInScope } from './scope';
 import {
+  ensureTemplatePacketLayout,
   isAwaitingCountersign,
   isLockedAssignmentStatus,
+  runtimePacketFields,
+  savePublicLicenseByAssignment,
   serializeAssignment,
   serializeTemplate,
 } from './service';
+import { assignmentRequiresApproval, fileCompletedPacket, startOnboardingChecklist } from './onboardingCompletion';
+import { packetNeedsI9Section2 } from './employerAutofill';
+import { i9DueDateFromStart } from './i9Section2';
+import { sendManagerApprovalSms } from './managerApproval';
+import { applyTaxAnswers, readTaxAnswers } from './taxQuestionnaire';
 import {
   assignmentStorageOwnerId,
   getEmployeeDocBuffer,
@@ -116,21 +124,26 @@ async function savePublicDraftValues(
   if (!['assigned', 'in_progress'].includes(assignment.status)) {
     throw new ApiError(400, 'This document can no longer be edited.');
   }
-  const incoming = stripRoleFieldWrites(
-    template.fields,
-    resolveIncomingFieldValues(template.fields, incomingValues(body)),
-    'employee',
-  );
+  const fields = runtimePacketFields(template);
+  const incoming = {
+    ...stripRoleFieldWrites(
+      fields,
+      resolveIncomingFieldValues(fields, incomingValues(body)),
+      'employee',
+    ),
+    ...applyTaxAnswers(fields, readTaxAnswers(body)),
+  };
   const incomingCanonical = (body.canonicalValues && typeof body.canonicalValues === 'object') ? { ...body.canonicalValues } : {};
-  const merged = propagateCanonicalValues(template.fields, incoming, incomingCanonical, {
+  const merged = propagateCanonicalValues(fields, incoming, incomingCanonical, {
     fillSignedDate,
     signedDate: formatSignedDate(),
   });
-  const encrypted = await splitAndEncryptValues(template.fields, merged);
+  if (body.taxAnswers) assignment.taxAnswers = readTaxAnswers(body) as Record<string, unknown>;
+  const encrypted = await splitAndEncryptValues(fields, merged);
   assignment.fieldValues = encrypted.fieldValues;
   assignment.encryptedFieldValues = encrypted.encryptedFieldValues;
   assignment.maskedSensitiveSummary = encrypted.maskedSensitiveSummary;
-  assignment.canonicalValues = collectCanonicalValues(template.fields, merged, incomingCanonical);
+  assignment.canonicalValues = collectCanonicalValues(fields, merged, incomingCanonical);
   assignment.markModified('fieldValues');
   assignment.markModified('encryptedFieldValues');
   assignment.markModified('maskedSensitiveSummary');
@@ -143,6 +156,7 @@ async function savePublicDraftValues(
 export async function getPublicAssignment(token: string) {
   const assignment = await loadByPublicToken(token);
   const template = await loadTemplate(assignment);
+  await ensureTemplatePacketLayout(template);
   if (!assignment.openedAt) {
     assignment.openedAt = new Date();
     await assignment.save();
@@ -152,7 +166,7 @@ export async function getPublicAssignment(token: string) {
     assignment: await serializeAssignment(assignment, {
       includeSensitive: !locked,
       maskSensitive: locked,
-      fields: template.fields,
+      fields: runtimePacketFields(template),
     }),
     template: serializeTemplate(template),
     dealershipName: await dealershipName(assignment),
@@ -165,8 +179,13 @@ export async function savePublicDraft(token: string, body: Record<string, any>) 
   const template = await loadTemplate(assignment);
   await savePublicDraftValues(assignment, template, body, false);
   return {
-    assignment: await serializeAssignment(assignment, { includeSensitive: true, fields: template.fields }),
+    assignment: await serializeAssignment(assignment, { includeSensitive: true, fields: runtimePacketFields(template) }),
   };
+}
+
+export async function savePublicLicense(token: string, body: Record<string, any>, image?: { buffer: Buffer; mimetype: string }) {
+  const assignment = await loadByPublicToken(token);
+  return savePublicLicenseByAssignment(assignment, body, image);
 }
 
 export async function submitPublicAssignment(token: string, body: Record<string, any>, req: Request) {
@@ -186,7 +205,7 @@ export async function submitPublicAssignment(token: string, body: Record<string,
 
   const template = await loadTemplate(assignment);
   const merged = await savePublicDraftValues(assignment, template, body, true);
-  const missing = missingRequiredFields(template.fields, merged);
+  const missing = missingRequiredFields(runtimePacketFields(template), merged);
   if (missing.length) {
     throw new ApiError(400, `Fill required fields: ${missing.slice(0, 8).map((field) => field.label).join(', ')}`);
   }
@@ -225,7 +244,7 @@ export async function submitPublicAssignment(token: string, body: Record<string,
       employeeUserAgent: assignment.employeeSignature.userAgent,
       employeeSignatureSha256: assignment.employeeSignature.signatureSha256,
       consentAccepted: true,
-      requiresCountersign: template.requiresCountersign,
+      requiresCountersign: assignmentRequiresApproval(assignment, template.requiresCountersign),
     },
   });
   assignment.signedPdfStorageKey = await putEmployeeDocAtKey(
@@ -233,8 +252,14 @@ export async function submitPublicAssignment(token: string, body: Record<string,
     { buffer: filled.bytes, originalname: `${assignment._id}.pdf`, mimetype: 'application/pdf' },
   );
   assignment.signedPdfSha256 = filled.sha256;
-  assignment.status = template.requiresCountersign ? 'awaiting_countersign' : 'completed';
+  const needsApproval = assignmentRequiresApproval(assignment, template.requiresCountersign);
+  const needsI9 = packetNeedsI9Section2(runtimePacketFields(template));
+  assignment.status = needsApproval ? 'awaiting_countersign' : (needsI9 ? 'awaiting_i9_section2' : 'completed');
+  if (!needsApproval && needsI9) assignment.i9Section2DueDate = i9DueDateFromStart(assignment.startDate);
   await assignment.save();
+  if (needsApproval) await sendManagerApprovalSms(assignment);
+  else if (needsI9) await startOnboardingChecklist(assignment);
+  else await fileCompletedPacket(assignment);
 
   await writeEmployeeDocAudit({
     entityId: String(assignment._id),
@@ -245,7 +270,7 @@ export async function submitPublicAssignment(token: string, body: Record<string,
   });
 
   return {
-    assignment: await serializeAssignment(assignment, { maskSensitive: true, fields: template.fields }),
+    assignment: await serializeAssignment(assignment, { maskSensitive: true, fields: runtimePacketFields(template) }),
     completed: true,
     siblingAssignments: await siblingAssignments(assignment),
   };
@@ -266,6 +291,23 @@ export async function streamPublicSignedPdf(token: string) {
     ...streamed,
     filename: `${assignment.templateTitle.replace(/[^\w.\-]+/g, '_')}-signed.pdf`,
   };
+}
+
+export async function streamPublicTemplatePage(token: string, pageNumber: number) {
+  const assignment = await loadByPublicToken(token);
+  const template = await loadTemplate(assignment);
+  const scope = await resolveDealershipScope(String(assignment.organizationId));
+  const key = template.storageKey;
+  if (!key) throw new ApiError(404, 'Template PDF not found');
+  if (!storageKeyInScope(key, scope)) throw new ApiError(403, 'You cannot access documents from another dealership.');
+  const bytes = await getEmployeeDocBuffer(key);
+  const { extractPdfPage } = await import('./packetLayout');
+  try {
+    const page = await extractPdfPage(bytes, pageNumber);
+    return { buffer: page, filename: `${assignment.templateTitle.replace(/[^\w.\-]+/g, '_')}-page-${pageNumber}.pdf` };
+  } catch {
+    throw new ApiError(404, 'Page not found');
+  }
 }
 
 export async function streamPublicTemplatePdf(token: string) {
