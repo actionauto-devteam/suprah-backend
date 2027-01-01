@@ -8,7 +8,10 @@ router.use(crmAuth());
 
 router.get('/', ctrl.getLocations);
 router.get('/suggestions', ctrl.getLocationSuggestions);
+router.get('/assignment-counts', ctrl.getAssignmentCounts);
 router.post('/', ctrl.createLocationHandler);
+router.get('/:id/address', ctrl.getLocationAddress);
+router.patch('/:id/address', ctrl.updateLocationAddressHandler);
 router.get('/:id', ctrl.getLocation);
 router.patch('/:id', ctrl.updateLocationHandler);
 router.post('/:id/archive', ctrl.archiveLocationHandler);

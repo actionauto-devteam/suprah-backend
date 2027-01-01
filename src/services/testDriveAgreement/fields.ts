@@ -54,7 +54,7 @@ export function readSignerSubmission(body: Record<string, unknown>, now = new Da
   signaturePng: Buffer;
   signatureSha256: string;
   signatureDataUrl: string;
-  entryMethod: 'scan' | 'manual';
+  entryMethod: 'scan' | 'manual' | 'photo';
 } {
   const address = body.address && typeof body.address === 'object' ? (body.address as Record<string, unknown>) : {};
   const firstName = requireText(body.firstName, 'First name', 60);
@@ -93,7 +93,7 @@ export function readSignerSubmission(body: Record<string, unknown>, now = new Da
 
   const signatureDataUrl = String(body.signatureDataUrl || '');
   const signaturePng = decodeSignatureDataUrl(signatureDataUrl);
-  const entryMethod = body.entryMethod === 'scan' ? 'scan' : 'manual';
+  const entryMethod = body.entryMethod === 'scan' ? 'scan' : body.entryMethod === 'photo' ? 'photo' : 'manual';
 
   return {
     signer: {

@@ -10,6 +10,11 @@ export interface CrmLocationSnapshot {
   name: string;
   aliases: string[];
   stockPrefixes?: string[];
+  streetAddress?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  phone?: string;
   status: CrmLocationStatus;
 }
 
@@ -29,6 +34,11 @@ const snapshotFields = () => ({
   name: { type: String, required: true, maxlength: 80 },
   aliases: { type: [{ type: String, maxlength: 80 }], default: [] },
   stockPrefixes: { type: [{ type: String, maxlength: 6 }], default: undefined },
+  streetAddress: { type: String, maxlength: 120, default: undefined },
+  city: { type: String, maxlength: 60, default: undefined },
+  state: { type: String, maxlength: 2, default: undefined },
+  zip: { type: String, maxlength: 10, default: undefined },
+  phone: { type: String, maxlength: 20, default: undefined },
   status: { type: String, enum: CRM_LOCATION_STATUSES, required: true },
 });
 

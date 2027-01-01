@@ -18,6 +18,11 @@ export interface ICrmLocation extends Document {
   aliases: string[];
   aliasKeys: string[];
   stockPrefixes: string[];
+  streetAddress?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  phone?: string;
   status: CrmLocationStatus;
   archivedAt?: Date | null;
   revision: number;
@@ -47,6 +52,11 @@ const CrmLocationSchema: Schema<ICrmLocation> = new Schema(
       validate: { validator: (keys: string[]) => Array.isArray(keys) && keys.length > 0, message: 'A location needs at least one alias key' },
     },
     stockPrefixes: { type: [{ type: String, trim: true, uppercase: true, maxlength: 6 }], default: [] },
+    streetAddress: { type: String, trim: true, maxlength: 120, default: '' },
+    city: { type: String, trim: true, maxlength: 60, default: '' },
+    state: { type: String, trim: true, uppercase: true, maxlength: 2, default: '' },
+    zip: { type: String, trim: true, maxlength: 10, default: '' },
+    phone: { type: String, trim: true, maxlength: 20, default: '' },
     status: { type: String, enum: CRM_LOCATION_STATUSES, default: 'active', required: true },
     archivedAt: { type: Date, default: null },
     revision: { type: Number, required: true, min: 1, default: 1 },

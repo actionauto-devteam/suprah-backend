@@ -9,10 +9,13 @@ import {
   listLocations,
   loadLocation,
   locationAccess,
+  locationHasStoredAddress,
   setLocationArchived,
   suggestLocationLabels,
   updateLocation,
+  updateLocationAddress,
 } from '../services/crmLocation.service';
+import { staffStoreAssignmentCounts } from '../services/staffStore.service';
 
 function context(req: Request): { orgId: string; user: any } {
   const orgId = String((req as any).orgId || '');
@@ -40,6 +43,12 @@ function serializeLocation(location: any) {
     name: location.name,
     aliases: location.aliases || [],
     stockPrefixes: location.stockPrefixes || [],
+    streetAddress: location.streetAddress || '',
+    city: location.city || '',
+    state: location.state || '',
+    zip: location.zip || '',
+    phone: location.phone || '',
+    hasAddress: locationHasStoredAddress(location),
     status: location.status,
     archivedAt: location.archivedAt || undefined,
     revision: location.revision,
@@ -62,6 +71,45 @@ function serializeAudit(row: any) {
     createdAt: row.createdAt,
   };
 }
+
+function serializeAddress(location: any) {
+  return {
+    id: String(location._id),
+    code: location.code,
+    name: location.name,
+    streetAddress: location.streetAddress || '',
+    city: location.city || '',
+    state: location.state || '',
+    zip: location.zip || '',
+    phone: location.phone || '',
+    hasAddress: locationHasStoredAddress(location),
+    revision: location.revision,
+  };
+}
+
+export const getAssignmentCounts = asyncHandler(async (req: Request, res: Response) => {
+  const { user, orgId } = context(req);
+  if (locationAccess(user) !== 'admin') throw new ApiError(403, 'Only admins can view store assignment counts');
+  res.json(new ApiResponse(200, await staffStoreAssignmentCounts(orgId), 'Store assignment counts'));
+});
+
+export const getLocationAddress = asyncHandler(async (req: Request, res: Response) => {
+  const { orgId } = context(req);
+  const location = await loadLocation(orgId, String(req.params.id));
+  res.json(new ApiResponse(200, { address: serializeAddress(location.toObject()) }, 'Location address'));
+});
+
+export const updateLocationAddressHandler = asyncHandler(async (req: Request, res: Response) => {
+  const { orgId, user } = requireAdmin(req);
+  const { location, changed } = await updateLocationAddress({
+    organizationId: orgId,
+    user,
+    id: String(req.params.id),
+    address: req.body?.address || req.body || {},
+    expectedRevision: req.body?.expectedRevision,
+  });
+  res.json(new ApiResponse(200, { address: serializeAddress(location.toObject()), changed }, changed ? 'Location address updated' : 'No changes'));
+});
 
 export const getLocations = asyncHandler(async (req: Request, res: Response) => {
   const { orgId, user } = requireViewer(req);

@@ -1193,7 +1193,7 @@ const getUsers = asyncHandler(async (req: Request, res: Response) => {
   const [users, total] = await Promise.all([
     CrmUser.find(filter)
       .select(
-        "fullName username email avatar role isActive lastLoginAt createdAt birthday hireDate gender department screenshotExempt locationRequiredOverride monitoringModeOverride trayDeviceAuthOverride deviceSwitchOverride autoSwitchOverride desktopLocationOverride payrollLocation hourlyTrackingExempt isOffboarded offboardedAt payrollAccess leadReviewAccess isAssistant isSystem",
+        "fullName username email avatar role isActive lastLoginAt createdAt birthday hireDate gender department assignedLocationId screenshotExempt locationRequiredOverride monitoringModeOverride trayDeviceAuthOverride deviceSwitchOverride autoSwitchOverride desktopLocationOverride payrollLocation hourlyTrackingExempt isOffboarded offboardedAt payrollAccess leadReviewAccess isAssistant isSystem",
       )
       .sort(sortQuery)
       .skip(skip)
@@ -1241,6 +1241,21 @@ const getAssistantSenders = asyncHandler(async (req: Request, res: Response) => 
   res.json(new ApiResponse(200, senders, "Assistant accounts fetched"));
 });
 
+const updateUserAssignedLocation = asyncHandler(async (req: Request, res: Response) => {
+  const actor = req.crmUser;
+  const { locationAccess } = await import("../services/crmLocation.service");
+  if (!actor || locationAccess(actor) !== "admin") {
+    throw new ApiError(403, "Only admins can assign a staff store");
+  }
+  const { setStaffAssignedLocation } = await import("../services/staffStore.service");
+  const data = await setStaffAssignedLocation({
+    organizationId: String(actor.organizationId),
+    crmUserId: String(req.params.id),
+    locationId: req.body?.locationId ?? req.body?.assignedLocationId ?? null,
+  });
+  res.json(new ApiResponse(200, data, data.assignedLocationId ? "Staff store assigned" : "Staff store cleared"));
+});
+
 const updateUser = asyncHandler(async (req: Request, res: Response) => {
   const actor = req.crmUser;
 
@@ -1265,6 +1280,7 @@ const updateUser = asyncHandler(async (req: Request, res: Response) => {
     autoSwitchOverride,
     desktopLocationOverride,
     payrollLocation,
+    assignedLocationId,
     hourlyTrackingExempt,
     otWarningExempt,
     payrollAccess,
@@ -1300,6 +1316,21 @@ const updateUser = asyncHandler(async (req: Request, res: Response) => {
 
   if (user.payrollAccess == null) {
     user.payrollAccess = hasPayrollAccess(user);
+  }
+
+  if (assignedLocationId !== undefined) {
+    const { resolveAssignedLocationId } = await import("../services/staffStore.service");
+    user.assignedLocationId = await resolveAssignedLocationId(
+      String(user.organizationId),
+      assignedLocationId,
+    );
+    const linkedEmail = normalizeEmail(user.email);
+    if (linkedEmail) {
+      await User.updateOne(
+        { email: linkedEmail, organizationId: user.organizationId },
+        { $set: { assignedLocationId: user.assignedLocationId } },
+      );
+    }
   }
 
   if (requestedRole) {
@@ -2096,6 +2127,7 @@ export default {
   getUsers,
   getAssistantSenders,
   updateUser,
+  updateUserAssignedLocation,
   toggleUserStatus,
   deleteUser,
   resetPassword,

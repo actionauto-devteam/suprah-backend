@@ -3,7 +3,7 @@
  * here. Every signed record stores the exact rendered text the customer
  * acknowledged, with {Dealership Name} replaced by the lead organization's name.
  */
-export const TEST_DRIVE_DISCLOSURE_VERSION = '2026.12.1';
+export const TEST_DRIVE_DISCLOSURE_VERSION = '2026.12.2';
 
 export const TEST_DRIVE_DISCLOSURE_PLACEHOLDER = '{Dealership Name}';
 
@@ -12,7 +12,7 @@ export const TEST_DRIVE_DISCLOSURE_MAX_CHARS = 20_000;
 
 export const TEST_DRIVE_DISCLOSURE_TEMPLATE = `TEST DRIVE AGREEMENT, RELEASE OF LIABILITY, AND INDEMNIFICATION
 
-In consideration of {Dealership Name}, together with its owners, officers, employees, agents, affiliates, successors, and assigns (collectively, the "Dealership"), permitting me to test drive the vehicle identified above (the "Vehicle"), I, the undersigned ("Driver"), agree as follows:
+In consideration of {Dealership Name}, together with its owners, officers, employees, agents, affiliates, successors, and assigns (collectively, the "Dealership"), permitting me to test drive each vehicle identified above (each, a "Vehicle"), I, the undersigned ("Driver"), agree as follows:
 
 1. Driver Qualifications. I represent and warrant that I hold a valid, unexpired driver's license, that my driving privileges are not suspended or revoked, that I am not under the influence of alcohol, drugs, or any medication that may impair my ability to drive, and that all information I have provided is true and complete.
 

@@ -70,6 +70,21 @@ function tokenFromUrl(signingUrl: string): string {
   return decodeURIComponent(String(signingUrl).split('/').pop() || '');
 }
 
+async function fakeLicenseJpeg() {
+  const sharp = (await import('sharp')).default;
+  return sharp({ create: { width: 32, height: 20, channels: 3, background: '#cccccc' } }).jpeg().toBuffer();
+}
+
+async function uploadLicensePhotos(token: string, extra: Record<string, string> = {}) {
+  const photo = await fakeLicenseJpeg();
+  const req = request(app())
+    .post(`/api/public/test-drive-agreements/${token}/license-photos`)
+    .attach('front', photo, { filename: 'front.jpg', contentType: 'image/jpeg' })
+    .attach('back', photo, { filename: 'back.jpg', contentType: 'image/jpeg' });
+  for (const [key, value] of Object.entries(extra)) req.field(key, value);
+  return req;
+}
+
 function submitBody(overrides: Record<string, unknown> = {}) {
   return {
     firstName: 'Jordan',
@@ -192,10 +207,21 @@ describe('test drive agreement API', () => {
     const publicGet = await request(app()).get(`/api/public/test-drive-agreements/${token}`);
     expect(publicGet.status).toBe(200);
     expect(publicGet.body.data.customerFirstName).toBe('Jordan');
+    expect(publicGet.body.data.vehicles).toHaveLength(1);
     expect(publicGet.body.data.lastName).toBeUndefined();
     expect(publicGet.body.data.disclosure.text).toBe(renderTestDriveDisclosure('Wasatch Motors'));
     expect(publicGet.body.data.disclosure.version).toBe(TEST_DRIVE_DISCLOSURE_VERSION);
     expect(JSON.stringify(publicGet.body)).not.toContain('8015550148');
+
+    const missingPhotos = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
+    expect(missingPhotos.status).toBe(400);
+
+    const uploaded = await uploadLicensePhotos(token, {
+      aamvaText: 'ANSI 636026080102DL00410288ZA03290015DLDAQD1234567\nDCSLee\nDACJordan\nDAD\nDBB04121990\nDBA04122029\nDAG100 Main St\nDAILehi\nDAJUT\nDAK84043',
+    });
+    expect(uploaded.status).toBe(200);
+    expect(uploaded.body.data.extracted.licenseNumber).toBe('D1234567');
+    expect(JSON.stringify(uploaded.body)).not.toContain('frontKey');
 
     const signed = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody());
     expect(signed.status).toBe(200);
@@ -223,6 +249,8 @@ describe('test drive agreement API', () => {
     const staffView = await request(app()).get(`/api/leads/${lead._id}/test-drive-agreement/${stored!._id}`);
     expect(staffView.status).toBe(200);
     expect(staffView.body.data.signer.licenseNumber).toBe('D1234567');
+    expect(staffView.body.data.licenseFrontUrl).toContain('/license-images/front');
+    expect(staffView.body.data.licenseBackUrl).toContain('/license-images/back');
     expect(staffView.body.data.signer.insuranceCarrier).toBe('Example Mutual');
     expect(staffView.body.data.signatureSha256).toHaveLength(64);
     expect(staffView.body.data.disclosureText).toBe(renderTestDriveDisclosure('Wasatch Motors'));
@@ -233,9 +261,59 @@ describe('test drive agreement API', () => {
     expect(pdf.headers['content-type']).toContain('application/pdf');
     expect(pdf.body.slice(0, 4).toString()).toBe('%PDF');
 
+    const images = await request(app()).get(`/api/leads/${lead._id}/license-images`);
+    expect(images.status).toBe(200);
+    expect(images.body.data.hasFront).toBe(true);
+    expect(images.body.data.frontPath).toContain('/license-images/front');
+    expect(JSON.stringify(images.body)).not.toContain('test-license:');
+    const front = await request(app()).get(`/api/leads/${lead._id}/license-images/front`);
+    expect(front.status).toBe(200);
+    expect(front.headers['content-type']).toContain('image/jpeg');
+
+    const DealDeskDeal = (await import('../../src/models/DealDeskDeal.model')).default;
+    const deal = await DealDeskDeal.create({
+      organizationId: orgId,
+      dealNumber: 1001,
+      customer: { leadId: lead._id, firstName: 'Jordan', lastName: 'Lee' },
+    });
+    const byDeal = await request(app()).get(`/api/leads/license-images/deal/${deal._id}`);
+    expect(byDeal.status).toBe(200);
+    expect(byDeal.body.data.leadId).toBe(String(lead._id));
+    expect(byDeal.body.data.dealId).toBe(String(deal._id));
+    expect(byDeal.body.data.licenseFrontUrl).toContain('/license-images/front');
+    expect(byDeal.body.data.licenseBackUrl).toContain('/license-images/back');
+    await DealDeskDeal.deleteMany({ organizationId: orgId });
+
     const encrypted = await TestDriveAgreement.findById(stored!._id).select('+signerEncrypted');
     expect(encrypted?.signerEncrypted).toBeTruthy();
     expect(encrypted?.signerEncrypted).not.toContain('D1234567');
+  });
+
+  it('accepts licenseFrontDataUrl and licenseBackDataUrl on submit', async () => {
+    const photoLead = await Lead.create({
+      organizationId: orgId,
+      createdBy: staffId,
+      firstName: 'Dana',
+      phone: '8015550155',
+      status: 'New',
+      source: 'manual',
+      channel: 'phone',
+      vehicleId: vehicle._id,
+      vehicle: { year: '2021', make: 'Honda', model: 'Accord', trim: 'Sport', vin: '1HGCM82633A004352', stock: 'W2101' },
+    });
+    const sent = await request(app()).post(`/api/leads/${photoLead._id}/test-drive-agreement/send`).send({});
+    expect(sent.status).toBe(201);
+    const token = tokenFromUrl(sent.body.data.signingUrl);
+    const photo = await fakeLicenseJpeg();
+    const dataUrl = `data:image/jpeg;base64,${photo.toString('base64')}`;
+    const signed = await request(app()).post(`/api/public/test-drive-agreements/${token}/submit`).send(submitBody({
+      licenseFrontDataUrl: dataUrl,
+      licenseBackDataUrl: dataUrl,
+    }));
+    expect(signed.status).toBe(200);
+    const detail = await request(app()).get(`/api/leads/${photoLead._id}/test-drive-agreement/${sent.body.data.agreement.id}`);
+    expect(detail.body.data.licenseFrontUrl).toBeTruthy();
+    expect(detail.body.data.licenseBackUrl).toBeTruthy();
   });
 
   it('blocks send when the lead has no phone or the customer opted out', async () => {

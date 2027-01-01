@@ -20,6 +20,9 @@ export const LOCATION_LIMITS = {
   alias: 80,
   stockPrefixes: 10,
   stockPrefix: 6,
+  streetAddress: 120,
+  city: 60,
+  phone: 20,
   suggestions: 200,
   auditRows: 50,
 } as const;
@@ -37,7 +40,15 @@ export interface LocationInput {
   name?: string;
   aliases?: string[];
   stockPrefixes?: string[];
+  streetAddress?: string;
+  city?: string;
+  state?: string;
+  zip?: string;
+  phone?: string;
 }
+
+const STATE_PATTERN = /^[A-Z]{2}$/;
+const ZIP_PATTERN = /^\d{5}(-\d{4})?$/;
 
 const STOCK_PREFIX_PATTERN = /^[A-Z0-9]+$/;
 
@@ -165,7 +176,51 @@ export function parseLocationInput(raw: unknown, mode: 'create' | 'update'): { v
     }
   }
 
+  const addressFields: Array<{ field: 'streetAddress' | 'city' | 'state' | 'zip' | 'phone'; max: number; label: string }> = [
+    { field: 'streetAddress', max: LOCATION_LIMITS.streetAddress, label: 'Street address' },
+    { field: 'city', max: LOCATION_LIMITS.city, label: 'City' },
+    { field: 'state', max: 2, label: 'State' },
+    { field: 'zip', max: 10, label: 'ZIP code' },
+    { field: 'phone', max: LOCATION_LIMITS.phone, label: 'Phone' },
+  ];
+  for (const item of addressFields) {
+    if (input[item.field] === undefined) continue;
+    if (input[item.field] === null) {
+      value[item.field] = '';
+      continue;
+    }
+    if (typeof input[item.field] !== 'string') {
+      issues.push({ field: item.field, code: 'invalid_type', message: `${item.label} must be text.` });
+      continue;
+    }
+    const cleaned = String(input[item.field]).replace(/\s+/g, ' ').trim();
+    if (cleaned.length > item.max) {
+      issues.push({ field: item.field, code: 'too_long', message: `${item.label} can be at most ${item.max} characters.` });
+      continue;
+    }
+    if (item.field === 'state' && cleaned && !STATE_PATTERN.test(cleaned.toUpperCase())) {
+      issues.push({ field: 'state', code: 'invalid_format', message: 'State must be a two-letter code.' });
+      continue;
+    }
+    if (item.field === 'zip' && cleaned && !ZIP_PATTERN.test(cleaned)) {
+      issues.push({ field: 'zip', code: 'invalid_format', message: 'Enter a valid ZIP code.' });
+      continue;
+    }
+    if (item.field === 'phone' && cleaned) {
+      const digits = cleaned.replace(/\D/g, '');
+      if (!(digits.length === 10 || (digits.length === 11 && digits.startsWith('1')))) {
+        issues.push({ field: 'phone', code: 'invalid_format', message: 'Enter a 10-digit US phone number.' });
+        continue;
+      }
+    }
+    value[item.field] = item.field === 'state' ? cleaned.toUpperCase() : cleaned;
+  }
+
   return { value, issues };
+}
+
+export function locationHasStoredAddress(location: { streetAddress?: string; city?: string } | null | undefined): boolean {
+  return Boolean(String(location?.streetAddress || '').trim() && String(location?.city || '').trim());
 }
 
 async function assertNoStockPrefixConflict(organizationId: string, prefixes: string[], excludeId?: any) {
@@ -185,12 +240,17 @@ export function computeAliasKeys(code: string, name: string, aliases: string[]):
   return Array.from(new Set(keys));
 }
 
-function snapshot(location: { code?: string; name: string; aliases: string[]; stockPrefixes?: string[]; status: any }, includeCode = true): CrmLocationSnapshot {
+function snapshot(location: { code?: string; name: string; aliases: string[]; stockPrefixes?: string[]; streetAddress?: string; city?: string; state?: string; zip?: string; phone?: string; status: any }, includeCode = true): CrmLocationSnapshot {
   return {
     ...(includeCode ? { code: location.code } : {}),
     name: location.name,
     aliases: [...(location.aliases || [])],
     ...(location.stockPrefixes?.length ? { stockPrefixes: [...location.stockPrefixes] } : {}),
+    ...(location.streetAddress ? { streetAddress: location.streetAddress } : {}),
+    ...(location.city ? { city: location.city } : {}),
+    ...(location.state ? { state: location.state } : {}),
+    ...(location.zip ? { zip: location.zip } : {}),
+    ...(location.phone ? { phone: location.phone } : {}),
     status: location.status,
   };
 }
@@ -283,7 +343,9 @@ export async function createLocation(input: { organizationId: string; user: any;
   try {
     return await runTrainingWrite(async (session) => {
       const [location] = await CrmLocation.create([{
-        organizationId: input.organizationId, code, name, aliases, aliasKeys: keys, stockPrefixes, status: 'active', revision: 1, createdBy: actor, updatedBy: actor,
+        organizationId: input.organizationId, code, name, aliases, aliasKeys: keys, stockPrefixes,
+        streetAddress: value.streetAddress || '', city: value.city || '', state: value.state || '', zip: value.zip || '', phone: value.phone || '',
+        status: 'active', revision: 1, createdBy: actor, updatedBy: actor,
       }], withSession(session));
       await writeAudit({ organizationId: input.organizationId, locationId: location._id, action: 'created', revision: 1, after: snapshot(location), actor, session });
       return location;
@@ -306,10 +368,20 @@ export async function updateLocation(input: { organizationId: string; user: any;
   const name = value.name ?? location.name;
   const aliases = value.aliases ?? location.aliases;
   const stockPrefixes = value.stockPrefixes ?? (location.stockPrefixes || []);
+  const streetAddress = value.streetAddress ?? (location.streetAddress || '');
+  const city = value.city ?? (location.city || '');
+  const state = value.state ?? (location.state || '');
+  const zip = value.zip ?? (location.zip || '');
+  const phone = value.phone ?? (location.phone || '');
   const keys = computeAliasKeys(location.code, name, aliases);
   const unchanged = name === location.name
     && JSON.stringify(aliases) === JSON.stringify(location.aliases)
-    && JSON.stringify(stockPrefixes) === JSON.stringify(location.stockPrefixes || []);
+    && JSON.stringify(stockPrefixes) === JSON.stringify(location.stockPrefixes || [])
+    && streetAddress === (location.streetAddress || '')
+    && city === (location.city || '')
+    && state === (location.state || '')
+    && zip === (location.zip || '')
+    && phone === (location.phone || '');
   if (unchanged) return { location, changed: false };
   await assertNoAliasConflict(input.organizationId, keys, location._id);
   await assertNoStockPrefixConflict(input.organizationId, stockPrefixes, location._id);
@@ -319,7 +391,7 @@ export async function updateLocation(input: { organizationId: string; user: any;
     const updated = await runTrainingWrite(async (session) => {
       const next = await CrmLocation.findOneAndUpdate(
         { _id: location._id, organizationId: input.organizationId, revision: location.revision, status: 'active' },
-        { $set: { name, aliases, aliasKeys: keys, stockPrefixes, updatedBy: actor }, $inc: { revision: 1 } },
+        { $set: { name, aliases, aliasKeys: keys, stockPrefixes, streetAddress, city, state, zip, phone, updatedBy: actor }, $inc: { revision: 1 } },
         { new: true, runValidators: true, ...withSession(session) },
       );
       if (!next) throw new ApiError(409, CONFLICT_MESSAGE);
@@ -331,6 +403,31 @@ export async function updateLocation(input: { organizationId: string; user: any;
     if (isDuplicateKeyError(err)) throw new ApiError(409, 'That name or alias is already used by another location.');
     throw err;
   }
+}
+
+export async function updateLocationAddress(input: {
+  organizationId: string;
+  user: any;
+  id: string;
+  address: unknown;
+  expectedRevision: unknown;
+}) {
+  const raw = input.address && typeof input.address === 'object' && !Array.isArray(input.address)
+    ? input.address as Record<string, unknown>
+    : {};
+  return updateLocation({
+    organizationId: input.organizationId,
+    user: input.user,
+    id: input.id,
+    expectedRevision: input.expectedRevision,
+    location: {
+      streetAddress: raw.streetAddress ?? raw.street ?? '',
+      city: raw.city ?? '',
+      state: raw.state ?? '',
+      zip: raw.zip ?? '',
+      phone: raw.phone ?? '',
+    },
+  });
 }
 
 export async function setLocationArchived(input: { organizationId: string; user: any; id: string; archived: boolean; expectedRevision: unknown }) {
