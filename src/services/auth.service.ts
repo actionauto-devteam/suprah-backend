@@ -18,6 +18,12 @@ import {
     MAX_SESSIONS_PER_USER,
     refreshSessionExpiry,
 } from '../utils/sessionTtl';
+import {
+    AuthLogContext,
+    logAuthSession,
+    sessionLogIds,
+    userIdFromRefreshToken,
+} from '../utils/authSessionLog';
 
 const OTP_LIFETIME_MS = 15 * 60 * 1000;
 // A code with at least this long left is emailed again instead of replaced.
@@ -501,26 +507,49 @@ class AuthService {
      *   not signed out. Logout still revokes the family.
      * - Grace 0: restore the old rotate-once behaviour (reuse is rejected).
      */
-    async refreshTokens(refreshToken: string) {
+    async refreshTokens(refreshToken: string, context?: AuthLogContext) {
         const graceMs = refreshGraceMs();
 
-        const payload = tokenService.verifyRefreshToken(refreshToken);
+        let payload: any;
+        try {
+            payload = tokenService.verifyRefreshToken(refreshToken);
+        } catch (error) {
+            logAuthSession('warn', 'Refresh token rejected', {
+                userId: userIdFromRefreshToken(refreshToken),
+                reason: 'jwt_invalid',
+            }, context);
+            throw error;
+        }
         const refreshTokenHash = this.hashToken(refreshToken);
 
         if (graceMs <= 0) {
             const session = await Session.findOne({ refreshTokenHash, userId: payload.sub, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
             if (!session) {
+                await this.logRefreshSessionMiss(refreshTokenHash, payload.sub, context);
                 throw new ApiError(401, 'Invalid refresh token');
             }
             const user = await User.findById(payload.sub);
             if (!user) {
+                logAuthSession('warn', 'Refresh token rejected', {
+                    ...sessionLogIds(session),
+                    userId: payload.sub,
+                    reason: 'user_not_found',
+                }, context);
                 throw new ApiError(401, 'User not found');
             }
             const deleted = await Session.deleteOne({ _id: session._id, refreshTokenHash, rotatedAt: { $exists: false } });
             if (!deleted.deletedCount) {
+                logAuthSession('warn', 'Refresh token rejected', {
+                    ...sessionLogIds(session),
+                    reason: 'already_rotated',
+                }, context);
                 throw new ApiError(401, 'Invalid refresh token');
             }
-            return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId);
+            logAuthSession('info', 'Session removed', {
+                ...sessionLogIds(session),
+                reason: 'rotated',
+            }, context);
+            return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId, context);
         }
 
         const now = new Date();
@@ -544,18 +573,29 @@ class AuthService {
         if (claimed) {
             const user = await User.findById(payload.sub);
             if (!user) {
+                logAuthSession('warn', 'Refresh token rejected', {
+                    ...sessionLogIds(claimed),
+                    userId: payload.sub,
+                    reason: 'user_not_found',
+                }, context);
                 throw new ApiError(401, 'User not found');
             }
-            return await this.generateAuthTokens(user, claimed.familyId || claimed._id as mongoose.Types.ObjectId);
+            return await this.generateAuthTokens(user, claimed.familyId || claimed._id as mongoose.Types.ObjectId, context);
         }
 
         const session = await Session.findOne({ refreshTokenHash, userId: payload.sub, revokedAt: { $exists: false }, expiresAt: { $gt: new Date() } });
         if (!session) {
+            await this.logRefreshSessionMiss(refreshTokenHash, payload.sub, context);
             throw new ApiError(401, 'Invalid refresh token');
         }
 
         const user = await User.findById(payload.sub);
         if (!user) {
+            logAuthSession('warn', 'Refresh token rejected', {
+                ...sessionLogIds(session),
+                userId: payload.sub,
+                reason: 'user_not_found',
+            }, context);
             throw new ApiError(401, 'User not found');
         }
 
@@ -567,24 +607,47 @@ class AuthService {
                 // window, especially on the second 15-minute access-token
                 // cycle. Reject that replay, but keep the successor session
                 // so the tab that already rotated stays signed in.
+                logAuthSession('warn', 'Refresh token rejected', {
+                    ...sessionLogIds(session),
+                    reason: 'rotated_outside_grace',
+                }, context);
                 throw new ApiError(401, 'Invalid refresh token');
             }
 
             // Benign concurrent reuse (another tab just rotated this token).
             // Issue fresh tokens; do NOT touch rotatedAt again.
-            return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId);
+            logAuthSession('info', 'Refresh token reused within grace window', {
+                ...sessionLogIds(session),
+                reason: 'grace_window_reuse',
+            }, context);
+            return await this.generateAuthTokens(user, session.familyId || session._id as mongoose.Types.ObjectId, context);
         }
 
+        logAuthSession('warn', 'Refresh token rejected', {
+            ...sessionLogIds(session),
+            reason: 'unrotated_session_unclaimable',
+        }, context);
         throw new ApiError(401, 'Invalid refresh token');
     }
 
     /**
      * Logout
      */
-    async logout(refreshToken: string) {
+    async logout(refreshToken: string, context?: AuthLogContext) {
         const refreshTokenHash = this.hashToken(refreshToken);
         const session = await Session.findOne({ refreshTokenHash });
-        if (session) await Session.updateMany({ $or: [{ _id: session._id }, { familyId: session.familyId || session._id }] }, { $set: { revokedAt: new Date(), expiresAt: new Date(Date.now() + 7 * 86400000) } });
+        if (session) {
+            await Session.updateMany({ $or: [{ _id: session._id }, { familyId: session.familyId || session._id }] }, { $set: { revokedAt: new Date(), expiresAt: new Date(Date.now() + 7 * 86400000) } });
+            logAuthSession('info', 'Session family revoked', {
+                ...sessionLogIds(session),
+                reason: 'logout',
+            }, context);
+        } else {
+            logAuthSession('info', 'Logout found no matching session', {
+                userId: userIdFromRefreshToken(refreshToken),
+                reason: 'session_missing_or_evicted',
+            }, context);
+        }
     }
 
     /**
@@ -772,9 +835,23 @@ class AuthService {
         }
     }
 
-    private async generateAuthTokens(user: IUser, familyId?: mongoose.Types.ObjectId) {
-        if (user.isActive === false) throw new ApiError(403, 'Your account has been suspended. Contact your administrator for help.');
-        if (familyId && await Session.exists({ $or: [{ familyId }, { _id: familyId }], revokedAt: { $exists: true } })) throw new ApiError(401, 'Login session revoked');
+    private async generateAuthTokens(user: IUser, familyId?: mongoose.Types.ObjectId, context?: AuthLogContext) {
+        if (user.isActive === false) {
+            logAuthSession('warn', 'Auth session rejected', {
+                userId: user._id,
+                familyId,
+                reason: 'user_inactive',
+            }, context);
+            throw new ApiError(403, 'Your account has been suspended. Contact your administrator for help.');
+        }
+        if (familyId && await Session.exists({ $or: [{ familyId }, { _id: familyId }], revokedAt: { $exists: true } })) {
+            logAuthSession('warn', 'Auth session rejected', {
+                userId: user._id,
+                familyId,
+                reason: 'revoked',
+            }, context);
+            throw new ApiError(401, 'Login session revoked');
+        }
         const accessToken = tokenService.generateAccessToken(user);
         const refreshToken = tokenService.generateRefreshToken(user);
 
@@ -783,7 +860,7 @@ class AuthService {
         const sessionFamilyId = familyId || new mongoose.Types.ObjectId();
 
         if (!familyId) {
-            await this.enforceSessionCap(user._id as mongoose.Types.ObjectId);
+            await this.enforceSessionCap(user._id as mongoose.Types.ObjectId, context);
         }
 
         await Session.create({
@@ -793,7 +870,14 @@ class AuthService {
             expiresAt
         });
 
-        if (familyId && await Session.exists({ $or: [{ familyId }, { _id: familyId }], revokedAt: { $exists: true } })) throw new ApiError(401, 'Login session revoked');
+        if (familyId && await Session.exists({ $or: [{ familyId }, { _id: familyId }], revokedAt: { $exists: true } })) {
+            logAuthSession('warn', 'Auth session rejected', {
+                userId: user._id,
+                familyId,
+                reason: 'revoked',
+            }, context);
+            throw new ApiError(401, 'Login session revoked');
+        }
 
         return { accessToken, refreshToken, familyId: sessionFamilyId };
     }
@@ -803,29 +887,95 @@ class AuthService {
      * a user is already at the concurrent-session cap. Signing in on a phone
      * must not invalidate a desktop session.
      */
-    private async enforceSessionCap(userId: mongoose.Types.ObjectId) {
+    private async enforceSessionCap(userId: mongoose.Types.ObjectId, context?: AuthLogContext) {
         const active = await Session.find({
             userId,
             authKind: { $ne: 'crm' },
             revokedAt: { $exists: false },
             rotatedAt: { $exists: false },
             expiresAt: { $gt: new Date() },
-        }).sort({ createdAt: 1 }).select('familyId createdAt');
+        }).sort({ createdAt: 1 }).select('familyId createdAt expiresAt rotatedAt');
 
         const families: string[] = [];
+        const familySessions = new Map<string, { _id?: unknown; familyId?: unknown; rotatedAt?: Date; expiresAt?: Date }>();
         for (const session of active) {
             const family = String(session.familyId || session._id);
-            if (!families.includes(family)) families.push(family);
+            if (!families.includes(family)) {
+                families.push(family);
+                familySessions.set(family, session);
+            }
         }
 
         const overflow = families.length - (MAX_SESSIONS_PER_USER - 1);
         if (overflow <= 0) return;
 
-        const drop = families.slice(0, overflow).map((id) => new mongoose.Types.ObjectId(id));
+        const dropIds = families.slice(0, overflow);
+        const drop = dropIds.map((id) => new mongoose.Types.ObjectId(id));
         await Session.deleteMany({
             userId,
             $or: [{ familyId: { $in: drop } }, { _id: { $in: drop } }],
         });
+
+        for (const family of dropIds) {
+            const session = familySessions.get(family);
+            logAuthSession('info', 'Session family evicted by session cap', {
+                userId,
+                familyId: family,
+                sessionId: session?._id,
+                reason: 'session_cap_evicted',
+                rotatedAt: session?.rotatedAt,
+                expiresAt: session?.expiresAt,
+                evictedFamilyId: family,
+                evictedCount: dropIds.length,
+            }, context);
+        }
+    }
+
+    /**
+     * Classify a refresh miss for diagnostics only. The caller still rejects
+     * with the same 401 it used before this lookup existed.
+     */
+    private async logRefreshSessionMiss(refreshTokenHash: string, userId: unknown, context?: AuthLogContext) {
+        try {
+            const session = await Session.findOne({ refreshTokenHash, userId });
+            if (!session) {
+                logAuthSession('warn', 'Refresh token rejected', {
+                    userId,
+                    reason: 'session_missing_or_evicted',
+                }, context);
+                return;
+            }
+
+            const ids = { ...sessionLogIds(session), userId };
+            if (session.revokedAt) {
+                logAuthSession('warn', 'Refresh token rejected', { ...ids, reason: 'revoked' }, context);
+                return;
+            }
+
+            if (session.rotatedAt) {
+                const graceMs = refreshGraceMs();
+                const sinceRotation = Date.now() - session.rotatedAt.getTime();
+                if (graceMs <= 0 || sinceRotation > graceMs) {
+                    logAuthSession('warn', 'Refresh token rejected', { ...ids, reason: 'rotated_outside_grace' }, context);
+                    return;
+                }
+            }
+
+            if (session.expiresAt && session.expiresAt.getTime() <= Date.now()) {
+                logAuthSession('warn', 'Refresh token rejected', { ...ids, reason: 'expired' }, context);
+                return;
+            }
+
+            logAuthSession('warn', 'Refresh token rejected', {
+                ...ids,
+                reason: 'session_missing_or_evicted',
+            }, context);
+        } catch {
+            logAuthSession('warn', 'Refresh token rejected', {
+                userId,
+                reason: 'session_missing_or_evicted',
+            }, context);
+        }
     }
 
     private hashToken(token: string): string {

@@ -26,6 +26,12 @@ import {
 } from '../utils/authCookies';
 import { CRM_SESSION_TTL } from '../utils/sessionTtl';
 import { CRM_TOKEN_COOKIE } from '../middleware/crmAuth.middleware';
+import {
+    authLogContextFromRequest,
+    logAuthSession,
+    runWithAuthLogContext,
+    userIdFromRefreshToken,
+} from '../utils/authSessionLog';
 
 async function resolveParentLoginSession(req: Request, userId: unknown) {
     const now = new Date();
@@ -183,69 +189,104 @@ class AuthController {
     });
 
     refreshTokens = asyncHandler(async (req: Request, res: Response) => {
-        const cookieToken = typeof req.cookies?.refreshToken === 'string' ? req.cookies.refreshToken : '';
-        const bodyToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
-        const refreshToken = cookieToken || bodyToken;
+        const context = authLogContextFromRequest(req);
+        return runWithAuthLogContext(context, async () => {
+            const cookieToken = typeof req.cookies?.refreshToken === 'string' ? req.cookies.refreshToken : '';
+            const bodyToken = typeof req.body?.refreshToken === 'string' ? req.body.refreshToken : '';
+            const refreshToken = cookieToken || bodyToken;
+            const source = cookieToken ? 'cookie' : (bodyToken ? 'body' : 'none');
 
-        if (!refreshToken) {
-            // FIXED: previously sent HTTP 401 with a body code of 419,
-            // which made the frontend's status-based branching ambiguous.
-            // HTTP status and body code now agree: 401.
-            return res.status(401).json(new ApiResponse(401, null, 'Refresh token missing'));
-        }
+            if (!refreshToken) {
+                // FIXED: previously sent HTTP 401 with a body code of 419,
+                // which made the frontend's status-based branching ambiguous.
+                // HTTP status and body code now agree: 401.
+                logAuthSession('warn', 'Refresh token rejected', {
+                    reason: 'refresh_token_missing',
+                    source,
+                    fellBack: false,
+                }, context);
+                return res.status(401).json(new ApiResponse(401, null, 'Refresh token missing'));
+            }
 
-        let tokens;
-        try {
-            tokens = await authService.refreshTokens(refreshToken);
-        } catch (error) {
-            // Cookie and body can diverge when one tab still holds the
-            // previous refresh token. Prefer the cookie, then fall back
-            // to a different body token before rejecting the session.
-            const canFallback = Boolean(
-                cookieToken
-                && bodyToken
-                && cookieToken !== bodyToken
-                && error instanceof ApiError
-                && error.statusCode === 401,
-            );
-            if (!canFallback) throw error;
-            tokens = await authService.refreshTokens(bodyToken);
-        }
+            logAuthSession('info', 'Refresh token source', {
+                userId: userIdFromRefreshToken(refreshToken),
+                reason: 'refresh_attempt',
+                source,
+                fellBack: false,
+            }, context);
 
-        res.cookie('refreshToken', tokens.refreshToken, refreshCookieSetOptions());
+            let tokens;
+            let fellBack = false;
+            try {
+                tokens = await authService.refreshTokens(refreshToken, context);
+            } catch (error) {
+                // Cookie and body can diverge when one tab still holds the
+                // previous refresh token. Prefer the cookie, then fall back
+                // to a different body token before rejecting the session.
+                const canFallback = Boolean(
+                    cookieToken
+                    && bodyToken
+                    && cookieToken !== bodyToken
+                    && error instanceof ApiError
+                    && error.statusCode === 401,
+                );
+                if (!canFallback) throw error;
+                fellBack = true;
+                logAuthSession('info', 'Refresh token fell back from cookie to body', {
+                    userId: userIdFromRefreshToken(bodyToken),
+                    reason: 'cookie_rejected_fallback_body',
+                    source: 'body',
+                    fellBack: true,
+                }, context);
+                tokens = await authService.refreshTokens(bodyToken, context);
+            }
 
-        res.json(new ApiResponse(200, {
-            accessToken: tokens.accessToken,
-            refreshToken: tokens.refreshToken,
-        }, 'Tokens refreshed successfully'));
+            logAuthSession('info', 'Refresh token accepted', {
+                userId: userIdFromRefreshToken(tokens.refreshToken),
+                familyId: tokens.familyId,
+                reason: fellBack ? 'cookie_rejected_fallback_body' : 'refresh_ok',
+                source: fellBack ? 'body' : source,
+                fellBack,
+            }, context);
+
+            res.cookie('refreshToken', tokens.refreshToken, refreshCookieSetOptions());
+
+            res.json(new ApiResponse(200, {
+                accessToken: tokens.accessToken,
+                refreshToken: tokens.refreshToken,
+            }, 'Tokens refreshed successfully'));
+        });
     });
 
     logout = asyncHandler(async (req: Request, res: Response) => {
-        await revokeRecordingMediaForLogin(req);
-        await revokeCrmSession(req, res);
-        const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
-        const user = req.user as any;
+        const context = authLogContextFromRequest(req);
+        return runWithAuthLogContext(context, async () => {
+            await revokeRecordingMediaForLogin(req);
+            await revokeCrmSession(req, res);
+            const refreshToken = req.cookies.refreshToken || req.body.refreshToken;
+            const user = req.user as any;
 
-        if (refreshToken) {
-            await authService.logout(refreshToken);
-        }
+            if (refreshToken) {
+                await authService.logout(refreshToken, context);
+            }
 
-        if (user) {
-            await activityService.createActivity({
-                userId: user._id.toString(),
-                organizationId: user.organizationId?.toString(),
-                type: 'logout',
-                title: 'Signed Out',
-                description: 'User successfully signed out',
-                ipAddress: req.ip,
-            });
-            logger.info({ userId: user._id }, 'User logout');
-        }
+            if (user) {
+                await activityService.createActivity({
+                    userId: user._id.toString(),
+                    organizationId: user.organizationId?.toString(),
+                    type: 'logout',
+                    title: 'Signed Out',
+                    description: 'User successfully signed out',
+                    ipAddress: req.ip,
+                });
+                logger.info({ userId: user._id }, 'User logout');
+            }
 
-        // FIXED: clearCookie must carry the same secure/sameSite attributes
-        // the cookie was set with, or some browsers silently keep it.
-        res.clearCookie('refreshToken', refreshCookieOptions());
-        res.json(new ApiResponse(200, null, 'Logged out successfully'));
+            // FIXED: clearCookie must carry the same secure/sameSite attributes
+            // the cookie was set with, or some browsers silently keep it.
+            res.clearCookie('refreshToken', refreshCookieOptions());
+            res.json(new ApiResponse(200, null, 'Logged out successfully'));
+        });
     });
 
     forgotPassword = asyncHandler(async (req: Request, res: Response) => {
