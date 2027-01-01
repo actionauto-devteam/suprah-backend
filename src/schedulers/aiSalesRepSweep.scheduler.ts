@@ -160,7 +160,7 @@ export async function selectSalesRepSweepCandidates(now = new Date()) {
       leadId: { $exists: true, $ne: null },
       $or: [{ outcomeNotes: null }, { outcomeNotes: { $exists: false } }, { outcomeNotes: '' }],
     })
-      .select('organizationId leadId startTime status outcomeNotes')
+      .select('organizationId leadId startTime status outcomeNotes customerMessagesOff')
       .limit(BATCH_LIMIT)
       .lean(),
     Lead.find({
@@ -244,6 +244,11 @@ export async function runAiSalesRepSweep(now = new Date()): Promise<SalesRepSwee
 
   for (const appointment of selected.appointments as any[]) {
     try {
+      if (appointment.customerMessagesOff) { stats.skipped++; continue; }
+      if (typeof Appointment.findById === 'function') {
+        const current: any = await Appointment.findById(appointment._id).select('customerMessagesOff').lean();
+        if (current?.customerMessagesOff) { stats.skipped++; continue; }
+      }
       const lead: any = await Lead.findOne({ _id: appointment.leadId, organizationId: appointment.organizationId }).lean();
       if (!lead) { stats.skipped++; continue; }
       const settings = await resolveSalesRepSettings(lead.organizationId);

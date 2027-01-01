@@ -20,6 +20,13 @@ import { withRetry } from '../utils/withRetry';
 import logger from '../utils/logger';
 import { assertContactAllowed } from './contactRestriction.service';
 import { normalizeIdentityEmail } from '../utils/contactIdentity';
+import {
+    appointmentEmailIntro,
+    appointmentHidesMeetingLink,
+    appointmentMessagesOff,
+    appointmentTypeLabel,
+    isRemoteAppointmentType,
+} from '../utils/appointmentType';
 
 interface EmailOptions {
     to: string;
@@ -191,6 +198,9 @@ class EmailService {
         const booking = appointment?.customerBooking || {};
         const recipient = normalizeIdentityEmail(recipientEmail);
         const isCustomer = Boolean(recipient) && recipient === normalizeIdentityEmail(booking.email);
+        if (isCustomer && appointmentMessagesOff(appointment)) {
+            throw new ApiError(409, 'Customer messages are turned off for this appointment.');
+        }
         await assertContactAllowed({
             organizationId: organizationId || appointment?.organizationId,
             email: recipientEmail,
@@ -327,8 +337,8 @@ class EmailService {
             end: appointment.endTime,
             summary: appointment.title,
             description: this.buildEventDescription(appointment, dealerName),
-            location: appointment.location || '',
-            url: appointment.meetingLink || undefined,
+            location: isRemoteAppointmentType(appointment.type) ? '' : (appointment.location || ''),
+            url: appointment.meetingLink && !appointmentHidesMeetingLink(appointment.type) ? appointment.meetingLink : undefined,
             organizer: {
                 name: organizer.name,
                 email: organizer.email
@@ -370,9 +380,10 @@ class EmailService {
 
         description += `\n\n--- Appointment Details ---`;
         description += `\nType: ${appointment.entryType.charAt(0).toUpperCase() + appointment.entryType.slice(1)}`;
-        description += `\nMeeting Type: ${appointment.type}`;
+        description += `\nAppointment type: ${appointmentTypeLabel(appointment.type)}`;
+        description += `\n${appointmentEmailIntro(appointment.type, '', String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}`;
 
-        if (appointment.meetingLink) {
+        if (appointment.meetingLink && !appointmentHidesMeetingLink(appointment.type)) {
             description += `\n\nJoin Meeting: ${appointment.meetingLink}`;
         }
 
@@ -546,6 +557,7 @@ class EmailService {
                     <div class="content">
                         <p style="font-size: 16px; margin-bottom: 8px;">Hi there,</p>
                         <p style="font-size: 16px;"><strong>${organizer.name}</strong> has invited you to:</p>
+                        <p style="font-size: 16px;">${appointmentEmailIntro(appointment.type, startDate, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}</p>
                         
                         <div class="details">
                             <h2>${appointment.title}</h2>
@@ -556,14 +568,14 @@ class EmailService {
                                 <span class="detail-value">${startDate} - ${endDate}</span>
                             </div>
                             
-                            ${appointment.location ? `
+                            ${appointment.location && !isRemoteAppointmentType(appointment.type) ? `
                                 <div class="detail-row">
                                     <span class="detail-label">Where:</span>
                                     <span class="detail-value">${appointment.location}</span>
                                 </div>
                             ` : ''}
                             
-                            ${appointment.meetingLink ? `
+                            ${appointment.meetingLink && !appointmentHidesMeetingLink(appointment.type) ? `
                                 <div class="detail-row">
                                     <span class="detail-label">Meeting Link:</span>
                                     <span class="detail-value"><a href="${appointment.meetingLink}" style="color: #10b981; text-decoration: none;">${appointment.meetingLink}</a></span>
@@ -572,7 +584,7 @@ class EmailService {
                             
                             <div class="detail-row">
                                 <span class="detail-label">Type:</span>
-                                <span class="detail-value">${appointment.entryType.charAt(0).toUpperCase() + appointment.entryType.slice(1)}</span>
+                                <span class="detail-value">${appointmentTypeLabel(appointment.type)}</span>
                             </div>
                             
                             <div class="detail-row">
@@ -618,10 +630,12 @@ You're Invited!
 
 ${organizer.name} has invited you to: ${appointment.title}
 
+${appointmentEmailIntro(appointment.type, startDate, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}
+
 When: ${startDate} - ${endDate}
-${appointment.location ? `Where: ${appointment.location}` : ''}
-${appointment.meetingLink ? `Meeting Link: ${appointment.meetingLink}` : ''}
-Type: ${appointment.entryType}
+${appointment.location && !isRemoteAppointmentType(appointment.type) ? `Where: ${appointment.location}` : ''}
+${appointment.meetingLink && !appointmentHidesMeetingLink(appointment.type) ? `Meeting Link: ${appointment.meetingLink}` : ''}
+Type: ${appointmentTypeLabel(appointment.type)}
 Organizer: ${organizer.name} (${organizer.email})
 
 CALENDAR ATTACHMENT INCLUDED
@@ -746,12 +760,14 @@ Questions? Contact ${organizer.email}
                     <div class="content">
                         <p style="font-size: 16px;">Hello,</p>
                         <p style="font-size: 16px;">The appointment "<strong>${appointment.title}</strong>" has been updated by ${organizer.name}.</p>
+                        <p style="font-size: 16px;">${appointmentEmailIntro(appointment.type, startDate, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}</p>
                         
                         <div class="details">
                             <p style="margin: 0;"><strong>Updated Details:</strong></p>
+                            <p style="margin: 8px 0 0 0;">Type: ${appointmentTypeLabel(appointment.type)}</p>
                             <p style="margin: 8px 0 0 0;">${startDate}</p>
-                            ${appointment.location ? `<p style="margin: 4px 0 0 0;">${appointment.location}</p>` : ''}
-                            ${appointment.meetingLink ? `<p style="margin: 4px 0 0 0;"><a href="${appointment.meetingLink}">${appointment.meetingLink}</a></p>` : ''}
+                            ${appointment.location && !isRemoteAppointmentType(appointment.type) ? `<p style="margin: 4px 0 0 0;">${appointment.location}</p>` : ''}
+                            ${appointment.meetingLink && !appointmentHidesMeetingLink(appointment.type) ? `<p style="margin: 4px 0 0 0;"><a href="${appointment.meetingLink}">${appointment.meetingLink}</a></p>` : ''}
                         </div>
 
                         <div class="info-box">
@@ -774,10 +790,13 @@ Appointment Updated
 
 The appointment "${appointment.title}" has been updated by ${organizer.name}.
 
+${appointmentEmailIntro(appointment.type, startDate, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}
+
 Updated Details:
+Type: ${appointmentTypeLabel(appointment.type)}
 When: ${startDate}
-${appointment.location ? `Where: ${appointment.location}` : ''}
-${appointment.meetingLink ? `Meeting Link: ${appointment.meetingLink}` : ''}
+${appointment.location && !isRemoteAppointmentType(appointment.type) ? `Where: ${appointment.location}` : ''}
+${appointment.meetingLink && !appointmentHidesMeetingLink(appointment.type) ? `Meeting Link: ${appointment.meetingLink}` : ''}
 
 This email includes an updated calendar attachment.
 Your calendar should automatically update the event details.
@@ -996,16 +1015,17 @@ Questions? Contact ${organizer.email}
                     
                     <div class="content">
                         <p style="font-size: 16px;">Hi ${recipientName},</p>
-                        <p style="font-size: 16px;">This is a reminder about your upcoming appointment:</p>
+                        <p style="font-size: 16px;">${appointmentEmailIntro(appointment.type, startDate, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}</p>
                         
                         <div class="details">
                             <p style="margin: 0; font-weight: bold; font-size: 18px;">${appointment.title}</p>
+                            <p style="margin: 8px 0 0 0;">Type: ${appointmentTypeLabel(appointment.type)}</p>
                             <p style="margin: 12px 0 0 0;">${startDate}</p>
-                            ${appointment.location ? `<p style="margin: 4px 0 0 0;">${appointment.location}</p>` : ''}
-                            ${appointment.meetingLink ? `<p style="margin: 4px 0 0 0;"><a href="${appointment.meetingLink}" style="color: #8b5cf6;">Join Meeting</a></p>` : ''}
+                            ${appointment.location && !isRemoteAppointmentType(appointment.type) ? `<p style="margin: 4px 0 0 0;">${appointment.location}</p>` : ''}
+                            ${appointment.meetingLink && appointment.type === 'video' ? `<p style="margin: 4px 0 0 0;"><a href="${appointment.meetingLink}" style="color: #8b5cf6;">Join Meeting</a></p>` : ''}
                         </div>
 
-                        <p style="margin-top: 20px;">See you there!</p>
+                        <p style="margin-top: 20px;">${isRemoteAppointmentType(appointment.type) ? 'Thank you.' : 'See you there!'}</p>
                     </div>
                     
                     <div class="footer">
@@ -1021,14 +1041,15 @@ Appointment Reminder
 
 Hi ${recipientName},
 
-This is a reminder about your upcoming appointment:
+${appointmentEmailIntro(appointment.type, startDate, String(appointment.salesperson?.name || '').trim().split(/\s+/)[0])}
 
 ${appointment.title}
+Type: ${appointmentTypeLabel(appointment.type)}
 When: ${startDate}
-${appointment.location ? `Where: ${appointment.location}` : ''}
-${appointment.meetingLink ? `Meeting Link: ${appointment.meetingLink}` : ''}
+${appointment.location && !isRemoteAppointmentType(appointment.type) ? `Where: ${appointment.location}` : ''}
+${appointment.meetingLink && appointment.type === 'video' ? `Meeting Link: ${appointment.meetingLink}` : ''}
 
-See you there!
+${isRemoteAppointmentType(appointment.type) ? 'Thank you.' : 'See you there!'}
         `;
 
         await this.sendEmail({
@@ -1043,6 +1064,7 @@ See you there!
     async sendReviewRequestEmail(appointment: any): Promise<boolean> {
         const email = appointment.customerBooking?.email;
         if (!email) return false;
+        if (appointmentMessagesOff(appointment)) return false;
 
         const phone = appointment.customerBooking?.phone;
         await assertContactAllowed(
